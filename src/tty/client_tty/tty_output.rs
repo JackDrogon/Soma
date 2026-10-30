@@ -116,8 +116,8 @@ mod tests {
     use crate::kernel::colour::{Colour, ThemeColour};
     use crate::kernel::theme::ClientTheme;
     use crate::tty::driver::tty_output_channel;
-    use crate::tty::{Tty, TtyCode, TtyFlags, TtyOutputCommand, TtyOutputContext, TtyOutputOptions};
-    use std::fs::OpenOptions;
+    use crate::tty::test_support::TtyFixture;
+    use crate::tty::{Tty, TtyCode, TtyOutputContext, TtyOutputOptions};
     use std::rc::Rc;
 
     mod queue_growth {
@@ -159,7 +159,7 @@ mod tests {
         #[test]
         fn byte_and_capability_output_need_only_the_projected_fields() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = TtyFixture::new();
             let mut tty = Tty::new();
             let mut term = Box::new(TermCaps::new(b"test", None));
             term.apply(b"bold=bold", false);
@@ -172,8 +172,7 @@ mod tests {
             let mut discarded = 0;
             let colours = [Colour::Default; ThemeColour::COUNT];
             let mut out = TtyOutputContext::new(
-                core.client_borrow()
-                    .tty(),
+                fixture.state(),
                 b"bytes-\xff",
                 ClientFlags::UTF8,
                 ClientTheme::THEME_UNKNOWN,
@@ -195,142 +194,6 @@ mod tests {
                 "output bytes changed"
             );
             assert_eq!((written, discarded), (6, 0), "projected accounting changed");
-        }
-    }
-
-    mod accounting {
-        use super::*;
-        use crate::tty::test_support::Fixture;
-        use std::fs::File;
-        use std::io::{Read, Seek, SeekFrom};
-
-        /// A seekable output log stored under the crate's disposable test directory.
-        fn output_log() -> File {
-            let directory = crate::test_support::repo_root().join("_ref/tmp");
-            std::fs::create_dir_all(&directory).expect("create output pin directory");
-            let path = directory.join(format!("tty-output-pin-{}.log", std::process::id()));
-            let mut options = OpenOptions::new();
-            options
-                .create_new(true)
-                .read(true)
-                .write(true);
-            let file = options
-                .open(&path)
-                .expect("open output pin");
-            std::fs::remove_file(path).expect("unlink owned output pin");
-            file
-        }
-
-        /// Given raw bytes including NUL and non-UTF-8, when queued, then all bytes are accounted and logged.
-        #[test]
-        fn queued_bytes_are_written_and_logged_without_string_truncation() {
-            // Given
-            let fixture = Fixture::new();
-            let clients = fixture
-                .core()
-                .client_borrow();
-            let mut log = output_log();
-            clients
-                .tty()
-                .set_tty_log(Some(
-                    log.try_clone()
-                        .expect("clone output log"),
-                ));
-            let bytes = b"first\0\xffsecond";
-            // When
-            clients
-                .output()
-                .send(fixture.client_key(), TtyOutputCommand::Bytes(bytes));
-            // Then
-            let counts = clients.with_clients(|clients| {
-                let client = clients
-                    .client(fixture.client_key())
-                    .unwrap();
-                (client.written(), client.discarded())
-            });
-            assert_eq!(counts, (bytes.len(), 0), "queued accounting changed");
-            assert_eq!(
-                fixture.with_registered_tty(|tty| tty.output_len()),
-                bytes.len(),
-                "queued byte count changed"
-            );
-            log.seek(SeekFrom::Start(0))
-                .expect("rewind output log");
-            let mut logged = Vec::new();
-            log.read_to_end(&mut logged)
-                .expect("read output log");
-            assert_eq!(logged, bytes, "file logging must retain NUL and non-UTF-8 bytes");
-        }
-
-        /// Given blocked output and a borrowed log, when bytes arrive, then only the terminal discard count changes.
-        #[test]
-        fn blocked_bytes_never_touch_client_accounting_or_logs() {
-            // Given
-            let fixture = Fixture::new();
-            let clients = fixture
-                .core()
-                .client_borrow();
-            fixture.with_registered_tty(|tty| tty.insert_flags(TtyFlags::BLOCK));
-            // When: an attempted file-log borrow would panic while this borrow is held.
-            {
-                let tty_state = clients.tty();
-                let _log = tty_state
-                    .tty_log()
-                    .borrow_mut();
-                clients
-                    .output()
-                    .send(fixture.client_key(), TtyOutputCommand::Bytes(b"discarded\0\xff"));
-            }
-            // Then
-            let counts = clients.with_clients(|clients| {
-                let client = clients
-                    .client(fixture.client_key())
-                    .unwrap();
-                (client.written(), client.discarded())
-            });
-            assert_eq!(counts, (0, 0), "blocked bytes reached client accounting");
-            assert_eq!(fixture.with_registered_tty(|tty| tty.output_len()), 0, "blocked bytes were queued");
-            clients
-                .output()
-                .send(fixture.client_key(), TtyOutputCommand::BlockExpired);
-            assert_eq!(
-                clients.with_clients(|clients| clients
-                    .client(fixture.client_key())
-                    .unwrap()
-                    .discarded()),
-                11,
-                "terminal discard count changed"
-            );
-        }
-
-        /// Given a borrowed file log, when output reaches it, then queueing and written accounting already happened.
-        #[test]
-        fn queue_and_written_accounting_precede_file_logging() {
-            // Given
-            let fixture = Fixture::new();
-            let clients = fixture
-                .core()
-                .client_borrow();
-            // When
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let tty_state = clients.tty();
-                let _log = tty_state
-                    .tty_log()
-                    .borrow_mut();
-                clients
-                    .output()
-                    .send(fixture.client_key(), TtyOutputCommand::Bytes(b"ordered"));
-            }));
-            // Then
-            assert!(result.is_err(), "file log was not borrowed at the original logging boundary");
-            assert_eq!(fixture.with_registered_tty(|tty| tty.output_len()), 7, "file logging preceded queueing");
-            let written = clients.with_clients(|clients| {
-                clients
-                    .client(fixture.client_key())
-                    .unwrap()
-                    .written()
-            });
-            assert_eq!(written, 7, "file logging preceded written accounting");
         }
     }
 

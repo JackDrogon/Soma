@@ -191,7 +191,7 @@ pub(super) mod tests {
         #[test]
         fn taking_startup_wait_consumes_only_its_identity() {
             let state = ConfigState::new();
-            let item = crate::command::test_support::completed_item();
+            let item = QueueItemId::from_raw(std::num::NonZeroU64::new(1).unwrap());
             assert_eq!(state.take_wait_item(), None);
             state.set_wait_item(item);
             assert_eq!(state.take_wait_item(), Some(item));

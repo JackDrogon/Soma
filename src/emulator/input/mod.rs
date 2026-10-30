@@ -20,3 +20,10 @@ pub const INPUT_REQUEST_TIMEOUT: u64 = 500;
 pub use parser::pane::input_reset_pane;
 pub use parser::pane::{input_parse_buffer, input_parse_screen};
 pub use parser::reply_dispatch::{InputReply, input_cancel_requests, input_request_reply};
+/// The parser's test hooks, reached by the crate's `test_support` (the parser module itself stays private).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    pub use super::parser::test_hooks::{
+        link_palette_request, parser_at_ground, queue_reply, reply_queue_is_empty,
+    };
+}

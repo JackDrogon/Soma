@@ -157,7 +157,7 @@ pub(crate) fn window_copy_init(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emulator::test_support::input::PaneFixture;
+    use crate::command::test_support::root::PaneFixture;
     use crate::kernel::colour::{AnsiColour, Colour};
     use crate::ui::mode::copy::mode::{WINDOW_VIEW_MODE, window_copy_add, window_copy_with_current_mode};
 
@@ -171,7 +171,7 @@ mod tests {
             let fixture = PaneFixture::new(0);
             let core = fixture.core();
             let pane = fixture.pane();
-            assert_eq!(crate::emulator::test_support::input::registered_parser_count(core), 1);
+            assert_eq!(crate::command::test_support::root::registered_parser_count(core), 1);
             assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
                 pane,
                 None,
@@ -211,9 +211,9 @@ mod tests {
                     .is_armed(owner, DeadlineKind::CopyRefresh),
                 "refresh timer not registered"
             );
-            assert_eq!(crate::emulator::test_support::input::registered_parser_count(core), 2);
+            assert_eq!(crate::command::test_support::root::registered_parser_count(core), 2);
             crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
-            assert_eq!(crate::emulator::test_support::input::registered_parser_count(core), 1);
+            assert_eq!(crate::command::test_support::root::registered_parser_count(core), 1);
             assert!(
                 !core
                     .mux_borrow()

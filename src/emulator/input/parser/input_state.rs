@@ -2098,7 +2098,6 @@ mod tests {
             HyperlinkRequest, ProgressRequest, osc_133_exit_status, osc_133_is_secondary_prompt, parse_osc_8,
             parse_osc_9,
         };
-        use crate::emulator::test_support::input::PaneFixture;
 
         mod frozen_corpus {
             use super::*;
@@ -2407,103 +2406,6 @@ mod tests {
                     // When / Then
                     assert_eq!(osc_133_exit_status(payload), status, "{payload:?}");
                 }
-            }
-        }
-
-        mod shell_integration {
-            use super::*;
-
-            /// Given a finished command, when output starts again, then its end time and status are reset.
-            #[test]
-            fn starting_again_forgets_the_previous_result() {
-                // Given
-                let runtime = crate::runtime::build_current_thread().expect("test runtime");
-                let _entered = runtime.enter();
-                let fixture = PaneFixture::new(0);
-                fixture.parse(b"\x1b]133;C\x07\x1b]133;D;42\x07");
-                fixture
-                    .core()
-                    .mux_borrow()
-                    .with_registry_and_pane_process(|_, processes| {
-                        let process = processes
-                            .get(fixture.pane())
-                            .unwrap()
-                            .process();
-                        assert_eq!(process.command_status(), Some(42), "finished status");
-                        assert!(process.command_end_time() > 0, "finished timestamp");
-                        assert!(!process.command_running(), "finished flag");
-                    });
-
-                // When
-                fixture.parse(b"\x1b]133;C\x07");
-
-                // Then
-                fixture
-                    .core()
-                    .mux_borrow()
-                    .with_registry_and_pane_process(|_, processes| {
-                        let process = processes
-                            .get(fixture.pane())
-                            .unwrap()
-                            .process();
-                        assert!(process.command_start_time() > 0, "started timestamp");
-                        assert_eq!(process.command_end_time(), 0, "previous end time");
-                        assert_eq!(process.command_status(), None, "previous status");
-                        assert!(process.command_running(), "running flag");
-                    });
-            }
-
-            /// Given a running command, when an invalid status arrives, then it finishes with status 255.
-            #[test]
-            fn malformed_exit_status_finishes_the_command() {
-                // Given
-                let runtime = crate::runtime::build_current_thread().expect("test runtime");
-                let _entered = runtime.enter();
-                let fixture = PaneFixture::new(0);
-                fixture.parse(b"\x1b]133;C\x07");
-
-                // When
-                fixture.parse(b"\x1b]133;D;256\x07");
-
-                // Then
-                fixture
-                    .core()
-                    .mux_borrow()
-                    .with_registry_and_pane_process(|_, processes| {
-                        let process = processes
-                            .get(fixture.pane())
-                            .unwrap()
-                            .process();
-                        assert_eq!(process.command_status(), Some(255), "malformed status");
-                        assert!(process.command_end_time() > 0, "finished timestamp");
-                        assert!(!process.command_running(), "finished flag");
-                    });
-            }
-
-            /// Given a new pane, when a prompt mark arrives, then only its prompt timestamp changes.
-            #[test]
-            fn prompt_mark_does_not_start_a_command() {
-                // Given
-                let runtime = crate::runtime::build_current_thread().expect("test runtime");
-                let _entered = runtime.enter();
-                let fixture = PaneFixture::new(0);
-
-                // When
-                fixture.parse(b"\x1b]133;A\x07");
-
-                // Then
-                fixture
-                    .core()
-                    .mux_borrow()
-                    .with_registry_and_pane_process(|_, processes| {
-                        let process = processes
-                            .get(fixture.pane())
-                            .unwrap()
-                            .process();
-                        assert!(process.last_prompt_time() > 0, "prompt timestamp");
-                        assert_eq!(process.command_start_time(), 0, "command timestamp");
-                        assert!(!process.command_running(), "command flag");
-                    });
             }
         }
     }

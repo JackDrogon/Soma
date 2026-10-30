@@ -279,10 +279,7 @@ pub fn tty_keys_build(
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::{Key, KeyTrie, LoggedCharacterTable, Tty};
-    use crate::app::core::CoreState;
-    use crate::client::test_support;
-    use crate::kernel::model_key::ClientKey;
+    use super::{Key, KeyTrie, LoggedCharacterTable};
     use bstr::BString;
 
     /// DIFF.md: an empty `user-keys` entry adds nothing, where C read past its
@@ -304,13 +301,6 @@ pub(super) mod tests {
         );
     }
 
-    /// Registers a named client and binds the standalone terminal to its identity.
-    pub(crate) fn register_test_client(terminal: &mut Tty, core: &CoreState, name: &[u8]) -> ClientKey {
-        let key = test_support::register_test_client(core, name);
-        terminal.set_client_identity(core.handle(), key);
-        key
-    }
-
     mod key_lookup_snapshot {
         //! What a terminal's key table resolves: every sequence it stores (the
         //! built-in tables, the terminfo keys of a few descriptions and
@@ -323,9 +313,9 @@ pub(super) mod tests {
         use std::collections::BTreeSet;
         use std::fmt::Write as _;
 
-        use crate::app::role::server::tests::message::global_options_guard;
         use crate::config::options::OptionDef;
         use crate::tty::TtyFlags;
+        use crate::tty::test_support::TtyFixture;
 
         use super::super::*;
         use super::BString;
@@ -433,31 +423,28 @@ pub(super) mod tests {
 
         impl Terminal {
             /// A client terminal with the description `name` has, and its keys built.
-            fn open(core: &crate::app::core::CoreState, name: &str, keys: &[&[u8]]) -> Self {
+            fn open(fixture: &TtyFixture, name: &str, keys: &[&[u8]]) -> Self {
                 let mut tty = Box::new(Tty::new());
                 let capabilities: Vec<BString> = [b"clear=\x1b[H\x1b[2J".as_slice(), b"cup=\x1b[%i%p1%d;%p2%dH"]
                     .iter()
                     .chain(keys)
                     .map(|value| BString::from(*value))
                     .collect();
-                let client = super::register_test_client(&mut tty, core, b"keys");
-                let term = crate::server::client_terminal::create_term(
-                    core.server_borrow(),
-                    client,
-                    name.as_bytes(),
-                    &capabilities,
-                )
-                .expect("the corpus terminal supports clear and cup");
+                fixture.identify(&mut tty);
+                let term = fixture
+                    .create_term(name.as_bytes(), &capabilities)
+                    .expect("the corpus terminal supports clear and cup");
                 tty.install_term(term);
-                let globals = core
-                    .mux_borrow()
+                let globals = fixture
+                    .mux()
                     .globals();
                 let user_keys = globals
                     .global_options()
                     .borrow()
                     .array_items(b"user-keys");
                 tty_keys_build(
-                    core.format_borrow()
+                    fixture
+                        .emulator()
                         .characters(),
                     user_keys,
                     &mut tty,
@@ -613,15 +600,14 @@ pub(super) mod tests {
                 })
         }
 
-        #[test]
-        fn lookup_transcript_matches_the_c_shaped_tree() {
-            let _guard = global_options_guard();
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let formats = core.format_borrow();
-            let globals = mux.globals();
-            let mut transcript = String::new();
+        /// A client of its own whose server holds the default `terminal-overrides` and `terminal-features`.
+        /// Discovered features accumulate per client, so terminals sharing one would carry
+        /// `rxvt*:ignorefkeys` into the next description and strip its function keys.
+        fn client_with_default_terminal_options() -> TtyFixture {
+            let fixture = TtyFixture::new();
             {
+                let mux = fixture.mux();
+                let globals = mux.globals();
                 let mut global_options = globals
                     .global_options()
                     .borrow_mut();
@@ -630,55 +616,81 @@ pub(super) mod tests {
                     global_options.set_default(definition, None);
                 }
             }
+            fixture
+        }
+
+        #[test]
+        fn lookup_transcript_matches_the_c_shaped_tree() {
+            let mut transcript = String::new();
 
             let cases: [(&str, &[&[u8]]); 3] = [
                 ("xterm-256color", XTERM_KEYS),
                 ("rxvt-unicode-256color", RXVT_KEYS),
                 ("snap-colliding", COLLIDING_KEYS),
             ];
-            let mut terminals = Vec::new();
+            let mut clients = Vec::new();
             for (name, keys) in cases {
-                let mut terminal = Terminal::open(&core, name, keys);
-                render((mux.widths(), formats.characters()), &mut transcript, name, &mut terminal, &[]);
-                terminals.push(terminal);
+                let fixture = client_with_default_terminal_options();
+                let mut terminal = Terminal::open(&fixture, name, keys);
+                render(
+                    (
+                        fixture
+                            .mux()
+                            .widths(),
+                        fixture
+                            .emulator()
+                            .characters(),
+                    ),
+                    &mut transcript,
+                    name,
+                    &mut terminal,
+                    &[],
+                );
+                // The terminal goes before its client's stores, as it did before the root.
+                clients.push((terminal, fixture));
             }
 
             // `user-keys` changes rebuild the table of an open terminal.
             {
-                let mut global_options = globals
-                    .global_options()
-                    .borrow_mut();
-                let definition = OptionDef::find(b"user-keys").expect("user-keys is in the schema");
-                let user_keys = global_options.set_default(definition, None);
-                for (index, value) in USER_KEYS
-                    .iter()
-                    .enumerate()
+                let (terminal, fixture) = &mut clients[0];
+                let mux = fixture.mux();
+                let emulator = fixture.emulator();
+                let globals = mux.globals();
                 {
-                    let index = index.to_string();
-                    user_keys
-                        .array_set(index.as_bytes(), value.as_bytes(), false)
-                        .unwrap();
+                    let mut global_options = globals
+                        .global_options()
+                        .borrow_mut();
+                    let definition = OptionDef::find(b"user-keys").expect("user-keys is in the schema");
+                    let user_keys = global_options.set_default(definition, None);
+                    for (index, value) in USER_KEYS
+                        .iter()
+                        .enumerate()
+                    {
+                        let index = index.to_string();
+                        user_keys
+                            .array_set(index.as_bytes(), value.as_bytes(), false)
+                            .unwrap();
+                    }
                 }
+                let user_probes: Vec<&[u8]> = USER_KEYS
+                    .iter()
+                    .map(|value| value.as_bytes())
+                    .collect();
+                let user_keys = globals
+                    .global_options()
+                    .borrow()
+                    .array_items(b"user-keys");
+                tty_keys_build(emulator.characters(), user_keys, &mut terminal.tty);
+                render(
+                    (mux.widths(), emulator.characters()),
+                    &mut transcript,
+                    "xterm-256color with user-keys",
+                    terminal,
+                    &user_probes,
+                );
             }
-            let user_probes: Vec<&[u8]> = USER_KEYS
-                .iter()
-                .map(|value| value.as_bytes())
-                .collect();
-            let terminal = &mut terminals[0];
-            let user_keys = globals
-                .global_options()
-                .borrow()
-                .array_items(b"user-keys");
-            tty_keys_build(formats.characters(), user_keys, &mut terminal.tty);
-            render(
-                (mux.widths(), formats.characters()),
-                &mut transcript,
-                "xterm-256color with user-keys",
-                terminal,
-                &user_probes,
-            );
 
-            drop(terminals);
+            drop(clients);
 
             if let Some(path) = std::env::var_os(TRANSCRIPT_ENV) {
                 std::fs::write(path, &transcript).expect("failed to write the transcript");

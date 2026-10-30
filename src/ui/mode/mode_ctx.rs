@@ -202,6 +202,17 @@ impl<'a> ModeCtx<'a> {
     }
 }
 
+/// Test hooks other crates' tests use as well: only mode dispatch constructs a context.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::*;
+
+    /// A second context for the same mode instance, as a reentrant dispatch builds one.
+    pub fn mode_ctx<'a>(ui: UiBorrow<'a>, input: ModeBorrow<'a>, id: ModeId) -> ModeCtx<'a> {
+        ModeCtx::new(ui, input, id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,17 +221,18 @@ mod tests {
     mod dispatch {
         use super::*;
         use crate::ui::mode::Modes;
+        use crate::ui::test_support::UiFixture;
 
         /// Given a missing pane, when dispatching its mode, then the callback is not entered.
         #[test]
         fn missing_modes_do_not_invoke_callbacks() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = UiFixture::new();
             let id = ModeId::new(PaneKey::from_parts(1, 1).unwrap(), ModeInstance::new(1).unwrap());
             let mut invoked = false;
 
             // When
-            let result = Modes::new(core.ui_borrow()).with_mode(id, |_| invoked = true);
+            let result = Modes::new(fixture.borrow()).with_mode(id, |_| invoked = true);
 
             // Then
             assert_eq!(result, None, "missing mode {id:?}");

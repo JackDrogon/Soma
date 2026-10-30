@@ -263,67 +263,18 @@ mod tests {
         assert_eq!(ROLE_SIGNALS, [1, 2, 10, 12, 15, 17, 18, 28]);
     }
 
-    /// Initialized process turns use the app-owned callback before entering role maintenance.
+    /// A prepared role is not initialized until it starts.
     #[test]
-    fn initialized_role_uses_the_driver_signal_callback() -> io::Result<()> {
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::runtime::BootstrapSignals;
-        use nix::sys::signal::raise;
-        use std::time::Duration;
-        use tokio::time::timeout;
-
-        const ENV: &str = "SOMA_PROCESS_SIGNAL_CHILD";
-        if std::env::var_os(ENV).is_none() {
-            crate::runtime::test_support::run_isolated_child(
-                ENV,
-                "process::process::tests::initialized_role_uses_the_driver_signal_callback",
-            );
-            return Ok(());
-        }
-
-        let signals = BootstrapSignals::block()?;
-        run_role(|| async {
-            let mut driver = RoleDriver::start(crate::app::core::test_support::test_core())?;
-            assert!(
-                !driver
-                    .process_mut()
-                    .initialized
-            );
-            assert!(!Process::prepare(b"uninstalled").initialized);
-            let process = crate::test_support::started_process(b"signal-role-test", signals.original());
-            assert!(process.initialized);
-            assert_eq!(process.original_signal_mask(), signals.original());
-            driver.install_process(process, |_, signum, io| {
-                assert_eq!(signum, Signal::SIGUSR1 as i32);
-                io.process()
-                    .request_exit();
-            });
-            signals.restore()?;
-            raise(Signal::SIGUSR1).expect("failed to deliver role signal");
-            timeout(
-                Duration::from_millis(250),
-                driver.run_process(|_| panic!("role maintenance ran after signal requested exit")),
-            )
-            .await
-            .expect("installed role signal callback did not request exit")?;
-            assert!(
-                driver
-                    .process_mut()
-                    .exit_requested
-            );
-            driver
-                .shutdown()
-                .await
-        })?
+    fn prepared_role_is_not_initialized() {
+        assert!(!Process::prepare(b"uninstalled").initialized);
     }
 
     mod process_title_thread_name {
         use super::super::set_process_title;
         use crate::platform::getprogname;
+        use soma_test_harness::ChildTest;
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::process::CommandExt;
-        use std::process::Command;
 
         /// Given raw titles and short or long program names, when applied, then the buffers and last-space cut stay exact.
         #[test]
@@ -339,17 +290,11 @@ mod tests {
             ];
             for (program, title, expected) in cases {
                 // When
-                let output = Command::new(std::env::current_exe().unwrap())
+                let child = ChildTest::new("process::process::tests::process_title_thread_name::scenario_child")
                     .arg0(OsStr::from_bytes(program))
-                    .args([
-                        "--exact",
-                        "process::process::tests::process_title_thread_name::scenario_child",
-                        "--nocapture",
-                    ])
                     .env("SOMA_PROCESS_TITLE", OsStr::from_bytes(title))
-                    .env("SOMA_PROCESS_NAME", OsStr::from_bytes(expected))
-                    .output()
-                    .unwrap();
+                    .env("SOMA_PROCESS_NAME", OsStr::from_bytes(expected));
+                let output = child.output();
                 // Then
                 assert!(
                     output
@@ -357,7 +302,6 @@ mod tests {
                         .success(),
                     "program={program:?}, title={title:?}: {output:?}"
                 );
-                assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"), "{output:?}");
             }
         }
 

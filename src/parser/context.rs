@@ -589,29 +589,23 @@ impl<'a> Context<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::command::parser::entry::Context;
-    use crate::command::target::{FindFlags, FindState};
     use crate::language::ArgString;
+    use crate::language::test_support::LanguageFixture;
     use crate::parser::lexer::Source;
-    use bstr::BString;
+    use crate::parser::test_support::ParserFixture;
 
     use super::*;
-    use crate::command::parser::CommandParseInput;
-    use crate::command::test_support::drain_global_queue;
     use crate::kernel::error::Message;
 
     /// Verbose output suspends before the next alias query, including a line whose alias expands to nothing.
     #[test]
     fn diagnostics_suspend_before_the_next_alias() {
-        let core = crate::app::core::test_support::test_core();
-        let mux = core.mux_borrow();
+        let language = LanguageFixture::new();
+        let environment = RefCell::new(Environment::default());
         let mut context = super::Context::new(
-            mux.globals()
-                .global_environment(),
-            mux.widths(),
-            core.client_borrow()
-                .queue()
-                .list_groups(),
+            &environment,
+            language.widths(),
+            language.groups(),
             CmdParseFlags::VERBOSE,
             None,
             7,
@@ -671,14 +665,8 @@ mod tests {
     /// Given arena values around a raw block, when collected in stages, then order and shared identity survive.
     #[test]
     fn word_moves() {
-        let core = crate::app::core::test_support::test_core();
-        let block = Rc::new(CmdList::new(
-            core.client_borrow()
-                .queue()
-                .list_groups(),
-            core.mux_borrow()
-                .widths(),
-        ));
+        let language = LanguageFixture::new();
+        let block = Rc::new(CmdList::new(language.groups(), language.widths()));
         let long = ArgString::from(vec![0xff; 24]);
         let storage = long.as_ptr();
         let mut tree = ParseTree::default();
@@ -729,34 +717,24 @@ mod tests {
     /// Given sibling commands with blocks, when built, then completed slots reuse storage without stale state.
     #[test]
     fn slots() {
-        let core = crate::app::core::test_support::test_core();
-        let input = CommandParseInput::default();
-        let mut context = Context::new(core.command_borrow(), &input);
-        let tree = context
-            .parse(Source::buffer(
-                b"bind-key x { send-keys first }\nbind-key y { send-keys second }\nsend-keys tail",
-            ))
+        let fixture = ParserFixture::new();
+        let mut context = fixture.context(CmdParseFlags::empty(), None, 0);
+        let tree = fixture
+            .parse(
+                &mut context,
+                Source::buffer(
+                    b"bind-key x { send-keys first }\nbind-key y { send-keys second }\nsend-keys tail",
+                ),
+            )
             .unwrap();
         let root = tree
             .root()
             .clone();
         assert_eq!(&root, tree.root());
-        let mux = core.mux_borrow();
-        let state = super::Context::new(
-            mux.globals()
-                .global_environment(),
-            mux.widths(),
-            core.client_borrow()
-                .queue()
-                .list_groups(),
-            input.flags,
-            None,
-            input.line,
-            false,
-        );
+        let state = fixture.context(CmdParseFlags::empty(), None, 0);
         let mut builder = Builder::new(&state, tree);
-        let list = context
-            .build_with(&mut builder)
+        let list = fixture
+            .build_with(&mut context, &mut builder)
             .unwrap();
 
         assert_eq!(builder.list_depth, 0);
@@ -797,42 +775,22 @@ mod tests {
 
     mod arena {
         use super::*;
-        use crate::app::core::CoreState;
-
-        fn set_alias(core: &CoreState, alias: &[u8]) {
-            let definition = crate::config::options::OptionDef::find(b"command-alias").unwrap();
-            let globals = core
-                .mux_borrow()
-                .globals();
-            let mut options = globals
-                .global_options()
-                .borrow_mut();
-            options
-                .set_default(definition, None)
-                .array_set(b"100", alias, false)
-                .unwrap();
-        }
 
         /// Given alias and caller blocks, when spliced at the tail or relocated, then both keep their own edges.
         #[test]
         fn splice() {
-            let core = crate::app::core::test_support::test_core();
-            let input = CommandParseInput {
-                flags: CmdParseFlags::NO_ALIAS,
-                line: 7,
-                ..Default::default()
-            };
+            let fixture = ParserFixture::new();
             for relocate in [false, true] {
-                let mut context = Context::new(core.command_borrow(), &input);
-                let mut tree = context
-                    .parse(Source::buffer(b"pin { bind-key y { send-keys using } }"))
+                let mut context = fixture.context(CmdParseFlags::NO_ALIAS, None, 7);
+                let mut tree = fixture
+                    .parse(&mut context, Source::buffer(b"pin { bind-key y { send-keys using } }"))
                     .unwrap();
                 let first = tree
                     .root()
                     .start;
                 let command = mem::take(&mut tree.commands_mut()[first]);
-                let mut alias = context
-                    .parse(Source::buffer(b"if-shell -F 1 { bind-key x { send-keys alias } }"))
+                let mut alias = fixture
+                    .parse(&mut context, Source::buffer(b"if-shell -F 1 { bind-key x { send-keys alias } }"))
                     .unwrap();
                 let last = &alias.commands()[alias
                     .root()
@@ -863,8 +821,8 @@ mod tests {
                             .end,
                 );
                 tree.set_root(root);
-                let list = context
-                    .build(tree)
+                let list = fixture
+                    .build(&mut context, tree)
                     .unwrap();
                 assert_eq!(
                     list.print(CmdListPrint::empty()),
@@ -876,24 +834,18 @@ mod tests {
         /// Given repeated aliases with their own blocks, when caller blocks are added, then no tree indices mix.
         #[test]
         fn alias_blocks() {
-            let core = crate::app::core::test_support::test_core();
-            set_alias(&core, b"pin=send-keys first ; if-shell -F 1 { bind-key x { send-keys alias } }");
-            let mut input = CommandParseInput {
-                line: 7,
-                ..Default::default()
-            };
-            let list = crate::command::parser::parse_config(
-                core.command_borrow(),
-                b"pin { bind-key y { send-keys using } }\npin { send-keys next }",
-                &mut input,
-            )
-            .unwrap();
+            let fixture = ParserFixture::new();
+            fixture.set_alias(b"pin", b"send-keys first ; if-shell -F 1 { bind-key x { send-keys alias } }");
+            let mut context = fixture.context(CmdParseFlags::empty(), None, 7);
+            let list = fixture
+                .parse_buffer(&mut context, b"pin { bind-key y { send-keys using } }\npin { send-keys next }")
+                .unwrap();
             assert_eq!(
                 list.print(CmdListPrint::empty()),
                 b"send-keys first ; if-shell -F 1 { bind-key x { send-keys alias } } { bind-key y { send-keys using } } ;; send-keys first ; if-shell -F 1 { bind-key x { send-keys alias } } { send-keys next }"
             );
-            assert_eq!(input.flags, CmdParseFlags::empty());
-            assert_eq!(input.line, 8);
+            assert_eq!(context.flags(), CmdParseFlags::empty());
+            assert_eq!(context.line(), 8);
             assert_eq!(list.commands()[1].line(), 7);
             assert_eq!(list.commands()[3].line(), 8);
         }
@@ -901,321 +853,26 @@ mod tests {
         /// Given an alias before an assignment, when loading config, then all parse effects precede alias build.
         #[test]
         fn parse_order() {
-            let core = crate::app::core::test_support::test_core();
-            set_alias(&core, b"pin=send-keys $PIN");
-            let globals = core
-                .mux_borrow()
-                .globals();
-            globals
-                .global_environment()
+            let fixture = ParserFixture::new();
+            fixture.set_alias(b"pin", b"send-keys $PIN");
+            fixture
+                .environment()
                 .borrow_mut()
                 .set(b"PIN", b"before", false);
-            let mut input = CommandParseInput {
-                line: 7,
-                ..Default::default()
-            };
-            let list = crate::command::parser::parse_config(
-                core.command_borrow(),
-                b"pin\nPIN=changed\nsend-keys $PIN",
-                &mut input,
-            )
-            .unwrap();
-            assert_eq!(list.print(CmdListPrint::empty()), b"send-keys changed ;; send-keys changed");
-            assert_eq!(input.flags, CmdParseFlags::empty());
-            assert_eq!(input.line, 9);
-        }
-
-        /// Given an admitted context, later environment and alias edits are read from the same cells.
-        #[test]
-        fn cells_remain_live_after_admission() {
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let globals = mux.globals();
-            globals
-                .global_environment()
-                .borrow_mut()
-                .set(b"PIN", b"before", false);
-            set_alias(&core, b"pin=send-keys before");
-            let input = CommandParseInput::default();
-            let shares = Rc::strong_count(mux.widths());
-            let mut context = Context::new(core.command_borrow(), &input);
-            assert_eq!(Rc::strong_count(mux.widths()), shares, "admission must only borrow widths");
-
-            globals
-                .global_environment()
-                .borrow_mut()
-                .set(b"PIN", b"after", false);
-            set_alias(&core, b"pin=send-keys $PIN");
-            let list = context
-                .parse_buffer(b"pin")
+            let mut context = fixture.context(CmdParseFlags::empty(), None, 7);
+            let list = fixture
+                .parse_buffer(&mut context, b"pin\nPIN=changed\nsend-keys $PIN")
                 .unwrap();
-            assert_eq!(list.print(CmdListPrint::empty()), b"send-keys after");
-            assert_eq!(Rc::strong_count(mux.widths()), shares + 1);
-            drop(list);
-            assert_eq!(Rc::strong_count(mux.widths()), shares);
-        }
-
-        /// C cmd_parse_print_commands enters view mode before the next alias's expanded condition reads it.
-        #[test]
-        fn verbose_output_precedes_the_next_alias_format_observation() {
-            use crate::app::driver::{RoleDriver, run_role};
-            use crate::client::test_support::{register_test_client_with_session, session};
-            use crate::command::queue::cmdq_next;
-            use crate::queue::cmdq_get_command;
-
-            run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let server = core.server_borrow();
-                crate::config::test_support::install_non_command_defaults(&core);
-                let (window, pane, _) = crate::mux::layout::test_support::split_window(&core, 240, 24);
-                let session = session(&core, b"parse-output");
-                let link = crate::server::session_links::attach(server, session, window, 0).unwrap();
-                core.mux_borrow()
-                    .with_registry_mut(|registry| {
-                        registry
-                            .session_mut(session)
-                            .unwrap()
-                            .set_current_key(Some(link));
-                    });
-                let client = register_test_client_with_session(&core, b"parse-output", session);
-                set_alias(
-                    &core,
-                    b"observe-mode=%if #{pane_in_mode}\nsend-keys saw-view\n%else\nsend-keys no-view\n%endif",
-                );
-                let queued = crate::command::parser::parse(core.command_borrow(), b"send-keys", None).unwrap();
-                let item = core
-                    .client_borrow()
-                    .admission()
-                    .append(Some(client), cmdq_get_command(queued, None));
-                let mut driver = RoleDriver::start(owner).unwrap();
-                let mut input = CommandParseInput {
-                    client: Some(client),
-                    item: Some(item),
-                    line: 1,
-                    ..Default::default()
-                };
-                let source = b"send-keys before\nobserve-mode\nsend-keys after";
-
-                let quiet =
-                    crate::command::parser::parse_config(core.command_borrow(), source, &mut input).unwrap();
-                assert_eq!(
-                    quiet.print(CmdListPrint::empty()),
-                    b"send-keys before ;; send-keys no-view ;; send-keys after"
-                );
-                assert_eq!(
-                    Context::new(core.command_borrow(), &input).expand_format(b"#{pane_in_mode}:#{pane_mode}"),
-                    b"0:"
-                );
-
-                input.flags = CmdParseFlags::VERBOSE;
-                input.line = 1;
-                let verbose =
-                    crate::command::parser::parse_config(core.command_borrow(), source, &mut input).unwrap();
-
-                assert_eq!(
-                    verbose.print(CmdListPrint::empty()),
-                    b"send-keys before ;; send-keys saw-view ;; send-keys after"
-                );
-                assert_eq!(
-                    Context::new(core.command_borrow(), &input).expand_format(b"#{pane_in_mode}:#{pane_mode}"),
-                    b"1:view-mode"
-                );
-                let (first_line, width) = server
-                    .visible_screens()
-                    .read(pane, |screen| {
-                        let grid = screen.grid();
-                        (
-                            grid.line_text(0)
-                                .unwrap(),
-                            grid.width(),
-                        )
-                    })
-                    .unwrap();
-                // View mode draws its position header at the right edge of the output row.
-                let mut expected = b"1: send-keys before".to_vec();
-                expected.resize(width as usize - b"[0/0]".len(), b' ');
-                expected.extend_from_slice(b"[0/0]");
-                assert_eq!(first_line.as_slice(), expected);
-                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
-        }
-    }
-
-    mod debug_log {
-        use super::*;
-        use crate::platform::log::{log_add_level, log_close, log_open};
-
-        /// Given nested blocks and an alias, when building, then debug records keep their exact DFS order.
-        #[test]
-        fn order() {
-            const CHILD_ENV: &str = "SOMA_CMD_PARSE_LOG_CHILD";
-            if std::env::var_os(CHILD_ENV).is_some() {
-                let core = crate::app::core::test_support::test_core();
-                let definition = crate::config::options::OptionDef::find(b"command-alias").unwrap();
-                let globals = core
-                    .mux_borrow()
-                    .globals();
-                let mut options = globals
-                    .global_options()
-                    .borrow_mut();
-                options
-                    .set_default(definition, None)
-                    .array_set(b"100", b"pin=send-keys first ; bind-key x", false)
-                    .unwrap();
-                drop(options);
-                log_add_level();
-                log_open(b"cmd-parse-order");
-                let mut input = CommandParseInput {
-                    line: 7,
-                    ..Default::default()
-                };
-                let list = crate::command::parser::parse_config(
-                    core.command_borrow(),
-                    b"pin { bind-key y { send-keys deep } ; send-keys right }\nsend-keys after",
-                    &mut input,
-                )
-                .unwrap_or_else(|error| panic!("{:?}", error.message()));
-                log_close();
-                let commands = list.commands();
-                assert_eq!(commands.len(), 3);
-                let outer_group = commands[0].group();
-                let after_group = commands[2].group();
-                assert_eq!(commands[1].group(), outer_group);
-                assert_ne!(after_group, outer_group);
-                let Some(ArgValue::Commands(block)) = commands[1]
-                    .args()
-                    .value(1)
-                else {
-                    panic!("alias retained its block");
-                };
-                let commands = block.commands();
-                let block_group = commands[0].group();
-                assert_eq!(commands[1].group(), block_group);
-                assert_ne!(block_group, outer_group);
-                assert_ne!(block_group, after_group);
-                let Some(ArgValue::Commands(inner)) = commands[0]
-                    .args()
-                    .value(1)
-                else {
-                    panic!("nested block retained");
-                };
-                let inner_group = inner.commands()[0].group();
-                for group in [outer_group, after_group, block_group] {
-                    assert_ne!(inner_group, group);
-                }
-                return;
-            }
-
-            // Given: isolate the process-global logger just as cmd_log_argv's capture does.
-            let run_root = crate::test_support::repo_root()
-                .join("_ref/tmp")
-                .join(format!("cmd-parse-log-{}", std::process::id()));
-            std::fs::create_dir_all(&run_root).expect("create parser log capture directory");
-            let executable = std::env::current_exe().expect("unit-test executable");
-            let test = concat!(module_path!(), "::order");
-            let (_, filter) = test
-                .split_once("::")
-                .expect("test path includes crate");
-            // When
-            let output = std::process::Command::new("/usr/bin/timeout")
-                .args(["--signal=TERM", "--kill-after=1s", "5s"])
-                .arg(executable)
-                .args(["--exact", filter, "--nocapture", "--test-threads=1"])
-                .env(CHILD_ENV, "1")
-                .env("LC_ALL", "C")
-                .current_dir(&run_root)
-                .output()
-                .expect("launch parser log capture child");
-            assert!(
-                output
-                    .status
-                    .success(),
-                "capture failed: {}\nstdout:\n{}\nstderr:\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            let files: Vec<_> = std::fs::read_dir(&run_root)
-                .expect("inspect parser log capture directory")
-                .collect();
-            assert_eq!(files.len(), 1, "one child logfile");
-            let path = files[0]
-                .as_ref()
-                .expect("child logfile")
-                .path();
-            let log = std::fs::read(path).expect("read parser log capture");
-            let messages: Vec<_> = log
-                .split(|&byte| byte == b'\n')
-                .filter_map(|line| {
-                    let space = line
-                        .iter()
-                        .position(|&byte| byte == b' ')?;
-                    let message = &line[space + 1..];
-                    message
-                        .starts_with(b"cmd_parse_")
-                        .then_some(message)
-                })
-                .collect();
-            // Then: only timestamps and unrelated lexer/argument records are excluded.
-            let expected: &[&[u8]] = &[
-                b"cmd_parse_build_commands 0:0: pin",
-                b"cmd_parse_build_commands 0:1 0:0: bind-key",
-                b"cmd_parse_build_commands 0:1 0:1: y",
-                b"cmd_parse_build_commands 0:1 0:2 0:0: send-keys",
-                b"cmd_parse_build_commands 0:1 0:2 0:1: deep",
-                b"cmd_parse_build_commands 0:1 1:0: send-keys",
-                b"cmd_parse_build_commands 0:1 1:1: right",
-                b"cmd_parse_build_commands 1:0: send-keys",
-                b"cmd_parse_build_commands 1:1: after",
-                b"cmd_parse_expand_alias: 7 alias pin = send-keys first ; bind-key x",
-                b"cmd_parse_expand_alias 0:0: send-keys",
-                b"cmd_parse_expand_alias 0:1: first",
-                b"cmd_parse_expand_alias 1:0: bind-key",
-                b"cmd_parse_expand_alias 1:1: x",
-                b"cmd_parse_expand_alias 1:2 0:0: bind-key",
-                b"cmd_parse_expand_alias 1:2 0:1: y",
-                b"cmd_parse_expand_alias 1:2 0:2 0:0: send-keys",
-                b"cmd_parse_expand_alias 1:2 0:2 0:1: deep",
-                b"cmd_parse_expand_alias 1:2 1:0: send-keys",
-                b"cmd_parse_expand_alias 1:2 1:1: right",
-                b"cmd_parse_build_commands 0:0: send-keys",
-                b"cmd_parse_build_commands 0:1: first",
-                b"cmd_parse_build_commands 1:0: bind-key",
-                b"cmd_parse_build_commands 1:1: x",
-                b"cmd_parse_build_commands 1:2 0:0: bind-key",
-                b"cmd_parse_build_commands 1:2 0:1: y",
-                b"cmd_parse_build_commands 1:2 0:2 0:0: send-keys",
-                b"cmd_parse_build_commands 1:2 0:2 0:1: deep",
-                b"cmd_parse_build_commands 1:2 1:0: send-keys",
-                b"cmd_parse_build_commands 1:2 1:1: right",
-                b"cmd_parse_build_commands 0:0: bind-key",
-                b"cmd_parse_build_commands 0:1: y",
-                b"cmd_parse_build_commands 0:2 0:0: send-keys",
-                b"cmd_parse_build_commands 0:2 0:1: deep",
-                b"cmd_parse_build_commands 1:0: send-keys",
-                b"cmd_parse_build_commands 1:1: right",
-                b"cmd_parse_build_commands 0:0: send-keys",
-                b"cmd_parse_build_commands 0:1: deep",
-                b"cmd_parse_build_commands: send-keys deep",
-                b"cmd_parse_build_commands: bind-key y { send-keys deep } ; send-keys right",
-                b"cmd_parse_build_commands: send-keys first ; bind-key x { bind-key y { send-keys deep } ; send-keys right }",
-                b"cmd_parse_build_commands: send-keys first ; bind-key x { bind-key y { send-keys deep } ; send-keys right } ;; send-keys after",
-            ];
-            assert_eq!(messages, expected);
-            std::fs::remove_dir_all(run_root).expect("clean parser log capture directory");
+            assert_eq!(list.print(CmdListPrint::empty()), b"send-keys changed ;; send-keys changed");
+            assert_eq!(context.flags(), CmdParseFlags::empty());
+            assert_eq!(context.line(), 9);
         }
     }
 
     mod deep_stack {
         use super::*;
 
-        use crate::command::test_support::run_deep_stack;
+        use soma_test_harness::run_deep_stack;
 
         const PARSER_DEPTH: usize = 2499;
 
@@ -1223,23 +880,20 @@ mod tests {
             [b"bind-key x { ".repeat(depth), leaf.to_vec(), b" }".repeat(depth)].concat()
         }
 
-        fn input() -> CommandParseInput {
-            CommandParseInput {
-                file: Some(BString::from(b"deep.conf")),
-                line: 7,
-                ..Default::default()
-            }
+        fn context(fixture: &ParserFixture) -> Context<'_> {
+            fixture.context(CmdParseFlags::empty(), Some(b"deep.conf".as_slice()), 7)
         }
 
         /// Given the deepest accepted blocks, when building config, then the list and its cleanup fit 2 MiB.
         #[test]
         fn deep_config_build() {
             run_deep_stack(concat!(module_path!(), "::deep_config_build"), || {
-                let core = crate::app::core::test_support::test_core();
+                let fixture = ParserFixture::new();
                 let source = source(PARSER_DEPTH, b"send-keys");
-                let mut input = input();
+                let mut context = context(&fixture);
                 eprintln!("TRACE config build before depth={PARSER_DEPTH}");
-                let list = crate::command::parser::parse_config(core.command_borrow(), &source, &mut input)
+                let list = fixture
+                    .parse_buffer(&mut context, &source)
                     .unwrap_or_else(|error| panic!("{:?}", error.message()));
                 eprintln!("TRACE config build after");
                 let mut node = list.as_ref();
@@ -1282,18 +936,16 @@ mod tests {
         #[test]
         fn deep_build_error() {
             run_deep_stack(concat!(module_path!(), "::deep_build_error"), || {
-                let core = crate::app::core::test_support::test_core();
+                let fixture = ParserFixture::new();
                 let source = source(PARSER_DEPTH, b"missing-deep-command");
-                let mut input = input();
+                let mut context = context(&fixture);
                 eprintln!("TRACE build error before depth={PARSER_DEPTH}");
-                let Err(error) =
-                    crate::command::parser::parse_config(core.command_borrow(), &source, &mut input)
-                else {
+                let Err(error) = fixture.parse_buffer(&mut context, &source) else {
                     panic!("unknown leaf must fail");
                 };
                 eprintln!("TRACE build error after");
                 assert_eq!(error.message(), b"deep.conf:7: unknown command: missing-deep-command");
-                assert_eq!(input.flags, CmdParseFlags::empty());
+                assert_eq!(context.flags(), CmdParseFlags::empty());
             });
         }
 
@@ -1301,14 +953,12 @@ mod tests {
         #[test]
         fn deep_syntax_cleanup() {
             run_deep_stack(concat!(module_path!(), "::deep_syntax_cleanup"), || {
-                let core = crate::app::core::test_support::test_core();
+                let fixture = ParserFixture::new();
                 let mut source = source(PARSER_DEPTH, b"send-keys");
                 source.extend_from_slice(b"\n}");
-                let mut input = input();
+                let mut context = context(&fixture);
                 eprintln!("TRACE syntax cleanup before depth={PARSER_DEPTH}");
-                let Err(error) =
-                    crate::command::parser::parse_config(core.command_borrow(), &source, &mut input)
-                else {
+                let Err(error) = fixture.parse_buffer(&mut context, &source) else {
                     panic!("unmatched delimiter must fail");
                 };
                 eprintln!("TRACE syntax cleanup after");
@@ -1320,13 +970,11 @@ mod tests {
         #[test]
         fn deep_limit_error() {
             run_deep_stack(concat!(module_path!(), "::deep_limit_error"), || {
-                let core = crate::app::core::test_support::test_core();
+                let fixture = ParserFixture::new();
                 let source = source(10_000, b"send-keys");
-                let mut input = input();
+                let mut context = context(&fixture);
                 eprintln!("TRACE limit error before depth=10000");
-                let Err(error) =
-                    crate::command::parser::parse_config(core.command_borrow(), &source, &mut input)
-                else {
+                let Err(error) = fixture.parse_buffer(&mut context, &source) else {
                     panic!("fixed parser limit must reject input");
                 };
                 eprintln!("TRACE limit error after");
@@ -1421,24 +1069,17 @@ mod tests {
 
     mod grouping {
         use super::*;
-        use crate::command::test_support::parse_command;
+        use crate::language::test_support::parse_command;
 
         /// Given semicolons and newlines, when building, then only ONE_GROUP joins different source lines.
         #[test]
         fn lines() {
-            let core = crate::app::core::test_support::test_core();
+            let fixture = ParserFixture::new();
             for flags in [CmdParseFlags::empty(), CmdParseFlags::ONE_GROUP] {
-                let mut input = CommandParseInput {
-                    flags,
-                    line: 7,
-                    ..Default::default()
-                };
-                let list = crate::command::parser::parse_config(
-                    core.command_borrow(),
-                    b"send-keys first ; send-keys second\nsend-keys third",
-                    &mut input,
-                )
-                .unwrap();
+                let mut context = fixture.context(flags, None, 7);
+                let list = fixture
+                    .parse_buffer(&mut context, b"send-keys first ; send-keys second\nsend-keys third")
+                    .unwrap();
                 let commands = list.commands();
                 assert_eq!(commands.len(), 3);
                 assert_eq!(commands[0].group(), commands[1].group());
@@ -1455,29 +1096,12 @@ mod tests {
         /// Given a multiline alias, when expanded twice, then its commands join each using line's group.
         #[test]
         fn alias_lines() {
-            let core = crate::app::core::test_support::test_core();
-            let definition = crate::config::options::OptionDef::find(b"command-alias").unwrap();
-            let globals = core
-                .mux_borrow()
-                .globals();
-            let mut options = globals
-                .global_options()
-                .borrow_mut();
-            options
-                .set_default(definition, None)
-                .array_set(b"100", b"pin=send-keys first\nsend-keys second", false)
+            let fixture = ParserFixture::new();
+            fixture.set_alias(b"pin", b"send-keys first\nsend-keys second");
+            let mut context = fixture.context(CmdParseFlags::empty(), None, 7);
+            let list = fixture
+                .parse_buffer(&mut context, b"send-keys before ; pin last ; send-keys tail\npin end")
                 .unwrap();
-            drop(options);
-            let mut input = CommandParseInput {
-                line: 7,
-                ..Default::default()
-            };
-            let list = crate::command::parser::parse_config(
-                core.command_borrow(),
-                b"send-keys before ; pin last ; send-keys tail\npin end",
-                &mut input,
-            )
-            .unwrap();
             let commands = list.commands();
             assert_eq!(commands.len(), 6);
             for command in &commands[..4] {
@@ -1485,8 +1109,8 @@ mod tests {
             }
             assert_eq!(commands[4].group(), commands[5].group());
             assert_ne!(commands[3].group(), commands[4].group());
-            assert_eq!(input.flags, CmdParseFlags::empty());
-            assert_eq!(input.line, 9);
+            assert_eq!(context.flags(), CmdParseFlags::empty());
+            assert_eq!(context.line(), 9);
             assert_eq!(commands[3].parse_flags(), CmdParseFlags::empty());
             assert_eq!(
                 list.print(CmdListPrint::empty()),
@@ -1497,17 +1121,14 @@ mod tests {
         /// Given a multiline block, when built, then its groups are independent and its last line reaches the parent.
         #[test]
         fn blocks() {
-            let core = crate::app::core::test_support::test_core();
-            let mut input = CommandParseInput {
-                line: 7,
-                ..Default::default()
-            };
-            let list = crate::command::parser::parse_config(
-                core.command_borrow(),
-                b"bind-key x {\nsend-keys first ; send-keys second\nsend-keys third\n}\nsend-keys after",
-                &mut input,
-            )
-            .unwrap();
+            let fixture = ParserFixture::new();
+            let mut context = fixture.context(CmdParseFlags::empty(), None, 7);
+            let list = fixture
+                .parse_buffer(
+                    &mut context,
+                    b"bind-key x {\nsend-keys first ; send-keys second\nsend-keys third\n}\nsend-keys after",
+                )
+                .unwrap();
             let commands = list.commands();
             assert_eq!(commands.len(), 2);
             assert_eq!(commands[0].line(), 9);
@@ -1536,39 +1157,28 @@ mod tests {
         /// Given a nested failure before other invalid commands, when built, then the first error has its own line.
         #[test]
         fn block_error() {
-            let core = crate::app::core::test_support::test_core();
-            let mut input = CommandParseInput {
-                file: Some(BString::from(b"block.conf")),
-                line: 7,
-                ..Default::default()
-            };
-            let Err(error) = crate::command::parser::parse_config(
-                core.command_borrow(),
+            let fixture = ParserFixture::new();
+            let mut context = fixture.context(CmdParseFlags::empty(), Some(b"block.conf".as_slice()), 7);
+            let Err(error) = fixture.parse_buffer(
+                &mut context,
                 b"bind-key x {\nsend-keys before\nmissing-inner\nmissing-later\n}\nmissing-outer",
-                &mut input,
             ) else {
                 panic!("unknown nested command must fail");
             };
             assert_eq!(error.message(), b"block.conf:9: unknown command: missing-inner");
-            assert_eq!(input.line, 9);
+            assert_eq!(context.line(), 9);
         }
 
         /// Given built lists sharing a core, when appended to, then each future group is fresh across lists.
         #[test]
         fn fresh_append() {
-            let core = crate::app::core::test_support::test_core();
+            let fixture = ParserFixture::new();
             let mut groups = Vec::new();
             for flags in [CmdParseFlags::empty(), CmdParseFlags::ONE_GROUP] {
-                let mut input = CommandParseInput {
-                    flags,
-                    ..Default::default()
-                };
-                let mut list = crate::command::parser::parse_config(
-                    core.command_borrow(),
-                    b"send-keys first\nsend-keys second",
-                    &mut input,
-                )
-                .unwrap();
+                let mut context = fixture.context(flags, None, 0);
+                let mut list = fixture
+                    .parse_buffer(&mut context, b"send-keys first\nsend-keys second")
+                    .unwrap();
                 for command in list.commands() {
                     assert!(!groups.contains(&command.group()));
                 }
@@ -1592,208 +1202,27 @@ mod tests {
         }
     }
 
-    /// C cmd-parse.y expanded uses the valid input target, otherwise the client's current target, for if/elif.
-    #[test]
-    fn conditional_formats_fall_back_to_the_client_only_when_the_input_target_is_invalid() {
-        use crate::client::test_support::{register_test_client_with_session, session};
-
-        let core = crate::app::core::test_support::test_core();
-        let (window, pane, _) = crate::mux::layout::test_support::split_window(&core, 80, 24);
-        let client_session = session(&core, b"client");
-        let explicit_session = session(&core, b"explicit");
-        let client_link =
-            crate::server::session_links::attach(core.server_borrow(), client_session, window, 0).unwrap();
-        let explicit_link =
-            crate::server::session_links::attach(core.server_borrow(), explicit_session, window, 1).unwrap();
-        let client = register_test_client_with_session(&core, b"conditional", client_session);
-        let mut target = FindState::default();
-        core.mux_borrow()
-            .with_registry_mut(|registry| {
-                registry
-                    .session_mut(client_session)
-                    .unwrap()
-                    .set_current_key(Some(client_link));
-                target.fill_from_winlink_pane(registry, explicit_link, pane, FindFlags::empty());
-            });
-        let mut input = CommandParseInput {
-            client: Some(client),
-            target,
-            line: 1,
-            ..Default::default()
-        };
-        let source = b"%if #{==:#{session_name},explicit}\nsend-keys explicit\n%elif #{==:#{session_name},client}\nsend-keys client\n%else\nsend-keys missing\n%endif\nsend-keys after";
-
-        assert!(
-            input
-                .target
-                .is_valid(core.command_borrow())
-        );
-        let explicit = crate::command::parser::parse_config(core.command_borrow(), source, &mut input).unwrap();
-        assert_eq!(explicit.print(CmdListPrint::empty()), b"send-keys explicit ;; send-keys after");
-
-        core.mux_borrow()
-            .with_registry_mut(|registry| registry.detach_session_indices(explicit_session));
-        assert!(
-            !input
-                .target
-                .is_valid(core.command_borrow())
-        );
-        input.line = 1;
-        let fallback = crate::command::parser::parse_config(core.command_borrow(), source, &mut input).unwrap();
-        assert_eq!(fallback.print(CmdListPrint::empty()), b"send-keys client ;; send-keys after");
-        assert_eq!(fallback.commands()[0].line(), 4);
-        assert_eq!(fallback.commands()[1].line(), 8);
-    }
-
-    /// Given a verbose queue item, when groups end or building fails, then the sink receives exact lines and bytes.
-    #[test]
-    fn verbose_queue() {
-        use crate::app::test_support::{child_log, new_run_root, run_child};
-        use crate::platform::log::{log_add_level, log_close, log_open};
-
-        const CHILD_ENV: &str = "SOMA_PARSE_VERBOSE_CHILD";
-        if std::env::var_os(CHILD_ENV).is_some() {
-            let core = crate::app::core::test_support::test_core();
-            let definition = crate::config::options::OptionDef::find(b"command-alias").unwrap();
-            let globals = core
-                .mux_borrow()
-                .globals();
-            let mut options = globals
-                .global_options()
-                .borrow_mut();
-            let aliases = options.set_default(definition, None);
-            aliases
-                .array_set(b"100", b"pin=send-keys first\nsend-keys second", false)
-                .unwrap();
-            aliases
-                .array_set(b"101", b"none=", false)
-                .unwrap();
-            drop(options);
-            let item = core
-                .client_borrow()
-                .admission()
-                .append(None, crate::command::test_support::empty_command(&core));
-            log_add_level();
-            log_open(b"parse-verbose");
-            let cases: &[(&[u8], CmdParseFlags, bool)] = &[
-                (
-                    b"bind-key x {\nsend-keys first ; send-keys second\nsend-keys third\n}\nsend-keys after",
-                    CmdParseFlags::empty(),
-                    true,
-                ),
-                (b"send-keys before ; pin last ; send-keys tail\nsend-keys end", CmdParseFlags::empty(), true),
-                (b"send-keys first\nsend-keys second", CmdParseFlags::ONE_GROUP, true),
-                (b"none\nsend-keys after", CmdParseFlags::empty(), true),
-                (b"send-keys before\nmissing-command", CmdParseFlags::empty(), false),
-            ];
-            for &(source, flags, success) in cases {
-                let mut input = CommandParseInput {
-                    flags: flags | CmdParseFlags::VERBOSE,
-                    file: Some(BString::from(b"verbose.conf\0ignored")),
-                    line: 7,
-                    item: Some(item),
-                    ..Default::default()
-                };
-                assert_eq!(
-                    crate::command::parser::parse_config(core.command_borrow(), source, &mut input).is_ok(),
-                    success
-                );
-            }
-            let mut input = CommandParseInput {
-                flags: CmdParseFlags::VERBOSE,
-                line: 7,
-                item: Some(item),
-                ..Default::default()
-            };
-            crate::command::parser::parse_config(core.command_borrow(), b"send-keys raw\\376", &mut input)
-                .unwrap();
-            input.flags = CmdParseFlags::empty();
-            crate::command::parser::parse_config(core.command_borrow(), b"send-keys quiet", &mut input).unwrap();
-            log_close();
-            drain_global_queue(core);
-            return;
-        }
-
-        let root = new_run_root("parse-verbose");
-        let test = concat!(module_path!(), "::verbose_queue");
-        let (_, filter) = test
-            .split_once("::")
-            .unwrap();
-        let output = run_child(&root, CHILD_ENV, filter);
-        let log = child_log(&root, "tmux-parse-verbose-");
-        assert!(
-            output
-                .status
-                .success(),
-            "verbose child failed: {output:?}\n{log}"
-        );
-        let messages: Vec<_> = log
-            .lines()
-            .filter_map(|line| {
-                line.split_once("server_client_print: ")
-                    .map(|(_, text)| text)
-            })
-            .collect();
-        assert_eq!(
-            messages,
-            [
-                "verbose.conf:8: send-keys first ; send-keys second",
-                "verbose.conf:9: send-keys third",
-                "verbose.conf:9: bind-key x { send-keys first ; send-keys second ;; send-keys third }",
-                "verbose.conf:11: send-keys after",
-                "verbose.conf:7: send-keys first",
-                "verbose.conf:8: send-keys second last",
-                "verbose.conf:7: send-keys before ; send-keys first ; send-keys second last ; send-keys tail",
-                "verbose.conf:8: send-keys end",
-                "verbose.conf:8: send-keys first ; send-keys second",
-                "verbose.conf:7: ",
-                "verbose.conf:8: send-keys after",
-                "verbose.conf:7: send-keys before",
-                // The logger escapes the command printer's backslash once more.
-                "7: send-keys raw\\\\376",
-            ]
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
     /// Given an alias rejected while parsing or building, when it fails, then its guard leaves caller flags intact.
     #[test]
     fn alias_errors_restore_flags() {
         // Given
-        let core = crate::app::core::test_support::test_core();
-        let definition = crate::config::options::OptionDef::find(b"command-alias").unwrap();
+        let fixture = ParserFixture::new();
         let cases: [(&[u8], &[u8]); 2] = [
-            (b"pin=send-keys {", b"alias.conf:7: syntax error"),
-            (b"pin=bind-key x { missing-command }", b"alias.conf:7: unknown command: missing-command"),
+            (b"send-keys {", b"alias.conf:7: syntax error"),
+            (b"bind-key x { missing-command }", b"alias.conf:7: unknown command: missing-command"),
         ];
-        for (alias, expected) in cases {
-            let globals = core
-                .mux_borrow()
-                .globals();
-            let mut options = globals
-                .global_options()
-                .borrow_mut();
-            options
-                .set_default(definition, None)
-                .array_set(b"100", alias, false)
-                .unwrap();
-            drop(options);
+        for (text, expected) in cases {
+            fixture.set_alias(b"pin", text);
             let flags = CmdParseFlags::VERBOSE | CmdParseFlags::PARSE_ONLY;
-            let mut input = CommandParseInput {
-                flags,
-                file: Some(BString::from(b"alias.conf")),
-                line: 7,
-                ..Default::default()
-            };
+            let mut context = fixture.context(flags, Some(b"alias.conf".as_slice()), 7);
             // When
-            let Err(error) = crate::command::parser::parse_config(core.command_borrow(), b"pin", &mut input)
-            else {
+            let Err(error) = fixture.parse_buffer(&mut context, b"pin") else {
                 panic!("invalid alias must fail");
             };
             // Then
             assert_eq!(error.message(), expected);
-            assert_eq!(input.flags, flags);
-            assert_eq!(input.line, 7);
+            assert_eq!(context.flags(), flags);
+            assert_eq!(context.line(), 7);
         }
     }
 
@@ -1801,32 +1230,16 @@ mod tests {
     #[test]
     fn aliases_preserve_outer_flags() {
         // Given
-        let core = crate::app::core::test_support::test_core();
-        let definition = crate::config::options::OptionDef::find(b"command-alias").unwrap();
-        let globals = core
-            .mux_borrow()
-            .globals();
-        {
-            let mut options = globals
-                .global_options()
-                .borrow_mut();
-            options
-                .set_default(definition, None)
-                .array_set(b"100", b"pin=send-keys first ; send-keys", false)
-                .unwrap();
-        }
+        let fixture = ParserFixture::new();
+        fixture.set_alias(b"pin", b"send-keys first ; send-keys");
         for flags in [CmdParseFlags::VERBOSE, CmdParseFlags::VERBOSE | CmdParseFlags::NO_ALIAS] {
-            let mut input = CommandParseInput {
-                flags,
-                line: 7,
-                ..Default::default()
-            };
+            let mut context = fixture.context(flags, None, 7);
 
             // When
-            let result = crate::command::parser::parse_config(core.command_borrow(), b"pin last", &mut input);
+            let result = fixture.parse_buffer(&mut context, b"pin last");
 
             // Then
-            assert_eq!(input.flags, flags, "alias expansion leaked its no-alias guard");
+            assert_eq!(context.flags(), flags, "alias expansion leaked its no-alias guard");
             if flags.contains(CmdParseFlags::NO_ALIAS) {
                 let Err(error) = result else {
                     panic!("no-alias input expanded an alias")
@@ -1840,16 +1253,9 @@ mod tests {
                 assert_eq!(command.parse_flags(), flags | CmdParseFlags::NO_ALIAS);
             }
         }
-        {
-            let mut options = globals
-                .global_options()
-                .borrow_mut();
-            options
-                .set_default(definition, None)
-                .array_set(b"100", b"pin=pin", false)
-                .unwrap();
-        }
-        let Err(error) = crate::command::parser::parse(core.command_borrow(), b"pin", None) else {
+        fixture.set_alias(b"pin", b"pin");
+        let Err(error) = fixture.parse_buffer(&mut fixture.context(CmdParseFlags::ONE_GROUP, None, 0), b"pin")
+        else {
             panic!("recursive alias unexpectedly resolved");
         };
         assert_eq!(error.message(), b"unknown command: pin");
@@ -1859,7 +1265,7 @@ mod tests {
     #[test]
     fn combined_flags_preserve_commands_and_grouping() {
         // Given
-        let core = crate::app::core::test_support::test_core();
+        let fixture = ParserFixture::new();
         let source = b"send-keys first\nsend-keys second";
         for flags in [
             CmdParseFlags::empty(),
@@ -1868,13 +1274,10 @@ mod tests {
                 | CmdParseFlags::VERBOSE
                 | CmdParseFlags::ONE_GROUP,
         ] {
-            let mut input = CommandParseInput {
-                flags,
-                line: 1,
-                ..Default::default()
-            };
+            let mut context = fixture.context(flags, None, 1);
             // When
-            let list = crate::command::parser::parse_config(core.command_borrow(), source, &mut input)
+            let list = fixture
+                .parse_buffer(&mut context, source)
                 .unwrap_or_else(|error| panic!("{:?}", error.message()));
             // Then
             let commands = list.commands();
@@ -1882,8 +1285,8 @@ mod tests {
             assert_eq!(commands[0].parse_flags(), flags);
             assert_eq!(commands[1].parse_flags(), flags);
             assert_eq!(commands[0].group() == commands[1].group(), flags.contains(CmdParseFlags::ONE_GROUP));
-            assert_eq!(input.flags, flags);
-            assert_eq!(input.line, 2);
+            assert_eq!(context.flags(), flags);
+            assert_eq!(context.line(), 2);
         }
     }
 }

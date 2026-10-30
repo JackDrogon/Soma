@@ -23,6 +23,7 @@
 | `cmd_list.rs` | `CmdList`：不可变共享身份、打印缓存、迭代复制/析构与列表打印 flags；`new(issuer, widths)`、`start_group(issuer)`、`copy_with_template(issuer, widths, words)` |
 | `cmd_parse_flags.rs` | 命令与配置解析共享的纯 flags |
 | `list_group_issuer.rs` | role 本地列表组号签发器，保留 wrapping 规则 |
+| `test_support.rs` | 本 crate 与上层测试的夹具（`cfg(any(test, feature = "test-support"))`）：`LanguageFixture`（组号签发器与宽度表）、按 argv 解析的 `parse_command`、按规格直接构造的 `command_from_spec`、`take_group`，以及 crate 私有命令族的规格重导出 |
 
 ## 边界
 

@@ -221,6 +221,22 @@ impl ClientTerminal {
     }
 }
 
+/// Test hooks other crates' tests use; nothing here is widened for them.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    use super::ClientTerminal;
+
+    /// `ClientTerminal::add_terminal_features`: additions and explicit exclusions from a feature list.
+    pub fn add_terminal_features(terminal: &mut ClientTerminal, names: &[u8], separators: &[u8]) {
+        terminal.add_terminal_features(names, separators);
+    }
+
+    /// `ClientTerminal::apply_default_features`: the built-in features of a reply name and version.
+    pub fn apply_default_features(terminal: &mut ClientTerminal, name: &[u8], version: u32) {
+        terminal.apply_default_features(name, version);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::ClientTerminal;

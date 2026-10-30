@@ -1,5 +1,6 @@
 use crate::kernel::geometry::Size;
 use bstr::BString;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::termios::{Winsize, tcgetpgrp, tcgetsid, tcsetwinsize};
 use rustix::time::{ClockId, DynamicClockId, clock_gettime_dynamic};
@@ -77,8 +78,15 @@ pub fn set_terminal_size(fd: BorrowedFd<'_>, size: Size, pixels: Size) -> io::Re
     tcsetwinsize(fd, size).map_err(io::Error::from)
 }
 
+/// Whether the descriptor has unread input: pane destruction's check once the child has been reaped.
+/// FIONREAD counts only what a tty's line discipline holds, and a PTY slave's writes reach the master's
+/// from a kernel workqueue (`pty_write` only queues that push), so the output a child wrote just before
+/// exiting can still be in flight; a pane destroyed then loses it. A zero-timeout poll first runs the
+/// push to completion (`n_tty_poll` flushes before answering), after which FIONREAD counts everything.
+/// The poll is for that side effect alone: if it fails, FIONREAD answers as it did without it.
 /// Failed FIONREAD and EOF both mean no pending bytes, as in pane destruction's original predicate.
 pub fn has_pending_data(fd: BorrowedFd<'_>) -> bool {
+    let _ = poll(&mut [PollFd::new(&fd, PollFlags::IN)], Some(&Timespec::default()));
     rustix::io::ioctl_fionread(fd).is_ok_and(|bytes| bytes > 0)
 }
 
@@ -384,6 +392,26 @@ mod tests {
             assert!(!has_pending_data(reader.as_fd()));
             drop(writer);
             assert!(!has_pending_data(reader.as_fd()));
+        }
+
+        /// Given bytes just written to a PTY slave, when the master is probed at once, then they are pending.
+        #[test]
+        fn pty_bytes_still_in_flight_are_pending() {
+            // The kernel pushes slave writes to the master from a workqueue, so right after the write the
+            // master's line discipline usually does not hold them yet (FIONREAD alone saw 0 in 1951 of 2000
+            // such probes). This is the window between a pane's last output and the reaping of its child.
+            for round in 0..20 {
+                // Given
+                let (master, slave) = open_pty(None, None)
+                    .expect("pending data PTY")
+                    .into_parts();
+                let mut slave = File::from(slave);
+                slave
+                    .write_all(b"\x1b]11;gray\x07")
+                    .expect("write PTY slave");
+                // When / Then
+                assert!(has_pending_data(master.as_fd()), "round {round}");
+            }
         }
 
         /// Given an unsupported descriptor, when FIONREAD fails, then no data is reported.

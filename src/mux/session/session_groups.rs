@@ -205,6 +205,7 @@ impl<'a> SessionGroups<'a> {
 mod tests {
     use super::*;
     use crate::mux::session::SessionGroup;
+    use crate::mux::test_support::{MuxFixture, insert_session};
 
     mod membership {
         use super::*;
@@ -214,10 +215,10 @@ mod tests {
         #[test]
         fn duplicate_join_is_ignored_and_last_leave_removes_the_group() {
             // Given
-            let fixture = crate::mux::session::tests::RegisteredSession::new(0);
-            let core = fixture.core();
-            let session = fixture.key();
-            core.mux_borrow()
+            let fixture = MuxFixture::bare();
+            let session = insert_session(fixture.mux(), 0);
+            fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     let group = SessionRecordsMut::new(registry).ensure_group(b"\xff-group");
                     assert!(
@@ -248,9 +249,10 @@ mod tests {
 
     #[test]
     fn group_queries_keep_insertion_order_and_sum_attached_clients() {
-        let core = crate::app::core::test_support::test_core();
-        let members = [2, 3].map(|attached| super::super::tests::insert_session(&core, attached));
-        core.mux_borrow()
+        let fixture = MuxFixture::bare();
+        let members = [2, 3].map(|attached| insert_session(fixture.mux(), attached));
+        fixture
+            .mux()
             .with_registry_mut(|registry| {
                 let mut owner = SessionGroup::new(b"group");
                 for &member in &members {
@@ -279,7 +281,7 @@ mod tests {
                         .group_attached_count(group),
                     5
                 );
-                let window = registry.insert_window(crate::mux::window::test_support::window_empty());
+                let window = registry.insert_window(crate::mux::test_support::window_empty());
                 registry
                     .retain_window_link(window)
                     .unwrap();
@@ -357,17 +359,16 @@ mod tests {
     /// history order, visited bits and already copied alerts survive without releasing old links.
     #[test]
     fn remapping_preserves_current_precedence_history_order_and_alerts() {
-        use crate::app::core::test_support::test_core;
-        use crate::mux::session::tests::insert_session;
         use crate::mux::window::WinLinkFlags;
 
         for (member_index, source_index, expected_index) in
             [(Some(8), Some(2), 8), (Some(5), Some(8), 2), (None, Some(8), 8), (None, None, 2)]
         {
             // Given
-            let core = test_core();
-            let [source, member] = [0, 0].map(|attached| insert_session(&core, attached));
-            core.mux_borrow()
+            let fixture = MuxFixture::bare();
+            let [source, member] = [0, 0].map(|attached| insert_session(fixture.mux(), attached));
+            fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     for index in [2, 8] {
                         registry

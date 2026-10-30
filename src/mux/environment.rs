@@ -81,15 +81,18 @@ mod tests {
     use bstr::BString;
 
     mod child_environment {
+        use std::cell::RefCell;
+
         use super::{BString, child_environment, found, getversion, value};
+        use crate::mux::test_support::MuxFixture;
 
         /// Session bytes overlay globals before terminal identity and the signed TMUX session id.
         #[test]
         fn session_overlay_precedes_terminal_identity_and_signed_tmux_id() {
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
+            let fixture = MuxFixture::bare();
+            let mux = fixture.mux();
             let globals = mux.globals();
-            core.set_socket_path(BString::from(b"/socket-\xfe"));
+            let socket_path = RefCell::new(BString::from(b"/socket-\xfe"));
             globals
                 .global_environment()
                 .borrow_mut()
@@ -103,7 +106,7 @@ mod tests {
                 .global_options()
                 .borrow_mut()
                 .set_default(definition, None);
-            let session = crate::mux::test_support::register_session(&core, u32::MAX - 1, b"", 0);
+            let session = crate::mux::test_support::register_session(mux, u32::MAX - 1, b"", 0);
             mux.with_registry_mut(|registry| {
                 let environment = registry
                     .session_mut(session)
@@ -115,14 +118,7 @@ mod tests {
                 environment.set(b"TMUX", b"session", true);
             });
 
-            let child = child_environment(
-                mux.globals(),
-                mux.mux(),
-                Some(session),
-                true,
-                core.server_borrow()
-                    .socket_path(),
-            );
+            let child = child_environment(mux.globals(), mux.mux(), Some(session), true, &socket_path);
 
             assert_eq!(found(&child, b"RAW"), (value(b"session-\xff"), false));
             assert_eq!(found(&child, b"SECRET"), (None, true));
@@ -136,10 +132,10 @@ mod tests {
         #[test]
         fn terminal_identity_keeps_the_version_and_raw_socket_path() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
+            let fixture = MuxFixture::bare();
+            let mux = fixture.mux();
             let globals = mux.globals();
-            core.set_socket_path(BString::from(b"/socket-\xfe"));
+            let socket_path = RefCell::new(BString::from(b"/socket-\xfe"));
             let definition = crate::config::options::OptionDef::find(b"default-terminal").unwrap();
             globals
                 .global_options()
@@ -147,14 +143,7 @@ mod tests {
                 .set_default(definition, None);
 
             // When
-            let child = child_environment(
-                mux.globals(),
-                mux.mux(),
-                None,
-                true,
-                core.server_borrow()
-                    .socket_path(),
-            );
+            let child = child_environment(mux.globals(), mux.mux(), None, true, &socket_path);
 
             // Then
             assert_eq!(found(&child, b"TERM_PROGRAM"), (value(b"tmux"), false));
@@ -170,10 +159,10 @@ mod tests {
         #[test]
         fn sessionless_children_keep_global_bytes_without_adding_terminal_identity() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
+            let fixture = MuxFixture::bare();
+            let mux = fixture.mux();
             let globals = mux.globals();
-            core.set_socket_path(BString::from(b"/socket-\xff"));
+            let socket_path = RefCell::new(BString::from(b"/socket-\xff"));
             globals
                 .global_environment()
                 .borrow_mut()
@@ -188,14 +177,7 @@ mod tests {
                 .set(b"TERM", b"existing", false);
 
             // When
-            let child = child_environment(
-                mux.globals(),
-                mux.mux(),
-                None,
-                false,
-                core.server_borrow()
-                    .socket_path(),
-            );
+            let child = child_environment(mux.globals(), mux.mux(), None, false, &socket_path);
 
             // Then
             assert_eq!(found(&child, b"RAW"), (value(b"value-\xfe"), false));

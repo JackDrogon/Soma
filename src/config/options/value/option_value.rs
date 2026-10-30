@@ -159,11 +159,11 @@ mod tests {
     mod options_string {
         //! Rendering options as text, against real `options` objects.
 
-        use crate::app::role::server::tests::message::global_options_guard;
         use crate::config::options::{OptionEntry, OptionStore};
         use crate::config::test_support::empty_option;
         use crate::kernel::error::Message;
         use crate::kernel::key::Key;
+        use crate::language::ArgValue;
 
         use super::super::*;
 
@@ -179,7 +179,6 @@ mod tests {
 
         /// One entry holding `number`, rendered both ways C could ask for it.
         fn number_entry_text(kind: OptionKind, number: i64) -> (BString, BString) {
-            let _guard = global_options_guard();
             let mut options = Box::new(OptionStore::new(None));
             let definition = Box::leak(Box::new(table_entry("test-number", kind)));
             let option = empty_option(&mut options, definition);
@@ -192,7 +191,6 @@ mod tests {
 
         /// One string entry holding `value`, rendered as text.
         fn string_entry_text(value: &[u8]) -> BString {
-            let _guard = global_options_guard();
             let stored = BString::from(value);
             let mut options = Box::new(OptionStore::new(None));
             let definition = Box::leak(Box::new(table_entry("test-string", OptionKind::String)));
@@ -217,7 +215,6 @@ mod tests {
         /// A string array holding `elements` in the given key order, plus whatever the
         /// body asks it for.
         fn with_string_array(elements: &[(&[u8], &[u8])], body: impl FnOnce(&mut OptionEntry)) {
-            let _guard = global_options_guard();
             let mut options = OptionStore::new(None);
             let mut table = table_entry("test-array", OptionKind::String);
             table.flags = OptionFlags::ARRAY;
@@ -273,7 +270,6 @@ mod tests {
 
         #[test]
         fn choices_and_keys_render_their_names() {
-            let _guard = global_options_guard();
             let utf8 = LoggedCharacterTable::default();
             let mut options = Box::new(OptionStore::new(None));
             let mut definition = table_entry("test-choice", OptionKind::Choice);
@@ -308,28 +304,17 @@ mod tests {
         /// A command option's text comes from the command list's owned rendering.
         #[test]
         fn command_options_print_through_the_c_printer() {
-            let _guard = global_options_guard();
-            let core = crate::app::core::test_support::test_core();
+            let language = crate::language::test_support::LanguageFixture::new();
             let mut definition = table_entry("test-command", OptionKind::Command);
             definition.default_string = Some("display-message hi");
             let definition = Box::leak(Box::new(definition));
-            let prepared = definition
-                .default_command()
-                .and_then(|bytes| crate::command::parser::parse(core.command_borrow(), bytes, None).ok());
-            let globals = core
-                .mux_borrow()
-                .globals();
-            let mut options = globals
-                .global_options()
-                .borrow_mut();
+            let prepared =
+                Some(language.command_list(&mut [ArgValue::from("display-message"), ArgValue::from("hi")]));
+            let mut options = OptionStore::new_global();
             let option = options.set_default(definition, prepared);
 
-            let text = option.to_bytes(
-                core.format_borrow()
-                    .characters(),
-                None,
-                false,
-            );
+            let characters = LoggedCharacterTable::default();
+            let text = option.to_bytes(&characters, None, false);
             let printed = option
                 .required_command(b"test-command")
                 .expect("command option is set")

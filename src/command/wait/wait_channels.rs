@@ -46,3 +46,32 @@ impl<'a> WaitChannels<'a> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod unlocking {
+        use super::*;
+        use crate::kernel::error::Message;
+
+        /// Given no wait channel, when unlocked through the root view, then its raw name is reported.
+        #[test]
+        fn missing_channel_is_not_locked() {
+            // Given
+            let core = crate::command::test_support::test_core();
+
+            // When
+            let result = WaitChannels::new(core.command_borrow()).unlock(b"missing-\xff");
+
+            // Then
+            assert_eq!(
+                result
+                    .unwrap_err()
+                    .message(),
+                b"channel missing-\xff not locked",
+                "unlock diagnostic changed"
+            );
+        }
+    }
+}

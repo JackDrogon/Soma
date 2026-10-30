@@ -405,156 +405,41 @@ pub fn input_cancel_requests(input: InputBorrow<'_>, client: ClientKey) {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use super::{ClientKey, InputBorrow, InputParser, InputRequestId, InputRequestKind, ReplyDispatch};
+
+    /// Creates the parser-side palette request that a visible client's terminal is asked to answer.
+    pub fn link_palette_request(
+        input: InputBorrow<'_>,
+        parser: &mut InputParser,
+        client: ClientKey,
+        index: i32,
+    ) -> InputRequestId {
+        let id = ReplyDispatch::new(input, parser).make_request(InputRequestKind::INPUT_REQUEST_PALETTE);
+        let request = parser.request_mut(id);
+        request.set_client(Some(client));
+        request.set_index(index);
+        id
+    }
+
+    /// Queues a terminal reply behind the parser's outstanding client requests.
+    pub fn queue_reply(input: InputBorrow<'_>, parser: &mut InputParser, bytes: &[u8]) {
+        ReplyDispatch::new(input, parser).reply(true, |reply| reply.bytes(bytes));
+    }
+
+    /// Observes whether client request cancellation or reply dispatch has drained the parser's queue.
+    pub fn reply_queue_is_empty(parser: &InputParser) -> bool {
+        parser
+            .queue()
+            .is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     mod input_request_lifetimes {
-        use super::super::ReplyDispatch;
-
-        use crate::app::core::CoreState;
-        use crate::client::test_support::register_test_client;
         use crate::emulator::test_support::input::ReplyFixture;
-        use crate::kernel::colour::Colour;
-        use crate::kernel::model_key::ClientKey;
-
-        use crate::emulator::input::parser::reply_dispatch::{
-            InputParser, InputReply, InputRequestId, InputRequestKind, input_cancel_requests,
-            input_request_reply,
-        };
-        use crate::emulator::input::{InputOwner, InputParserHandle};
-
-        struct RegisteredClient<'a> {
-            core: &'a CoreState,
-            key: ClientKey,
-        }
-
-        impl<'a> RegisteredClient<'a> {
-            fn new(core: &'a CoreState) -> Self {
-                let key = register_test_client(core, b"input-requests");
-                Self {
-                    core,
-                    key,
-                }
-            }
-
-            fn request_count(&self) -> usize {
-                self.core
-                    .client_borrow()
-                    .with_clients(|clients| {
-                        clients
-                            .client(self.key)
-                            .expect("registered test client")
-                            .input_requests()
-                            .len()
-                    })
-            }
-
-            fn link_palette_request(&mut self, parser: &mut InputParser, index: i32) -> InputRequestId {
-                let id = self
-                    .core
-                    .server_borrow()
-                    .with_input(None, |input| {
-                        ReplyDispatch::new(input, parser).make_request(InputRequestKind::INPUT_REQUEST_PALETTE)
-                    });
-                let request = parser.request_mut(id);
-                request.set_client(Some(self.key));
-                request.set_index(index);
-                self.core
-                    .client_borrow()
-                    .with_clients_mut(|clients| {
-                        clients
-                            .client_mut(self.key)
-                            .expect("registered test client")
-                            .input_requests_mut()
-                            .push_back(id);
-                    });
-                id
-            }
-
-            fn free(self) {
-                assert_eq!(self.request_count(), 0);
-                let clients = self
-                    .core
-                    .client_borrow();
-                assert!(clients.with_clients_mut(|clients| clients.detach_client(self.key)));
-                assert_eq!(clients.with_clients_mut(|clients| clients.unpin_client(self.key)), Ok(0));
-                let owner = clients
-                    .with_clients_mut(|clients| clients.remove_client(self.key))
-                    .expect("test client registration missing");
-                assert!(
-                    owner
-                        .input_requests()
-                        .is_empty()
-                );
-                assert!(clients.with_clients(|clients| {
-                    clients
-                        .client(self.key)
-                        .is_none()
-                }));
-                drop(owner);
-            }
-        }
-
-        #[test]
-        fn parser_teardown_removes_its_ids_from_the_client() {
-            let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
-            let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let mut client = RegisteredClient::new(&core);
-            let parser = core
-                .server_borrow()
-                .with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
-
-            let emulator = core
-                .ui_borrow()
-                .emulator();
-            emulator
-                .with_input_parser(parser.owner(), |parser| client.link_palette_request(parser, 1))
-                .unwrap();
-            assert_eq!(client.request_count(), 1);
-
-            core.server_borrow()
-                .with_input(None, |input| parser.release(input));
-            assert_eq!(crate::emulator::test_support::input::registered_parser_count(&core), 0);
-            assert_eq!(client.request_count(), 0);
-            client.free();
-        }
-
-        #[test]
-        fn client_teardown_removes_its_requests_from_the_parser_owner() {
-            let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
-            let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let server = core.server_borrow();
-            let mut client = RegisteredClient::new(&core);
-            let parser = server.with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
-
-            let emulator = core
-                .ui_borrow()
-                .emulator();
-            emulator
-                .with_input_parser(parser.owner(), |parser| client.link_palette_request(parser, 1))
-                .unwrap();
-            server.with_input(None, |input| input_cancel_requests(input, client.key));
-
-            assert_eq!(client.request_count(), 0);
-            assert!(
-                emulator
-                    .with_input_parser(parser.owner(), |parser| parser
-                        .queue()
-                        .is_empty())
-                    .unwrap()
-            );
-            server.with_input(None, |input| parser.release(input));
-            assert_eq!(crate::emulator::test_support::input::registered_parser_count(&core), 0);
-            let key = client.key;
-            client.free();
-            assert_eq!(
-                server.with_input(None, |input| input
-                    .presentation()
-                    .first_input_request(key)),
-                None
-            );
-        }
 
         /// Given a registered parser, when accessed recursively, then its second mutable access is rejected.
         #[test]
@@ -562,74 +447,16 @@ mod tests {
         fn nested_parser_access_panics() {
             // Given
             let fixture = ReplyFixture::new();
-            let core = fixture.core();
+            let state = fixture.fixture();
             let owner = fixture
                 .context()
                 .owner();
 
             // When / Then
-            let emulator = core
-                .ui_borrow()
-                .emulator();
+            let emulator = state.emulator();
             emulator.with_input_parser(owner, |_| {
                 emulator.with_input_parser(owner, |_| ());
             });
-        }
-
-        /// Given earlier and queued queries, when a later palette reply arrives, then replies keep parser order.
-        #[test]
-        fn client_reply_discards_earlier_queries_then_releases_queued_replies_in_parser_order() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
-            let _entered = runtime.enter();
-            let fixture = ReplyFixture::new();
-            let core = fixture.core();
-            let mut client = RegisteredClient::new(core);
-            let owner = fixture
-                .context()
-                .owner();
-            let ui = core.ui_borrow();
-            ui.emulator()
-                .with_input_parser(owner, |parser| {
-                    client.link_palette_request(parser, 1);
-                    client.link_palette_request(parser, 3);
-                    core.server_borrow()
-                        .with_input(None, |input| {
-                            ReplyDispatch::new(input, parser).reply(true, |reply| reply.bytes(b"queued"))
-                        });
-                });
-
-            // When
-            assert_eq!(
-                core.server_borrow()
-                    .with_input(None, |input| input_request_reply(
-                        input,
-                        client.key,
-                        InputReply::Palette {
-                            index: 3,
-                            colour: Colour::Rgb(0x0a, 0xb0, 0xff),
-                        },
-                    )),
-                None
-            );
-
-            // Then
-            assert_eq!(
-                ui.emulator()
-                    .with_input_parser(owner, crate::emulator::test_support::input::ReplyCapture::take_replies)
-                    .unwrap(),
-                b"\x1B]4;3;rgb:0a0a/b0b0/ffff\x1B\\queued",
-                "queued replies overtook the palette reply"
-            );
-            assert_eq!(client.request_count(), 0);
-            assert!(
-                ui.emulator()
-                    .with_input_parser(owner, |parser| parser
-                        .queue()
-                        .is_empty())
-                    .unwrap()
-            );
-            client.free();
         }
     }
     mod reply {
@@ -646,6 +473,7 @@ mod tests {
 
         use std::time::Duration;
 
+        use crate::emulator::emulator_settings::EmulatorSettings;
         use crate::emulator::input::parser::reply_dispatch::{INPUT_REQUEST_TIMEOUT, ReplyDispatch};
         use crate::emulator::test_support::input::ReplyFixture;
 
@@ -654,6 +482,7 @@ mod tests {
         use crate::emulator::input::parser::InputTerminator;
         use crate::emulator::input::parser::reply_dispatch::{Colour, InputRequestKind};
         use crate::kernel::getversion;
+        use crate::kernel::option_choices::GetClipboard;
 
         #[test]
         fn repeat_after_narrowing_in_the_alternate_screen_writes_nothing() {
@@ -742,31 +571,25 @@ mod tests {
             let mut fixture = ReplyFixture::new();
             let colour = i32::from(Colour::Rgb(0x0a, 0xb0, 0xff));
 
-            fixture.with_parser(|core, parser| {
-                core.server_borrow()
-                    .with_input(None, |input| {
-                        ReplyDispatch::new(input, parser).osc_colour_reply(
-                            false,
-                            4,
-                            3,
-                            colour,
-                            InputTerminator::INPUT_END_ST,
-                        )
-                    });
+            fixture.with_parser(|input, parser| {
+                ReplyDispatch::new(input, parser).osc_colour_reply(
+                    false,
+                    4,
+                    3,
+                    colour,
+                    InputTerminator::INPUT_END_ST,
+                )
             });
             assert_eq!(fixture.replies(), b"\x1B]4;3;rgb:0a0a/b0b0/ffff\x1B\\".to_vec(),);
 
-            fixture.with_parser(|core, parser| {
-                core.server_borrow()
-                    .with_input(None, |input| {
-                        ReplyDispatch::new(input, parser).osc_colour_reply(
-                            false,
-                            11,
-                            -1,
-                            colour,
-                            InputTerminator::INPUT_END_BEL,
-                        )
-                    });
+            fixture.with_parser(|input, parser| {
+                ReplyDispatch::new(input, parser).osc_colour_reply(
+                    false,
+                    11,
+                    -1,
+                    colour,
+                    InputTerminator::INPUT_END_BEL,
+                )
             });
             assert_eq!(fixture.replies(), b"\x1B]11;rgb:0a0a/b0b0/ffff\x07".to_vec(),);
 
@@ -829,11 +652,8 @@ mod tests {
 
             // A palette request the terminal has not answered yet. Everything replied
             // to after it has to wait, or it would overtake that answer.
-            fixture.with_parser(|core, parser| {
-                core.server_borrow()
-                    .with_input(None, |input| {
-                        ReplyDispatch::new(input, parser).make_request(InputRequestKind::INPUT_REQUEST_PALETTE)
-                    })
+            fixture.with_parser(|input, parser| {
+                ReplyDispatch::new(input, parser).make_request(InputRequestKind::INPUT_REQUEST_PALETTE)
             });
             fixture.parse(b"\x1B[c");
             fixture.parse(b"\x1B[5n");
@@ -853,9 +673,8 @@ mod tests {
             // Time out every request, which is what releases the queued replies when
             // the terminal never answers.
             std::thread::sleep(Duration::from_millis(INPUT_REQUEST_TIMEOUT + 1));
-            fixture.with_parser(|core, parser| {
-                core.server_borrow()
-                    .with_input(None, |input| ReplyDispatch::new(input, parser).request_timer_expired());
+            fixture.with_parser(|input, parser| {
+                ReplyDispatch::new(input, parser).request_timer_expired();
             });
 
             assert_eq!(
@@ -888,11 +707,8 @@ mod tests {
 
                 for (bytes, expected) in cases {
                     // When
-                    fixture.with_parser(|core, parser| {
-                        core.server_borrow()
-                            .with_input(None, |input| {
-                                ReplyDispatch::new(input, parser).reply(false, |reply| reply.bytes(bytes))
-                            })
+                    fixture.with_parser(|input, parser| {
+                        ReplyDispatch::new(input, parser).reply(false, |reply| reply.bytes(bytes))
                     });
 
                     // Then
@@ -908,19 +724,12 @@ mod tests {
                 let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
                 let _entered = runtime.enter();
                 let mut fixture = ReplyFixture::new();
-                fixture.with_parser(|core, parser| {
-                    core.server_borrow()
-                        .with_input(None, |input| {
-                            ReplyDispatch::new(input, parser)
-                                .make_request(InputRequestKind::INPUT_REQUEST_PALETTE)
-                        })
+                fixture.with_parser(|input, parser| {
+                    ReplyDispatch::new(input, parser).make_request(InputRequestKind::INPUT_REQUEST_PALETTE)
                 });
                 for bytes in [b"\xff\0tail".as_slice(), b"", b"\x1b[0n"] {
-                    fixture.with_parser(|core, parser| {
-                        core.server_borrow()
-                            .with_input(None, |input| {
-                                ReplyDispatch::new(input, parser).reply(true, |reply| reply.bytes(bytes))
-                            })
+                    fixture.with_parser(|input, parser| {
+                        ReplyDispatch::new(input, parser).reply(true, |reply| reply.bytes(bytes))
                     });
                 }
                 assert!(
@@ -932,9 +741,8 @@ mod tests {
 
                 // When
                 std::thread::sleep(Duration::from_millis(INPUT_REQUEST_TIMEOUT + 1));
-                fixture.with_parser(|core, parser| {
-                    core.server_borrow()
-                        .with_input(None, |input| ReplyDispatch::new(input, parser).request_timer_expired());
+                fixture.with_parser(|input, parser| {
+                    ReplyDispatch::new(input, parser).request_timer_expired();
                 });
 
                 // Then
@@ -945,10 +753,7 @@ mod tests {
                         .is_empty()),
                     "queued reply retained its owner"
                 );
-                fixture.with_parser(|core, parser| {
-                    core.server_borrow()
-                        .with_input(None, |input| ReplyDispatch::new(input, parser).request_timer_expired())
-                });
+                fixture.with_parser(|input, parser| ReplyDispatch::new(input, parser).request_timer_expired());
                 assert!(
                     fixture
                         .replies()
@@ -967,12 +772,9 @@ mod tests {
                 let mut fixture = ReplyFixture::new();
 
                 // When
-                fixture.with_parser(|core, parser| {
-                    core.server_borrow()
-                        .with_input(None, |input| {
-                            ReplyDispatch::new(input, parser).write_reply(b"\xff\0");
-                            ReplyDispatch::new(input, parser).send_reply(b"\x1b[0n");
-                        });
+                fixture.with_parser(|input, parser| {
+                    ReplyDispatch::new(input, parser).write_reply(b"\xff\0");
+                    ReplyDispatch::new(input, parser).send_reply(b"\x1b[0n");
                 });
 
                 // Then
@@ -993,48 +795,38 @@ mod tests {
                 let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
                 let _entered = runtime.enter();
                 let mut fixture = ReplyFixture::new();
-                {
-                    let globals = fixture
-                        .core()
-                        .mux_borrow()
-                        .globals();
-                    let mut options = globals
-                        .global_options()
-                        .borrow_mut();
-                    for name in [b"get-clipboard".as_slice(), b"buffer-limit"] {
-                        let definition = crate::config::options::OptionDef::find(name).expect("known option");
-                        options.set_default(definition, None);
-                    }
-                    options.set_number(b"get-clipboard", 3);
-                }
-                crate::emulator::test_support::input::refresh_settings(fixture.core());
-                let request = fixture.with_parser(|core, parser| {
-                    core.server_borrow()
-                        .with_input(None, |input| {
-                            let id = ReplyDispatch::new(input, parser)
-                                .make_request(InputRequestKind::INPUT_REQUEST_CLIPBOARD);
-                            parser.remove_request(input, id)
-                        })
+                let emulator = fixture
+                    .fixture()
+                    .emulator();
+                emulator.set_settings(EmulatorSettings {
+                    get_clipboard: GetClipboard::from(3),
+                    ..emulator.settings()
+                });
+                let request = fixture.with_parser(|input, parser| {
+                    let id = ReplyDispatch::new(input, parser)
+                        .make_request(InputRequestKind::INPUT_REQUEST_CLIPBOARD);
+                    parser.remove_request(input, id)
                 });
                 let data = b"\0\xffA";
 
                 // When
-                let captured = fixture.with_parser(|core, parser| {
-                    core.server_borrow()
-                        .with_input(None, |input| {
-                            ClipboardRequests::new(input, parser).request_clipboard_reply(&request, data, b'c')
-                        })
+                let captured = fixture.with_parser(|input, parser| {
+                    ClipboardRequests::new(input, parser).request_clipboard_reply(&request, data, b'c')
                 });
                 // The tty caller stores capture only after the parser lease has ended.
-                let core = fixture.core();
-                core.server_borrow()
-                    .buffer_use_case()
-                    .add(None, captured.expect("clipboard capture"));
+                let state = fixture.fixture();
+                let _notices = state
+                    .buffers()
+                    .add_deferred(
+                        state
+                            .emulator()
+                            .settings()
+                            .buffer_limit,
+                        captured.expect("clipboard capture"),
+                    );
 
                 // Then
-                let buffers = core
-                    .format_borrow()
-                    .buffers();
+                let buffers = state.buffers();
                 let buffer = buffers
                     .get_top()
                     .expect("clipboard paste buffer");
@@ -1050,11 +842,8 @@ mod tests {
             let _entered = runtime.enter();
             let mut fixture = ReplyFixture::new();
 
-            fixture.with_parser(|core, parser| {
-                core.server_borrow()
-                    .with_input(None, |input| {
-                        ReplyDispatch::new(input, parser).make_request(InputRequestKind::INPUT_REQUEST_PALETTE)
-                    })
+            fixture.with_parser(|input, parser| {
+                ReplyDispatch::new(input, parser).make_request(InputRequestKind::INPUT_REQUEST_PALETTE)
             });
             fixture.parse(b"\x1B[c");
             assert_eq!(

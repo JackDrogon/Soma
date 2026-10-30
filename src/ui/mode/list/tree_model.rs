@@ -662,7 +662,7 @@ impl ModeTreeState {
     }
 
     /// Replaces the non-owning hosting-pane identity.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_pane(&mut self, pane: ModePane) {
         self.pane = pane;
     }
@@ -718,7 +718,7 @@ impl ModeTreeState {
     }
 
     /// Replaces the current list width in columns.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_width(&mut self, width: u32) {
         self.width = width;
     }
@@ -766,7 +766,7 @@ impl ModeTreeState {
     }
 
     /// Replaces the preview space policy without rebuilding rows.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_preview(&mut self, preview: ModeTreePreviewMode) {
         self.preview = preview;
     }
@@ -918,7 +918,7 @@ impl ModeTreeItem {
     }
 
     /// Replaces the row accelerator key.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_key(&mut self, key: Key) {
         self.key = key;
     }
@@ -939,7 +939,7 @@ impl ModeTreeItem {
     }
 
     /// Replaces the owned row name without rebuilding visible lines.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_name(&mut self, name: BString) {
         self.name = name;
     }
@@ -1578,6 +1578,31 @@ impl TreeCursor {
             }
         }
         true
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{BStr, ModeTreeItem, ModeTreeState, TreeItems, TreeNodeId, TreeSearch};
+
+    /// Snapshots preorder node identities, including collapsed descendants.
+    pub fn snapshot_nodes(items: &TreeItems) -> Vec<TreeNodeId> {
+        items.snapshot_nodes()
+    }
+
+    /// Mutably borrows an existing node from the tree's current state.
+    pub fn item_mut(tree: &mut ModeTreeState, id: TreeNodeId) -> &mut ModeTreeItem {
+        tree.item_mut(id)
+    }
+
+    /// Whether a row's children are expanded.
+    pub fn expanded(item: &ModeTreeItem) -> bool {
+        item.expanded()
+    }
+
+    /// Creates search state with an optional initial format filter.
+    pub fn new_search(filter: Option<&BStr>) -> TreeSearch {
+        TreeSearch::new(filter)
     }
 }
 

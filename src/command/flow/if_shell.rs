@@ -283,16 +283,19 @@ pub(crate) fn cmd_if_shell_callback(status: i32, key: IfShellKey, command: Comma
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::app::driver::{RoleDriver, run_role};
-    use crate::client::test_support::{register_test_client, register_test_client_with_session, session};
     use crate::command::queue::cmdq_next;
+    use crate::command::test_support::CommandFixture;
+    use crate::command::test_support::root::clients::{
+        register_test_client, register_test_client_with_session, session,
+    };
+    use crate::command::test_support::{IoFixture, run_role};
     use crate::kernel::DeferredFree;
     use crate::kernel::model_key::{ClientKey, SessionKey};
     use crate::language::ArgValue;
     use crate::language::CmdList;
     use crate::language::CommandSpec;
-    use crate::language::catalogue::flow::CMD_IF_SHELL_ENTRY;
+    use crate::language::test_support::{CMD_IF_SHELL_ENTRY, command_from_spec};
+    use crate::mux::test_support::model_registry;
     use crate::server::ServerIo;
     use std::rc::Rc;
 
@@ -303,7 +306,7 @@ pub(crate) mod tests {
 
     /// Prepares a real branch whose last retained client pin witnesses its destruction.
     fn prepared_branch(
-        core: &CoreState,
+        core: &CommandFixture,
         io: &mut ServerIo<'_>,
         session: SessionKey,
         name: &[u8],
@@ -330,7 +333,7 @@ pub(crate) mod tests {
             core.mux_borrow()
                 .widths(),
         );
-        list.append(Command::new(&PREPARE_ENTRY, args, None, 0, Default::default()));
+        list.append(command_from_spec(&PREPARE_ENTRY, args, None, 0, Default::default()));
         let list = Rc::new(list);
         let queues = clients.admission();
         let item = queues.append(Some(client), cmdq_get_command(Rc::clone(&list), None));
@@ -346,21 +349,21 @@ pub(crate) mod tests {
         (prepared, client)
     }
 
-    fn with_state_fixture(check: impl FnOnce(&CoreState, &mut ServerIo<'_>, IfShellKey, [ClientKey; 3])) {
+    fn with_state_fixture(check: impl FnOnce(&CommandFixture, &mut ServerIo<'_>, IfShellKey, [ClientKey; 3])) {
         run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
             let clients = core.client_borrow();
-            crate::command::test_support::initialize_options(&core);
+            crate::command::test_support::initialize_options(core.mux_borrow());
             let session = session(&core, b"if-shell-drop");
             // Restore the creation reference production sessions hold until destruction.
             assert_eq!(
                 core.mux_borrow()
-                    .with_registry_mut(|registry| registry.pin_session(session)),
+                    .with_registry_mut(|registry| model_registry::pin_session(registry, session)),
                 Ok(1)
             );
-            crate::command::test_support::link_window(&core, session, 0, b"branches");
-            let mut driver = RoleDriver::start(owner).unwrap();
+            crate::command::test_support::link_window(core.server_borrow(), session, 0, b"branches");
+            let mut driver = IoFixture::start(owner).unwrap();
             let mut io = driver.io_context();
             let (cmd_if, if_client) = prepared_branch(&core, &mut io, session, b"if");
             let (cmd_else, else_client) = prepared_branch(&core, &mut io, session, b"else");
@@ -392,7 +395,7 @@ pub(crate) mod tests {
     }
 
     /// Deferred-free enqueue order records the actual final pin release, not table emptiness.
-    fn assert_drop_trace(core: &CoreState, clients: [ClientKey; 3]) {
+    fn assert_drop_trace(core: &CommandFixture, clients: [ClientKey; 3]) {
         let mut cutoff = core.deferred_free_turn_cutoff(64);
         let mut trace = Vec::new();
         while let Some(free) = core.pop_deferred_free(&mut cutoff) {

@@ -182,26 +182,27 @@ pub(crate) fn on_file_input(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreState;
     use crate::client::ExitReply;
+    use crate::client::test_support::client;
+    use crate::command::test_support::CommandFixture;
     use crate::kernel::error::Message;
     use crate::kernel::key::Key;
-    use crate::mux::window::{Pane, PaneRecordsMut};
+    use crate::mux::test_support::{model_registry, pane, pane_records_mut};
 
     /// An unrun global or client command item, without a command parser or peer.
-    fn stdin_item(core: &CoreState, client: Option<ClientKey>) -> QueueItemId {
+    fn stdin_item(core: &CommandFixture, client: Option<ClientKey>) -> QueueItemId {
         core.client_borrow()
             .admission()
-            .append(client, crate::command::test_support::empty_command(core))
+            .append(client, crate::command::test_support::empty_command(core.client_borrow()))
     }
 
     /// An indexed empty pane that is eligible for stdin admission.
-    fn empty_pane(core: &CoreState) -> PaneKey {
+    fn empty_pane(core: &CommandFixture) -> PaneKey {
         core.mux_borrow()
             .with_registry_mut(|registry| {
-                let mut pane = Pane::empty();
+                let mut pane = pane::empty();
                 pane.insert_flags(PaneFlags::EMPTY);
-                PaneRecordsMut::new(registry).create_pane(pane)
+                pane_records_mut::create_pane(registry, pane)
             })
     }
 
@@ -212,27 +213,28 @@ mod tests {
         /// Given a nonempty pane, when stdin streaming starts, then the original error is returned.
         #[test]
         fn nonempty_pane_refused() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 let mut io = driver.io_context();
-                let client = crate::control::test_support::queued_client(core);
+                let client = crate::command::test_support::root::control::queued_client(core);
                 core.client_borrow()
                     .with_clients_mut(|clients| {
-                        clients
-                            .client_mut(client)
-                            .unwrap()
-                            .mark_dead()
+                        client::mark_dead(
+                            clients
+                                .client_mut(client)
+                                .unwrap(),
+                        )
                     });
                 let item = stdin_item(core, Some(client));
                 let pane = core
                     .mux_borrow()
                     .with_registry_mut(|registry| {
-                        let pane = Pane::empty();
-                        PaneRecordsMut::new(registry).create_pane(pane)
+                        let pane = pane::empty();
+                        pane_records_mut::create_pane(registry, pane)
                     });
 
                 // When
@@ -254,14 +256,14 @@ mod tests {
         /// Given an empty pane and an exited client, when stdin starts, then no request is scheduled.
         #[test]
         fn an_exited_client_does_not_start_streaming() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 let mut io = driver.io_context();
-                let client = crate::control::test_support::queued_client(core);
+                let client = crate::command::test_support::root::control::queued_client(core);
                 core.client_borrow()
                     .with_clients_mut(|clients| {
                         clients
@@ -294,14 +296,14 @@ mod tests {
         /// Given shutdown, when stdin completes synchronously, then its client pin is already owned and released.
         #[test]
         fn synchronous_completion_balances_the_request_pin() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 let mut io = driver.io_context();
-                let client = crate::control::test_support::queued_client(core);
+                let client = crate::command::test_support::root::control::queued_client(core);
                 let item = stdin_item(core, Some(client));
                 let pane = empty_pane(core);
                 let clients = core.client_borrow();
@@ -330,66 +332,21 @@ mod tests {
             })
             .unwrap();
         }
-
-        /// Given no peer, when an admitted read fails, then completion is deferred and releases both file and request.
-        #[test]
-        fn a_deferred_read_error_releases_the_callback_and_client_pins() {
-            crate::app::driver::run_role(|| async {
-                // Given
-                let owner = crate::app::core::test_support::test_core();
-                let root = owner.shared_state();
-                let core = root.as_ref();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                let clients = core.client_borrow();
-                let (client, pins) = {
-                    let client = crate::control::test_support::queued_client(core);
-                    let item = stdin_item(core, Some(client));
-                    let pane = empty_pane(core);
-                    let pins = clients.with_clients(|clients| {
-                        clients
-                            .client_pins(client)
-                            .unwrap()
-                    });
-
-                    // When
-                    let result = PaneInputRequest::start(core.command_borrow(), pane, item);
-
-                    // Then
-                    assert!(result.unwrap(), "a read error must not change command admission");
-                    assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(pins + 2));
-                    (client, pins)
-                };
-                let mut remaining = driver.file_done_turn_cutoff();
-                driver.dispatch_file_work(&mut remaining);
-                let mut io = driver.io_context();
-                assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(pins));
-                assert_eq!(
-                    clients
-                        .files()
-                        .with_registry(|registry| registry
-                            .client_file_keys_all()
-                            .count()),
-                    0
-                );
-                cmdq_next(core.command_borrow(), Some(client), &mut io);
-            })
-            .unwrap();
-        }
     }
 
     mod stdin_events {
         use super::*;
+        use crate::command::test_support::root::PaneFixture;
         use crate::command::test_support::{completed_item, drain_global_queue};
-        use crate::emulator::test_support::input::PaneFixture;
 
         /// Callback state for a live stdin file; the peerless read is not dispatched by these direct event tests.
-        fn request(core: &CoreState, pane: PaneKey) -> PaneInputRequest {
+        fn request(core: &CommandFixture, pane: PaneKey) -> PaneInputRequest {
             request_for_item(core, pane, stdin_item(core, None))
         }
 
         /// Callback state for a live stdin file whose command item is `item`.
-        fn request_for_item(core: &CoreState, pane: PaneKey, item: QueueItemId) -> PaneInputRequest {
-            let client = crate::control::test_support::queued_client(core);
+        fn request_for_item(core: &CommandFixture, pane: PaneKey, item: QueueItemId) -> PaneInputRequest {
+            let client = crate::command::test_support::root::control::queued_client(core);
             let clients = core.client_borrow();
             let _ = ClientFiles::new(clients).read(Some(client), b"-", false);
             let file = clients
@@ -444,11 +401,11 @@ mod tests {
         #[test]
         fn detached_pane_storage_is_not_an_input_target() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let pane = empty_pane(&core);
             let request = request(&core, pane);
             core.mux_borrow()
-                .with_registry_mut(|registry| registry.detach_pane_index(pane));
+                .with_registry_mut(|registry| model_registry::detach_pane_index(registry, pane));
 
             // When
             let consumed = request.handle_event(
@@ -491,15 +448,16 @@ mod tests {
         #[test]
         fn a_dead_client_cancels_without_a_missing_pane_exit() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let pane = empty_pane(&core);
             let request = request(&core, pane);
             core.client_borrow()
                 .with_clients_mut(|clients| {
-                    clients
-                        .client_mut(request.client)
-                        .unwrap()
-                        .mark_dead();
+                    client::mark_dead(
+                        clients
+                            .client_mut(request.client)
+                            .unwrap(),
+                    );
                 });
 
             // When
@@ -543,7 +501,7 @@ mod tests {
         #[test]
         fn completion_never_parses_remaining_bytes_and_drop_releases_the_pin() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let pane = empty_pane(&core);
             let request = request(&core, pane);
             let client = request.client;
@@ -580,11 +538,11 @@ mod tests {
         #[test]
         fn write_progress_does_not_touch_the_input_target() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let pane = empty_pane(&core);
             let request = request(&core, pane);
             core.mux_borrow()
-                .with_registry_mut(|registry| registry.detach_pane_index(pane));
+                .with_registry_mut(|registry| model_registry::detach_pane_index(registry, pane));
 
             // When
             let consumed = request.handle_event(core.command_borrow(), PaneInputEvent::WriteProgress);
@@ -614,13 +572,13 @@ mod tests {
         #[test]
         fn input_disabled_panes_preserve_their_flags() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let pane = core
                 .mux_borrow()
                 .with_registry_mut(|registry| {
-                    let mut pane = Pane::empty();
+                    let mut pane = pane::empty();
                     pane.insert_flags(PaneFlags::INPUTOFF);
-                    PaneRecordsMut::new(registry).create_pane(pane)
+                    pane_records_mut::create_pane(registry, pane)
                 });
 
             // When
@@ -643,10 +601,10 @@ mod tests {
         #[test]
         fn an_endpointless_pane_ignores_ordinary_keys() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let pane = core
                 .mux_borrow()
-                .with_registry_mut(|registry| PaneRecordsMut::new(registry).create_pane(Pane::empty()));
+                .with_registry_mut(|registry| pane_records_mut::create_pane(registry, pane::empty()));
 
             // When
             let result = send_key(core.command_borrow(), pane, application_key(Key::from_char('x')));
@@ -659,17 +617,13 @@ mod tests {
         #[test]
         fn a_mouse_key_requires_its_event() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let (pane, owner) = core
                 .mux_borrow()
                 .with_registry_mut(|registry| {
-                    let pane = PaneRecordsMut::new(registry).create_pane(Pane::empty());
-                    registry
-                        .unpin_pane(pane)
-                        .unwrap();
-                    let owner = registry
-                        .remove_pane(pane)
-                        .unwrap();
+                    let pane = pane_records_mut::create_pane(registry, pane::empty());
+                    model_registry::unpin_pane(registry, pane).unwrap();
+                    let owner = model_registry::remove_pane(registry, pane).unwrap();
                     (pane, owner)
                 });
             drop(

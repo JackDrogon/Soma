@@ -92,22 +92,23 @@ fn print_history_entry(ctx: &CmdCtx<'_, '_>, position: usize, value: &[u8]) {
 #[cfg(test)]
 mod tests {
     mod history_commands {
-        use crate::app::core::CoreState;
-        use crate::app::driver::{RoleDriver, run_role};
         use crate::client::ExitReply;
         use crate::command::queue::cmdq_next;
+        use crate::command::test_support::CommandFixture;
+        use crate::command::test_support::root::control::{queued_client, replies};
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::config::options::OptionOwner;
-        use crate::control::test_support::{queued_client, replies};
         use crate::kernel::client_flags::ClientFlags;
         use crate::kernel::model_key::ClientKey;
         use crate::queue::cmdq_get_command;
         use crate::ui::prompt::PromptKind;
         use crate::ui::prompt::history_view::PromptHistoryView;
+        use crate::ui::test_support as U;
 
         /// A real command queue dispatch, retaining only its history payload rather than dynamic control guards.
         fn execute(
-            core: &CoreState,
-            driver: &mut RoleDriver,
+            core: &CommandFixture,
+            driver: &mut IoFixture,
             client: ClientKey,
             command: &[u8],
         ) -> Vec<Vec<u8>> {
@@ -127,8 +128,8 @@ mod tests {
         }
 
         /// A control client that preserves the history's non-UTF-8 bytes.
-        fn client(core: &CoreState) -> ClientKey {
-            crate::command::test_support::initialize_options(core);
+        fn client(core: &CommandFixture) -> ClientKey {
+            crate::command::test_support::initialize_options(core.mux_borrow());
             let client = queued_client(core);
             core.client_borrow()
                 .with_clients_mut(|clients| {
@@ -137,21 +138,21 @@ mod tests {
                         .unwrap();
                     client.apply_flags(ClientFlags::CONTROL | ClientFlags::UTF8, ClientFlags::empty());
                 });
-            PromptHistoryView::new(
-                core.ui_borrow()
-                    .history(),
-            )
-            .add(
+            U::history_view::add(
+                &PromptHistoryView::new(
+                    core.ui_borrow()
+                        .history(),
+                ),
                 b"command-\xff",
                 PromptKind::PROMPT_TYPE_COMMAND,
                 core.options(OptionOwner::Global)
                     .number(b"prompt-history-limit") as usize,
             );
-            PromptHistoryView::new(
-                core.ui_borrow()
-                    .history(),
-            )
-            .add(
+            U::history_view::add(
+                &PromptHistoryView::new(
+                    core.ui_borrow()
+                        .history(),
+                ),
                 b"search-\xfe",
                 PromptKind::PROMPT_TYPE_SEARCH,
                 core.options(OptionOwner::Global)
@@ -165,10 +166,10 @@ mod tests {
         fn show_type_selection_preserves_headings_order_and_bytes() {
             run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 let client = client(core);
                 // When / Then
                 for (command, expected) in [
@@ -207,10 +208,10 @@ mod tests {
         fn clear_selects_one_kind_or_all_kinds() {
             run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 let client = client(core);
                 let ui = core.ui_borrow();
                 // When / Then
@@ -229,13 +230,15 @@ mod tests {
                         .entries(PromptKind::PROMPT_TYPE_COMMAND)
                         .is_empty()
                 );
-                PromptHistoryView::new(ui.history()).add(
+                U::history_view::add(
+                    &PromptHistoryView::new(ui.history()),
                     b"again",
                     PromptKind::PROMPT_TYPE_COMMAND,
                     core.options(OptionOwner::Global)
                         .number(b"prompt-history-limit") as usize,
                 );
-                PromptHistoryView::new(ui.history()).add(
+                U::history_view::add(
+                    &PromptHistoryView::new(ui.history()),
                     b"again",
                     PromptKind::PROMPT_TYPE_SEARCH,
                     core.options(OptionOwner::Global)
@@ -259,10 +262,10 @@ mod tests {
         fn invalid_types_report_exact_errors_without_clearing_history() {
             run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 let client = client(core);
                 for command_name in [b"show-prompt-history".as_slice(), b"clear-prompt-history"] {
                     for name in [b"unknown".as_slice(), b"", b"Search", b"\xff"] {

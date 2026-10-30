@@ -4,6 +4,7 @@ use crate::config::options::{OptionEffects, OptionOwner, OptionRef};
 use crate::config::palette::{PANE_COLOURS, update_palette};
 use crate::config::widths::update_widths;
 use crate::emulator::input::input_set_buffer_size;
+use crate::format::scrollbar_style::pane_scrollbar_style;
 use crate::kernel::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
 use crate::log_debug;
 use crate::mux::alerts::Alerts;
@@ -14,7 +15,6 @@ use crate::platform::log::LogBytes;
 use crate::server::ServerActions;
 use crate::server::ServerSessions;
 use crate::server::layout_fix::fix_panes;
-use crate::server::pane_create::pane_scrollbar_style;
 use crate::server::window_resizes::WindowResizes;
 use crate::text::c_string_bytes;
 use crate::ui::redraw::ScreenRedraw;
@@ -322,7 +322,7 @@ impl<'core> OptionChanges<'core> {
         }
         if effects.contains(OptionEffects::SCROLLBAR_STYLE) {
             self.each_pane(|key| {
-                let style = pane_scrollbar_style(server, key);
+                let style = pane_scrollbar_style(server.formats(), key);
                 {
                     let mut registry = mux
                         .mux()
@@ -436,35 +436,123 @@ impl<'core> OptionChanges<'core> {
 
 #[cfg(test)]
 mod tests {
+    mod session_cache {
+        use crate::config::options::{OptionDef, OptionScope, OptionStore};
+        use crate::mux::session::SessionInit;
+        use crate::server::option_changes::OptionChanges;
+        use crate::server::test_support as S;
+
+        /// Given status options, when creating and refreshing a session, then disabled, top and bottom caches agree.
+        #[test]
+        fn creation_and_option_changes_preserve_lines_and_position() {
+            for (lines, position, expected) in [(0, 0, -1), (0, 1, -1), (1, 0, 0), (5, 1, 1)] {
+                // Given
+                let fixture = S::ServerFixture::new();
+                let mux = fixture
+                    .borrow()
+                    .mux();
+                let mut options = Box::new(OptionStore::new(Some(OptionScope::SESSION)));
+                for name in [b"status".as_slice(), b"status-position", b"lock-after-time"] {
+                    options.set_default(OptionDef::find(name).unwrap(), None);
+                }
+                options.set_number(b"status", lines);
+                options.set_number(b"status-position", position);
+                options.set_number(b"lock-after-time", 0);
+
+                // When
+                let key = crate::server::session_lifecycle::create_session(
+                    fixture.borrow(),
+                    SessionInit {
+                        prefix: None,
+                        name: Some(b"cache"),
+                        cwd: None,
+                        environment: Box::default(),
+                        options,
+                        termios: None,
+                    },
+                );
+
+                // Then
+                mux.with_registry(|registry| {
+                    let session = registry
+                        .session(key)
+                        .unwrap();
+                    assert_eq!((session.status_lines(), session.status_at()), (lines as u32, expected));
+                    assert_eq!(session.creation_time(), session.activity_time(), "creation sample is shared");
+                    assert_eq!(registry.session_key_by_name(b"cache"), Some(key), "session is indexed");
+                });
+
+                // When
+                mux.with_registry_mut(|registry| {
+                    let session = registry
+                        .session_mut(key)
+                        .unwrap();
+                    session
+                        .options_mut()
+                        .set_number(b"status", 2);
+                    session
+                        .options_mut()
+                        .set_number(b"status-position", 1 - position);
+                    for _ in 0..7 {
+                        session.note_attached_client();
+                    }
+                });
+                OptionChanges::new(fixture.borrow()).push(b"status-position");
+
+                // Then
+                mux.with_registry(|registry| {
+                    let session = registry
+                        .session(key)
+                        .unwrap();
+                    assert_eq!((session.status_lines(), session.status_at()), (2, (1 - position) as i32));
+                    assert_eq!(session.attached(), 0, "resize pass resets attachment count");
+                });
+            }
+        }
+    }
+
     use super::*;
-    use crate::app::core::CoreState;
     use crate::config::options::{OptionScope, OptionStore};
     use crate::kernel::geometry::Size;
     use crate::kernel::mux_id::WindowId;
     use crate::kernel::pane_id::PaneId;
-    use crate::mux::window::Window;
+    use crate::mux::test_support::{model_registry, pane, window};
+    use crate::server::test_support as S;
+    use crate::ui::test_support as U;
 
     mod propagation_order {
         use super::*;
-        use crate::client::test_support::{
-            install_status_deadline_orders, register_test_client, register_test_client_with_session, session,
-        };
         use crate::deadline::{DeadlineKind, DeadlineOwner};
-        use crate::events::{Events, probe};
+        use crate::events::Events;
         use crate::kernel::client_flags::ClientFlags;
+        use crate::server::test_support::probe;
         use std::cell::Cell;
         use std::rc::Rc;
 
         /// Forces a synchronous manual resize so real event sinks can observe the middle of option propagation.
-        fn resizing_root() -> (crate::app::CoreOwner, WindowKey, PaneKey, SessionKey, ClientKey) {
-            let core = crate::app::core::test_support::test_core();
-            crate::config::test_support::install_non_command_defaults(&core);
-            let (window, pane, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-            let session = session(&core, b"refresh-order");
+        fn resizing_root() -> (S::ServerFixture, WindowKey, PaneKey, SessionKey, ClientKey) {
+            let fixture = S::ServerFixture::new();
+            crate::config::test_support::install_non_command_defaults(
+                fixture
+                    .borrow()
+                    .mux()
+                    .globals(),
+            );
+            let (window, pane, _) = S::split_window(fixture.borrow(), 81, 24);
+            let session = S::session(fixture.borrow(), b"refresh-order");
             // This client observes the final fan-out, not redraw_window() during the unrelated window resize.
-            let client = register_test_client_with_session(&core, b"observer", session);
-            install_status_deadline_orders(&core, client);
-            core.mux_borrow()
+            let client = fixture
+                .ui()
+                .client_with(b"observer", ClientFlags::empty(), Some(session));
+            U::install_status_deadline_orders(
+                fixture
+                    .borrow()
+                    .ui(),
+                client,
+            );
+            fixture
+                .borrow()
+                .mux()
                 .with_registry_mut(|registry| {
                     let window = registry
                         .window_mut(window)
@@ -490,7 +578,9 @@ mod tests {
                         .set_number(b"status-interval", 7);
                     session.set_status_geometry(0, -1);
                 });
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .with_clients_mut(|clients| {
                     clients
                         .client_mut(client)
@@ -504,7 +594,7 @@ mod tests {
                             Size::default(),
                         );
                 });
-            (core, window, pane, session, client)
+            (fixture, window, pane, session, client)
         }
 
         /// C options.c:1368,1417,1430 applies theme, status timers and silence reset before sizes and final redraw.
@@ -514,9 +604,12 @@ mod tests {
             let _entered = runtime.enter();
             for name in [b"theme".as_slice(), b"status", b"monitor-silence"] {
                 let (core, window, _, session, client) = resizing_root();
-                let unattached = register_test_client(&core, b"unattached");
+                let unattached = core
+                    .ui()
+                    .client(b"unattached");
                 let generation = core
-                    .mux_borrow()
+                    .borrow()
+                    .mux()
                     .with_registry(|registry| {
                         registry
                             .window(window)
@@ -524,7 +617,8 @@ mod tests {
                             .redraw_scene_generation()
                     });
                 let globals = core
-                    .mux_borrow()
+                    .borrow()
+                    .mux()
                     .globals();
                 globals
                     .global_window_options()
@@ -533,7 +627,8 @@ mod tests {
                 let observed = Rc::new(Cell::new(0));
                 let count = Rc::clone(&observed);
                 let sink = Events::new(
-                    core.events_borrow()
+                    core.borrow()
+                        .events()
                         .dispatch(),
                 )
                 .add_sink(
@@ -590,10 +685,11 @@ mod tests {
                         });
                     }),
                 );
-                OptionChanges::new(core.server_borrow()).push(name);
+                OptionChanges::new(core.borrow()).push(name);
                 assert_eq!(observed.get(), 1, "{name:?} must reach the observation point");
                 assert!(
-                    core.client_borrow()
+                    core.borrow()
+                        .clients()
                         .with_clients(|clients| clients
                             .client(client)
                             .unwrap()
@@ -601,7 +697,8 @@ mod tests {
                         .contains(ClientFlags::ALL_REDRAW)
                 );
                 Events::new(
-                    core.events_borrow()
+                    core.borrow()
+                        .events()
                         .dispatch(),
                 )
                 .remove_sink(sink);
@@ -613,7 +710,8 @@ mod tests {
         fn scrollbar_changes_reach_model_and_panes_before_the_final_resize() {
             for name in [b"pane-scrollbars".as_slice(), b"pane-scrollbars-style"] {
                 let (core, window, pane, _, client) = resizing_root();
-                core.mux_borrow()
+                core.borrow()
+                    .mux()
                     .with_registry_mut(|registry| {
                         let window = registry
                             .window_mut(window)
@@ -630,15 +728,18 @@ mod tests {
                         if name == b"pane-scrollbars-style" {
                             window.set_scrollbar(ScrollbarMode::On, ScrollbarPosition::Left);
                         }
-                        registry
-                            .pane_mut(pane)
-                            .unwrap()
-                            .set_scrollbar_visible(true);
+                        pane::set_scrollbar_visible(
+                            registry
+                                .pane_mut(pane)
+                                .unwrap(),
+                            true,
+                        );
                     });
                 let observed = Rc::new(Cell::new(0));
                 let count = Rc::clone(&observed);
                 let sink = Events::new(
-                    core.events_borrow()
+                    core.borrow()
+                        .events()
                         .dispatch(),
                 )
                 .add_sink(
@@ -696,10 +797,11 @@ mod tests {
                         );
                     }),
                 );
-                OptionChanges::new(core.server_borrow()).push(name);
+                OptionChanges::new(core.borrow()).push(name);
                 assert_eq!(observed.get(), 1);
                 assert!(
-                    core.client_borrow()
+                    core.borrow()
+                        .clients()
                         .with_clients(|clients| clients
                             .client(client)
                             .unwrap()
@@ -707,7 +809,8 @@ mod tests {
                         .contains(ClientFlags::ALL_REDRAW)
                 );
                 Events::new(
-                    core.events_borrow()
+                    core.borrow()
+                        .events()
                         .dispatch(),
                 )
                 .remove_sink(sink);
@@ -718,12 +821,17 @@ mod tests {
         #[test]
         fn unknown_name_finishes_with_a_fresh_live_client_set_after_resize_callbacks() {
             let (core, _, _, session, original) = resizing_root();
-            let newly_attached = register_test_client(&core, b"attach-during-resize");
-            let remains_unattached = register_test_client(&core, b"unattached");
+            let newly_attached = core
+                .ui()
+                .client(b"attach-during-resize");
+            let remains_unattached = core
+                .ui()
+                .client(b"unattached");
             let accepted = Rc::new(Cell::new(None));
             let accepted_in_callback = Rc::clone(&accepted);
             let sink = Events::new(
-                core.events_borrow()
+                core.borrow()
+                    .events()
                     .dispatch(),
             )
             .add_sink(
@@ -761,7 +869,7 @@ mod tests {
                             .unwrap()
                             .set_session(models.session(session));
                     });
-                    let new_client = crate::client::test_support::register_client(
+                    let new_client = U::register_client(
                         server.ui(),
                         b"accepted-during-resize",
                         ClientFlags::empty(),
@@ -770,11 +878,12 @@ mod tests {
                     accepted_in_callback.set(Some(new_client));
                 }),
             );
-            OptionChanges::new(core.server_borrow()).push(b"not-an-option\0theme");
+            OptionChanges::new(core.borrow()).push(b"not-an-option\0theme");
             let accepted = accepted
                 .get()
                 .expect("the real resize callback ran");
-            core.client_borrow()
+            core.borrow()
+                .clients()
                 .with_clients(|clients| {
                     for key in [newly_attached, accepted] {
                         assert!(
@@ -796,7 +905,8 @@ mod tests {
                     }
                 });
             Events::new(
-                core.events_borrow()
+                core.borrow()
+                    .events()
                     .dispatch(),
             )
             .remove_sink(sink);
@@ -805,9 +915,9 @@ mod tests {
 
     mod emulator_settings {
         use super::*;
-        use crate::app::driver::{RoleDriver, run_role};
         use crate::emulator::pane_settings::PaneSettings;
-        use crate::emulator::test_support::input::PaneFixture;
+        use crate::emulator::test_support::{input, pane_screens};
+        use crate::server::test_support::PaneFixture;
 
         const GLOBAL: &[(&[u8], &[i64])] = &[
             (b"backspace", &[0x7f, 0x2000_0000_0048]),
@@ -828,15 +938,15 @@ mod tests {
         ];
 
         /// Compares each typed field independently with the live option value, not with the production resolver.
-        fn assert_global(core: &CoreState) {
-            let actual = core
-                .server_borrow()
-                .with_input(None, |input| {
-                    input
-                        .emulator()
-                        .settings()
-                });
-            let options = core.options(OptionOwner::Global);
+        fn assert_global(server: ServerBorrow<'_>) {
+            let actual = server.with_input(None, |input| {
+                input
+                    .emulator()
+                    .settings()
+            });
+            let options = server
+                .formats()
+                .options(OptionOwner::Global);
             let numbers = [
                 u64::from(actual.backspace) as i64,
                 actual.extended_keys as i64,
@@ -852,10 +962,14 @@ mod tests {
             {
                 assert_eq!(actual, options.number(name), "global {}", String::from_utf8_lossy(name));
             }
-            assert_resolved(actual.window_defaults, core.options(OptionOwner::GlobalWindow));
+            assert_resolved(
+                actual.window_defaults,
+                server
+                    .formats()
+                    .options(OptionOwner::GlobalWindow),
+            );
             assert_eq!(
-                core.server_borrow()
-                    .with_input(None, |input| input.pane_settings(None)),
+                server.with_input(None, |input| input::pane_settings(input, None)),
                 actual.window_defaults
             );
         }
@@ -879,31 +993,23 @@ mod tests {
         }
 
         /// Observes only emulator-owned data; a missing maintenance hook cannot be repaired by this assertion.
-        fn assert_pane(core: &CoreState, pane: PaneKey) {
-            let mux = core.mux_borrow();
+        fn assert_pane(server: ServerBorrow<'_>, pane: PaneKey) {
+            let mux = server.mux();
             let settings = mux
                 .screens()
-                .with_pane(pane, |screens| screens.settings())
+                .with_pane(pane, pane_screens::settings)
                 .unwrap();
-            assert_resolved(settings, core.options(OptionOwner::Pane(pane)));
-        }
-
-        /// Executes the real command/queue path, including option set/unset propagation and pane lifecycle hooks.
-        fn command(core: &CoreState, driver: &mut RoleDriver, text: &str) {
-            let list = crate::command::parser::parse(core.command_borrow(), text.as_bytes(), None).unwrap();
-            core.client_borrow()
-                .admission()
-                .append(None, crate::queue::cmdq_get_command(list, None));
-            assert_eq!(
-                crate::command::queue::cmdq_next(core.command_borrow(), None, &mut driver.io_context()),
-                1,
-                "{text}"
+            assert_resolved(
+                settings,
+                server
+                    .formats()
+                    .options(OptionOwner::Pane(pane)),
             );
         }
 
         /// Commits a numeric fixture edit in the selected store; publication is explicit at each call site.
-        fn set_number(core: &CoreState, owner: OptionOwner, name: &[u8], value: i64) {
-            let mux = core.mux_borrow();
+        fn set_number(server: ServerBorrow<'_>, owner: OptionOwner, name: &[u8], value: i64) {
+            let mux = server.mux();
             let globals = mux.globals();
             match owner {
                 OptionOwner::Global => {
@@ -938,8 +1044,9 @@ mod tests {
         }
 
         /// Removes local overrides through config's unset operation; publication remains explicit.
-        fn unset(core: &CoreState, owner: OptionOwner, name: &[u8]) {
-            core.mux_borrow()
+        fn unset(server: ServerBorrow<'_>, owner: OptionOwner, name: &[u8]) {
+            server
+                .mux()
                 .with_registry_mut(|registry| {
                     let options = match owner {
                         OptionOwner::Window(window) => registry
@@ -965,10 +1072,12 @@ mod tests {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
+            let server = fixture
+                .fixture()
+                .borrow();
             let pane = fixture.pane();
-            let window = core
-                .mux_borrow()
+            let window = server
+                .mux()
                 .with_registry(|registry| {
                     registry
                         .pane(pane)
@@ -976,43 +1085,42 @@ mod tests {
                         .window_key()
                         .unwrap()
                 });
-            let server = core.server_borrow();
             let peer = crate::server::pane_create::add_pane(server, window, Some(pane), 0, Default::default());
             for &(name, values) in GLOBAL {
                 for &value in values {
-                    set_number(core, OptionOwner::Global, name, value);
+                    set_number(server, OptionOwner::Global, name, value);
                     OptionChanges::new(server).push(name);
-                    assert_global(core);
-                    assert_pane(core, pane);
-                    assert_pane(core, peer);
+                    assert_global(server);
+                    assert_pane(server, pane);
+                    assert_pane(server, peer);
                 }
             }
             for &(name, values) in PANE {
                 for &value in values {
-                    set_number(core, OptionOwner::GlobalWindow, name, value);
+                    set_number(server, OptionOwner::GlobalWindow, name, value);
                     OptionChanges::new(server).push(name);
-                    assert_global(core);
-                    assert_pane(core, pane);
+                    assert_global(server);
+                    assert_pane(server, pane);
                     set_number(
-                        core,
+                        server,
                         OptionOwner::Window(window),
                         name,
                         values[(value as usize + 1) % values.len()],
                     );
                     OptionChanges::new(server).push(name);
-                    assert_pane(core, pane);
-                    assert_pane(core, peer);
-                    set_number(core, OptionOwner::Pane(pane), name, value);
+                    assert_pane(server, pane);
+                    assert_pane(server, peer);
+                    set_number(server, OptionOwner::Pane(pane), name, value);
                     OptionChanges::new(server).push(name);
-                    assert_pane(core, pane);
-                    unset(core, OptionOwner::Pane(pane), name);
+                    assert_pane(server, pane);
+                    unset(server, OptionOwner::Pane(pane), name);
                     OptionChanges::new(server).push(name);
-                    assert_pane(core, pane);
-                    unset(core, OptionOwner::Window(window), name);
+                    assert_pane(server, pane);
+                    unset(server, OptionOwner::Window(window), name);
                     OptionChanges::new(server).push(name);
-                    assert_global(core);
-                    assert_pane(core, pane);
-                    assert_pane(core, peer);
+                    assert_global(server);
+                    assert_pane(server, pane);
+                    assert_pane(server, peer);
                 }
             }
         }
@@ -1023,10 +1131,11 @@ mod tests {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let server = core.server_borrow();
-            let window = core
-                .mux_borrow()
+            let server = fixture
+                .fixture()
+                .borrow();
+            let window = server
+                .mux()
                 .with_registry(|registry| {
                     registry
                         .pane(fixture.pane())
@@ -1036,7 +1145,7 @@ mod tests {
                 });
             for &(name, values) in GLOBAL {
                 set_number(
-                    core,
+                    server,
                     OptionOwner::Global,
                     name,
                     *values
@@ -1047,7 +1156,7 @@ mod tests {
             }
             for &(name, values) in PANE {
                 set_number(
-                    core,
+                    server,
                     OptionOwner::Window(window),
                     name,
                     *values
@@ -1063,10 +1172,10 @@ mod tests {
                 0,
                 Default::default(),
             );
-            assert_global(core);
-            assert_pane(core, pane);
-            assert_pane(core, fixture.pane());
-            let mux = core.mux_borrow();
+            assert_global(server);
+            assert_pane(server, pane);
+            assert_pane(server, fixture.pane());
+            let mux = server.mux();
             assert!(
                 mux.screens()
                     .with_pane(pane, |screens| screens
@@ -1076,126 +1185,20 @@ mod tests {
                     .unwrap()
             );
         }
-
-        /// Real swap, join/move and break commands must update every inherited rule before returning.
-        #[test]
-        fn reparent_commands_and_absent_window_unset_preserve_consistency() {
-            run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                crate::command::test_support::initialize_options(&core);
-                let (first, moving, anchor) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-                let (second, other, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-                let session = crate::client::test_support::session(&core, b"em-settings");
-                let server = core.server_borrow();
-                let first_link = crate::server::session_links::attach(server, session, first, 0).unwrap();
-                crate::server::session_links::attach(server, session, second, 1).unwrap();
-                let mux = core.mux_borrow();
-                mux.with_registry_mut(|registry| {
-                    registry
-                        .session_mut(session)
-                        .unwrap()
-                        .set_current_key(Some(first_link))
-                });
-                mux.with_pane_process_mut(moving, |record| {
-                    record
-                        .process_mut()
-                        .set_shell(b"/bin/sh".into())
-                })
-                .unwrap();
-                let mut driver = RoleDriver::start(owner).unwrap();
-                crate::config::test_support::finish_loading(&core, &mut driver.io_context());
-                for &(name, values) in PANE {
-                    set_number(&core, OptionOwner::Window(first), name, values[0]);
-                    set_number(
-                        &core,
-                        OptionOwner::Window(second),
-                        name,
-                        *values
-                            .last()
-                            .unwrap(),
-                    );
-                    OptionChanges::new(server).push(name);
-                }
-                let target = |pane| {
-                    mux.with_registry(|registry| {
-                        format!(
-                            "{}",
-                            registry
-                                .pane(pane)
-                                .unwrap()
-                                .id()
-                        )
-                    })
-                };
-                command(&core, &mut driver, &format!("swap-pane -d -s {} -t {}", target(moving), target(other)));
-                assert_pane(&core, moving);
-                assert_pane(&core, other);
-                assert_eq!(
-                    mux.with_registry(|registry| registry
-                        .pane(moving)
-                        .unwrap()
-                        .window_key()),
-                    Some(second)
-                );
-                command(
-                    &core,
-                    &mut driver,
-                    &format!("join-pane -d -h -s {} -t {}", target(moving), target(anchor)),
-                );
-                assert_pane(&core, moving);
-                assert_eq!(
-                    mux.with_registry(|registry| registry
-                        .pane(moving)
-                        .unwrap()
-                        .window_key()),
-                    Some(first)
-                );
-                command(&core, &mut driver, &format!("break-pane -d -s {} -t em-settings:2", target(moving)));
-                assert_pane(&core, moving);
-                let third = mux.with_registry(|registry| {
-                    registry
-                        .pane(moving)
-                        .unwrap()
-                        .window_key()
-                        .unwrap()
-                });
-                assert_ne!(third, first);
-                assert_ne!(third, second);
-                command(
-                    &core,
-                    &mut driver,
-                    &format!("move-pane -d -h -s {} -t {}", target(moving), target(anchor)),
-                );
-                assert_pane(&core, moving);
-                // The window has no local entry: -U still commits the pane unset before its no-op return.
-                command(&core, &mut driver, "set-option -w -u -t em-settings:0 allow-rename");
-                command(&core, &mut driver, &format!("set-option -p -t {} allow-rename on", target(moving)));
-                command(&core, &mut driver, "set-option -w -U -t em-settings:0 allow-rename");
-                assert_pane(&core, moving);
-                assert_pane(&core, anchor);
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
-        }
     }
 
     mod iteration {
         use super::*;
-        use crate::client::Client;
-        use crate::client::test_support::{register_test_client, register_test_client_with_session, session};
+        use crate::client::test_support::{client, client_registry};
         use crate::kernel::client_flags::ClientFlags;
 
         /// Given no objects, when option fan-out runs, then no visitor is called.
         #[test]
         fn empty_roots_have_no_fan_out() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = S::ServerFixture::new();
             // When / Then
-            let changes = OptionChanges::new(core.server_borrow());
+            let changes = OptionChanges::new(fixture.borrow());
             changes.each_client(|_| panic!("unexpected client"));
             changes.each_window(|_| panic!("unexpected window"));
             changes.each_pane(|_| panic!("unexpected pane"));
@@ -1207,10 +1210,12 @@ mod tests {
         fn model_iteration_rejects_nested_shared_access() {
             use std::panic::{AssertUnwindSafe, catch_unwind};
 
-            let core = crate::app::core::test_support::test_core();
-            core.mux_borrow()
+            let fixture = S::ServerFixture::new();
+            fixture
+                .borrow()
+                .mux()
                 .with_registry(|_| {
-                    let changes = OptionChanges::new(core.server_borrow());
+                    let changes = OptionChanges::new(fixture.borrow());
                     let results = [
                         catch_unwind(AssertUnwindSafe(|| changes.each_window(|_| {}))).is_err(),
                         catch_unwind(AssertUnwindSafe(|| changes.each_pane(|_| {}))).is_err(),
@@ -1224,19 +1229,20 @@ mod tests {
         #[test]
         fn sessions_recheck_liveness_and_exclude_callback_creations() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let first = session(&core, b"first");
-            let second = session(&core, b"second");
+            let fixture = S::ServerFixture::new();
+            let first = S::session(fixture.borrow(), b"first");
+            let second = S::session(fixture.borrow(), b"second");
             let mut visited = Vec::new();
             // When
-            OptionChanges::new(core.server_borrow()).each_session(|key| {
+            OptionChanges::new(fixture.borrow()).each_session(|key| {
                 visited.push(key);
                 if key == first {
-                    let removed = core
-                        .mux_borrow()
-                        .with_registry_mut(|registry| registry.remove_session(second));
+                    let removed = fixture
+                        .borrow()
+                        .mux()
+                        .with_registry_mut(|registry| model_registry::remove_session(registry, second));
                     assert!(removed.is_some(), "second session was not removed");
-                    session(&core, b"third");
+                    S::session(fixture.borrow(), b"third");
                 }
             });
             // Then
@@ -1248,24 +1254,27 @@ mod tests {
         #[test]
         fn clients_recheck_activity_and_exclude_callback_accepts() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client_keys = core
-                .client_borrow()
+            let fixture = S::ServerFixture::new();
+            let client_keys = fixture
+                .borrow()
+                .clients()
                 .with_clients_mut(|clients| {
                     (0..3)
-                        .map(|_| clients.insert_client(Client::empty()))
+                        .map(|_| client_registry::insert_client(clients, client::empty()))
                         .collect::<Vec<_>>()
                 });
             let mut visited = Vec::new();
 
             // When
-            OptionChanges::new(core.server_borrow()).each_client(|key| {
+            OptionChanges::new(fixture.borrow()).each_client(|key| {
                 visited.push(key);
                 if key == client_keys[0] {
-                    core.client_borrow()
+                    fixture
+                        .borrow()
+                        .clients()
                         .with_clients_mut(|clients| {
                             assert!(clients.detach_client(client_keys[1]), "second client remains active");
-                            clients.insert_client(Client::empty());
+                            client_registry::insert_client(clients, client::empty());
                         });
                 }
             });
@@ -1275,8 +1284,8 @@ mod tests {
         }
 
         /// An indexed empty window in the test root, with no timers or linked sessions.
-        fn window_fixture(core: &CoreState, id: u32) -> WindowKey {
-            let mux = core.mux_borrow();
+        fn window_fixture(server: ServerBorrow<'_>, id: u32) -> WindowKey {
+            let mux = server.mux();
             let orders = (
                 mux.deadlines()
                     .new_deadline_order(),
@@ -1285,7 +1294,7 @@ mod tests {
                 mux.deadlines()
                     .new_deadline_order(),
             );
-            let window = Window::create(
+            let window = window::create(
                 Size::default(),
                 Size::default(),
                 orders,
@@ -1293,27 +1302,34 @@ mod tests {
                 Default::default(),
             );
             mux.with_registry_mut(|registry| {
-                let key = registry.insert_window(window);
-                registry
-                    .window_mut(key)
-                    .unwrap()
-                    .bind(WindowId::new(id), key);
-                assert_eq!(registry.index_window(key), None);
+                let key = model_registry::insert_window(registry, window);
+                window::bind(
+                    registry
+                        .window_mut(key)
+                        .unwrap(),
+                    WindowId::new(id),
+                    key,
+                );
+                assert_eq!(model_registry::index_window(registry, key), None);
                 key
             })
         }
 
         /// An indexed pane whose storage is owned exclusively by this test root.
-        fn pane_fixture(core: &CoreState, id: u32) -> PaneKey {
-            let key = crate::mux::window::test_support::pane(core, Size::default());
-            core.mux_borrow()
+        fn pane_fixture(server: ServerBorrow<'_>, id: u32) -> PaneKey {
+            let key = U::pane(server.ui(), Size::default());
+            server
+                .mux()
                 .with_registry_mut(|registry| {
-                    registry.detach_pane_index(key);
-                    registry
-                        .pane_mut(key)
-                        .unwrap()
-                        .bind(PaneId::new(id), key);
-                    assert_eq!(registry.index_pane(key), None);
+                    model_registry::detach_pane_index(registry, key);
+                    pane::bind(
+                        registry
+                            .pane_mut(key)
+                            .unwrap(),
+                        PaneId::new(id),
+                        key,
+                    );
+                    assert_eq!(model_registry::index_pane(registry, key), None);
                 });
             key
         }
@@ -1322,10 +1338,17 @@ mod tests {
         #[test]
         fn scrollbar_options_reach_the_window() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            crate::config::test_support::install_non_command_defaults(&core);
-            let key = window_fixture(&core, 1);
-            let mux = core.mux_borrow();
+            let fixture = S::ServerFixture::new();
+            crate::config::test_support::install_non_command_defaults(
+                fixture
+                    .borrow()
+                    .mux()
+                    .globals(),
+            );
+            let key = window_fixture(fixture.borrow(), 1);
+            let mux = fixture
+                .borrow()
+                .mux();
             let globals = mux.globals();
             for mode in 0..=3 {
                 for position in 0..=1 {
@@ -1339,7 +1362,7 @@ mod tests {
                         .set_number(b"pane-scrollbars-position", position);
 
                     // When
-                    OptionChanges::new(core.server_borrow()).push(b"pane-scrollbars-position");
+                    OptionChanges::new(fixture.borrow()).push(b"pane-scrollbars-position");
 
                     // Then
                     mux.with_registry(|registry| {
@@ -1367,15 +1390,26 @@ mod tests {
             for name in
                 [b"not-an-option\0theme".as_slice(), b"\0@style", b"dark-theme-missing", b"light-theme-missing"]
             {
-                let core = crate::app::core::test_support::test_core();
-                crate::config::test_support::install_non_command_defaults(&core);
-                let session = session(&core, b"refresh");
-                let attached = register_test_client_with_session(&core, b"attached", session);
-                let unattached = register_test_client(&core, b"unattached");
+                let fixture = S::ServerFixture::new();
+                crate::config::test_support::install_non_command_defaults(
+                    fixture
+                        .borrow()
+                        .mux()
+                        .globals(),
+                );
+                let session = S::session(fixture.borrow(), b"refresh");
+                let attached = fixture
+                    .ui()
+                    .client_with(b"attached", ClientFlags::empty(), Some(session));
+                let unattached = fixture
+                    .ui()
+                    .client(b"unattached");
 
-                OptionChanges::new(core.server_borrow()).push(name);
+                OptionChanges::new(fixture.borrow()).push(name);
 
-                core.client_borrow()
+                fixture
+                    .borrow()
+                    .clients()
                     .with_clients(|clients| {
                         let attached = clients
                             .client(attached)
@@ -1403,9 +1437,11 @@ mod tests {
         #[test]
         fn user_options_invalidate_pane_style() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = pane_fixture(&core, 1);
-            let mux = core.mux_borrow();
+            let fixture = S::ServerFixture::new();
+            let key = pane_fixture(fixture.borrow(), 1);
+            let mux = fixture
+                .borrow()
+                .mux();
             let globals = mux.globals();
             for name in [b"window-size".as_slice(), b"aggressive-resize"] {
                 globals
@@ -1432,7 +1468,7 @@ mod tests {
             });
 
             // When
-            OptionChanges::new(core.server_borrow()).push(b"@style-\xff");
+            OptionChanges::new(fixture.borrow()).push(b"@style-\xff");
 
             // Then
             mux.with_registry(|registry| {
@@ -1452,15 +1488,15 @@ mod tests {
         #[test]
         fn windows_keep_id_order_and_exclude_callback_insertions() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let second = window_fixture(&core, 2);
-            let first = window_fixture(&core, 1);
+            let fixture = S::ServerFixture::new();
+            let second = window_fixture(fixture.borrow(), 2);
+            let first = window_fixture(fixture.borrow(), 1);
             let mut visited = Vec::new();
             // When
-            OptionChanges::new(core.server_borrow()).each_window(|key| {
+            OptionChanges::new(fixture.borrow()).each_window(|key| {
                 visited.push(key);
                 if key == first {
-                    window_fixture(&core, 3);
+                    window_fixture(fixture.borrow(), 3);
                 }
             });
             // Then
@@ -1471,24 +1507,31 @@ mod tests {
         #[test]
         fn panes_recheck_storage_after_callbacks() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let second = pane_fixture(&core, 2);
-            let first = pane_fixture(&core, 1);
+            let fixture = S::ServerFixture::new();
+            let second = pane_fixture(fixture.borrow(), 2);
+            let first = pane_fixture(fixture.borrow(), 1);
             let mut visited = Vec::new();
             // When
-            OptionChanges::new(core.server_borrow()).each_pane(|key| {
+            OptionChanges::new(fixture.borrow()).each_pane(|key| {
                 visited.push(key);
                 if key == first {
-                    let removed = core
-                        .mux_borrow()
+                    let removed = fixture
+                        .borrow()
+                        .mux()
                         .with_registry_mut(|registry| {
-                            registry.detach_pane_index(second);
-                            assert_eq!(registry.unpin_pane(second), Ok(0), "fixture's storage pin");
-                            registry.remove_pane(second)
+                            model_registry::detach_pane_index(registry, second);
+                            assert_eq!(
+                                model_registry::unpin_pane(registry, second),
+                                Ok(0),
+                                "fixture's storage pin"
+                            );
+                            model_registry::remove_pane(registry, second)
                         });
                     assert!(removed.is_some(), "second pane remains pinned");
                     drop(
-                        core.ui_borrow()
+                        fixture
+                            .borrow()
+                            .ui()
                             .panes()
                             .take(second),
                     );

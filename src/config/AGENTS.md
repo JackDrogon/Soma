@@ -28,8 +28,8 @@
 | 单个绑定；按键表共享引用 | `key_bindings/key_binding.rs`（`KeyBinding`）；`key_bindings/key_table_ref.rs`（`KeyTableRef`） |
 | 按键名与键码互转 | `src/kernel/key/` |
 | 配置加载的数据：started/finished、按发生序的 causes、startup wait item、quiet、文件列表（`ConfigState`）；加载、startup 完成与 cause 输出用例在 `src/command/configuration/` | `config_state.rs` |
-| `codepoint-widths` 默认策略、解析与就地刷新 | `widths.rs`（`update_widths`）；纯宽度表在 `src/text/width/` |
-| 测试共享 fixture | `test_support.rs`（仅 `cfg(test)`） |
+| `codepoint-widths` 默认策略、解析与就地刷新 | `widths.rs`（`update_widths`）；纯宽度表在 `crates/soma-text/src/width/` |
+| 测试夹具：schema 默认值装进角色的三份全局树（`install_non_command_defaults(&ConfigGlobals)`）、清空数组默认值的新条目、startup wait 快照；`cfg(any(test, feature = "test-support"))`，上层测试经 dev-dependency 打开。按键表测试的 `BindingFixture`（`KeyBindings` + 列表状态 + 字符表）在 `key_bindings/key_bindings.rs` 的 `mod tests`。启动完成夹具 `finish_loading` 驱动 command 用例，在 `src/command/test_support.rs` | `test_support.rs` |
 
 ## 局部约束
 

@@ -24,5 +24,5 @@ pub use transport::{
 
 pub(super) const CONTROL_MAXIMUM_REPLY_BUFFER: usize = 64 * 1024 * 1024;
 
-#[cfg(test)]
-pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;

@@ -206,21 +206,405 @@ pub(crate) fn layout_changed(server: ServerBorrow<'_>, window: WindowKey) {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::core::CoreState;
-    use crate::app::core::test_support::test_core;
-    use crate::app::driver::{RoleDriver, run_role};
-    use crate::command::queue::cmdq_next;
-    use crate::config::test_support::finish_loading;
-    use crate::events::{Events, probe};
+    use crate::emulator::test_support::screen_output;
+    use crate::kernel::border::PaneBorderLines;
+    use crate::kernel::geometry::Point;
+    use crate::mux::window::visible::window_visible_ranges;
+    use crate::server::test_support::{self as S, PaneFixture};
+    use crate::ui::test_support as U;
+    use crate::ui::test_support::screen_dispatch::screen_dispatch;
+
+    fn display_menu(fixture: &PaneFixture) {
+        use crate::kernel::border::BoxLines;
+        use crate::kernel::geometry::Point;
+        use crate::server::window_menu::display_menu as menu_display;
+        use crate::ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
+
+        let server = fixture
+            .fixture()
+            .borrow();
+        let client = server
+            .clients()
+            .with_clients(|clients| clients.client_keys()[0]);
+        menu_display(
+            server,
+            Menu::new(
+                server
+                    .mux()
+                    .widths(),
+                b"menu",
+            ),
+            client,
+            MenuDisplayOptions {
+                flags: MenuFlags::empty(),
+                starting_choice: -1,
+                event: None,
+                position: Point {
+                    x: 6,
+                    y: 1,
+                },
+                lines: BoxLines::BOX_LINES_SINGLE,
+                styles: [None; 3],
+                target: None,
+                callback: None,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn borrowed_input_reads_latest_menu_and_border_policy() {
+        use crate::kernel::geometry::{Point, Size};
+        use crate::mux::spawn::SpawnFlags;
+        use crate::server::layout_fix::resize_pane;
+
+        let runtime = crate::runtime::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let fixture = PaneFixture::new(1);
+        let server = fixture
+            .fixture()
+            .borrow();
+        let input = server.mux();
+        let window = input.with_registry(|registry| {
+            registry
+                .pane(fixture.pane())
+                .unwrap()
+                .window_key()
+                .unwrap()
+        });
+        let spans = |row| {
+            let menu_area = server
+                .ui()
+                .with_window_ui(window, |ui| ui.menu_area())
+                .flatten();
+            window_visible_ranges(Some((input, fixture.pane())), menu_area, 0, row, 20)
+                .iter()
+                .map(|range| (range.px, range.nx))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spans(1), [(0, 20)]);
+        display_menu(&fixture);
+        assert_eq!(spans(1), [(0, 6), (14, 6)]);
+        let window = input.with_registry(|registry| {
+            registry
+                .pane(fixture.pane())
+                .unwrap()
+                .window_key()
+                .unwrap()
+        });
+        crate::ui::overlay::menu::take_menu(server.ui(), window);
+        assert_eq!(spans(1), [(0, 20)]);
+
+        let floating = crate::server::pane_create::add_pane(server, window, None, 0, SpawnFlags::FLOATING);
+        input.with_registry_mut(|registry| {
+            let window = registry
+                .window_mut(window)
+                .unwrap();
+            let cell = crate::mux::test_support::layout_tree::create(window.layout_mut(), None);
+            window
+                .layout_mut()
+                .set_floating(cell, true);
+            let pane = registry
+                .pane_mut(floating)
+                .unwrap();
+            pane.set_layout_cell(Some(cell));
+            pane.set_position(Point {
+                x: 3,
+                y: 3,
+            });
+        });
+        resize_pane(
+            server,
+            floating,
+            Size {
+                width: 4,
+                height: 1,
+            },
+        );
+        for (lines, expected) in [
+            (PaneBorderLines::PANE_LINES_SINGLE, [(0, 2), (8, 12)]),
+            (PaneBorderLines::PANE_LINES_NONE, [(0, 3), (7, 13)]),
+            (PaneBorderLines::PANE_LINES_SINGLE, [(0, 2), (8, 12)]),
+        ] {
+            input.with_registry_mut(|registry| {
+                registry
+                    .pane_mut(floating)
+                    .unwrap()
+                    .options_mut()
+                    .set_number(b"pane-border-lines", lines.choice());
+            });
+            assert_eq!(spans(3), expected);
+        }
+    }
+
+    #[test]
+    fn menu_overlap_obscures_but_touching_edges_do_not() {
+        use crate::kernel::border::BoxLines;
+        use crate::kernel::geometry::Size;
+        use crate::server::layout_fix::resize_pane;
+        use crate::server::window_menu::display_menu as menu_display;
+        use crate::ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
+
+        let runtime = crate::runtime::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let fixture = PaneFixture::new(1);
+        let server = fixture
+            .fixture()
+            .borrow();
+        let mux = server.mux();
+        let client = server
+            .clients()
+            .with_clients(|clients| clients.client_keys()[0]);
+        menu_display(
+            server,
+            Menu::new(mux.widths(), b"menu"),
+            client,
+            MenuDisplayOptions {
+                flags: MenuFlags::empty(),
+                starting_choice: -1,
+                event: None,
+                position: Point {
+                    x: 6,
+                    y: 1,
+                },
+                lines: BoxLines::BOX_LINES_SINGLE,
+                styles: [None; 3],
+                target: None,
+                callback: None,
+            },
+        )
+        .unwrap();
+
+        let output = screen_dispatch(server.ui());
+        assert!(screen_output::pane_is_obscured(&mut screen_output::dispatch_for_pane(fixture.pane()), &output));
+        mux.with_registry_mut(|registry| {
+            registry
+                .pane_mut(fixture.pane())
+                .unwrap()
+                .set_position(Point {
+                    x: 14,
+                    y: 1,
+                })
+        });
+        // Keep the pane inside the window so only menu intersection is tested.
+        resize_pane(
+            server,
+            fixture.pane(),
+            Size {
+                width: 6,
+                height: 3,
+            },
+        );
+        assert!(!screen_output::pane_is_obscured(
+            &mut screen_output::dispatch_for_pane(fixture.pane()),
+            &output
+        ));
+        mux.with_registry_mut(|registry| {
+            registry
+                .pane_mut(fixture.pane())
+                .unwrap()
+                .set_position(Point {
+                    x: 0,
+                    y: 3,
+                })
+        });
+        resize_pane(
+            server,
+            fixture.pane(),
+            Size {
+                width: 20,
+                height: 2,
+            },
+        );
+        assert!(!screen_output::pane_is_obscured(
+            &mut screen_output::dispatch_for_pane(fixture.pane()),
+            &output
+        ));
+    }
+
+    use super::{set_next, set_previous, set_select};
+    use crate::events::Events;
     use crate::kernel::client_flags::ClientFlags;
     use crate::kernel::geometry::Size;
     use crate::kernel::model_key::{PaneKey, SessionKey, WindowKey};
-    use crate::mux::layout::test_support::split_window;
-    use crate::mux::window::{PaneFlags, Windows};
-    use crate::queue::cmdq_get_command;
+    use crate::mux::test_support::{model_registry, window, window_empty, window_registry_mut};
+    use crate::mux::window::{PaneFlags, ScrollbarMode, ScrollbarPosition, Windows};
+    use crate::runtime::test_support::run_local;
     use crate::server::ServerIo;
+    use crate::server::test_support::probe;
+    use crate::server::test_support::split_window;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    #[test]
+    fn fixing_panes_in_an_empty_window_is_a_noop() {
+        let fixture = S::ServerFixture::new();
+        let key = fixture
+            .borrow()
+            .mux()
+            .with_registry_mut(|registry| model_registry::insert_window(registry, window_empty()));
+        crate::server::layout_fix::fix_panes(fixture.borrow(), key, None);
+    }
+
+    #[test]
+    fn fixing_panes_redraws_scrollbars_only_when_geometry_changes() {
+        let fixture = S::ServerFixture::new();
+        let mux = fixture
+            .borrow()
+            .mux();
+        let (window, left, right) = split_window(fixture.borrow(), 81, 24);
+        mux.with_registry_mut(|registry| {
+            registry
+                .window_mut(window)
+                .unwrap()
+                .set_scrollbar(ScrollbarMode::On, ScrollbarPosition::Right);
+        });
+        crate::server::layout_fix::fix_panes(fixture.borrow(), window, None);
+        mux.with_registry_mut(|registry| {
+            for key in [left, right] {
+                mux.screens()
+                    .remove_flags(key, crate::emulator::pane_screens::ScreenFlags::REDRAWSCROLLBAR);
+            }
+            let cell = registry
+                .pane(right)
+                .unwrap()
+                .layout_cell()
+                .unwrap();
+            let layout = registry
+                .window_mut(window)
+                .unwrap()
+                .layout_mut();
+            let x = layout
+                .geometry(cell)
+                .xoff;
+            layout.set_xoff(cell, x + 1);
+        });
+        crate::server::layout_fix::fix_panes(fixture.borrow(), window, None);
+        use crate::emulator::pane_screens::ScreenFlags;
+        assert!(
+            !mux.screens()
+                .flags(left)
+                .contains(ScreenFlags::REDRAWSCROLLBAR)
+        );
+        assert!(
+            mux.screens()
+                .flags(right)
+                .contains(ScreenFlags::REDRAWSCROLLBAR)
+        );
+    }
+
+    #[test]
+    fn predefined_layouts_ignore_a_rootless_empty_window() {
+        let fixture = S::ServerFixture::new();
+        let key = fixture
+            .borrow()
+            .mux()
+            .with_registry_mut(|registry| model_registry::insert_window(registry, window_empty()));
+        for layout in 0..7 {
+            set_select(fixture.borrow(), key, layout);
+            assert_eq!(
+                fixture
+                    .borrow()
+                    .mux()
+                    .with_registry(|registry| registry
+                        .window(key)
+                        .unwrap()
+                        .layout_root()),
+                None
+            );
+        }
+    }
+
+    mod layout_history {
+        use super::*;
+
+        /// Given an empty window, when cycling layouts, then unknown history and both wrap edges are preserved.
+        #[test]
+        fn empty_windows_remember_clamped_and_cycled_layouts() {
+            // Given
+            let fixture = S::ServerFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let key = mux.with_registry_mut(|registry| {
+                let mut window = window_empty();
+                window::set_last_layout(&mut window, None);
+                window_registry_mut::create_window(&mut registry.window_registry_mut(), window)
+            });
+            assert_eq!(
+                mux.with_registry(|registry| registry
+                    .window(key)
+                    .unwrap()
+                    .last_layout()),
+                None
+            );
+
+            // When / Then
+            assert_eq!(set_previous(fixture.borrow(), key), 6, "unknown previous starts at the last preset");
+            assert_eq!(set_next(fixture.borrow(), key), 0, "next wraps to the first preset");
+            assert_eq!(set_previous(fixture.borrow(), key), 6, "previous wraps to the last preset");
+            assert_eq!(set_select(fixture.borrow(), key, u32::MAX), 6, "invalid indexes clamp");
+            assert_eq!(
+                mux.with_registry(|registry| registry
+                    .window(key)
+                    .unwrap()
+                    .last_layout()),
+                Some(6)
+            );
+        }
+    }
+
+    mod io {
+        use crate::deadline::{DeadlineKind, DeadlineOwner};
+        use crate::emulator::screen::ScreenMode;
+        use crate::server::layout_fix::resize_pane;
+        use crate::server::test_support as S;
+
+        /// An unchanged size must not end sync output or touch either pending resize state or deadlines.
+        #[test]
+        fn unchanged_size_keeps_synchronized_output_active() {
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = S::PaneFixture::new(0);
+            let server = fixture
+                .fixture()
+                .borrow();
+            let mux = server.mux();
+            let key = fixture.pane();
+            fixture.parse(b"\x1b[?2026h");
+            let size = mux.with_registry(|registry| {
+                registry
+                    .pane(key)
+                    .unwrap()
+                    .size()
+            });
+            assert!(
+                mux.deadlines()
+                    .is_armed(DeadlineOwner::Pane(key), DeadlineKind::PaneSynchronizedOutput)
+            );
+            resize_pane(server, key, size);
+            mux.with_registry_and_screens(|_, screens| {
+                assert!(
+                    screens
+                        .get(key)
+                        .unwrap()
+                        .base()
+                        .mode()
+                        .contains(ScreenMode::SYNC)
+                );
+            });
+            assert!(
+                mux.deadlines()
+                    .is_armed(DeadlineOwner::Pane(key), DeadlineKind::PaneSynchronizedOutput)
+            );
+            assert_eq!(
+                mux.with_pane_process(key, |record| record
+                    .io()
+                    .has_pending_resizes()),
+                Some(false)
+            );
+        }
+    }
 
     /// One observed notice: event name, the payload pane's fixture index (3 for a pane the command created)
     /// and the window size at dispatch.
@@ -228,19 +612,95 @@ mod tests {
 
     /// What setup and action closures work on: session `wit`, its only window and its three panes.
     struct Fixture<'a> {
-        core: &'a CoreState,
+        core: &'a S::ServerFixture,
         window: WindowKey,
         panes: [PaneKey; 3],
         session: SessionKey,
     }
 
-    const LAYOUT_EVENTS: &[&str] = &["pane-resized", "window-layout-changed", "window-resized"];
+    /// A pane as the model holds it: public ID, size, origin, scrollbar cell/width/padding and base grid size.
+    type PaneSnapshot = (
+        u32,
+        Size,
+        crate::kernel::geometry::Point<i32>,
+        (crate::kernel::cell::Cell, Option<u32>, Option<u32>),
+        (u32, u32),
+    );
+
+    /// What a split window looks like to the model: window size, its panes in order, and the active pane's ID.
+    fn split_snapshot(mux: crate::mux::MuxBorrow<'_>, window: WindowKey) -> (Size, Vec<PaneSnapshot>, u32) {
+        mux.with_registry(|registry| {
+            let window = registry
+                .window(window)
+                .unwrap();
+            let panes = window
+                .panes()
+                .iter()
+                .map(|&key| {
+                    let pane = registry
+                        .pane(key)
+                        .unwrap();
+                    let grid = mux
+                        .screens()
+                        .with_pane(key, |screens| {
+                            let grid = screens
+                                .base()
+                                .grid();
+                            (grid.width(), grid.height())
+                        })
+                        .unwrap();
+                    let style = pane.scrollbar_style();
+                    (
+                        pane.id()
+                            .get(),
+                        pane.size(),
+                        pane.position(),
+                        (style.cell, style.width, style.pad),
+                        grid,
+                    )
+                })
+                .collect();
+            let active = registry
+                .pane(
+                    window
+                        .active_key()
+                        .unwrap(),
+                )
+                .unwrap()
+                .id()
+                .get();
+            (window.size(), panes, active)
+        })
+    }
+
+    /// Given the same split built by the server use cases and by the mux fixture's data steps, the model matches:
+    /// the fixture leaves out only UI companions, format expansion of literal values, mode resizes and notices.
+    #[test]
+    fn mux_fixture_split_matches_the_server_built_split() {
+        // Given
+        let server = S::ServerFixture::new();
+        let (root_window, _, _) = split_window(server.borrow(), 80, 24);
+        let fixture = crate::mux::test_support::MuxFixture::new();
+
+        // When
+        let (fixture_window, _, _) = fixture.split_window(80, 24);
+
+        // Then
+        assert_eq!(
+            split_snapshot(fixture.mux(), fixture_window),
+            split_snapshot(
+                server
+                    .borrow()
+                    .mux(),
+                root_window
+            )
+        );
+    }
 
     /// The hiding mode restores the zoomed pane's full cell instead of reserving a status row.
     #[test]
     fn fix_panes_keeps_zoomed_hiding_mode_geometry() {
         use crate::kernel::geometry::Point;
-        use crate::ui::mode::WindowModeEntry;
         use crate::ui::mode::descriptor::probe::ModeFixture;
         use crate::ui::mode::panes::WindowPanesFlags;
 
@@ -248,10 +708,12 @@ mod tests {
             ModeFixture::new(&MODE, "hidden-status", WindowPanesFlags::HIDE_PANE_STATUS, |_, ()| {});
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let fixture = crate::emulator::test_support::input::PaneFixture::new(0);
-        let core = fixture.core();
+        let fixture = S::PaneFixture::new(0);
+        let server = fixture
+            .fixture()
+            .borrow();
         let pane = fixture.pane();
-        let mux = core.mux_borrow();
+        let mux = server.mux();
         let window = mux.with_registry(|registry| {
             registry
                 .pane(pane)
@@ -270,7 +732,7 @@ mod tests {
                 .unwrap()
                 .insert_flags(PaneFlags::ZOOMED)
         });
-        super::fix_panes(core.server_borrow(), window, None);
+        super::fix_panes(server, window, None);
         assert_eq!(
             mux.with_registry(|registry| {
                 let pane = registry
@@ -287,21 +749,21 @@ mod tests {
             )
         );
         let entry = mux.with_registry(|registry| {
-            WindowModeEntry::new(
+            U::mode_entry::new(
                 registry
                     .pane(pane)
                     .unwrap(),
                 None,
                 MODE.descriptor(),
-                core.ui_borrow()
-                    .new_mode_instance(),
+                U::ui_borrow::new_mode_instance(server.ui()),
             )
         });
-        core.ui_borrow()
-            .with_pane_ui_mut(pane, |ui| ui.insert_mode_entry(0, entry))
+        server
+            .ui()
+            .with_pane_ui_mut(pane, |ui| U::pane_ui::insert_mode_entry(ui, 0, entry))
             .unwrap();
         for _ in 0..2 {
-            super::fix_panes(core.server_borrow(), window, None);
+            super::fix_panes(server, window, None);
             assert_eq!(
                 mux.with_registry(|registry| {
                     let pane = registry
@@ -335,42 +797,6 @@ mod tests {
         }
     }
 
-    /// Runs one queued command against session `wit`, whose only window holds three tiled panes laid out
-    /// 40/20/19 columns wide, recording `pane-resized`, `window-layout-changed` and `window-resized`.
-    fn witness(layout: &'static [u8], height: u32, command: &'static str) -> Witness {
-        observe(layout, height, LAYOUT_EVENTS, |_| {}, queued(command))
-    }
-
-    /// Queues one command on the global queue and runs it.
-    fn queued(command: &'static str) -> impl FnOnce(&Fixture<'_>, &mut ServerIo<'_>) {
-        move |fixture, io| {
-            let list = crate::command::parser::parse(
-                fixture
-                    .core
-                    .command_borrow(),
-                command.as_bytes(),
-                None,
-            )
-            .unwrap();
-            let clients = fixture
-                .core
-                .client_borrow();
-            clients
-                .admission()
-                .append(None, cmdq_get_command(list, None));
-            assert_eq!(
-                cmdq_next(
-                    fixture
-                        .core
-                        .command_borrow(),
-                    None,
-                    io
-                ),
-                1
-            );
-        }
-    }
-
     /// Lays three panes out in `layout`, links the window into session `wit`, runs `setup` unobserved, then
     /// runs `action` while recording `events` in dispatch order.
     fn observe(
@@ -380,18 +806,22 @@ mod tests {
         setup: impl FnOnce(&Fixture<'_>) + 'static,
         action: impl FnOnce(&Fixture<'_>, &mut ServerIo<'_>) + 'static,
     ) -> Witness {
-        run_role(|| async move {
+        run_local(|| async move {
             // Given
-            let owner = test_core();
-            let core = owner.shared_state();
-            crate::command::test_support::initialize_options(&core);
-            let (window, left, right) = split_window(&core, 81, height);
-            let server = core.server_borrow();
+            let core = S::ServerFixture::new();
+            crate::config::test_support::install_non_command_defaults(
+                core.borrow()
+                    .mux()
+                    .globals(),
+            );
+            let (window, left, right) = split_window(core.borrow(), 81, height);
+            let server = core.borrow();
             let third = crate::server::pane_create::add_pane(server, window, Some(right), 0, Default::default());
             crate::server::custom_layout::apply_custom_layout(server, window, layout).unwrap();
-            let session = crate::client::test_support::session(&core, b"wit");
+            let session = S::session(core.borrow(), b"wit");
             let link = crate::server::session_links::attach(server, session, window, 0).unwrap();
-            core.mux_borrow()
+            core.borrow()
+                .mux()
                 .with_registry_mut(|registry| {
                     registry
                         .session_mut(session)
@@ -410,7 +840,8 @@ mod tests {
             for &event in events {
                 let trace = Rc::clone(&trace);
                 Events::new(
-                    core.events_borrow()
+                    core.borrow()
+                        .events()
                         .dispatch(),
                 )
                 .add_sink(
@@ -440,25 +871,36 @@ mod tests {
                     }),
                 );
             }
-            let mut driver = RoleDriver::start(owner).unwrap();
-            finish_loading(&core, &mut driver.io_context());
+            let mut io = S::ServerIoFixture::new();
+            let globals = core
+                .borrow()
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(crate::config::options::OptionDef::find(b"history-file").unwrap(), None);
+            globals.set_cfg_client(None);
+            let config = core
+                .borrow()
+                .clients()
+                .config();
+            assert!(config.mark_started());
+            assert!(config.mark_finished());
 
             // When
-            action(&fixture, &mut driver.io_context());
+            action(&fixture, &mut io.io_context());
 
             // Then
             let (size, last_layout) = core
-                .mux_borrow()
+                .borrow()
+                .mux()
                 .with_registry(|registry| {
                     let window = registry
                         .window(window)
                         .unwrap();
                     (window.size(), window.last_layout())
                 });
-            driver
-                .shutdown()
-                .await
-                .unwrap();
             Witness {
                 trace: trace.take(),
                 size,
@@ -469,135 +911,24 @@ mod tests {
     }
 
     const TALL: &[u8] = b"c412,81x24,0,0{40x24,0,0,20x24,41,0,19x24,62,0}";
-    const SHORT: &[u8] = b"fbbb,81x4,0,0{40x4,0,0,20x4,41,0,19x4,62,0}";
-
-    fn resized(pane: usize, window: Size) -> Observation {
-        ("pane-resized", Some(pane), window)
-    }
-
-    fn layout_changed(window: Size) -> Observation {
-        ("window-layout-changed", None, window)
-    }
-
-    /// C `layout_close_pane()`: the neighbour taking the space resizes, then one layout notice follows.
-    #[test]
-    fn kill_pane_resizes_survivors_before_one_layout_notice() {
-        let tall = size(81, 24);
-        let witness = witness(TALL, 24, "kill-pane -t wit:0.1");
-        assert_eq!(
-            witness,
-            Witness {
-                trace: vec![resized(2, tall), layout_changed(tall)],
-                size: tall,
-                last_layout: None,
-            }
-        );
-    }
-
-    /// C `layout_set_select()`: arrange, fix panes, resize the window to the arranged root, notify, then the
-    /// command's own notice; the selected preset is recorded.
-    #[test]
-    fn select_layout_preset_grows_the_window_and_records_history() {
-        let (short, grown) = (size(81, 4), size(81, 5));
-        let witness = witness(SHORT, 4, "select-layout -t wit:0 even-vertical");
-        assert_eq!(
-            witness,
-            Witness {
-                trace: vec![
-                    resized(0, short),
-                    resized(1, short),
-                    resized(2, short),
-                    layout_changed(grown),
-                    layout_changed(grown),
-                ],
-                size: grown,
-                last_layout: Some(1),
-            }
-        );
-    }
-
-    /// `next-layout` without history selects the first preset through the same publication order.
-    #[test]
-    fn next_layout_starts_at_the_first_preset() {
-        let tall = size(81, 24);
-        let witness = witness(TALL, 24, "next-layout -t wit:0");
-        assert_eq!(
-            witness,
-            Witness {
-                trace: vec![
-                    resized(0, tall),
-                    resized(1, tall),
-                    resized(2, tall),
-                    layout_changed(tall),
-                    layout_changed(tall),
-                ],
-                size: tall,
-                last_layout: Some(0),
-            }
-        );
-    }
-
-    /// C `layout_resize_pane()` via `resize-pane -L`: both sides of the border resize, then the layout
-    /// function's notice precedes the command's.
-    #[test]
-    fn resize_pane_left_resizes_neighbours_before_one_layout_notice() {
-        let tall = size(81, 24);
-        let witness = witness(TALL, 24, "resize-pane -t wit:0.1 -L 3");
-        assert_eq!(
-            witness,
-            Witness {
-                trace: vec![resized(1, tall), resized(2, tall), layout_changed(tall), layout_changed(tall)],
-                size: tall,
-                last_layout: None,
-            }
-        );
-    }
-
-    /// C `layout_resize_pane_to()` via `resize-pane -x`: the absolute size goes through the same resize path.
-    #[test]
-    fn resize_pane_to_width_resizes_neighbours_before_one_layout_notice() {
-        let tall = size(81, 24);
-        let witness = witness(TALL, 24, "resize-pane -t wit:0.1 -x 10");
-        assert_eq!(
-            witness,
-            Witness {
-                trace: vec![resized(1, tall), resized(2, tall), layout_changed(tall), layout_changed(tall)],
-                size: tall,
-                last_layout: None,
-            }
-        );
-    }
-
-    /// C `resize_window()` via `resize-window -x`: the layout resizes every pane at the old window size, then
-    /// the window commits its new size before `window-layout-changed` and `window-resized`.
-    #[test]
-    fn resize_window_resizes_panes_before_layout_and_window_notices() {
-        let (tall, wide) = (size(81, 24), size(91, 24));
-        let witness = witness(TALL, 24, "resize-window -t wit:0 -x 91");
-        assert_eq!(
-            witness,
-            Witness {
-                trace: vec![
-                    resized(0, tall),
-                    resized(1, tall),
-                    resized(2, tall),
-                    layout_changed(wide),
-                    ("window-resized", None, wide),
-                ],
-                size: wide,
-                last_layout: None,
-            }
-        );
-    }
 
     /// `window-layout-changed` targets the window's most recent link and samples the active pane at each
     /// dispatch; the payload holds keys only, leaving every reference count at its fixture value.
     #[test]
     fn layout_changed_targets_the_most_recent_link_and_current_active_pane() {
-        let core = crate::app::core::test_support::shared_core();
-        let (window, left, right) = split_window(&core, 80, 24);
-        let session = crate::mux::test_support::register_session(&core, 0, b"layout-trace", 1);
-        let mux = core.mux_borrow();
+        let fixture = S::ServerFixture::new();
+        let (window, left, right) = split_window(fixture.borrow(), 80, 24);
+        let session = crate::mux::test_support::register_session(
+            fixture
+                .borrow()
+                .mux(),
+            0,
+            b"layout-trace",
+            1,
+        );
+        let mux = fixture
+            .borrow()
+            .mux();
         let link = mux.with_registry_mut(|registry| {
             registry.index_session(session);
             let link = registry
@@ -610,11 +941,13 @@ mod tests {
                 .set_current_key(Some(link));
             link
         });
-        crate::server::window_lifecycle::set_link_window(core.server_borrow(), link, window);
+        crate::server::window_lifecycle::set_link_window(fixture.borrow(), link, window);
         let observed = Rc::new(RefCell::new(Vec::new()));
         let received = Rc::clone(&observed);
         let sink = Events::new(
-            core.events_borrow()
+            fixture
+                .borrow()
+                .events()
                 .dispatch(),
         )
         .add_sink(
@@ -623,17 +956,15 @@ mod tests {
                 let mux = context
                     .server()
                     .mux();
-                let mut target = crate::command::target::FindState::default();
-                let mut snapshot = target.snapshot();
-                assert!(
-                    context
-                        .data()
-                        .get_target(mux, &mut snapshot)
-                );
-                target.import_target(snapshot);
-                assert_eq!(target.window_key(), Some(window));
-                assert_eq!(target.session_key(), Some(session));
-                assert_eq!(target.winlink_key(), Some(link));
+                let mut snapshot = crate::kernel::target::ResolvedTarget::ZEROED;
+                assert!(crate::events::test_support::notification_data::get_target(
+                    context.data(),
+                    mux,
+                    &mut snapshot
+                ));
+                assert_eq!(snapshot.window, Some(window));
+                assert_eq!(snapshot.session, Some(session));
+                assert_eq!(snapshot.winlink, Some(link));
                 assert_eq!(
                     context
                         .data()
@@ -642,62 +973,46 @@ mod tests {
                 );
                 received
                     .borrow_mut()
-                    .push(target.pane_key());
+                    .push(snapshot.pane);
             }),
         );
         let assert_unpinned = || {
             mux.with_registry(|registry| {
-                assert_eq!(registry.session_pins(session), Some(1));
+                assert_eq!(model_registry::session_pins(registry, session), Some(1));
                 let usage = registry
                     .window_usage(window)
                     .unwrap();
                 assert_eq!(usage.pins, 1);
-                assert_eq!(registry.pane_pins(left), Some(1));
-                assert_eq!(registry.pane_pins(right), Some(1));
+                assert_eq!(model_registry::pane_pins(registry, left), Some(1));
+                assert_eq!(model_registry::pane_pins(registry, right), Some(1));
             })
         };
 
-        super::layout_changed(core.server_borrow(), window);
+        super::layout_changed(fixture.borrow(), window);
         assert_unpinned();
         mux.with_registry_mut(|registry| {
-            registry
-                .window_mut(window)
-                .unwrap()
-                .set_active_key(Some(right));
+            window::set_active_key(
+                registry
+                    .window_mut(window)
+                    .unwrap(),
+                Some(right),
+            );
         });
-        super::layout_changed(core.server_borrow(), window);
+        super::layout_changed(fixture.borrow(), window);
         assert_unpinned();
 
         assert_eq!(*observed.borrow(), [Some(left), Some(right)]);
         Events::new(
-            core.events_borrow()
+            fixture
+                .borrow()
+                .events()
                 .dispatch(),
         )
         .remove_sink(sink);
     }
 
-    /// C `layout_spread_out()` sends no notice itself; only `select-layout -E` notifies after the fix.
-    #[test]
-    fn spread_out_resizes_panes_before_the_command_notice() {
-        let tall = size(81, 24);
-        let witness = witness(TALL, 24, "select-layout -t wit:0.1 -E");
-        assert_eq!(
-            witness,
-            Witness {
-                trace: vec![resized(0, tall), resized(1, tall), resized(2, tall), layout_changed(tall)],
-                size: tall,
-                last_layout: None,
-            }
-        );
-    }
-
     mod selection_and_zoom {
         use super::*;
-
-        /// Two tiled panes 40 columns wide and pane 2 floating 18x6 at (4, 2); pane 0 is active.
-        const FLOAT: &[u8] = br#"{"V":2,"L":{"t":"h","w":81,"h":24,"x":0,"y":0,"c":[{"t":"p","w":40,"h":24,"x":0,"y":0,"a":true,"i":0},{"t":"p","w":40,"h":24,"x":41,"y":0,"i":1},{"t":"p","w":18,"h":6,"x":4,"y":2,"i":2,"z":0}]}}"#;
-        /// As [`FLOAT`], but tiled pane 0 is one column wide, leaving no room to split it horizontally.
-        const NARROW: &[u8] = br#"{"V":2,"L":{"t":"h","w":81,"h":24,"x":0,"y":0,"c":[{"t":"p","w":1,"h":24,"x":0,"y":0,"a":true,"i":0},{"t":"p","w":79,"h":24,"x":2,"y":0,"i":1},{"t":"p","w":18,"h":6,"x":4,"y":2,"i":2,"z":0}]}}"#;
 
         const EVENTS: &[&str] = &[
             "pane-focus-out",
@@ -730,84 +1045,9 @@ mod tests {
             assert!(crate::server::window_zoom::zoom(
                 fixture
                     .core
-                    .server_borrow(),
+                    .borrow(),
                 fixture.panes[pane]
             ));
-        }
-
-        /// Makes floating pane 2 stay above a later zoom, as `new-pane -A` would.
-        fn float_over_zoom(fixture: &Fixture<'_>) {
-            fixture
-                .core
-                .mux_borrow()
-                .with_registry_mut(|registry| {
-                    registry
-                        .pane_mut(fixture.panes[2])
-                        .unwrap()
-                        .insert_flags(PaneFlags::FLOATOVERZOOM)
-                });
-        }
-
-        /// Zooms tiled pane 0 with floating pane 2 kept above it and active.
-        fn zoom_under_active_float(fixture: &Fixture<'_>) {
-            float_over_zoom(fixture);
-            zoom(fixture, 0);
-            fixture
-                .core
-                .mux_borrow()
-                .with_registry_mut(|registry| {
-                    registry
-                        .window_mut(fixture.window)
-                        .unwrap()
-                        .set_active_key(Some(fixture.panes[2]))
-                });
-        }
-
-        /// C `window_set_active_pane()` with focus-events: the old pane loses and the new pane gains focus
-        /// before `window-pane-changed`.
-        #[test]
-        fn select_pane_moves_focus_before_the_pane_changed_notice() {
-            let witness = observe(
-                TALL,
-                24,
-                EVENTS,
-                |fixture| {
-                    let core = fixture.core;
-                    let globals = core
-                        .mux_borrow()
-                        .globals();
-                    globals
-                        .global_options()
-                        .borrow_mut()
-                        .set_number(b"focus-events", 1);
-                    crate::client::test_support::register_test_client_with_flags_and_session(
-                        core,
-                        b"focused",
-                        ClientFlags::FOCUSED,
-                        Some(fixture.session),
-                    );
-                    core.mux_borrow()
-                        .with_registry_mut(|registry| {
-                            registry
-                                .session_mut(fixture.session)
-                                .unwrap()
-                                .note_attached_client();
-                            registry
-                                .pane_mut(fixture.panes[0])
-                                .unwrap()
-                                .insert_flags(PaneFlags::FOCUSED);
-                        });
-                },
-                queued("select-pane -t wit:0.1"),
-            );
-            assert_eq!(
-                witness,
-                unchanged_window(vec![
-                    seen("pane-focus-out", Some(0)),
-                    seen("pane-focus-in", Some(1)),
-                    seen("window-pane-changed", Some(1)),
-                ])
-            );
         }
 
         /// C window_set_active_pane() commits the terminal viewport and redraws before announcing selection.
@@ -820,13 +1060,15 @@ mod tests {
                 |_| {},
                 |fixture, _| {
                     let core = fixture.core;
-                    let client = crate::client::test_support::register_test_client_with_flags_and_session(
-                        core,
-                        b"viewport-order",
-                        ClientFlags::TERMINAL | ClientFlags::READ_ONLY,
-                        Some(fixture.session),
-                    );
-                    core.client_borrow()
+                    let client = core
+                        .ui()
+                        .client_with(
+                            b"viewport-order",
+                            ClientFlags::TERMINAL | ClientFlags::READ_ONLY,
+                            Some(fixture.session),
+                        );
+                    core.borrow()
+                        .clients()
                         .with_clients_mut(|clients| {
                             let tty = clients
                                 .client_mut(client)
@@ -834,8 +1076,9 @@ mod tests {
                                 .tty_mut();
                             tty.set_size(size(20, 24), tty.cell_pixels());
                         });
-                    crate::server::terminal_viewport::update_window(core.server_borrow(), fixture.window);
-                    core.client_borrow()
+                    crate::server::terminal_viewport::update_window(core.borrow(), fixture.window);
+                    core.borrow()
+                        .clients()
                         .with_clients_mut(|clients| {
                             let client = clients
                                 .client_mut(client)
@@ -851,7 +1094,8 @@ mod tests {
                             client.apply_flags(ClientFlags::empty(), ClientFlags::ALL_REDRAW);
                         });
                     Events::new(
-                        core.events_borrow()
+                        core.borrow()
+                            .events()
                             .dispatch(),
                     )
                     .add_sink(
@@ -893,7 +1137,7 @@ mod tests {
                         }),
                     );
                     assert!(crate::server::pane_selection::set_active_pane(
-                        core.server_borrow(),
+                        core.borrow(),
                         fixture.window,
                         fixture.panes[1],
                         true
@@ -901,42 +1145,6 @@ mod tests {
                 },
             );
             assert_eq!(witness, unchanged_window(vec![seen("window-pane-changed", Some(1))]));
-        }
-
-        /// A malformed request must leave the overlay's current zoom intact without any notices.
-        fn geometry_error_trace(command: &'static str) -> Witness {
-            observe(FLOAT, 24, EVENTS, zoom_under_active_float, move |fixture, io| {
-                queued(command)(fixture, io);
-                assert!(
-                    Windows::new(
-                        fixture
-                            .core
-                            .mux_borrow()
-                    )
-                    .is_zoomed(fixture.window)
-                );
-                assert_eq!(
-                    Windows::new(
-                        fixture
-                            .core
-                            .mux_borrow()
-                    )
-                    .zoomed_pane(fixture.window),
-                    Some(fixture.panes[0])
-                );
-            })
-        }
-
-        /// layout_get_tiled_cell() rejects invalid sizes before pushing an overlay's saved zoom.
-        #[test]
-        fn split_geometry_errors_precede_zoom_policy() {
-            assert_eq!(geometry_error_trace("new-pane -L -l invalid -t wit:0.0"), unchanged_window(Vec::new()));
-        }
-
-        /// layout_get_floating_cell() uses the same boundary for invalid floating placement.
-        #[test]
-        fn floating_geometry_errors_precede_zoom_policy() {
-            assert_eq!(geometry_error_trace("new-pane -x invalid -t wit:0.0"), unchanged_window(Vec::new()));
         }
 
         /// Selecting a pane hidden by zoom unzooms first: restored panes resize, then the unzoom and layout
@@ -961,7 +1169,7 @@ mod tests {
                     assert!(crate::server::pane_selection::set_active_pane(
                         fixture
                             .core
-                            .server_borrow(),
+                            .borrow(),
                         fixture.window,
                         fixture.panes[1],
                         true
@@ -969,54 +1177,6 @@ mod tests {
                 },
             );
             assert_eq!(direct, hidden_selection_trace());
-        }
-
-        /// `select-pane` on a pane hidden by zoom pushes the zoom first, with the same order.
-        #[test]
-        fn select_pane_on_a_hidden_pane_unzooms_before_the_selection() {
-            let witness =
-                observe(TALL, 24, EVENTS, |fixture| zoom(fixture, 0), queued("select-pane -t wit:0.1"));
-            assert_eq!(witness, hidden_selection_trace());
-        }
-
-        fn zoom_trace() -> Witness {
-            unchanged_window(vec![
-                seen("window-pane-changed", Some(1)),
-                seen("pane-resized", Some(1)),
-                seen("window-zoomed", None),
-                seen("window-layout-changed", None),
-            ])
-        }
-
-        /// C `window_zoom()` via `resize-pane -Z`: the target is selected, `layout_init()` resizes it, then
-        /// `window-zoomed` precedes `window-layout-changed`.
-        #[test]
-        fn zoom_resizes_the_target_before_the_zoom_and_layout_notices() {
-            let witness = observe(TALL, 24, EVENTS, |_| {}, queued("resize-pane -Z -t wit:0.1"));
-            assert_eq!(witness, zoom_trace());
-        }
-
-        /// A float kept above the zoom is reassigned without changing its size or the notice order.
-        #[test]
-        fn zoom_reassigns_a_float_over_zoom_without_resizing_it() {
-            let witness = observe(FLOAT, 24, EVENTS, float_over_zoom, queued("resize-pane -Z -t wit:0.1"));
-            assert_eq!(witness, zoom_trace());
-        }
-
-        /// C `window_unzoom()` via `resize-pane -Z`: restored panes resize before `window-unzoomed`, then
-        /// `window-layout-changed`.
-        #[test]
-        fn unzoom_resizes_restored_panes_before_the_unzoom_and_layout_notices() {
-            let witness =
-                observe(TALL, 24, EVENTS, |fixture| zoom(fixture, 0), queued("resize-pane -Z -t wit:0.0"));
-            assert_eq!(
-                witness,
-                unchanged_window(vec![
-                    seen("pane-resized", Some(0)),
-                    seen("window-unzoomed", None),
-                    seen("window-layout-changed", None),
-                ])
-            );
         }
 
         /// C `window_push_zoom()` then `window_pop_zoom()`: the round trip unzooms and zooms the original
@@ -1032,12 +1192,13 @@ mod tests {
                     let windows = Windows::new(
                         fixture
                             .core
-                            .mux_borrow(),
+                            .borrow()
+                            .mux(),
                     );
                     assert!(crate::server::window_zoom::push_zoom(
                         fixture
                             .core
-                            .server_borrow(),
+                            .borrow(),
                         fixture.window,
                         false,
                         true
@@ -1045,7 +1206,7 @@ mod tests {
                     assert!(crate::server::window_zoom::pop_zoom(
                         fixture
                             .core
-                            .server_borrow(),
+                            .borrow(),
                         fixture.window
                     ));
                     assert_eq!(windows.zoomed_pane(fixture.window), Some(fixture.panes[1]));
@@ -1062,117 +1223,6 @@ mod tests {
                     seen("window-layout-changed", None),
                 ])
             );
-        }
-
-        /// Unzooming pane 0: it shrinks back to its tiled cell before the notices.
-        fn unzoom_trace() -> Vec<Observation> {
-            vec![
-                seen("pane-resized", Some(0)),
-                seen("window-unzoomed", None),
-                seen("window-layout-changed", None),
-            ]
-        }
-
-        /// Splitting pane 0 in two: both halves resize, then the spawn's layout notice.
-        fn split_trace() -> Vec<Observation> {
-            vec![
-                seen("pane-resized", Some(0)),
-                seen("pane-resized", Some(3)),
-                seen("window-layout-changed", None),
-            ]
-        }
-
-        /// Zooming pane 0 again after the split.
-        fn rezoom_trace() -> Vec<Observation> {
-            vec![seen("pane-resized", Some(0)), seen("window-zoomed", None), seen("window-layout-changed", None)]
-        }
-
-        /// `split-window` in a zoomed window unzooms for the split and, without `-Z`, stays unzoomed.
-        #[test]
-        fn split_in_a_zoomed_window_stays_unzoomed_without_z() {
-            let witness =
-                observe(TALL, 24, EVENTS, |fixture| zoom(fixture, 0), queued("split-window -d -E -t wit:0.0"));
-            let mut trace = unzoom_trace();
-            trace.extend(split_trace());
-            assert_eq!(witness, unchanged_window(trace));
-        }
-
-        /// `split-window -Z` zooms again after the split.
-        #[test]
-        fn split_with_z_zooms_again_after_the_split() {
-            let witness = observe(
-                TALL,
-                24,
-                EVENTS,
-                |fixture| zoom(fixture, 0),
-                queued("split-window -d -E -Z -t wit:0.0"),
-            );
-            let mut trace = unzoom_trace();
-            // The new pane is spawned for the coming zoom, so only pane 0 resizes for the split.
-            trace.extend([seen("pane-resized", Some(0)), seen("window-layout-changed", None)]);
-            trace.extend(rezoom_trace());
-            assert_eq!(witness, unchanged_window(trace));
-        }
-
-        /// With an active float above the zoom, `split-window` keeps the zoom: it is pushed for the split and
-        /// popped afterwards.
-        #[test]
-        fn split_under_an_active_float_over_zoom_keeps_the_zoom() {
-            let witness =
-                observe(FLOAT, 24, EVENTS, zoom_under_active_float, queued("split-window -d -E -t wit:0.0"));
-            let mut trace = unzoom_trace();
-            trace.extend(split_trace());
-            trace.extend(rezoom_trace());
-            assert_eq!(witness, unchanged_window(trace));
-        }
-
-        /// A split refused for lack of space still restores a zoom kept by an active float.
-        #[test]
-        fn refused_split_under_an_active_float_over_zoom_restores_the_zoom() {
-            let witness =
-                observe(NARROW, 24, EVENTS, zoom_under_active_float, queued("split-window -h -d -E -t wit:0.0"));
-            let mut trace = unzoom_trace();
-            trace.extend(rezoom_trace());
-            assert_eq!(witness, unchanged_window(trace));
-        }
-
-        /// A floating `new-pane` in a zoomed window unzooms and stays unzoomed.
-        #[test]
-        fn new_float_in_a_zoomed_window_stays_unzoomed() {
-            let witness =
-                observe(TALL, 24, EVENTS, |fixture| zoom(fixture, 0), queued("new-pane -d -E -t wit:0.0"));
-            let mut trace = unzoom_trace();
-            trace.extend(new_float_trace());
-            assert_eq!(witness, unchanged_window(trace));
-        }
-
-        /// `new-pane -A` floats over the zoom, so the zoom is pushed and popped around it.
-        #[test]
-        fn new_float_over_zoom_keeps_the_zoom() {
-            let witness =
-                observe(TALL, 24, EVENTS, |fixture| zoom(fixture, 0), queued("new-pane -A -d -E -t wit:0.0"));
-            let mut trace = unzoom_trace();
-            trace.extend(new_float_trace());
-            trace.extend(rezoom_trace());
-            assert_eq!(witness, unchanged_window(trace));
-        }
-
-        /// The new float alone resizes, then the spawn's layout notice.
-        fn new_float_trace() -> Vec<Observation> {
-            vec![seen("pane-resized", Some(3)), seen("window-layout-changed", None)]
-        }
-
-        /// A split refused for lack of space leaves an ordinary zoom undone.
-        #[test]
-        fn refused_split_leaves_an_ordinary_zoom_undone() {
-            let witness = observe(
-                NARROW,
-                24,
-                EVENTS,
-                |fixture| zoom(fixture, 0),
-                queued("split-window -h -d -E -t wit:0.0"),
-            );
-            assert_eq!(witness, unchanged_window(unzoom_trace()));
         }
     }
 }

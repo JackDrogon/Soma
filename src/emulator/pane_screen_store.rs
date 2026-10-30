@@ -156,7 +156,7 @@ impl PaneScreenStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soma_slots::CompanionError;
+    use crate::kernel::test_support::CompanionError;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     /// Screen allocation and metadata stay with their generation through retirement and slot reuse.
@@ -165,7 +165,7 @@ mod tests {
         let key = PaneKey::from_parts(1, 1).unwrap();
         let next = PaneKey::from_parts(1, 2).unwrap();
         let store = PaneScreenStore::default();
-        let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
+        let settings = crate::emulator::test_support::default_settings().window_defaults;
         let mut screens = PaneScreens::new(settings);
         screens
             .base_mut()
@@ -214,10 +214,10 @@ mod tests {
     fn missing_fixtures_do_not_allocate_and_nested_borrows_are_rejected() {
         let key = PaneKey::from_parts(1, 1).unwrap();
         let store = PaneScreenStore::default();
-        let before = crate::process::test_support::allocation_stats::count();
+        let before = soma_test_harness::allocation_count();
         assert!(!store.is_alternate(key));
         assert_eq!(store.with_pane(key, |_| ()), None);
-        assert_eq!(crate::process::test_support::allocation_stats::count(), before);
+        assert_eq!(soma_test_harness::allocation_count(), before);
         let guard = store.borrow();
         assert!(catch_unwind(AssertUnwindSafe(|| store.borrow())).is_err());
         assert!(catch_unwind(AssertUnwindSafe(|| store.borrow_mut())).is_err());

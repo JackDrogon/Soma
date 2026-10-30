@@ -177,7 +177,7 @@ mod tests {
 
         impl Files {
             fn new(case: &str, names: &[&[u8]]) -> Self {
-                let root = crate::test_support::repo_root()
+                let root = soma_test_harness::repo_root()
                     .join("_ref/tmp")
                     .join(format!("glob-{case}-{}", std::process::id()));
                 std::fs::create_dir_all(&root).expect("create glob fixture");

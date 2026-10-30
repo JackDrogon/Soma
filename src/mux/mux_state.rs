@@ -145,7 +145,7 @@ mod tests {
     use super::*;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    use crate::app::core::test_support::test_core;
+    use crate::mux::test_support::MuxFixture;
 
     /// Incomplete marks skip model access, while validation and setting reject nested shared borrows.
     #[test]
@@ -201,13 +201,14 @@ mod tests {
 
     #[test]
     fn shared_borrow_rejects_nested_reads_with_root_assertion_parity() {
-        let core = test_core();
-        let mux = core
-            .mux_borrow()
+        let fixture = MuxFixture::bare();
+        let mux = fixture
+            .mux()
             .mux();
         let registry = mux.borrow_registry();
         let root_read = catch_unwind(AssertUnwindSafe(|| {
-            core.mux_borrow()
+            fixture
+                .mux()
                 .with_registry(|_| ())
         }));
         let state_read = catch_unwind(AssertUnwindSafe(|| mux.borrow_registry()));
@@ -224,8 +225,8 @@ mod tests {
 
     #[test]
     fn shared_borrow_rejects_exclusive_conflicts_and_releases_after_unwind() {
-        let core = test_core();
-        let input = core.mux_borrow();
+        let fixture = MuxFixture::bare();
+        let input = fixture.mux();
         let mux = input.mux();
         let registry = mux
             .registry()

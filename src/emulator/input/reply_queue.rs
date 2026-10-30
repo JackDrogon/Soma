@@ -93,13 +93,10 @@ impl ReplyQueue {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::ReplyQueue;
-
-    use crate::emulator::test_support::input::ReplyCapture;
-
-    impl ReplyCapture for ReplyQueue {
+/// Other crates' tests capture replies too, so this sits outside `mod tests`.
+#[cfg(any(test, feature = "test-support"))]
+mod test_hooks {
+    impl crate::emulator::test_support::input::ReplyCapture for super::ReplyQueue {
         fn capture(&mut self) {
             self.captured = Some(Vec::new());
         }
@@ -111,6 +108,10 @@ mod tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
     mod expiry {
         use super::super::*;
         use crate::platform::get_timer;

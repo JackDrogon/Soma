@@ -12,5 +12,7 @@ mod ui_borrow;
 pub use ui_borrow::{UiBorrow, UiBorrowInit};
 pub mod sort;
 pub mod status;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub(crate) mod window_ui;
 pub mod window_ui_state;

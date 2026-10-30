@@ -173,6 +173,8 @@ pub(crate) fn paste(command: CommandBorrow<'_>, pane: PaneKey, key: Key, bytes: 
 
 #[cfg(test)]
 mod tests {
+    use crate::ui::test_support as U;
+
     /// Synchronized paste skips a peer's mode, but reaches that same opted-in peer after mode exit.
     #[test]
     fn synchronized_paste_skips_a_peer_in_a_mode() {
@@ -180,9 +182,9 @@ mod tests {
         use crate::kernel::key::Key;
         use crate::runtime::test_support::pending_endpoint;
 
-        let core = crate::app::core::test_support::shared_core();
+        let core = crate::command::test_support::shared_core();
         let mux = core.mux_borrow();
-        let (_, source, peer) = crate::mux::test_support::split_window(&core, 41, 5);
+        let (_, source, peer) = crate::command::test_support::root::split_window(&core, 41, 5);
         for pane in [source, peer] {
             let file = std::fs::File::open("/dev/null").unwrap();
             mux.with_pane_process_mut(pane, |record| {
@@ -207,7 +209,7 @@ mod tests {
                 endpoint.pending_write_bytes()
             })
         };
-        crate::mux::test_support::install_mode_screen(&core, peer, Screen::default());
+        crate::ui::mode::test_support::install_mode_screen(core.ui_borrow(), peer, Screen::default());
         super::paste(core.command_borrow(), source, Key::from_char('p'), b"dropped");
         assert_eq!(pending(source), Some(7));
         assert_eq!(pending(peer), Some(0));
@@ -215,7 +217,7 @@ mod tests {
         core.ui_borrow()
             .with_pane_ui_mut(peer, |ui| {
                 let id = ui.remove_mode_from_stack(0);
-                drop(ui.take_mode_entry(id));
+                drop(U::pane_ui::take_mode_entry(ui, id));
             });
         super::paste(core.command_borrow(), source, Key::from_char('p'), b"written");
         assert_eq!(pending(source), Some(14));
@@ -229,7 +231,7 @@ mod tests {
         use crate::kernel::key::Key;
         use crate::runtime::test_support::pending_endpoint;
 
-        let fixture = crate::emulator::test_support::input::PaneFixture::new(0);
+        let fixture = crate::command::test_support::root::PaneFixture::new(0);
         let core = fixture.core();
         let mux = core.mux_borrow();
         let pane = fixture.pane();
@@ -239,7 +241,7 @@ mod tests {
                 .io_mut()
                 .install_endpoint(*pending_endpoint(file.into(), false, true));
         });
-        crate::mux::test_support::install_mode_screen(core, pane, Screen::default());
+        crate::ui::mode::test_support::install_mode_screen(core.ui_borrow(), pane, Screen::default());
         super::paste(core.command_borrow(), pane, Key::from_char('p'), b"dropped");
         assert_eq!(
             mux.with_pane_process_mut(pane, |record| {
@@ -254,7 +256,7 @@ mod tests {
         core.ui_borrow()
             .with_pane_ui_mut(pane, |ui| {
                 let id = ui.remove_mode_from_stack(0);
-                drop(ui.take_mode_entry(id));
+                drop(U::pane_ui::take_mode_entry(ui, id));
             });
         super::paste(core.command_borrow(), pane, Key::from_char('p'), b"written");
         assert_eq!(

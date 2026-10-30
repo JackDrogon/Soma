@@ -410,21 +410,21 @@ mod tests {
 
     #[test]
     fn session_flags_include_later_windows_without_a_target_winlink() {
+        use crate::format::test_support::FormatFixture;
         use crate::kernel::geometry::Size;
-        use crate::mux::session::fixtures::register_session;
-        use crate::mux::window::test_support::pane;
+        use crate::mux::test_support::{model_pane, register_session, win_link};
 
-        let core = crate::app::core::test_support::shared_core();
-        let mux = core.mux_borrow();
-        let session = register_session(&core, 0, b"alerts", 0);
-        let mut tree = crate::format::test_support::tree(&core);
+        let fixture = FormatFixture::new();
+        let mux = fixture.mux();
+        let session = register_session(mux, 0, b"alerts", 0);
+        let mut tree = fixture.tree();
         tree.defaults_by_key(None, Some(session), None, None);
         let format = b"#{session_activity_flag}|#{session_bell_flag}|#{session_silence_flag}";
         assert_eq!(tree.expand(format), b"0|0|0");
 
         let mut links = Vec::new();
         for index in 0..2 {
-            let pane = pane(&core, Size::default());
+            let pane = model_pane(mux, Size::default());
             let window = mux.with_registry(|registry| {
                 registry
                     .pane(pane)
@@ -433,7 +433,9 @@ mod tests {
                     .unwrap()
             });
             links.push(
-                crate::server::session_links::attach(core.server_borrow(), session, window, index).unwrap(),
+                crate::mux::session::Sessions::new(mux)
+                    .link_window(session, window, index)
+                    .unwrap(),
             );
         }
         for (flag, expected) in [
@@ -446,7 +448,7 @@ mod tests {
                     .winlink_mut(links[1])
                     .unwrap();
                 link.clear_alerts();
-                link.add_alerts(flag);
+                win_link::add_alerts(link, flag);
             });
             assert_eq!(tree.expand(format), expected);
         }
@@ -457,7 +459,7 @@ mod tests {
                 .clear_alerts()
         });
         assert_eq!(tree.expand(format), b"0|0|0");
-        let absent = crate::format::test_support::tree(&core);
+        let absent = fixture.tree();
         assert_eq!(session_alert_flag(&absent, WinLinkFlags::ACTIVITY), None);
     }
 

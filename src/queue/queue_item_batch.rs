@@ -14,13 +14,13 @@ pub struct QueueItemBatch(VecDeque<Box<QueueItem>>);
 
 impl QueueItemBatch {
     /// Borrows unqueued items without changing their admission or cancellation responsibility.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn items(&self) -> &VecDeque<Box<QueueItem>> {
         &self.0
     }
 
     /// Mutably borrows unqueued items before admission or explicit cancellation.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn items_mut(&mut self) -> &mut VecDeque<Box<QueueItem>> {
         &mut self.0
     }
@@ -107,41 +107,19 @@ pub fn cmdq_get_error(error: Error) -> QueueItemBatch {
 
 #[cfg(test)]
 mod tests {
-    use crate::command::queue::queues::CommandQueues;
-
-    /// An unqueued token batch releases its retained tree share at explicit cancellation.
-    #[test]
-    fn discarded_continuation_releases_its_tree_owner() {
-        let core = crate::app::core::test_support::test_core();
-        let tree = crate::ui::mode::list::test_support::tree();
-        let capture = crate::ui::mode::list::test_support::lifetime(&tree);
-        let token = core
-            .command_borrow()
-            .tree_continuations()
-            .insert(tree);
-        let batch = super::QueueItemBatch::continuation(
-            b"discarded",
-            super::Continuation::TreeRefresh {
-                token,
-            },
-        );
-        assert_eq!(std::rc::Rc::strong_count(&capture), 2);
-
-        // When
-        CommandQueues::new(core.command_borrow()).discard_batch(batch);
-
-        // Then
-        assert_eq!(std::rc::Rc::strong_count(&capture), 1);
-    }
-
     #[test]
     fn command_items_retain_the_original_list_and_state_until_each_owner_drops() {
         use super::*;
+        use crate::language::ArgValue;
+        use crate::language::test_support::{LanguageFixture, parse_command};
 
-        let core = crate::app::core::test_support::test_core();
-        let list =
-            crate::command::parser::parse(core.command_borrow(), b"set-buffer first ; set-buffer second", None)
-                .unwrap();
+        let fixture = LanguageFixture::new();
+        let mut list = CmdList::new(fixture.groups(), fixture.widths());
+        for word in ["first", "second"] {
+            let mut words = [ArgValue::from("set-buffer"), ArgValue::from(word)];
+            list.append(parse_command(&mut words, None, 0, Default::default()).unwrap());
+        }
+        let list = Rc::new(list);
         let state = Rc::new(QueueState::default());
         let mut batch = cmdq_get_command(Rc::clone(&list), Some(Rc::clone(&state)));
         assert_eq!(

@@ -574,24 +574,24 @@ fn cmdq_find_flag(
 pub(crate) mod tests {
     mod waiter_names {
         use super::super::CommandQueues;
-        use crate::client::test_support::register_test_client;
         use crate::command::queue::cmdq_next;
+        use crate::command::test_support::root::clients::register_test_client;
 
         /// Given named and clientless waiters, when listed by identity, then raw names and empty names survive.
         #[test]
         fn names_come_from_the_invoking_client() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let client = register_test_client(core, b"waiter-\xff");
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 for (client, expected) in [(Some(client), b"waiter-\xff".as_slice()), (None, b"")] {
                     let item = core
                         .client_borrow()
                         .admission()
-                        .append(client, crate::command::test_support::empty_command(core));
+                        .append(client, crate::command::test_support::empty_command(core.client_borrow()));
                     // When / Then
                     let name = CommandQueues::new(core.command_borrow())
                         .item(item)
@@ -619,18 +619,17 @@ pub(crate) mod tests {
 
     mod buffer_failures {
         use super::super::*;
-        use crate::app::core::CoreState;
-        use crate::client;
         use crate::command::queue::cmdq_next;
+        use crate::command::test_support::CommandFixture;
+        use crate::command::test_support::finish_loading;
         use crate::command::test_support::parse_command;
-        use crate::config::test_support::finish_loading;
         use crate::language::{ArgString, ArgValue};
         use crate::queue::cmdq_get_command;
         use crate::runtime::NativeEndpoint;
 
         /// Queues real argv bytes, with a same-group command that must be pruned after failure.
         fn assert_failure(
-            core: &CoreState,
+            core: &CommandFixture,
             words: &[&[u8]],
             current: Option<&FindState>,
             expected: &[u8],
@@ -705,14 +704,14 @@ pub(crate) mod tests {
         /// Given empty buffers and raw-byte names, when commands fail, then each reports once and prunes its group.
         #[test]
         fn lookup_wording_and_group_pruning() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                crate::command::test_support::initialize_options(&owner);
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                finish_loading(core, &mut driver.io_context());
+                crate::command::test_support::initialize_options(owner.mux_borrow());
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 let cases: &[(&[&[u8]], &[u8])] = &[
                     (&[b"delete-buffer"], b"no buffer"),
                     (&[b"delete-buffer", b"-b", b"missing-\xff"], b"unknown buffer: missing-\xff"),
@@ -742,13 +741,13 @@ pub(crate) mod tests {
         /// An exited pane fails before buffer lookup, even when the requested buffer is also missing.
         #[test]
         fn pane_exit_precedes_buffer_lookup() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
-                crate::command::test_support::initialize_options(&owner);
+                let owner = crate::command::test_support::test_core();
+                crate::command::test_support::initialize_options(owner.mux_borrow());
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let (window, pane, _) = crate::mux::layout::test_support::split_window(core, 80, 24);
+                let (window, pane, _) = crate::command::test_support::root::split_window(core, 80, 24);
                 let mux = core.mux_borrow();
                 let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
                 mux.with_registry_and_pane_process_mut(|registry, processes| {
@@ -761,7 +760,7 @@ pub(crate) mod tests {
                         .io_mut()
                         .install_endpoint(NativeEndpoint::create(socket.into(), true, true));
                 });
-                let session = client::test_support::session(core, b"buffers");
+                let session = crate::command::test_support::root::clients::session(core, b"buffers");
                 let link =
                     crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
                 crate::server::session_links::set_current(core.server_borrow(), session, Some(link));
@@ -769,8 +768,8 @@ pub(crate) mod tests {
                 mux.with_registry(|registry| {
                     current.fill_from_winlink_pane(registry, link, pane, FindFlags::empty())
                 });
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                finish_loading(core, &mut driver.io_context());
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 let list = crate::command::parser::parse(core.command_borrow(), b"paste-buffer", None)
                     .unwrap_or_else(|error| panic!("paste command fixture: {:?}", error.message()));
                 let state = Rc::new(mux.with_registry(|registry| {
@@ -834,7 +833,7 @@ pub(crate) mod tests {
 
     mod finder_failures {
         use super::super::*;
-        use crate::config::test_support::finish_loading;
+        use crate::command::test_support::finish_loading;
         use crate::kernel::error::{Code, CommandError, TargetObject};
         use crate::queue::QueueOwner;
         use crate::queue::cmdq_get_command;
@@ -842,13 +841,13 @@ pub(crate) mod tests {
         /// Given unresolved command targets, when dispatched, then the reported error reaches the queue unchanged.
         #[test]
         fn original_error_reaches_queue() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                finish_loading(core, &mut driver.io_context());
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 let globals = core
                     .mux_borrow()
                     .globals();
@@ -934,21 +933,22 @@ pub(crate) mod tests {
 
     mod handler_contracts {
         use super::super::*;
-        use crate::app::core::CoreState;
-        use crate::client::Client;
+        use crate::client::test_support::{client, client_registry};
         use crate::command::queue::cmd_ctx::CommandSnapshot;
-        use crate::config::test_support::finish_loading;
+        use crate::command::test_support::CommandFixture;
+        use crate::command::test_support::finish_loading;
+        use crate::queue::test_support::allocate_item;
 
         /// Given client-bound and clientless items, when reading their identity, then the target is not substituted.
         #[test]
         fn item_client_key_preserves_clientless_and_invoking_identities() {
             // Given
-            let core = crate::app::core::test_support::shared_core();
+            let core = crate::command::test_support::shared_core();
             let key = core
                 .client_borrow()
-                .with_clients_mut(|clients| clients.insert_client(Client::empty()));
+                .with_clients_mut(|clients| client_registry::insert_client(clients, client::empty()));
             for client in [Some(key), None] {
-                let mut items = crate::command::test_support::empty_command(&core).into_inner();
+                let mut items = crate::command::test_support::empty_command(core.client_borrow()).into_inner();
                 let mut item = items
                     .pop_front()
                     .unwrap();
@@ -979,13 +979,13 @@ pub(crate) mod tests {
         }
 
         /// Runs a parsed handler with the same owned snapshot used by the dispatcher, without target lookup.
-        pub(super) fn execute(core: &CoreState, source: &[u8], io: &mut ServerIo<'_>) -> CmdResult {
+        pub(super) fn execute(core: &CommandFixture, source: &[u8], io: &mut ServerIo<'_>) -> CmdResult {
             execute_targets(core, source, FindState::default(), FindState::default(), io)
         }
 
         /// Runs a handler against resolved live targets, without changing production dispatch.
         fn execute_targets(
-            core: &CoreState,
+            core: &CommandFixture,
             command: &[u8],
             source: FindState,
             target: FindState,
@@ -995,7 +995,7 @@ pub(crate) mod tests {
             let list = crate::command::parser::parse(command_pack, command, None)
                 .unwrap_or_else(|error| panic!("handler fixture: {:?}", error.message()));
             let state = Rc::new(QueueState::default());
-            let item = QueueItem::allocate(
+            let item = allocate_item(
                 b"handler-fixture",
                 QueueItemKind::Command {
                     list: Rc::clone(&list),
@@ -1035,10 +1035,9 @@ pub(crate) mod tests {
 
         mod pane_orders {
             use super::*;
-            use crate::client;
 
             /// Real command handlers need the same inherited option defaults as server startup.
-            fn initialize_options(core: &CoreState) {
+            fn initialize_options(core: &CommandFixture) {
                 use crate::config::options::{OPTIONS_TABLE, OptionScope};
                 let mux = core.mux_borrow();
                 for definition in OPTIONS_TABLE {
@@ -1090,15 +1089,15 @@ pub(crate) mod tests {
 
             /// Executes one real move in its own process-local driver.
             fn assert_move_orders(command: &[u8], before: bool) {
-                crate::app::driver::run_role(|| async {
+                crate::command::test_support::run_role(|| async {
                     // Given
-                    let owner = crate::app::core::test_support::test_core();
+                    let owner = crate::command::test_support::test_core();
                     let root = owner.shared_state();
                     let core = root.as_ref();
                     initialize_options(core);
                     let (window, source_pane, target_pane) =
-                        crate::mux::layout::test_support::split_window(core, 81, 24);
-                    let session = client::test_support::session(core, b"orders");
+                        crate::command::test_support::root::split_window(core, 81, 24);
+                    let session = crate::command::test_support::root::clients::session(core, b"orders");
                     let link =
                         crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
                     let mux = core.mux_borrow();
@@ -1116,7 +1115,7 @@ pub(crate) mod tests {
                     mux.with_registry(|registry| {
                         target.fill_from_winlink_pane(registry, link, target_pane, FindFlags::empty())
                     });
-                    let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                    let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
 
                     // When
                     let result = execute_targets(core, command, source, target, &mut driver.io_context());
@@ -1157,14 +1156,14 @@ pub(crate) mod tests {
 
             /// Executes one real rotation in its own process-local driver.
             fn assert_rotation(command: &[u8]) {
-                crate::app::driver::run_role(|| async {
+                crate::command::test_support::run_role(|| async {
                     // Given
-                    let owner = crate::app::core::test_support::test_core();
+                    let owner = crate::command::test_support::test_core();
                     let root = owner.shared_state();
                     let core = root.as_ref();
                     initialize_options(core);
-                    let (window, first, second) = crate::mux::layout::test_support::split_window(core, 81, 24);
-                    let session = client::test_support::session(core, b"rotation");
+                    let (window, first, second) = crate::command::test_support::root::split_window(core, 81, 24);
+                    let session = crate::command::test_support::root::clients::session(core, b"rotation");
                     let link =
                         crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
                     let mux = core.mux_borrow();
@@ -1180,7 +1179,7 @@ pub(crate) mod tests {
                     mux.with_registry(|registry| {
                         target.fill_from_winlink_pane(registry, link, first, FindFlags::empty())
                     });
-                    let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                    let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
 
                     // When
                     let result =
@@ -1217,13 +1216,13 @@ pub(crate) mod tests {
         /// Given invalid handler arguments, when dispatched, then their raw diagnostics and error results stay exact.
         #[test]
         fn handler_errors_keep_bytes_and_failure_results() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                finish_loading(core, &mut driver.io_context());
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 let globals = core
                     .mux_borrow()
                     .globals();
@@ -1285,11 +1284,11 @@ pub(crate) mod tests {
             /// Given aliases and an empty format, when listed, then both one entry and the full table succeed.
             #[test]
             fn empty_command_formats_suppress_output_without_losing_aliases() {
-                crate::app::driver::run_role(|| async {
+                crate::command::test_support::run_role(|| async {
                     // Given
-                    let owner = crate::app::core::test_support::test_core();
+                    let owner = crate::command::test_support::test_core();
                     let core = owner.shared_state();
-                    let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                    let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                     // When / Then
                     for command in [b"list-commands -F '' capturep".as_slice(), b"list-commands -F ''"] {
                         assert_eq!(
@@ -1309,11 +1308,11 @@ pub(crate) mod tests {
             /// Given visible and hidden environment entries, when shown globally, then either filter succeeds.
             #[test]
             fn environment_filters_accept_visible_hidden_and_shell_forms() {
-                crate::app::driver::run_role(|| async {
+                crate::command::test_support::run_role(|| async {
                     // Given
-                    let owner = crate::app::core::test_support::test_core();
+                    let owner = crate::command::test_support::test_core();
                     let core = owner.shared_state();
-                    let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                    let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                     for command in
                         [b"set-environment -g RAW value-\xff".as_slice(), b"set-environment -gh SECRET value"]
                     {
@@ -1344,12 +1343,12 @@ pub(crate) mod tests {
         /// Given byte-valued environment and buffers, when handlers mutate them, then values and success stay exact.
         #[test]
         fn handler_mutations_keep_non_utf8_values() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 // When / Then
                 for source in [b"set-environment -g RAW value-\xfe".as_slice(), b"set-buffer -b raw value-\xfe"]
                 {
@@ -1404,12 +1403,12 @@ pub(crate) mod tests {
         /// Given a named raw-byte buffer, when appended and renamed, then bytes and replacement order stay exact.
         #[test]
         fn buffer_append_and_rename_keep_raw_bytes() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 assert_eq!(
                     execute(core, b"set-buffer -b raw first-\xfe", &mut driver.io_context()).ok(),
                     Some(QueueFlow::Normal)
@@ -1450,14 +1449,14 @@ pub(crate) mod tests {
 
     mod context_snapshots {
         use super::super::*;
-        use crate::config::test_support::finish_loading;
+        use crate::command::test_support::finish_loading;
 
         /// Given a clientless context, when it runs a literal display command, then it logs the unchanged bytes.
         #[test]
         fn clientless_display_keeps_literal_non_utf8_bytes() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let globals = core
@@ -1467,8 +1466,8 @@ pub(crate) mod tests {
                     .global_options()
                     .borrow_mut()
                     .set_default(crate::config::options::OptionDef::find(b"message-limit").unwrap(), None);
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                finish_loading(core, &mut driver.io_context());
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
 
                 // When
                 let result = super::handler_contracts::execute(
@@ -1509,23 +1508,30 @@ pub(crate) mod tests {
         /// Given pending and waiting callbacks, when continued, then pending work still runs and waits run once.
         #[test]
         fn continuing_callbacks_preserves_pending_work_and_never_repeats_waiting_work() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 let command = core.command_borrow();
                 let clients = core.client_borrow();
                 let queues = CommandQueues::new(command);
-                let client = crate::client::test_support::register_test_client(core, b"continuation-wait");
+                let client = crate::command::test_support::root::clients::register_test_client(
+                    core,
+                    b"continuation-wait",
+                );
                 let first = queues.queue_startup_barrier(client);
                 let calls = Rc::new(QueueState::default());
                 clients
                     .admission()
                     .append(
                         Some(client),
-                        crate::command::test_support::recording_command(core, Rc::clone(&calls), b"tail"),
+                        crate::command::test_support::recording_command(
+                            core.client_borrow(),
+                            Rc::clone(&calls),
+                            b"tail",
+                        ),
                     );
 
                 // When / Then
@@ -1602,9 +1608,9 @@ pub(crate) mod tests {
         #[test]
         fn insert_after_preserves_batch_order_and_returns_its_last_item() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let clients = core.client_borrow();
-            let callback = || crate::command::test_support::empty_command(&core);
+            let callback = || crate::command::test_support::empty_command(core.client_borrow());
             let first = clients
                 .admission()
                 .append(None, callback());
@@ -1640,12 +1646,13 @@ pub(crate) mod tests {
         /// Pins C cmdq_remove_group's group-zero exemption and cmdq_next's non-pruning callback errors.
         #[test]
         fn group_zero_callback_errors_leave_later_callbacks_in_order() {
-            crate::app::driver::run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+            crate::command::test_support::run_role(|| async {
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let client = crate::client::test_support::register_test_client(core, b"callback-errors");
-                crate::command::test_support::initialize_options(core);
+                let client =
+                    crate::command::test_support::root::clients::register_test_client(core, b"callback-errors");
+                crate::command::test_support::initialize_options(core.mux_borrow());
                 let clients = core.client_borrow();
                 clients.with_clients_mut(|clients| {
                     clients
@@ -1656,7 +1663,7 @@ pub(crate) mod tests {
                 ControlClients::new(core.control_borrow())
                     .context(client)
                     .start();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 let mut first = None;
                 for label in ["error", "middle", "tail"] {
                     let continuation = if label == "error" {
@@ -1724,12 +1731,13 @@ pub(crate) mod tests {
         /// Pins C cmdq_get_command's empty-list callback, which ignores the supplied list and state.
         #[test]
         fn empty_lists_queue_one_successful_callback_without_retaining_inputs() {
-            crate::app::driver::run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+            crate::command::test_support::run_role(|| async {
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let client = crate::client::test_support::register_test_client(core, b"empty-list");
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let client =
+                    crate::command::test_support::root::clients::register_test_client(core, b"empty-list");
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 let clients = core.client_borrow();
                 let command = core.command_borrow();
                 let list = Rc::new(CmdList::new(
@@ -1787,21 +1795,24 @@ pub(crate) mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use super::super::*;
-        use crate::app::core::CoreState;
-        use crate::app::driver::{RoleDriver, run_role};
         use crate::client::KeyEvent;
-        use crate::client::test_support::register_test_client;
+        use crate::client::test_support::client_registry;
         use crate::command::queue::cmdq_next;
         use crate::command::table::CmdExec;
-        use crate::config::test_support::finish_loading;
+        use crate::command::test_support::CommandFixture;
+        use crate::command::test_support::finish_loading;
+        use crate::command::test_support::root::clients::register_test_client;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::events::Events;
         use crate::format::{FormatFlags, FormatTag};
         use crate::kernel::error::{Error, MuxError, ProcessError};
         use crate::kernel::target::ResolvedTarget;
         use crate::language::ArgumentParseSpec;
+        use crate::language::test_support::command_from_spec;
         use crate::language::{CommandId, CommandSpec};
         use crate::platform::log::{log_add_level, log_open};
         use crate::queue::{ItemLifecycle, QueueItemBatch, QueueOwner, cmdq_get_command};
+        use soma_test_harness::{ChildTest, run_isolated_child};
 
         static FOLLOWUP_COUNT: AtomicUsize = AtomicUsize::new(0);
         static PRUNED_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -1814,7 +1825,7 @@ pub(crate) mod tests {
         fn draining_global_continuations_releases_tree_owners() {
             run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let tree = crate::ui::mode::list::test_support::tree();
                 let capture = crate::ui::mode::list::test_support::lifetime(&tree);
@@ -1835,7 +1846,7 @@ pub(crate) mod tests {
                         ),
                     );
                 assert_eq!(Rc::strong_count(&capture), 2);
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
 
                 // When / Then
                 assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
@@ -1857,54 +1868,11 @@ pub(crate) mod tests {
             "lost_client_late_completion_keeps_remaining_queue_order_child"
         );
 
-        fn run_isolated_child(environment: &str, test: &str) {
-            let output = isolated_child_output(environment, test);
-            assert!(
-                output
-                    .status
-                    .success(),
-                "isolated cmdq child failed: {}\nstdout:\n{}\nstderr:\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-        }
-
         fn isolated_child_output(environment: &str, test: &str) -> std::process::Output {
-            let root = crate::test_support::repo_root();
-            let executable = std::env::current_exe().expect("missing unit-test executable");
-            std::process::Command::new("/usr/bin/timeout")
-                .args([
-                    "--signal=TERM",
-                    "--kill-after=2s",
-                    "10s",
-                    "/usr/bin/bwrap",
-                    "--unshare-all",
-                    "--die-with-parent",
-                    "--new-session",
-                    "--ro-bind",
-                    "/",
-                    "/",
-                    "--tmpfs",
-                    "/tmp",
-                    "--proc",
-                    "/proc",
-                    "--dev",
-                    "/dev",
-                    "--clearenv",
-                    "--setenv",
-                    "PATH",
-                    "/bin:/usr/bin",
-                    "--setenv",
-                    environment,
-                    "1",
-                    "--chdir",
-                ])
-                .arg(root)
-                .arg(executable)
-                .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            ChildTest::new(test)
+                .sandboxed()
+                .env(environment, "1")
                 .output()
-                .expect("failed to launch isolated cmdq child")
         }
 
         /// A registry entry for a test command: no arguments, no targets.
@@ -1964,7 +1932,7 @@ pub(crate) mod tests {
             Ok(QueueFlow::Wait)
         }
 
-        fn test_client(core: &CoreState) -> ClientKey {
+        fn test_client(core: &CommandFixture) -> ClientKey {
             register_test_client(core, b"")
         }
 
@@ -1972,7 +1940,7 @@ pub(crate) mod tests {
         #[test]
         fn cleanup_releases_only_its_retained_client_pin() {
             // Given
-            let core = crate::app::core::test_support::shared_core();
+            let core = crate::command::test_support::shared_core();
             test_client(&core);
             let clients = core.client_borrow();
             let client = clients.with_clients(|clients| clients.client_keys()[0]);
@@ -1993,7 +1961,7 @@ pub(crate) mod tests {
         #[test]
         fn retaining_multiple_pins_preserves_optional_clients() {
             // Given
-            let core = crate::app::core::test_support::shared_core();
+            let core = crate::command::test_support::shared_core();
             let client = test_client(&core);
             let clients = core.client_borrow();
             // When
@@ -2018,12 +1986,12 @@ pub(crate) mod tests {
         #[test]
         fn shutdown_queue_store_does_not_release_other_repository_pins() {
             // Given
-            let core = crate::app::core::test_support::shared_core();
+            let core = crate::command::test_support::shared_core();
             let client = test_client(&core);
             let store = crate::queue::QueueStore::new();
             let clients = core.client_borrow();
             let admission = crate::client::queue_admission::QueueAdmission::new(clients.clients(), &store);
-            admission.append(Some(client), crate::command::test_support::empty_command(&core));
+            admission.append(Some(client), crate::command::test_support::empty_command(core.client_borrow()));
             assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(2));
             // Ordering has the existing empty-before-free contract; item owners remain in the store.
             store.with_queue(QueueOwner::Client(client), |queue| {
@@ -2039,7 +2007,7 @@ pub(crate) mod tests {
             assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(2));
         }
 
-        fn assert_queue_empty(core: &CoreState, key: ClientKey) {
+        fn assert_queue_empty(core: &CommandFixture, key: ClientKey) {
             assert!(
                 core.client_borrow()
                     .queue()
@@ -2049,7 +2017,7 @@ pub(crate) mod tests {
             );
         }
 
-        fn free_test_client(core: &CoreState, key: ClientKey) {
+        fn free_test_client(core: &CommandFixture, key: ClientKey) {
             assert_eq!(
                 core.client_borrow()
                     .with_clients(|clients| clients.client_pins(key)),
@@ -2064,9 +2032,9 @@ pub(crate) mod tests {
         }
 
         /// Releases empty client storage after its production detach operation.
-        fn release_test_client(core: &CoreState, key: ClientKey) {
+        fn release_test_client(core: &CommandFixture, key: ClientKey) {
             let clients = core.client_borrow();
-            assert_eq!(clients.with_clients_mut(|clients| clients.unpin_client(key)), Ok(0));
+            assert_eq!(clients.with_clients_mut(|clients| client_registry::unpin_client(clients, key)), Ok(0));
             clients
                 .queue()
                 .remove_client_queue(key);
@@ -2095,10 +2063,10 @@ pub(crate) mod tests {
 
             reset_counts();
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 let client = test_client(core);
                 let clients = core.client_borrow();
                 let commands = clients.queue();
@@ -2255,10 +2223,10 @@ pub(crate) mod tests {
                 .clear();
 
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 let lost_client = test_client(core);
                 let remaining_client = test_client(core);
                 let clients = core.client_borrow();
@@ -2311,7 +2279,7 @@ pub(crate) mod tests {
                     .queue()
                     .remove_client_queue(lost_client);
                 let lost_owner = clients.with_clients_mut(|clients| {
-                    assert_eq!(clients.unpin_client(lost_client), Ok(0));
+                    assert_eq!(client_registry::unpin_client(clients, lost_client), Ok(0));
                     clients
                         .remove_client(lost_client)
                         .expect("lost test client owner was not removed")
@@ -2363,8 +2331,13 @@ pub(crate) mod tests {
             ..test_entry("test-late-record")
         };
 
-        fn late_recorded(core: &CoreState, label: &[u8]) -> QueueItemBatch {
-            crate::command::test_support::synthetic_command(core, &LATE_RECORD_ENTRY, &[label], None)
+        fn late_recorded(core: &CommandFixture, label: &[u8]) -> QueueItemBatch {
+            crate::command::test_support::synthetic_command(
+                core.client_borrow(),
+                &LATE_RECORD_ENTRY,
+                &[label],
+                None,
+            )
         }
 
         pub(crate) static HANDLERS: &[(&CommandSpec, CmdExec)] = &[
@@ -2419,7 +2392,7 @@ pub(crate) mod tests {
         ];
 
         /// Commands grouped by the production list operations, with hooks disabled.
-        fn command_batch(core: &CoreState, groups: &[&[&'static CommandSpec]]) -> QueueItemBatch {
+        fn command_batch(core: &CommandFixture, groups: &[&[&'static CommandSpec]]) -> QueueItemBatch {
             let list = command_list(core.command_borrow(), groups);
             let state = Rc::new(
                 core.mux_borrow()
@@ -2432,11 +2405,11 @@ pub(crate) mod tests {
         #[test]
         fn noncontiguous_group_successors_are_pruned_before_survivors_run() {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let client = test_client(core);
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 let clients = core.client_borrow();
                 PRUNED_COUNT.store(0, Ordering::SeqCst);
                 SURVIVOR_COUNT.store(0, Ordering::SeqCst);
@@ -2473,7 +2446,7 @@ pub(crate) mod tests {
                         )
                         .add_sink(
                             label.as_bytes(),
-                            crate::events::probe::sink(move |context| {
+                            crate::server::test_support::probe::sink(move |context| {
                                 let clients = context
                                     .server()
                                     .clients();
@@ -2486,7 +2459,7 @@ pub(crate) mod tests {
                         ),
                     );
                     let callback = crate::command::queue::queues::tests::lifecycle_traces::tail_observer(
-                        core,
+                        core.client_borrow(),
                         Rc::clone(&trace),
                         label.as_bytes(),
                         &predecessors,
@@ -2545,10 +2518,10 @@ pub(crate) mod tests {
 
             reset_counts();
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 let client = test_client(core);
                 let batch = command_batch(
                     core,
@@ -2609,7 +2582,7 @@ pub(crate) mod tests {
         /// written once and the `-v` log gets both the `cmdq_error` and xerror's `cmdq_report` line.
         #[test]
         fn typed_failure_logged() {
-            use crate::app::test_support::{child_log, new_run_root, run_child};
+            use soma_test_harness::{child_log, new_run_root, run_child};
             // Given
             let root = new_run_root("cmdq-typed-error");
             // When
@@ -2642,7 +2615,7 @@ pub(crate) mod tests {
             log_add_level();
             log_open(b"typed-error");
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let globals = core
@@ -2652,8 +2625,8 @@ pub(crate) mod tests {
                     .global_options()
                     .borrow_mut()
                     .set_default(crate::config::options::OptionDef::find(b"message-limit").unwrap(), None);
-                let mut driver = RoleDriver::start(owner).unwrap();
-                finish_loading(core, &mut driver.io_context());
+                let mut driver = IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 let batch = command_batch(core, &[&[&TYPED_ERROR_ENTRY, &PRUNED_ENTRY]]);
                 core.client_borrow()
                     .admission()
@@ -2708,10 +2681,10 @@ pub(crate) mod tests {
             }
 
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = RoleDriver::start(owner).expect("failed to start cmdq test driver");
+                let mut driver = IoFixture::start(owner).expect("failed to start cmdq test driver");
                 let clients = core.client_borrow();
                 {
                     let client = test_client(core);
@@ -2725,7 +2698,13 @@ pub(crate) mod tests {
                         core.mux_borrow()
                             .widths(),
                     );
-                    list.append(Command::new(&BOUND_ENTRY, Default::default(), None, 0, Default::default()));
+                    list.append(command_from_spec(
+                        &BOUND_ENTRY,
+                        Default::default(),
+                        None,
+                        0,
+                        Default::default(),
+                    ));
                     let list = Rc::new(list);
                     let bound = Rc::downgrade(&list);
                     clients
@@ -2807,7 +2786,7 @@ pub(crate) mod tests {
                 .clients()
                 .queue()
                 .with_item(item, |item| {
-                    if let Some(command) = item.command()
+                    if let Some(command) = crate::queue::test_support::item_command(item)
                         && std::ptr::eq(command.entry(), &Q_RECORD)
                     {
                         let mut name = vec![b'['];
@@ -3028,14 +3007,14 @@ pub(crate) mod tests {
                         .list_groups(),
                 );
                 for &entry in *group {
-                    list.append(Command::new(entry, Default::default(), None, 0, Default::default()));
+                    list.append(command_from_spec(entry, Default::default(), None, 0, Default::default()));
                 }
             }
             Rc::new(list)
         }
 
         fn queue_list(
-            core: &CoreState,
+            core: &CommandFixture,
             client: Option<ClientKey>,
             groups: &[&[&'static CommandSpec]],
             state: Rc<QueueState>,
@@ -3062,10 +3041,10 @@ pub(crate) mod tests {
             }
 
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 let clients = core.client_borrow();
                 let command = core.command_borrow();
                 core.set_socket_path(
@@ -3251,7 +3230,7 @@ pub(crate) mod tests {
             if std::env::var_os(PENDING_FREE_CHILD_ENV).is_none() {
                 return;
             }
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let client = test_client(&core);
             core.client_borrow()
                 .admission()
@@ -3265,15 +3244,17 @@ pub(crate) mod tests {
 
     mod insert_hook_tests {
         use super::super::*;
-        use crate::app::core::CoreState;
-        use crate::events::{Events, Notification, probe};
+        use crate::command::test_support::CommandFixture;
+        use crate::events::{Events, Notification};
         use crate::language::Args;
         use crate::language::catalogue::session::CMD_NEW_SESSION_ENTRY;
+        use crate::language::test_support::command_from_spec;
         use crate::queue::QueueOwner;
         use crate::queue::cmdq_get_command;
+        use crate::server::test_support::probe;
         use std::cell::{Cell, RefCell};
 
-        fn hook_item(core: &CoreState, flags: QueueStateFlags) -> QueueItemId {
+        fn hook_item(core: &CommandFixture, flags: QueueStateFlags) -> QueueItemId {
             // The hook only reads the arguments; any real entry will do.
             let entry = &CMD_NEW_SESSION_ENTRY;
             let mut list = CmdList::new(
@@ -3283,7 +3264,7 @@ pub(crate) mod tests {
                 core.mux_borrow()
                     .widths(),
             );
-            list.append(Command::new(entry, Args::default(), None, 0, Default::default()));
+            list.append(command_from_spec(entry, Args::default(), None, 0, Default::default()));
             let state = Rc::new(
                 core.mux_borrow()
                     .with_registry(|_registry| QueueState::new(None, None, flags)),
@@ -3294,7 +3275,7 @@ pub(crate) mod tests {
                 .append(None, item)
         }
 
-        fn free_hook_item(core: &CoreState, item: QueueItemId) {
+        fn free_hook_item(core: &CommandFixture, item: QueueItemId) {
             let commands = core
                 .client_borrow()
                 .queue();
@@ -3319,7 +3300,7 @@ pub(crate) mod tests {
 
         #[test]
         fn cmdq_insert_hook_skips_the_name_when_hooks_are_disabled() {
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let built = Cell::new(false);
             let item = hook_item(&core, QueueStateFlags::NO_HOOKS);
             CommandQueues::new(core.command_borrow())
@@ -3334,7 +3315,7 @@ pub(crate) mod tests {
 
         #[test]
         fn cmdq_insert_hook_fires_raw_and_dynamic_names() {
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let events = core.events_borrow();
             let captured = Rc::new(RefCell::new(Vec::new()));
             let item = hook_item(&core, QueueStateFlags::empty());
@@ -3382,7 +3363,7 @@ pub(crate) mod tests {
         #[test]
         fn long_hook_names_reach_their_matching_sink() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let text = vec![b'x'; 6193];
             let fired = Rc::new(Cell::new(false));
             let captured = Rc::clone(&fired);
@@ -3417,11 +3398,13 @@ pub(crate) mod tests {
         //! Isolate logging to observe composed and copied messages at the print sink.
 
         use std::path::{Path, PathBuf};
-        use std::process::{Command, Output};
+        use std::process::Output;
+        use std::time::Duration;
 
         use crate::command::queue::queues::CommandQueues;
         use crate::platform::log::{log_add_level, log_open};
         use crate::queue::QueueOwner;
+        use soma_test_harness::ChildTest;
 
         const MESSAGE_SIZE: usize = 6151;
 
@@ -3465,7 +3448,7 @@ pub(crate) mod tests {
         }
 
         fn new_run_root(case: &str) -> PathBuf {
-            let run_root = crate::test_support::repo_root()
+            let run_root = soma_test_harness::repo_root()
                 .join("_ref/tmp")
                 .join(format!("print-paths-{case}-{}", std::process::id()));
             std::fs::create_dir_all(&run_root).expect("failed to create print failure test directory");
@@ -3473,18 +3456,13 @@ pub(crate) mod tests {
         }
 
         fn run_child(run_root: &Path, child_test: &str) -> Output {
-            let executable = std::env::current_exe().expect("missing current unit-test executable");
-            let mut child = Command::new("/usr/bin/timeout");
-            child
-                .args(["--signal=TERM", "--kill-after=1s", "5s"])
-                .arg(executable)
-                .args(["--exact", child_test, "--nocapture", "--test-threads=1"])
+            let child = ChildTest::new(child_test)
                 .env(CHILD_ENV, "1")
                 .env("LC_ALL", "C")
                 .current_dir(run_root);
             child
+                .timeout(Duration::from_secs(5))
                 .output()
-                .expect("failed to launch print failure child")
         }
 
         /// The child's log, or an empty string when the run produced none.
@@ -3529,11 +3507,11 @@ pub(crate) mod tests {
 
             let message = payload(MESSAGE_SIZE);
             // A global queue item has no client, which keeps the case to the print path.
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let commands = core
                 .client_borrow()
                 .queue();
-            let batch = crate::command::test_support::empty_command(&core);
+            let batch = crate::command::test_support::empty_command(core.client_borrow());
             let item = core
                 .client_borrow()
                 .admission()
@@ -3562,7 +3540,7 @@ pub(crate) mod tests {
 
             // A null client keeps the case to the copy itself.
             let message = payload(MESSAGE_SIZE - 1);
-            let core = crate::app::core::CoreState::new();
+            let core = crate::command::test_support::CommandFixture::new();
             crate::server::client_print::print_client(core.server_borrow(), None, true, &message);
         }
     }

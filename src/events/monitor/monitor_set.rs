@@ -187,6 +187,34 @@ pub fn monitor_create_client(
     MonitorSet::register(monitors, deadlines, Some(client), None, MonitorRecipient::Control)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{
+        DeadlineState, EventMonitorState, HookMonitorKey, MonitorKey, MonitorSet, SessionKey, Sessions,
+    };
+    use crate::events::monitor::monitor_targets::test_hooks::keys;
+
+    /// `MonitorSet::for_session`.
+    pub fn for_session(
+        sessions: Sessions<'_>,
+        monitors: &EventMonitorState,
+        deadlines: &DeadlineState,
+        session: Option<SessionKey>,
+        hook: HookMonitorKey,
+    ) -> MonitorKey {
+        MonitorSet::for_session(sessions, monitors, deadlines, session, hook)
+    }
+
+    /// The window history of the subscription `name`, as `(window id, link index)` in storage order; `None` without
+    /// that subscription.
+    pub fn window_history(set: &mut MonitorSet, name: &[u8]) -> Option<Vec<(u32, u32)>> {
+        let item = set
+            .items_mut()
+            .find(name)?;
+        Some(keys(item.windows_mut()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DeadlineState, EventMonitorState, MonitorRecipient, MonitorSet, monitor_create_client};
@@ -196,27 +224,40 @@ mod tests {
 
     #[test]
     fn target_sweep_forgets_values_across_the_nonzero_generation_boundary() {
-        use crate::app::core::test_support::test_core;
         use crate::events::monitor::monitor_item::MonitorObservation;
         use crate::events::monitor::test_support::key;
         use crate::events::monitor::{MonitorNotifyFlags, MonitorRef, MonitorTargetKind};
+        use crate::events::test_support::EventsFixture;
         use crate::kernel::model_key::HookMonitorKey;
         use crate::mux::session::Sessions;
         use bstr::BString;
 
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let core = test_core();
+        let fixture = EventsFixture::new();
         let monitor_key = MonitorSet::for_session(
-            Sessions::new(core.mux_borrow()),
-            core.monitor_borrow()
+            Sessions::new(
+                fixture
+                    .borrow()
+                    .mux(),
+            ),
+            fixture
+                .borrow()
+                .monitors()
                 .monitors(),
-            core.mux_borrow()
+            fixture
+                .borrow()
+                .mux()
                 .deadlines(),
             None,
             HookMonitorKey::from_parts(1, 1).unwrap(),
         );
-        let monitor = MonitorRef::new(core.monitor_borrow(), monitor_key);
+        let monitor = MonitorRef::new(
+            fixture
+                .borrow()
+                .monitors(),
+            monitor_key,
+        );
         monitor.subscribe(
             b"targets",
             MonitorTargetKind::MONITOR_ALL_PANES,
@@ -224,8 +265,9 @@ mod tests {
             b"#{session_name}",
             MonitorNotifyFlags::INITIAL,
         );
-        let records = core
-            .monitor_borrow()
+        let records = fixture
+            .borrow()
+            .monitors()
             .monitors()
             .registry();
         let mut registry = records.borrow_mut();
@@ -248,7 +290,9 @@ mod tests {
                 b"targets",
                 MonitorObservation::Pane(key(1, 0), Some(generation)),
                 BString::from(b"remembered".as_slice()),
-                core.turn_clock()
+                fixture
+                    .borrow()
+                    .turn_clock()
                     .now(),
             )
             .expect("initial target reports");

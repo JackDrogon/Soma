@@ -45,12 +45,13 @@ affinity 会传给 benchmark 线程；实际 `Cpus_allowed_list` 写入 `preflig
 ## 纯 parser 计时契约（保持不变）
 
 - Criterion 固定 **0.8.2**，仅启用 `cargo_bench_support` 和 `html_reports`；关闭默认的额外
-  features。 bench profile：`opt-level=3`、thin LTO、`codegen-units=1`。bench 经 `#[path]` 把全部源码编成单 crate，
-  thin LTO 下仍是整体优化；release 自 P4 拆 crate 起改为 fat LTO（多 crate 时 thin 丢跨 crate 内联），bench 不随之改，以保持与历史 bench 数据可比。
+  features。 bench profile：`opt-level=3`、thin LTO、`codegen-units=1`。2026-10-29（LIA-277）起 bench 是各上下文 crate 的
+  普通依赖方（不再经 `#[path]` 把全部源码编成单 crate），根 `CoreState` 换成 `command::test_support::CommandFixture`
+  （同一 `CommandBorrow` 装配）。thin LTO 下跨 crate 内联不如整体优化，**此前的 bench 数据与之后的不可混算**；profile 不改。
 - 默认 30 samples、1 秒 warmup、2 秒 measurement、95% CI；Criterion 对慢负载可能延长采样。 CLI
   允许覆盖这些参数，覆盖后属于另一次测量配置。
-- Core 在计时外调用现有 `CoreState::new()`：POSIX 时间 locale、空环境，仅设置
-  `HOME=/home/bench`。纯解析不创建需 `CoreOwner` 清理的角色资源，没有额外 app helper。
+- Core 在计时外调用 `CommandFixture::new()`：POSIX 时间 locale、空环境，仅设置
+  `HOME=/home/bench`。纯解析不创建需角色 owner 清理的资源，没有额外 app helper。
 - 输入固定 `bench.conf:1`，两边均用 `PARSE_ONLY|NO_ALIAS`。赋值仍校验但不改变环境； `%if`
   格式展开仍属于 grammar 动作。build 阶段的命令查找、别名展开和 CmdList 创建全部排除。
 - `iter_batched_ref` 的 setup 创建 context 和 buffer source，routine 只调用纯解析入口，返回 **拥有型
@@ -276,3 +277,10 @@ parse skeleton、归约与计时接线均不变。适配前实测 SHA-256 为
 同名访问器调用、`LogBytes(..)` 元组构造改为 `LogBytes::new(..)`（字段不再跨 crate 可见）；lexer、九张表、parse
 skeleton、归约、日志与计时接线均不变。适配前为上段记录的 `c6811459…`，适配后（rustfmt 后）实测 SHA-256 为
 `a3a367c2abb2a0a23710e0c617f9ef44a476a08186446c313920d33e49a25fa3`。
+
+2026-10-29 bench 改为普通依赖（LIA-277）后，OLD fixture 只改四处接线：根类型导入改为
+`CommandFixture as CoreState`；`CommandQueues::item(..).print_fmt`、`FindState::is_valid`/`fill_from_client`
+与三个 key 访问器（读 `snapshot()` 的同名字段）改调 `command::test_support` 里同名的转调（这些项是 crate 私有的）。
+lexer、九张表、parse skeleton、归约、日志与计时接线均不变。适配前实测 SHA-256 为
+`35bbde68e8233b554256afa8c6c9e9053535609da10b2f5b5a0c57c838875ced`，适配后为
+`905bfaa74eb4a3b736c4b946b8120960cd7fda043dac7cd4a26f13298c80688f`（rustfmt 前，以最终提交为准）。

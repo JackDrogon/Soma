@@ -1,7 +1,12 @@
-use crate::emulator::drawing_context::DrawingContext;
-use crate::emulator::screen_output::{DrawingRanges, Redraw, ScreenOutput, ScreenOutputCommand};
+use crate::emulator::PaneScreenStore;
+use crate::emulator::drawing_context::{DrawingContext, RedrawRoute};
+use crate::emulator::screen::ScreenMode;
+use crate::emulator::screen_output::{
+    DrawingFlags, DrawingRanges, Redraw, ScreenOutput, ScreenOutputCommand, clip_window_span,
+};
 use crate::emulator::screen_write::drawing_screen::DrawingScreen;
 use crate::emulator::screen_write::{InitDrawingContext, WriterScreen, WriterTarget};
+use crate::kernel::cell::GRID_DEFAULT_CELL;
 use crate::kernel::geometry::Point;
 use crate::kernel::model_key::PaneKey;
 use std::fmt;
@@ -86,7 +91,7 @@ impl WriterDispatchState {
     }
 
     /// Writer-local overlap answer, or `None` until a check has begun; not a live layout query.
-    pub fn cached_obscuration(&self) -> Option<bool> {
+    fn cached_obscuration(&self) -> Option<bool> {
         self.flags
             .contains(WriterFlags::CHECKED_IF_OBSCURED)
             .then_some(
@@ -96,13 +101,13 @@ impl WriterDispatchState {
     }
 
     /// Marks the overlap cache initialized before the output service inspects other panes.
-    pub fn begin_obscuration_check(&mut self) {
+    fn begin_obscuration_check(&mut self) {
         self.flags
             .insert(WriterFlags::CHECKED_IF_OBSCURED);
     }
 
     /// Stores the overlap result after `begin_obscuration_check()`, preserving other writer flags.
-    pub fn cache_obscuration(&mut self, obscured: bool) {
+    fn cache_obscuration(&mut self, obscured: bool) {
         self.flags
             .set(WriterFlags::OBSCURED, obscured);
     }
@@ -125,11 +130,17 @@ impl WriterDispatchState {
         command: ScreenOutputCommand<'_>,
         context: &mut DrawingContext,
     ) {
+        if self
+            .pane
+            .is_none()
+        {
+            return;
+        }
         host.send(self, screen, command, context);
     }
 
-    /// Prepares one command's placement/style and optional sync/overlap checks via the output service.
-    /// The service preserves source-screen release around any model reads or callbacks.
+    /// Resets and captures pre-update drawing facts, then initializes target style and synchronization.
+    /// Port of `screen_write_initctx()`; pane model reads and callbacks run with the source screen released.
     pub(crate) fn initialize(
         &mut self,
         host: &dyn ScreenOutput,
@@ -138,10 +149,54 @@ impl WriterDispatchState {
         is_sync: bool,
         check_obscured: bool,
     ) {
-        host.initialize(self, screen, context, is_sync, check_obscured);
+        // Step 1: capture screen facts before target initialization may re-enter the pane.
+        *context = DrawingContext::default();
+        context.capture_drawing_state(screen);
+        *context.defaults_mut() = GRID_DEFAULT_CELL;
+
+        // Step 2: detached targets initialize locally; pane placement requires a released screen.
+        let needs_sync = match self.pane {
+            None => {
+                if let Some(initialize) = self.initializer() {
+                    initialize(
+                        self.target()
+                            .clone(),
+                        context,
+                    );
+                    context.apply_palette_defaults();
+                } else {
+                    context.set_redraw_route(Some(RedrawRoute::Pane));
+                }
+                is_sync
+            }
+            Some(pane) => screen.released(|| {
+                if check_obscured && self.pane_is_obscured(host) {
+                    context
+                        .flags_mut()
+                        .insert(DrawingFlags::PANE_OBSCURED);
+                }
+                context.set_redraw_route(Some(RedrawRoute::Pane));
+                host.install_pane_target(context, pane);
+                !self.sync_started() && (host.pane_needs_sync(pane) || is_sync)
+            }),
+        };
+
+        // Step 3: attempt synchronization setup at most once for this writer.
+        if self.sync_started() {
+            return;
+        }
+        if needs_sync {
+            context
+                .flags_mut()
+                .insert(DrawingFlags::SYNC);
+        }
+        self.send(host, screen, ScreenOutputCommand::SyncStart, context);
+        self.mark_sync_started();
     }
 
-    /// Sets requested emission cursor axes; an absent axis leaves that screen coordinate unchanged.
+    /// Moves specified screen axes, preserving the pending-wrap column at exactly the screen width.
+    /// Port of `screen_write_set_cursor()`; pane writers release the screen before arming a single
+    /// coalesced 10 ms window-offset deadline. Unspecified axes and an already matching cursor stay unchanged.
     pub(crate) fn set_cursor(
         &self,
         host: &dyn ScreenOutput,
@@ -149,12 +204,38 @@ impl WriterDispatchState {
         x: Option<u32>,
         y: Option<u32>,
     ) {
-        host.set_cursor(self, screen, x, y);
+        if x == Some(screen.cursor_x()) && y == Some(screen.cursor_y()) {
+            return;
+        }
+        if let Some(x) = x {
+            let width = screen
+                .grid()
+                .width();
+            let x = if x > width {
+                width
+                    .checked_sub(1)
+                    .unwrap_or(u32::MAX)
+            } else {
+                x
+            };
+            screen.set_cursor_x(x);
+        }
+        if let Some(y) = y {
+            let height = screen
+                .grid()
+                .height();
+            screen.set_cursor_y(if height != 0 && y >= height { height - 1 } else { y });
+        }
+        let Some(pane) = self.pane else { return };
+        screen.released(|| host.cursor_moved(pane));
     }
 
     /// Resolves this target's signed origin in window cells without retaining a model borrow.
     pub(crate) fn pane_offset(&self, host: &dyn ScreenOutput) -> Point<i32> {
-        host.pane_offset(self)
+        let Some(pane) = self.pane else {
+            return Point::default();
+        };
+        host.pane_offset(pane)
     }
 
     /// Resolves uncovered half-open window columns for a signed window row, releasing the screen for queries.
@@ -166,23 +247,65 @@ impl WriterDispatchState {
         y: i32,
         width: u32,
     ) -> DrawingRanges {
-        host.uncovered_ranges(self, screen, x, y, width)
+        let Some(pane) = self.pane else {
+            return clip_window_span(x, y, width)
+                .map(|(px, nx)| px..px + nx)
+                .into_iter()
+                .collect();
+        };
+        host.uncovered_ranges(pane, screen, x, y, width)
     }
 
     /// Resolves pane overlap once per writer, retaining the result in this state's cache.
     pub(crate) fn pane_is_obscured(&mut self, host: &dyn ScreenOutput) -> bool {
-        host.pane_is_obscured(self)
+        let Some(pane) = self.pane else { return false };
+        if let Some(obscured) = self.cached_obscuration() {
+            return obscured;
+        }
+        self.begin_obscuration_check();
+        let obscured = host.pane_is_obscured(pane);
+        self.cache_obscuration(obscured);
+        obscured
     }
 
-    /// Tests an in-bounds visible-row span for immediate output, tracking dirty rows while sync holds it.
+    /// Decides whether incremental rows can be emitted now, without retaining the screen borrow.
+    /// Port of `screen_write_should_draw_lines()`; redraw/drop suppress output, while synchronized
+    /// panes record the clamped dirty rows and return false. Detached synchronized screens emit nothing.
     pub(crate) fn should_draw_lines(
         &self,
-        host: &dyn ScreenOutput,
+        screens: &PaneScreenStore,
         screen: &mut WriterScreen<'_>,
         y: u32,
         count: u32,
     ) -> bool {
-        host.should_draw_lines(self, screen, y, count)
+        let syncing = screen
+            .mode()
+            .contains(ScreenMode::SYNC);
+        let rows = screen
+            .grid()
+            .height();
+        screen.released(|| {
+            if let Some(key) = self.pane {
+                let redrawn = screens.drawing_suppressed(key);
+                if redrawn {
+                    return false;
+                }
+            }
+            if !syncing {
+                return true;
+            }
+            let Some(key) = self.pane else { return false };
+            if y >= rows || count == 0 {
+                return false;
+            }
+            screens
+                .with_pane_mut(key, |pane| {
+                    pane.sync_output_mut()
+                        .mark(rows, y, count.min(rows - y));
+                })
+                .expect("writer pane screens are registered");
+            false
+        })
     }
 
     /// Routes a visible-row redraw through the output service with the source screen released as needed.
@@ -215,6 +338,12 @@ impl WriterDispatchState {
         command: ScreenOutputCommand<'_>,
         redraw: Redraw,
     ) {
+        if self
+            .pane
+            .is_none()
+        {
+            return;
+        }
         host.dispatch_or_redraw(self, screen, context, command, redraw);
     }
 

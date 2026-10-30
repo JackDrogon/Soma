@@ -105,7 +105,7 @@ pub(crate) fn bench_all() {
     assert!(out.is_absolute(), "output directory must be absolute");
     std::fs::create_dir_all(&out).expect("Criterion output directory");
     // Pure parsing creates no role tasks, event registrations or command lists requiring owner cleanup.
-    let core = crate::app::core::CoreState::new();
+    let core = crate::command::test_support::CommandFixture::new();
     core.mux_borrow()
         .globals()
         .global_environment()

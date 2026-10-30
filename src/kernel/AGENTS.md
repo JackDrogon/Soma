@@ -1,6 +1,6 @@
 # kernel 共享内核
 
-多上下文共享的领域值与策略；纯文本计算在 `src/text/`，配置解释在 `src/config/`。
+多上下文共享的领域值与策略；纯文本计算在 `crates/soma-text/src/`，配置解释在 `src/config/`。
 
 | 关注点                         | 位置                                                                |
 | ------------------------------ | ------------------------------------------------------------------- |
@@ -18,7 +18,7 @@
 | 命名与排序策略（`SortCriteria`、`SortOrder`） | `name.rs`、`sort.rs` |
 | job 身份 `JobId`（资源身份 `ResourceId`、`IoEpoch`、`PhysicalOffset` 已归 `crates/soma-runtime/src/identity.rs`） | `identity.rs` |
 | 命令参数与布局选项共用的数字/百分比解析（`parse_number`、`parse_percentage`，拒绝原因 `NumberRefusal`） | `number.rs` |
-| 代际键与 slot 存储：kernel 内路径 `kernel::slots` 只重导出 std-only 的 `crates/soma-slots`（`Key`、`SlotMap`、`CompanionSlots`；生产代码不写出 `CompanionError`，测试直接用 `soma_slots::CompanionError`；runtime 也直接依赖它） | `slots.rs` |
+| 代际键与 slot 存储：kernel 内路径 `kernel::slots` 只重导出 std-only 的 `crates/soma-slots`（`Key`、`SlotMap`、`CompanionSlots`；生产代码不写出 `CompanionError`，测试经 `kernel::test_support::CompanionError`——只有 kernel 与 runtime 可依赖 soma-slots；runtime 也直接依赖它） | `slots.rs` |
 | 日志里的对象名：可选 key 按 C `%p` 的形状打印（`0x…`/`(nil)`），对象身份只来自 key，不用地址（设计 `docs/slots-design.md` §6） | `log_key.rs`（`LogKey`） |
 | 跨上下文 typed 模型 key 与唯一编码宏 | `model_key.rs`（`model_key!`、`SessionKey`…`FormatJobKey`，含 job 拥有者 `RunShellKey`、`IfShellKey`；只由签发它的 registry 解释） |
 | client keep-alive pin `ClientPin`：`#[must_use]`、不可 Clone、无 `Drop`；只由 client registry 签发（`client::ClientPins::retain` 等），由 `client::ClientPins::release`（`ClientView::release_pin` 委托它）消费，关机随仓库整体析构 | `model_key.rs` |
@@ -30,10 +30,11 @@
 | pane 表现状态的模型侧投影 `PaneModeFacts`（不存入模型） | `pane_mode_facts.rs` |
 | 带保留计数的 owner 表（值按值存放；无计数的表直接用 `slots::SlotMap`） | `owners/pinned_owners.rs`（`PinnedOwners`、`PinError`）、`owners/window_owners.rs`（`WindowOwners`，link 与 pin）、`owners/use_count.rs`（唯一的计数增减规则） |
 | 调用侧 UTF-8 日志/fatal 包装 | `utf8/width_table_ext.rs`（`WidthTableExt`）、`utf8/utf8_char_ext.rs`（`Utf8CharExt`）、`utf8/diagnostics.rs` |
-| kernel 测试 fixture | `test_support.rs` |
+| kernel 测试 fixture（`cfg(any(test, feature = "test-support"))`：别的 crate 的测试经 dev-dependency 打开 `soma-kernel/test-support` 使用；`pack` 代替只在 crate 内可见的 `CharacterTable::pack`；该 feature 同时打开 model key 的 `from_parts`） | `test_support.rs` |
 
 - `CoreState` 直接分持 `Rc<WidthTable>` 与 `Rc<CharacterTable>`，不再有两表聚合。Key 名称、option
   渲染与 packed 操作只借字符表，Key 名称解析与 TTY 解码显式借两表；宽度诊断只借宽度表。
+- 单元测试在 `soma-kernel` 自己的 lib 测试目标里运行（`just test-lib` 带 `-p soma-kernel`），只能用 kernel 与它的依赖。
 - 单元测试留在实现文件末尾：packed 存储测试在 `packed_char.rs`，日志/fatal 与诊断包装契约在
   `utf8/` 的 `width_table_ext.rs`、`utf8_char_ext.rs`，两表的根组合及句柄生命周期在 `src/app/core.rs`；没有 kernel 根 fixture 出口。
 - 纯 owner 容器测试在 `owners/` 各实现文件末尾（资源身份测试随类型在 `crates/soma-runtime/src/identity.rs`，slot 存储测试随实现在

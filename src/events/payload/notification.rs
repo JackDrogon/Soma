@@ -108,13 +108,13 @@ define_notifications! {
 #[cfg(test)]
 mod tests {
     use super::{Notification, NotificationData};
-    use crate::app::core::CoreState;
     use crate::events::monitor::test_support::visited;
+    use crate::events::test_support::EventsFixture;
     use bstr::{BString, ByteSlice};
 
     #[test]
     fn notification_kind_installs_the_event_item_without_losing_empty_values() {
-        let core = CoreState::new();
+        let fixture = EventsFixture::new();
         let mut data = NotificationData::new();
         data.set(b"pane", b"");
 
@@ -127,7 +127,7 @@ mod tests {
         assert_eq!(payload.get(b"pane"), Some(b"".as_bstr()));
         assert_eq!(payload.get(b"missing"), None);
         assert_eq!(
-            visited(&core, payload),
+            visited(fixture.borrow(), payload),
             [(BString::from(b"event"), b"pane-mode-changed".to_vec()), (BString::from(b"pane"), Vec::new()),]
         );
     }

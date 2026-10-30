@@ -554,20 +554,15 @@ pub fn save_binding_defaults(bindings: &KeyBindings) {
 
 #[cfg(test)]
 pub(super) mod tests {
-    //! Key tables against a fresh role root for each test.
+    //! Key tables against a fresh binding fixture for each test.
 
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::app::core::test_support::test_core;
-    use crate::client::remove_key_table;
-    use crate::command::interaction::key_dispatch::key_bindings_dispatch;
-    use crate::command::queue::queues::CommandQueues;
     use crate::config::key_bindings::KeyTable;
     use crate::config::key_bindings::key_binding_order;
-    use crate::kernel::client_flags::ClientFlags;
     use crate::kernel::key::KeyModifiers;
     use crate::kernel::sort::{SortCriteria, SortOrder};
     use crate::language::CmdList;
+    use crate::language::test_support::LanguageFixture;
     use bstr::BStr;
     use std::cmp::Ordering;
     use std::rc::Rc;
@@ -579,33 +574,18 @@ pub(super) mod tests {
         #[test]
         fn recreation_does_not_change_a_retained_byte_table() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let clients = core.client_borrow();
+            let fixture = BindingFixture::new();
             let name = b"retained-\xff\0ignored";
             let key = Key::from_char('r');
-            let commands = Rc::new(CmdList::new(
-                clients
-                    .queue()
-                    .list_groups(),
-                core.mux_borrow()
-                    .widths(),
-            ));
-            clients
+            let commands = fixture.empty_list();
+            fixture
                 .bindings()
-                .add(
-                    core.format_borrow()
-                        .characters(),
-                    name,
-                    key,
-                    Some(b"note-\xfe"),
-                    true,
-                    Some(commands),
-                );
-            let retained = KeyTableRef::lookup(clients.bindings(), name, false).expect("bound table exists");
+                .add(fixture.characters(), name, key, Some(b"note-\xfe"), true, Some(commands));
+            let retained = KeyTableRef::lookup(fixture.bindings(), name, false).expect("bound table exists");
 
             // When
-            remove_key_table(clients, b"retained-\xff");
-            let recreated = KeyTableRef::lookup(clients.bindings(), name, true).expect("recreated table exists");
+            fixture.remove_table(b"retained-\xff");
+            let recreated = KeyTableRef::lookup(fixture.bindings(), name, true).expect("recreated table exists");
 
             // Then
             assert!(!retained.ptr_eq(&recreated), "recreation must allocate a distinct table");
@@ -624,63 +604,6 @@ pub(super) mod tests {
         }
     }
 
-    /// Binds `key` to a new empty command list and returns the test's own
-    /// share of that list, so the list outlives the binding and its count
-    /// shows whether the binding gave its share back.
-    pub(crate) fn bind(
-        core: &crate::app::core::CoreState,
-        table: &[u8],
-        key: Key,
-        note: Option<&[u8]>,
-        repeat: bool,
-    ) -> Rc<CmdList> {
-        let list: Rc<CmdList> = Rc::new(CmdList::new(
-            core.client_borrow()
-                .queue()
-                .list_groups(),
-            core.mux_borrow()
-                .widths(),
-        ));
-        core.client_borrow()
-            .bindings()
-            .add(
-                core.format_borrow()
-                    .characters(),
-                table,
-                key,
-                note,
-                repeat,
-                Some(Rc::clone(&list)),
-            );
-        list
-    }
-
-    pub(crate) fn table(core: &CoreState, name: &[u8]) -> Option<KeyTableRef> {
-        KeyTableRef::lookup(
-            core.client_borrow()
-                .bindings(),
-            name,
-            false,
-        )
-    }
-
-    /// Listed table names that start with `prefix`, in list order.
-    fn listed_tables(core: &CoreState, prefix: &[u8]) -> Vec<Vec<u8>> {
-        KeyTableRef::all(
-            core.client_borrow()
-                .bindings(),
-        )
-        .into_iter()
-        .filter_map(|table| {
-            let name = table
-                .table()
-                .name();
-            name.starts_with(prefix)
-                .then(|| name.to_vec())
-        })
-        .collect()
-    }
-
     fn bound_keys(table: &KeyTable) -> Vec<Key> {
         table
             .bindings()
@@ -689,14 +612,93 @@ pub(super) mod tests {
             .collect()
     }
 
+    /// The role-local state binding tests need without a composition root: the name map, the list state a
+    /// binding's commands are built with, and the character table binding logs borrow.
+    pub(crate) struct BindingFixture {
+        bindings: KeyBindings,
+        language: LanguageFixture,
+        characters: LoggedCharacterTable,
+    }
+
+    impl BindingFixture {
+        /// An empty name map with a fresh role's list state, as a new role starts.
+        pub(crate) fn new() -> Self {
+            Self {
+                bindings: KeyBindings::new(),
+                language: LanguageFixture::new(),
+                characters: LoggedCharacterTable::default(),
+            }
+        }
+
+        pub(crate) fn bindings(&self) -> &KeyBindings {
+            &self.bindings
+        }
+
+        pub(crate) fn characters(&self) -> &LoggedCharacterTable {
+            &self.characters
+        }
+
+        /// An empty command list built with this role's list state, as a binding's commands are.
+        pub(crate) fn empty_list(&self) -> Rc<CmdList> {
+            Rc::new(CmdList::new(
+                self.language
+                    .groups(),
+                self.language
+                    .widths(),
+            ))
+        }
+
+        /// Binds `key` to a new empty command list and returns the test's own share of that list, so the list
+        /// outlives the binding and its count shows whether the binding gave its share back.
+        pub(crate) fn bind(&self, table: &[u8], key: Key, note: Option<&[u8]>, repeat: bool) -> Rc<CmdList> {
+            let list = self.empty_list();
+            self.bindings
+                .add(&self.characters, table, key, note, repeat, Some(Rc::clone(&list)));
+            list
+        }
+
+        /// The listed table `name`, without creating it.
+        pub(crate) fn table(&self, name: &[u8]) -> Option<KeyTableRef> {
+            KeyTableRef::lookup(&self.bindings, name, false)
+        }
+
+        /// Listed table names that start with `prefix`, in list order.
+        fn listed_tables(&self, prefix: &[u8]) -> Vec<Vec<u8>> {
+            KeyTableRef::all(&self.bindings)
+                .into_iter()
+                .filter_map(|table| {
+                    let name = table
+                        .table()
+                        .name();
+                    name.starts_with(prefix)
+                        .then(|| name.to_vec())
+                })
+                .collect()
+        }
+
+        /// Removes `name` from the map as client-side table removal does when no client uses the table: the map
+        /// gives up its owner, and nothing else resets.
+        pub(crate) fn remove_table(&self, name: &[u8]) {
+            let Some(removed) = self
+                .bindings
+                .take_table(name)
+            else {
+                return;
+            };
+            removed.release();
+        }
+    }
+
     #[test]
     fn sorted_bindings_are_owned_and_break_table_ties_by_key() {
         use crate::kernel::sort::SortOrder;
-        let core = crate::app::core::test_support::test_core();
+        let fixture = BindingFixture::new();
         for key in ['c', 'a', 'b'] {
-            bind(&core, b"sorted", Key::from_char(key), None, false);
+            fixture.bind(b"sorted", Key::from_char(key), None, false);
         }
-        let table_ref = table(&core, b"sorted").unwrap();
+        let table_ref = fixture
+            .table(b"sorted")
+            .unwrap();
         let table = table_ref.table();
         let mut criteria = SortCriteria::new(SortOrder::SORT_NAME, 0, &[]);
         let bindings = table.sorted_bindings(&criteria);
@@ -716,14 +718,9 @@ pub(super) mod tests {
                 .collect::<Vec<_>>(),
             ['c', 'b', 'a'].map(Key::from_char)
         );
-        core.client_borrow()
+        fixture
             .bindings()
-            .remove_binding(
-                core.format_borrow()
-                    .characters(),
-                b"sorted",
-                Key::from_char('b'),
-            );
+            .remove_binding(fixture.characters(), b"sorted", Key::from_char('b'));
         assert_eq!(bindings.len(), 3, "the returned snapshot does not borrow the table");
         assert_eq!(
             table
@@ -745,13 +742,15 @@ pub(super) mod tests {
 
     #[test]
     fn add_lookup_replace_and_remove() {
-        let _core = crate::app::core::test_support::test_core();
+        let fixture = BindingFixture::new();
         {
             let name = b"kbt-lookup";
             let key = Key::from_char('a') | KeyModifiers::CTRL;
-            let first = bind(&_core, name, key | KeyModifiers::SENT, Some(b"first note"), true);
+            let first = fixture.bind(name, key | KeyModifiers::SENT, Some(b"first note"), true);
 
-            let table_reference = table(&_core, name).expect("adding a binding creates its table");
+            let table_reference = fixture
+                .table(name)
+                .expect("adding a binding creates its table");
             let table = table_reference.table();
             assert!(
                 table
@@ -774,19 +773,9 @@ pub(super) mod tests {
             assert_eq!(Rc::strong_count(&first), 2);
 
             // No commands: only the note and repeat flag change.
-            _core
-                .client_borrow()
+            fixture
                 .bindings()
-                .add(
-                    _core
-                        .format_borrow()
-                        .characters(),
-                    name,
-                    key,
-                    Some(b"second note"),
-                    false,
-                    None,
-                );
+                .add(fixture.characters(), name, key, Some(b"second note"), false, None);
             assert!(
                 table
                     .binding_cloned(key)
@@ -798,7 +787,7 @@ pub(super) mod tests {
                 assert!(Rc::ptr_eq(binding.command_list(), &first));
             });
 
-            let second = bind(&_core, name, key, None, false);
+            let second = fixture.bind(name, key, None, false);
             assert_eq!(Rc::strong_count(&first), 1, "the replaced binding gave its list back");
             read_binding(table, key, |binding| {
                 assert!(Rc::ptr_eq(binding.command_list(), &second));
@@ -806,19 +795,14 @@ pub(super) mod tests {
                 assert!(!binding.repeat());
             });
 
-            _core
-                .client_borrow()
+            fixture
                 .bindings()
-                .remove_binding(
-                    _core
-                        .format_borrow()
-                        .characters(),
-                    name,
-                    key | KeyModifiers::SENT,
-                );
+                .remove_binding(fixture.characters(), name, key | KeyModifiers::SENT);
             assert_eq!(Rc::strong_count(&second), 1, "the removed binding gave its list back");
             assert!(
-                self::table(&_core, name).is_none(),
+                fixture
+                    .table(name)
+                    .is_none(),
                 "a table left with no bindings and no defaults is dropped"
             );
         }
@@ -826,12 +810,12 @@ pub(super) mod tests {
 
     #[test]
     fn tables_list_in_strcmp_order() {
-        let _core = crate::app::core::test_support::test_core();
+        let fixture = BindingFixture::new();
         let names: [&[u8]; 5] =
             [b"kbt-order-b", b"kbt-order-\xc3", b"kbt-order-B", b"kbt-order-ab", b"kbt-order-a"];
         let lists: Vec<_> = names
             .iter()
-            .map(|name| bind(&_core, name, Key::from_char('x'), None, false))
+            .map(|name| fixture.bind(name, Key::from_char('x'), None, false))
             .collect();
 
         // Unsigned byte order: upper case before lower, a prefix before its
@@ -841,21 +825,25 @@ pub(super) mod tests {
                 .iter()
                 .map(|name| name.to_vec())
                 .collect();
-        assert_eq!(listed_tables(&_core, b"kbt-order-"), expected);
+        assert_eq!(fixture.listed_tables(b"kbt-order-"), expected);
 
         for (name, list) in names
             .iter()
             .zip(lists)
         {
-            remove_key_table(_core.client_borrow(), name);
+            fixture.remove_table(name);
             assert_eq!(Rc::strong_count(&list), 1);
         }
-        assert!(listed_tables(&_core, b"kbt-order-").is_empty());
+        assert!(
+            fixture
+                .listed_tables(b"kbt-order-")
+                .is_empty()
+        );
     }
 
     #[test]
     fn bindings_iterate_by_whole_key_code() {
-        let _core = crate::app::core::test_support::test_core();
+        let fixture = BindingFixture::new();
         let name = b"kbt-keys";
         let keys = [
             Key::MOUSEDOWN1_PANE,
@@ -869,14 +857,16 @@ pub(super) mod tests {
         ];
         let lists: Vec<_> = keys
             .iter()
-            .map(|key| bind(&_core, name, *key, None, false))
+            .map(|key| fixture.bind(name, *key, None, false))
             .collect();
 
         // C compared the whole key code, so modifiers sort above every
         // unmodified key and mouse keys sit between by their type bits.
         let mut expected = keys.to_vec();
         expected.sort_by_key(|key| u64::from(*key));
-        let table = table(&_core, name).expect("bound table exists");
+        let table = fixture
+            .table(name)
+            .expect("bound table exists");
         assert_eq!(bound_keys(table.table()), expected);
         assert_eq!(
             expected
@@ -894,7 +884,7 @@ pub(super) mod tests {
         );
 
         drop(table);
-        remove_key_table(_core.client_borrow(), name);
+        fixture.remove_table(name);
         for list in lists {
             assert_eq!(Rc::strong_count(&list), 1);
         }
@@ -902,27 +892,27 @@ pub(super) mod tests {
 
     #[test]
     fn reset_returns_bindings_to_their_defaults() {
-        let _core = crate::app::core::test_support::test_core();
-        let clients = _core.client_borrow();
-        let formats = _core.format_borrow();
+        let fixture = BindingFixture::new();
         {
             let name = b"kbt-reset";
             let kept = Key::from_char('k');
             let changed = Key::from_char('c');
             let added = Key::from_char('n');
-            let kept_list = bind(&_core, name, kept, Some(b"kept"), true);
-            let default_list = bind(&_core, name, changed, Some(b"default"), false);
-            let table_reference = table(&_core, name).expect("bound table exists");
+            let kept_list = fixture.bind(name, kept, Some(b"kept"), true);
+            let default_list = fixture.bind(name, changed, Some(b"default"), false);
+            let table_reference = fixture
+                .table(name)
+                .expect("bound table exists");
             let table = table_reference.table();
             table.save_defaults();
             assert_eq!(Rc::strong_count(&default_list), 3, "the default shares the list");
 
-            let user_list = bind(&_core, name, changed, None, true);
-            let added_list = bind(&_core, name, added, None, false);
+            let user_list = fixture.bind(name, changed, None, true);
+            let added_list = fixture.bind(name, added, None, false);
 
-            clients
+            fixture
                 .bindings()
-                .reset_binding(formats.characters(), name, changed);
+                .reset_binding(fixture.characters(), name, changed);
             assert!(
                 table
                     .binding_cloned(changed)
@@ -937,9 +927,9 @@ pub(super) mod tests {
             assert_eq!(Rc::strong_count(&user_list), 1);
             assert_eq!(Rc::strong_count(&default_list), 3);
 
-            clients
+            fixture
                 .bindings()
-                .reset_binding(formats.characters(), name, added);
+                .reset_binding(fixture.characters(), name, added);
             assert!(
                 table
                     .binding_cloned(added)
@@ -948,23 +938,24 @@ pub(super) mod tests {
             );
             assert_eq!(Rc::strong_count(&added_list), 1);
 
-            clients
+            fixture
                 .bindings()
-                .remove_binding(formats.characters(), name, kept);
-            clients
+                .remove_binding(fixture.characters(), name, kept);
+            fixture
                 .bindings()
-                .remove_binding(formats.characters(), name, changed);
+                .remove_binding(fixture.characters(), name, changed);
             assert_eq!(bound_keys(table), Vec::<Key>::new());
             assert!(
-                self::table(&_core, name)
+                fixture
+                    .table(name)
                     .expect("defaults keep the table listed")
                     .ptr_eq(&table_reference)
             );
 
-            let rebound_list = bind(&_core, name, kept, None, false);
-            clients
+            let rebound_list = fixture.bind(name, kept, None, false);
+            fixture
                 .bindings()
-                .reset_binding(formats.characters(), name, kept);
+                .reset_binding(fixture.characters(), name, kept);
             read_binding(table, kept, |binding| {
                 assert!(Rc::ptr_eq(binding.command_list(), &kept_list));
                 assert_eq!(binding.note(), Some(BStr::new(b"kept")));
@@ -972,7 +963,7 @@ pub(super) mod tests {
             });
 
             drop(table_reference);
-            remove_key_table(clients, name);
+            fixture.remove_table(name);
             for list in [kept_list, default_list, user_list, added_list, rebound_list] {
                 assert_eq!(Rc::strong_count(&list), 1);
             }
@@ -981,25 +972,21 @@ pub(super) mod tests {
 
     #[test]
     fn repeated_default_snapshots_keep_the_original_list() {
-        let core = test_core();
-        let clients = core.client_borrow();
+        let fixture = BindingFixture::new();
         let key = Key::from_char('x');
-        let original = bind(&core, b"snapshot", key, Some(b"original"), false);
-        let table = table(&core, b"snapshot").unwrap();
-        save_binding_defaults(clients.bindings());
+        let original = fixture.bind(b"snapshot", key, Some(b"original"), false);
+        let table = fixture
+            .table(b"snapshot")
+            .unwrap();
+        save_binding_defaults(fixture.bindings());
         assert_eq!(Rc::strong_count(&original), 3);
-        let replacement = bind(&core, b"snapshot", key, None, true);
-        save_binding_defaults(clients.bindings());
+        let replacement = fixture.bind(b"snapshot", key, None, true);
+        save_binding_defaults(fixture.bindings());
         assert_eq!(Rc::strong_count(&original), 2);
         assert_eq!(Rc::strong_count(&replacement), 2);
-        clients
+        fixture
             .bindings()
-            .reset_binding(
-                core.format_borrow()
-                    .characters(),
-                b"snapshot",
-                key,
-            );
+            .reset_binding(fixture.characters(), b"snapshot", key);
         read_binding(table.table(), key, |binding| {
             assert!(Rc::ptr_eq(binding.command_list(), &original));
             assert_eq!(binding.note(), Some(BStr::new(b"original")));
@@ -1007,70 +994,6 @@ pub(super) mod tests {
         });
         assert_eq!(Rc::strong_count(&original), 3);
         assert_eq!(Rc::strong_count(&replacement), 1);
-    }
-
-    #[test]
-    fn read_only_dispatch_rejects_without_retaining_the_list() {
-        use crate::client::test_support::register_test_client_with_flags;
-
-        let core = test_core();
-        // Draining the rejected items reports to the message log, which reads `message-limit`.
-        crate::config::test_support::install_non_command_defaults(&core);
-        let client = register_test_client_with_flags(&core, b"read-only", ClientFlags::READ_ONLY);
-        let clients = core.client_borrow();
-        let key = Key::from_char('x');
-        for (text, retained) in
-            [(b"kill-server".as_slice(), 0), (b"switch-client", 1), (b"switch-client ; kill-server", 0)]
-        {
-            let list = crate::command::parser::parse(core.command_borrow(), text, None).unwrap();
-            let weak = Rc::downgrade(&list);
-            clients
-                .bindings()
-                .add(
-                    core.format_borrow()
-                        .characters(),
-                    b"read-only",
-                    key,
-                    None,
-                    false,
-                    Some(list),
-                );
-            let table = KeyTableRef::lookup(clients.bindings(), b"read-only", false).unwrap();
-            let binding = table
-                .table()
-                .binding_cloned(key)
-                .unwrap();
-            assert_eq!(weak.strong_count(), 2);
-            let item = key_bindings_dispatch(core.command_borrow(), &binding, None, Some(client), None, None);
-            assert_eq!(
-                CommandQueues::new(core.command_borrow())
-                    .item(item)
-                    .command()
-                    .is_some(),
-                retained != 0
-            );
-            assert_eq!(weak.strong_count(), 2 + retained);
-            drop(binding);
-            clients
-                .bindings()
-                .remove_binding(
-                    core.format_borrow()
-                        .characters(),
-                    b"read-only",
-                    key,
-                );
-            assert_eq!(weak.strong_count(), retained);
-        }
-        crate::app::driver::run_role(|| async move {
-            let root = core.shared_state();
-            let mut driver = crate::app::driver::RoleDriver::start(core).unwrap();
-            crate::command::queue::cmdq_next(root.command_borrow(), Some(client), &mut driver.io_context());
-            driver
-                .shutdown()
-                .await
-                .unwrap();
-        })
-        .unwrap();
     }
 
     /// `%#llx` left zero without the `0x` prefix.
@@ -1083,14 +1006,16 @@ pub(super) mod tests {
 
     #[test]
     fn has_repeat_looks_at_every_binding() {
-        let _core = crate::app::core::test_support::test_core();
+        let fixture = BindingFixture::new();
         {
             let name = b"kbt-has-repeat";
             let lists = [
-                bind(&_core, name, Key::from_char('a'), None, false),
-                bind(&_core, name, Key::from_char('b'), None, true),
+                fixture.bind(name, Key::from_char('a'), None, false),
+                fixture.bind(name, Key::from_char('b'), None, true),
             ];
-            let table = table(&_core, name).expect("bound table exists");
+            let table = fixture
+                .table(name)
+                .expect("bound table exists");
             let bindings = table
                 .table()
                 .bindings();
@@ -1112,136 +1037,23 @@ pub(super) mod tests {
 
             drop(bindings);
             drop(table);
-            remove_key_table(_core.client_borrow(), name);
+            fixture.remove_table(name);
             for list in lists {
                 assert_eq!(Rc::strong_count(&list), 1);
             }
         }
     }
 
-    /// C server-client.c:1507,1530 and key-bindings.c:173,336-340: dispatch pins the table only while it runs, so a
-    /// table removed afterwards is freed (its attached user reset first) while the queue alone keeps the commands.
-    #[test]
-    fn dispatch_releases_a_retired_table_but_keeps_its_queued_commands() {
-        use crate::client::ClientView;
-        use crate::client::test_support;
-        use crate::command::interaction::key_dispatch::server_client_key_callback;
-        use crate::command::queue::cmdq_next;
-        use crate::kernel::key_event::KeyEvent;
-        use crate::tty::term::TermCaps;
-
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let owner = test_core();
-        let core = owner.shared_state();
-        let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-        let clients = core.client_borrow();
-        crate::config::test_support::install_non_command_defaults(&core);
-        let session = test_support::session(&core, b"dispatch-pin");
-        let window = crate::server::window_lifecycle::create_window(core.server_borrow(), 20, 5, 0, 0);
-        let pane =
-            crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
-        crate::server::layout_fix::init(core.server_borrow(), window, pane);
-        let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
-        // Client-relative command targets require both the session's current link and the window's active pane.
-        core.mux_borrow()
-            .with_registry_mut(|models| {
-                models
-                    .window_mut(window)
-                    .unwrap()
-                    .set_active_key(Some(pane));
-                models
-                    .session_mut(session)
-                    .unwrap()
-                    .set_current_key(Some(link));
-            });
-        let client = test_support::register_test_client_with_flags_and_session(
-            &core,
-            b"dispatch-pin",
-            ClientFlags::ATTACHED,
-            Some(session),
-        );
-        ClientView::new(clients, client).update(|client| {
-            client
-                .tty_mut()
-                .install_term(Box::new(TermCaps::new(b"test", None)));
-        });
-        let key = Key::from_char('x');
-        let list =
-            crate::command::parser::parse(core.command_borrow(), b"set-option -g @dispatch-hit yes", None)
-                .unwrap();
-        let commands = Rc::downgrade(&list);
-        clients
-            .bindings()
-            .add(
-                core.format_borrow()
-                    .characters(),
-                b"dispatch-pin",
-                key,
-                None,
-                false,
-                Some(list),
-            );
-        // An undispatched binding has no queue owner: its lifetime witnesses the table's release.
-        let unused = bind(&core, b"dispatch-pin", Key::from_char('y'), None, false);
-        let allocation = Rc::downgrade(&unused);
-        drop(unused);
-        ClientView::new(clients, client).set_key_table(Some(b"dispatch-pin"));
-        // The anchor carries the invoking client, as the production key callback's queue item does.
-        let item = clients
-            .admission()
-            .append(Some(client), crate::command::test_support::empty_command(&core));
-
-        server_client_key_callback(
-            core.command_borrow(),
-            item,
-            KeyEvent {
-                client: Some(client),
-                key,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-
-        // The binding returned the client to its default table, so the removed table has no user left.
-        assert!(
-            allocation
-                .upgrade()
-                .is_some(),
-            "the key table registry still owns the table"
-        );
-        remove_key_table(clients, b"dispatch-pin");
-        assert!(
-            allocation
-                .upgrade()
-                .is_none(),
-            "dispatch released every temporary table pin"
-        );
-        assert_eq!(commands.strong_count(), 1, "the queue, not the freed table, retains the commands");
-        assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 2);
-        assert_eq!(
-            core.options(crate::config::options::OptionOwner::GlobalSession)
-                .string(b"@dispatch-hit"),
-            b"yes"
-        );
-        assert!(
-            commands
-                .upgrade()
-                .is_none()
-        );
-    }
-
     #[test]
     fn byte_table_and_binding_accessors_preserve_raw_names() {
-        let _core = crate::app::core::test_support::test_core();
-        let clients = _core.client_borrow();
+        let fixture = BindingFixture::new();
         {
             let full_name = b"kbt-bytes-\xff\0ignored";
             let visible_name = b"kbt-bytes-\xff";
-            assert!(KeyTableRef::lookup(clients.bindings(), b"", false).is_none());
-            assert!(KeyTableRef::lookup(clients.bindings(), b"kbt-bytes-missing", false).is_none());
+            assert!(KeyTableRef::lookup(fixture.bindings(), b"", false).is_none());
+            assert!(KeyTableRef::lookup(fixture.bindings(), b"kbt-bytes-missing", false).is_none());
 
-            let table = KeyTableRef::lookup(clients.bindings(), full_name, true).expect("table created");
+            let table = KeyTableRef::lookup(fixture.bindings(), full_name, true).expect("table created");
             assert_eq!(
                 table
                     .table()
@@ -1249,13 +1061,13 @@ pub(super) mod tests {
                 BStr::new(visible_name)
             );
             assert!(
-                KeyTableRef::lookup(clients.bindings(), visible_name, false)
+                KeyTableRef::lookup(fixture.bindings(), visible_name, false)
                     .expect("table exists")
                     .ptr_eq(&table)
             );
 
             let name = b"kbt-bytes-\xff";
-            let list = bind(&_core, name, Key::from_char('b'), Some(b"note-\xfe"), false);
+            let list = fixture.bind(name, Key::from_char('b'), Some(b"note-\xfe"), false);
             {
                 let mut bindings = table
                     .table()
@@ -1273,38 +1085,23 @@ pub(super) mod tests {
             }
 
             drop(table);
-            remove_key_table(clients, name);
+            fixture.remove_table(name);
             assert_eq!(Rc::strong_count(&list), 1);
         }
     }
 
     #[test]
     fn table_case_whole_keys_and_modifiers_keep_c_comparison() {
-        let core = test_core();
-        let clients = core.client_borrow();
+        let fixture = BindingFixture::new();
         let plain = Key::from_char('a');
         let modified = plain | KeyModifiers::CTRL;
         for (table, key) in [(b"Alpha".as_slice(), plain), (b"alpha", modified), (b"Beta", plain)] {
-            clients
+            fixture
                 .bindings()
-                .add(
-                    core.format_borrow()
-                        .characters(),
-                    table,
-                    key,
-                    None,
-                    false,
-                    Some(Rc::new(CmdList::new(
-                        clients
-                            .queue()
-                            .list_groups(),
-                        core.mux_borrow()
-                            .widths(),
-                    ))),
-                );
+                .add(fixture.characters(), table, key, None, false, Some(fixture.empty_list()));
         }
         let binding = |name: &[u8], key| {
-            KeyTableRef::lookup(clients.bindings(), name, false)
+            KeyTableRef::lookup(fixture.bindings(), name, false)
                 .unwrap()
                 .table()
                 .binding_cloned(key)
@@ -1323,5 +1120,69 @@ pub(super) mod tests {
         assert_eq!(key_binding_order(&left, &right, &criteria), Ordering::Less);
         criteria.set_reversed(1);
         assert_eq!(key_binding_order(&left, &right, &criteria), Ordering::Greater);
+    }
+
+    mod deep_lists {
+        use std::rc::Rc;
+
+        use soma_test_harness::run_deep_stack;
+
+        use super::KeyBindings;
+        use crate::kernel::error::Message;
+        use crate::kernel::key::Key;
+        use crate::language::test_support::{LanguageFixture, parse_command};
+        use crate::language::{ArgString, ArgValue, CmdList, CmdParseFlags};
+        use crate::platform::text_diagnostics::LoggedCharacterTable;
+
+        const DEPTH: usize = 10_000;
+        const SOURCE: &[u8] = b"deep-\xfe.conf";
+        const FLAGS: CmdParseFlags = CmdParseFlags::PARSE_ONLY.union(CmdParseFlags::NO_ALIAS);
+
+        fn singleton(fixture: &LanguageFixture, values: &mut [ArgValue], line: u32) -> CmdList {
+            let command = parse_command(values, Some(Rc::from(SOURCE)), line, FLAGS)
+                .unwrap_or_else(|error| panic!("{:?}", error.message()));
+            let mut list = CmdList::new(fixture.groups(), fixture.widths());
+            list.append(command);
+            list
+        }
+
+        // Bottom-up construction keeps parser building out of the drop being measured.
+        fn chain(fixture: &LanguageFixture, depth: usize, leaf: &[u8]) -> Rc<CmdList> {
+            let mut list = Rc::new(singleton(
+                fixture,
+                &mut [ArgValue::from("send-keys"), ArgValue::String(ArgString::from(leaf))],
+                23,
+            ));
+            for _ in 0..depth {
+                list = Rc::new(singleton(
+                    fixture,
+                    &mut [ArgValue::from("bind-key"), ArgValue::from("x"), ArgValue::from(list)],
+                    17,
+                ));
+            }
+            list
+        }
+
+        /// Given a deep bound list, removing its last binding releases the original allocation iteratively.
+        #[test]
+        fn deep_final_binding_drop() {
+            run_deep_stack(concat!(module_path!(), "::deep_final_binding_drop"), || {
+                let fixture = LanguageFixture::new();
+                let bindings = KeyBindings::new();
+                let characters = LoggedCharacterTable::default();
+                let list = chain(&fixture, DEPTH, b"leaf");
+                let weak = Rc::downgrade(&list);
+                let key = Key::from_char('x');
+                bindings.add(&characters, b"deep", key, None, false, Some(list));
+                assert_eq!(weak.strong_count(), 1);
+                eprintln!("TRACE final binding drop before depth={DEPTH}");
+                bindings.remove_binding(&characters, b"deep", key);
+                eprintln!("TRACE final binding drop after");
+                assert!(
+                    weak.upgrade()
+                        .is_none()
+                );
+            });
+        }
     }
 }

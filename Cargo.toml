@@ -6,7 +6,6 @@ cargo-features = ["profile-rustflags"]
 members = [
     "crates/soma-text",
     "crates/soma-terminfo",
-    "crates/soma-test-harness",
     "src/kernel",
     "src/platform",
     "crates/soma-runtime",
@@ -30,10 +29,11 @@ members = [
     "src/command",
     "src/connection",
     "src/app",
-    "tests/unit",
+    "tests/reach",
     "crates/soma-slots",
     "crates/soma-tmux-ipc",
     "crates/soma-tmux-transport",
+    "crates/soma-test-harness",
 ]
 resolver = "3"
 
@@ -45,7 +45,6 @@ authors = ["JackDrogon"]
 [workspace.dependencies]
 soma-text = { path = "crates/soma-text" }
 soma-terminfo = { path = "crates/soma-terminfo" }
-soma-test-harness = { path = "crates/soma-test-harness" }
 soma-kernel = { path = "src/kernel" }
 soma-platform = { path = "src/platform" }
 soma-runtime = { path = "crates/soma-runtime" }
@@ -72,6 +71,7 @@ soma-connection = { path = "src/connection" }
 soma-app = { path = "src/app" }
 soma-slots = { path = "crates/soma-slots" }
 soma-tmux-ipc = { path = "crates/soma-tmux-ipc" }
+soma-test-harness = { path = "crates/soma-test-harness" }
 nix = { version = "0.31.3", default-features = false, features = ["process", "signal"] }
 signal-hook-registry = "1.4.8"
 rustix = { version = "1.1.5", default-features = false, features = ["std", "event", "fs", "net", "pipe", "process", "pty", "rand", "stdio", "system", "termios", "thread", "time", "use-libc"] }
@@ -94,8 +94,13 @@ criterion = { version = "=0.8.2", default-features = false, features = ["cargo_b
 [workspace.lints.rust]
 unused_must_use = "deny"
 unsafe_code = "deny"
-# `just typecheck-probe` / `just resource-probe` set this cfg through RUSTFLAGS.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(soma_internal_resource_probe)"] }
+# `just typecheck-probe` / `just resource-probe` set this cfg through RUSTFLAGS. Context crates gate their fixtures for
+# other crates' tests on their own `test-support` feature; the whole-tree crates (soma-reach, the parser bench) compile
+# those sources without declaring it, and must not warn about it (docs/test-placement-design.md §4).
+unexpected_cfgs = { level = "warn", check-cfg = [
+    "cfg(soma_internal_resource_probe)",
+    'cfg(feature, values("test-support"))',
+] }
 
 [workspace.lints.clippy]
 # One type per file, named after the type: `hooks/hooks.rs` holds `Hooks` (plans/ddd-architecture.md §6.2–6.3).
@@ -105,8 +110,8 @@ module_inception = "allow"
 new_without_default = "allow"
 len_without_is_empty = "allow"
 
-# The root package owns the `tmux` binary, the integration tests and the parser bench. Unit tests live in the
-# `soma-unit` package (`tests/unit/`), which compiles the whole source tree as one crate.
+# The root package owns the `tmux` binary, the integration tests and the parser bench. Unit tests run in the crate of
+# the code they test.
 [package]
 name = "soma"
 version.workspace = true
@@ -148,15 +153,21 @@ soma-app.workspace = true
 soma-slots.workspace = true
 usdt = { workspace = true, optional = true }
 
-# The parser bench compiles every context's sources itself, so it needs every external crate those sources use.
 [dev-dependencies]
-soma-text.workspace = true
-soma-terminfo.workspace = true
-# The runtime is a standalone crate; the bench links it instead of compiling its sources. The bench also compiles
-# every context's test modules, which reach runtime fixtures; a dev-dependency feature never reaches the binary.
+# The parser bench depends on the context crates like any other crate; the command fixture and the parser adapters
+# come from `soma-command`'s `test-support`, which a dev-dependency feature never brings into the binary.
+soma-command = { workspace = true, features = ["test-support"] }
+soma-format.workspace = true
+soma-kernel.workspace = true
+soma-language.workspace = true
+soma-platform.workspace = true
+soma-queue.workspace = true
 soma-runtime = { workspace = true, features = ["test-support"] }
 soma-slots = { workspace = true, features = ["test-support"] }
+soma-text.workspace = true
+soma-terminfo.workspace = true
 soma-tmux-transport = { workspace = true, features = ["test-support"] }
+soma-test-harness.workspace = true
 nix.workspace = true
 log.workspace = true
 signal-hook-registry.workspace = true

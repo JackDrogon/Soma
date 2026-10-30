@@ -251,16 +251,21 @@ impl<'a> OptionView<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::options::{OptionDef, OptionKind};
     use crate::kernel::geometry::Size;
+    use crate::kernel::model_key::{PaneKey, WindowKey};
     use crate::kernel::pane_id::PaneId;
-    use crate::mux::window::{Pane, WindowRegistryMut, test_support};
+    use crate::mux::MuxBorrow;
+    use crate::mux::test_support;
+    use crate::mux::test_support::MuxFixture;
+    use crate::mux::window::{Pane, WindowRegistryMut};
     use std::rc::Rc;
 
     #[test]
     fn live_views_keep_nul_bounded_local_and_inherited_readers_once() {
-        let core = crate::app::core::test_support::test_core();
-        let globals = core
-            .mux_borrow()
+        let fixture = MuxFixture::bare();
+        let globals = fixture
+            .mux()
             .globals();
         globals
             .global_window_options()
@@ -270,11 +275,11 @@ mod tests {
         window
             .options_mut()
             .set_string(b"@local", b"local-\xfe", false);
-        let window = core
-            .mux_borrow()
+        let window = fixture
+            .mux()
             .with_registry_mut(|registry| registry.insert_window(window));
         let owner = OptionOwner::Window(window);
-        let options = core.options(owner);
+        let options = fixture.options(owner);
 
         for (name, only, expected) in [
             (b"@local\0ignored".as_slice(), true, Some(b"local-\xfe".as_slice())),
@@ -298,10 +303,10 @@ mod tests {
         use crate::config::options::OptionDef;
         use crate::kernel::colour::{AnsiColour, Colour};
 
-        let core = crate::app::core::test_support::test_core();
+        let fixture = MuxFixture::bare();
         {
-            let globals = core
-                .mux_borrow()
+            let globals = fixture
+                .mux()
                 .globals();
             let mut store = globals
                 .global_window_options()
@@ -310,9 +315,9 @@ mod tests {
             store.set_string(b"@invalid", b"not-a-style", false);
             store.set_default(OptionDef::find(b"pane-border-status").unwrap(), None);
         }
-        let options = core.options(OptionOwner::GlobalWindow);
-        let links = core
-            .format_borrow()
+        let options = fixture.options(OptionOwner::GlobalWindow);
+        let links = fixture
+            .emulator()
             .style_links();
         for _ in 0..2 {
             let style = options
@@ -354,21 +359,22 @@ mod tests {
     fn format_styles_expand_once_per_read_outside_the_option_borrow_and_never_cache() {
         use crate::kernel::colour::{AnsiColour, Colour};
 
-        let core = crate::app::core::test_support::test_core();
-        let globals = core
-            .mux_borrow()
+        let fixture = MuxFixture::bare();
+        let globals = fixture
+            .mux()
             .globals();
         globals
             .global_window_options()
             .borrow_mut()
             .set_string(b"@style", b"fg=#{colour}", false);
-        let options = core.options(OptionOwner::GlobalWindow);
+        let options = fixture.options(OptionOwner::GlobalWindow);
         let mut expansions = 0;
         for (text, colour) in [(b"fg=red".as_slice(), AnsiColour::Red), (b"fg=blue", AnsiColour::Blue)] {
             let style = options
                 .style(
                     b"@style",
-                    core.format_borrow()
+                    fixture
+                        .emulator()
                         .style_links(),
                     |source| {
                         expansions += 1;
@@ -402,17 +408,17 @@ mod tests {
 
     #[test]
     fn identity_expansion_keeps_format_text_and_failed_parsing_keeps_link_put_order() {
-        let core = crate::app::core::test_support::test_core();
-        let globals = core
-            .mux_borrow()
+        let fixture = MuxFixture::bare();
+        let globals = fixture
+            .mux()
             .globals();
         globals
             .global_window_options()
             .borrow_mut()
             .set_string(b"@style", b"link=#{literal}", false);
-        let options = core.options(OptionOwner::GlobalWindow);
-        let links = core
-            .format_borrow()
+        let options = fixture.options(OptionOwner::GlobalWindow);
+        let links = fixture
+            .emulator()
             .style_links();
         let style = options
             .style(b"@style", links, |text| text)
@@ -471,17 +477,17 @@ mod tests {
     /// C options.c:1161,1177 caches a failed literal; Rust instead retries without undoing the link put.
     #[test]
     fn failed_literal_styles_remain_uncached_and_keep_their_registered_link() {
-        let core = crate::app::core::test_support::test_core();
-        let globals = core
-            .mux_borrow()
+        let fixture = MuxFixture::bare();
+        let globals = fixture
+            .mux()
             .globals();
         globals
             .global_window_options()
             .borrow_mut()
             .set_string(b"@failed-style", b"link=failed-literal,bogus", false);
-        let options = core.options(OptionOwner::GlobalWindow);
-        let links = core
-            .format_borrow()
+        let options = fixture.options(OptionOwner::GlobalWindow);
+        let links = fixture
+            .emulator()
             .style_links();
 
         for _ in 0..2 {
@@ -519,16 +525,15 @@ mod tests {
         use crate::config::test_support::empty_option;
         use crate::language::CmdList;
 
-        let core = crate::app::core::test_support::test_core();
-        let mux = core.mux_borrow();
+        let fixture = MuxFixture::bare();
+        let mux = fixture.mux();
         let definition = Box::leak(Box::new(OptionDef {
             name: "test-command",
             kind: OptionKind::Command,
             default_string: Some(""),
             ..OptionDef::UNSPECIFIED
         }));
-        let parent =
-            crate::command::parser::parse(core.command_borrow(), b"display-message parent", None).unwrap();
+        let parent = Rc::new(CmdList::new(&crate::language::ListGroupIssuer::new(), mux.widths()));
         {
             let globals = mux.globals();
             let mut options = globals
@@ -539,8 +544,7 @@ mod tests {
         }
         let parent: Rc<CmdList> = parent;
         let mut window = test_support::window_empty();
-        let local =
-            crate::command::parser::parse(core.command_borrow(), b"display-message local", None).unwrap();
+        let local = Rc::new(CmdList::new(&crate::language::ListGroupIssuer::new(), mux.widths()));
         empty_option(window.options_mut(), definition);
         window
             .options_mut()
@@ -550,7 +554,7 @@ mod tests {
         let mut pane = Pane::empty();
         pane.move_to_window(window);
         let pane = mux.with_registry_mut(|registry| registry.insert_pane(pane));
-        let view = core.options(OptionOwner::Pane(pane));
+        let view = fixture.options(OptionOwner::Pane(pane));
         let inherited: Rc<CmdList> = view
             .command(b"test-command")
             .unwrap();
@@ -578,9 +582,9 @@ mod tests {
         #[test]
         fn local_mutation_and_unset_keep_raw_bytes_and_parent_fallback() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let mut window = test_support::window(&core, Size::default());
+            let fixture = MuxFixture::bare();
+            let mux = fixture.mux();
+            let mut window = test_support::window(mux, Size::default());
             window
                 .options_mut()
                 .set_string(b"@value", b"parent-\xff", false);
@@ -598,12 +602,13 @@ mod tests {
                     .bind(PaneId::new(9), key);
                 key
             });
-            let options = core.options(OptionOwner::Pane(pane));
+            let options = fixture.options(OptionOwner::Pane(pane));
 
             // When / Then
             assert_eq!(options.string(b"@value"), b"local-\xfe");
             assert_eq!(
-                core.options(OptionOwner::Pane(pane))
+                fixture
+                    .options(OptionOwner::Pane(pane))
                     .string(b"@value"),
                 options.string(b"@value")
             );
@@ -624,7 +629,8 @@ mod tests {
             });
             assert_eq!(options.string(b"@value"), b"parent-\xff");
             assert_eq!(
-                core.options(OptionOwner::Pane(pane))
+                fixture
+                    .options(OptionOwner::Pane(pane))
                     .string(b"@value"),
                 options.string(b"@value")
             );
@@ -659,5 +665,163 @@ mod tests {
                 .set_string(b"@value", b"global-parent", false);
             assert_eq!(options.string(b"@value"), b"global-parent");
         }
+    }
+
+    /// Given a cached style, when appended or replaced, then the next read parses the new value.
+    #[test]
+    fn append_and_replace_invalidate_the_style_cache() {
+        // Given
+        let fixture = MuxFixture::bare();
+        let mux = fixture.mux();
+        let globals = mux.globals();
+        let definition = OptionDef::find(b"window-status-style").unwrap();
+        let mut options = globals
+            .global_window_options()
+            .borrow_mut();
+        options.set_default(definition, None);
+        options.set_string(b"window-status-style", b"fg=red", false);
+        drop(options);
+        let view = fixture.options(OptionOwner::GlobalWindow);
+        let style_links = fixture
+            .emulator()
+            .style_links();
+        let first = view
+            .style(b"window-status-style", style_links, |text| text)
+            .unwrap();
+
+        // When
+        globals
+            .global_window_options()
+            .borrow_mut()
+            .set_string(b"window-status-style", b"bg=blue", true);
+        let appended = view
+            .style(b"window-status-style", style_links, |text| text)
+            .unwrap();
+        globals
+            .global_window_options()
+            .borrow_mut()
+            .set_string(b"window-status-style", b"fg=green", false);
+        let replaced = view
+            .style(b"window-status-style", style_links, |text| text)
+            .unwrap();
+
+        // Then
+        assert_ne!(first.to_bytes(style_links), appended.to_bytes(style_links), "append retained the old cache");
+        assert_ne!(
+            appended.to_bytes(style_links),
+            replaced.to_bytes(style_links),
+            "replacement retained the old cache"
+        );
+    }
+
+    #[test]
+    fn owner_lookup_releases_each_store_before_resolving_the_next_owner() {
+        let fixture = MuxFixture::bare();
+        let mux = fixture.mux();
+        let globals = mux.globals();
+
+        globals
+            .global_options()
+            .borrow_mut()
+            .set_string(b"@server", b"global", false);
+        globals
+            .global_session_options()
+            .borrow_mut()
+            .set_string(b"@session", b"global-session", false);
+
+        let definition = Box::leak(Box::new(OptionDef {
+            name: "owner-number",
+            kind: OptionKind::Number,
+            ..OptionDef::UNSPECIFIED
+        }));
+        let command_definition = Box::leak(Box::new(OptionDef {
+            name: "owner-command",
+            kind: OptionKind::Command,
+            ..OptionDef::UNSPECIFIED
+        }));
+        {
+            let mut global_window = globals
+                .global_window_options()
+                .borrow_mut();
+            global_window.entry_or_insert(definition);
+            global_window.set_number(b"owner-number", 42);
+            global_window.entry_or_insert(command_definition);
+        }
+
+        let first_window = register_window(mux, b"first");
+        let second_window = register_window(mux, b"second");
+        let pane = register_pane(mux, first_window);
+
+        assert_eq!(
+            fixture
+                .options(OptionOwner::Global)
+                .string(b"@server"),
+            b"global"
+        );
+        assert_eq!(
+            fixture
+                .options(OptionOwner::GlobalSession)
+                .string(b"@session"),
+            b"global-session"
+        );
+        assert_eq!(
+            fixture
+                .options(OptionOwner::Pane(pane))
+                .string(b"@window"),
+            b"first"
+        );
+        assert_eq!(
+            fixture
+                .options(OptionOwner::Pane(pane))
+                .number(b"owner-number"),
+            42
+        );
+        assert!(
+            fixture
+                .options(OptionOwner::Pane(pane))
+                .command(b"owner-command")
+                .is_none()
+        );
+
+        mux.with_registry_mut(|registry| {
+            registry
+                .pane_mut(pane)
+                .expect("registered pane exists")
+                .move_to_window(second_window);
+        });
+        assert_eq!(
+            fixture
+                .options(OptionOwner::Pane(pane))
+                .string(b"@window"),
+            b"second"
+        );
+    }
+
+    fn register_window(mux: MuxBorrow<'_>, value: &[u8]) -> WindowKey {
+        let mut window = crate::mux::test_support::window_empty();
+        window
+            .options_mut()
+            .set_string(b"@window", value, false);
+        mux.with_registry_mut(|registry| {
+            let key = registry.insert_window(window);
+            registry
+                .window_mut(key)
+                .expect("registered window exists")
+                .bind(crate::kernel::mux_id::WindowId::default(), key);
+            key
+        })
+    }
+
+    fn register_pane(mux: MuxBorrow<'_>, window: WindowKey) -> PaneKey {
+        let mut pane = Pane::empty();
+        pane.move_to_window(window);
+        mux.with_registry_mut(|registry| {
+            let key = registry.insert_pane(pane);
+            registry
+                .pane_mut(key)
+                .expect("registered pane exists")
+                .bind(crate::kernel::pane_id::PaneId::default(), key);
+            key
+        })
     }
 }

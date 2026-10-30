@@ -424,6 +424,7 @@ pub(crate) mod tests {
     use crate::command::table::CmdExec;
     use crate::command::test_support::{recorded_runs, synthetic_command};
     use crate::language::{ArgumentParseSpec, CommandSpec};
+    use crate::ui::test_support as U;
     use std::rc::Rc;
 
     static TAIL: CommandSpec = CommandSpec {
@@ -464,7 +465,7 @@ pub(crate) mod tests {
     })];
 
     fn begin(
-        core: &crate::app::core::CoreState,
+        core: &crate::command::test_support::CommandFixture,
         prompt: &mut crate::ui::prompt::Prompt,
     ) -> crate::ui::prompt::PromptFire {
         use crate::ui::prompt::{PromptInput, PromptKeyAction};
@@ -480,12 +481,578 @@ pub(crate) mod tests {
         call
     }
 
+    mod teardown {
+        use super::*;
+        use crate::client::test_support::client_registry;
+        use crate::command::prompt::command::set_pane_prompt;
+        use crate::command::prompt::dispatch;
+        use crate::command::test_support::CommandFixture;
+        use crate::command::test_support::prompt_probe;
+        use crate::command::test_support::root::inert_prompt_continuation;
+        use crate::events::Events;
+        use crate::kernel::geometry::Size;
+        use crate::kernel::key::Key;
+        use crate::kernel::model_key::PaneKey;
+        use crate::mux::test_support::model_registry;
+        use crate::mux::window::PaneFlags;
+        use crate::server::pane_prompt::clear_prompt;
+        use crate::server::test_support::probe;
+        use crate::ui::pane::prompt::PanePromptSpec;
+        use crate::ui::prompt::continuation::probe::PromptProbe;
+        use crate::ui::prompt::{PromptContinuation, PromptFlags, PromptKeyResult, PromptKind};
+        use std::cell::{Cell as ValueCell, RefCell};
+
+        struct InputCapture(Rc<RefCell<Vec<&'static str>>>);
+
+        impl Drop for InputCapture {
+            fn drop(&mut self) {
+                self.0
+                    .borrow_mut()
+                    .push("input-drop");
+            }
+        }
+
+        /// Notification payloads must not become the fixture window's only lifetime pin.
+        fn prompt_pane(core: &CommandFixture) -> PaneKey {
+            let pane = crate::command::test_support::root::pane(
+                core,
+                Size {
+                    width: 20,
+                    height: 4,
+                },
+            );
+            core.mux_borrow()
+                .with_registry_mut(|registry| {
+                    let owner = registry
+                        .pane(pane)
+                        .unwrap();
+                    let window = owner
+                        .window_key()
+                        .unwrap();
+                    model_registry::pin_window(registry, window).unwrap();
+                });
+            pane
+        }
+
+        /// C window.c:1965–1970 publishes pane metadata, then runs incremental input before the opened notice.
+        #[test]
+        fn incremental_input_precedes_the_opened_notice_and_set_return() {
+            let core = crate::command::test_support::test_core();
+            crate::command::test_support::initialize_options(core.mux_borrow());
+            let pane = prompt_pane(&core);
+            let trace = Rc::new(RefCell::new(Vec::new()));
+            let input_trace = Rc::clone(&trace);
+            let notice_trace = Rc::clone(&trace);
+            let sink = Events::new(
+                core.events_borrow()
+                    .dispatch(),
+            )
+            .add_sink(
+                b"pane-prompt-opened",
+                probe::sink(move |_| {
+                    assert_eq!(*notice_trace.borrow(), ["input"]);
+                    notice_trace
+                        .borrow_mut()
+                        .push("opened");
+                }),
+            );
+            set_pane_prompt(
+                core.command_borrow(),
+                pane,
+                None,
+                PanePromptSpec {
+                    input: b"initial",
+                    flags: PromptFlags::INCREMENTAL,
+                    ..Default::default()
+                },
+                prompt_probe::input(move |command, client, input, key| {
+                    assert_eq!(client, None);
+                    assert_eq!(input, Some(b"=".as_slice()));
+                    assert!(key == PromptKeyResult::PROMPT_KEY_HANDLED);
+                    command
+                        .ui()
+                        .with_pane_ui_mut(pane, |ui| {
+                            assert!(ui.has_prompt());
+                            assert!(U::pane_ui::prompt_data(ui).is_some());
+                        });
+                    input_trace
+                        .borrow_mut()
+                        .push("input");
+                    crate::ui::prompt::PromptResult::PROMPT_CONTINUE
+                }),
+                None,
+            );
+            trace
+                .borrow_mut()
+                .push("returned");
+            assert_eq!(*trace.borrow(), ["input", "opened", "returned"]);
+            Events::new(
+                core.events_borrow()
+                    .dispatch(),
+            )
+            .remove_sink(sink);
+            clear_prompt(core.server_borrow(), pane);
+        }
+
+        /// Replacement closes the old kind before incremental input and the new kind's opened notice.
+        #[test]
+        fn replacement_closes_the_old_kind_before_incremental_input_and_opened() {
+            let core = crate::command::test_support::test_core();
+            let events = core.events_borrow();
+            crate::command::test_support::initialize_options(core.mux_borrow());
+            let pane = prompt_pane(&core);
+            set_pane_prompt(
+                core.command_borrow(),
+                pane,
+                None,
+                PanePromptSpec {
+                    kind: PromptKind::PROMPT_TYPE_COMMAND,
+                    ..Default::default()
+                },
+                inert_prompt_continuation(),
+                None,
+            );
+            let trace = Rc::new(RefCell::new(Vec::new()));
+            let closed_trace = Rc::clone(&trace);
+            let closed = Events::new(events.dispatch()).add_sink(
+                b"pane-prompt-closed",
+                probe::sink(move |context| {
+                    assert_eq!(
+                        context
+                            .data()
+                            .get(b"prompt_type"),
+                        Some(bstr::BStr::new(b"command"))
+                    );
+                    closed_trace
+                        .borrow_mut()
+                        .push("closed-command");
+                }),
+            );
+            let opened_trace = Rc::clone(&trace);
+            let opened = Events::new(events.dispatch()).add_sink(
+                b"pane-prompt-opened",
+                probe::sink(move |context| {
+                    assert_eq!(
+                        context
+                            .data()
+                            .get(b"prompt_type"),
+                        Some(bstr::BStr::new(b"search"))
+                    );
+                    opened_trace
+                        .borrow_mut()
+                        .push("opened-search");
+                }),
+            );
+            let input_trace = Rc::clone(&trace);
+            set_pane_prompt(
+                core.command_borrow(),
+                pane,
+                None,
+                PanePromptSpec {
+                    kind: PromptKind::PROMPT_TYPE_SEARCH,
+                    flags: PromptFlags::INCREMENTAL,
+                    ..Default::default()
+                },
+                prompt_probe::input(move |_, _, _, _| {
+                    input_trace
+                        .borrow_mut()
+                        .push("incremental");
+                    crate::ui::prompt::PromptResult::PROMPT_CONTINUE
+                }),
+                None,
+            );
+            assert_eq!(*trace.borrow(), ["closed-command", "incremental", "opened-search"]);
+            Events::new(events.dispatch()).remove_sink(closed);
+            Events::new(events.dispatch()).remove_sink(opened);
+            clear_prompt(core.server_borrow(), pane);
+        }
+
+        /// C samples the opening session before free can remove the client; its vi options still apply.
+        #[test]
+        fn opening_scope_is_sampled_before_cleanup_removes_the_client() {
+            use crate::command::test_support::root::clients::{register_test_client_with_session, session};
+
+            let core = crate::command::test_support::test_core();
+            crate::command::test_support::initialize_options(core.mux_borrow());
+            let pane = prompt_pane(&core);
+            let session = session(&core, b"opening-scope");
+            core.mux_borrow()
+                .with_registry_mut(|models| {
+                    let session = models
+                        .session_mut(session)
+                        .unwrap();
+                    session
+                        .options_mut()
+                        .set_number(b"status-keys", 1);
+                });
+            let globals = core
+                .mux_borrow()
+                .globals();
+            globals
+                .global_session_options()
+                .borrow_mut()
+                .set_number(b"status-keys", 0);
+            let client = register_test_client_with_session(&core, b"opening-scope", session);
+            let weak_core = std::rc::Rc::downgrade(&core.shared_state());
+            set_pane_prompt(
+                core.command_borrow(),
+                pane,
+                None,
+                PanePromptSpec::default(),
+                PromptContinuation::Probe(PromptProbe::new(
+                    prompt_probe::observer(|_, _, _, _| crate::ui::prompt::PromptResult::PROMPT_CONTINUE),
+                    Some(Box::new(move || {
+                        let core = weak_core
+                            .upgrade()
+                            .unwrap();
+                        let removed = core
+                            .client_borrow()
+                            .with_clients_mut(|clients| {
+                                assert!(clients.detach_client(client));
+                                assert_eq!(client_registry::unpin_client(clients, client), Ok(0));
+                                clients
+                                    .remove_client(client)
+                                    .unwrap()
+                            });
+                        drop(removed);
+                    })),
+                )),
+                None,
+            );
+            set_pane_prompt(
+                core.command_borrow(),
+                pane,
+                Some(client),
+                PanePromptSpec::default(),
+                prompt_probe::input(|_, _, _, _| panic!("vi Escape must switch mode without invoking input")),
+                None,
+            );
+            assert!(
+                core.client_borrow()
+                    .with_clients(|clients| {
+                        clients
+                            .client(client)
+                            .is_none()
+                    })
+            );
+            let result = dispatch::pane_key(core.command_borrow(), pane, None, Key::from_char('\u{1b}'), None);
+            assert!(result.result == PromptKeyResult::PROMPT_KEY_HANDLED);
+            assert!(!result.close);
+            assert_eq!(
+                core.ui_borrow()
+                    .with_pane_ui(pane, |ui| ui.has_prompt()),
+                Some(true)
+            );
+            clear_prompt(core.server_borrow(), pane);
+        }
+
+        /// C window.c window_pane_clear_prompt() marks redraw before the closed notice and skips destroyed panes.
+        #[test]
+        fn the_closed_notice_follows_redraw_and_skips_destroyed_panes() {
+            use crate::emulator::pane_screens::ScreenFlags;
+
+            let core = crate::command::test_support::test_core();
+            let mux = core.mux_borrow();
+            crate::command::test_support::initialize_options(core.mux_borrow());
+            let pane = prompt_pane(&core);
+            let closed = Rc::new(ValueCell::new(0));
+            let notices = Rc::clone(&closed);
+            let sink = Events::new(
+                core.events_borrow()
+                    .dispatch(),
+            )
+            .add_sink(
+                b"pane-prompt-closed",
+                probe::sink(move |context| {
+                    let mux = context
+                        .server()
+                        .mux();
+                    let screens = mux.screens();
+                    assert!(screens.pane_redraw_pending(pane), "redraw is requested before the notice");
+                    notices.set(notices.get() + 1);
+                }),
+            );
+            let open = || {
+                set_pane_prompt(
+                    core.command_borrow(),
+                    pane,
+                    None,
+                    PanePromptSpec::default(),
+                    inert_prompt_continuation(),
+                    None,
+                );
+                mux.screens()
+                    .remove_flags(pane, ScreenFlags::REDRAW);
+            };
+
+            open();
+            clear_prompt(core.server_borrow(), pane);
+            assert_eq!(closed.get(), 1);
+
+            open();
+            mux.with_registry_mut(|registry| {
+                registry
+                    .pane_mut(pane)
+                    .unwrap()
+                    .insert_flags(PaneFlags::DESTROYED);
+            });
+            clear_prompt(core.server_borrow(), pane);
+            assert_eq!(closed.get(), 1, "a destroyed pane must not publish the closed notice");
+            assert!(
+                mux.screens()
+                    .pane_redraw_pending(pane),
+                "a destroyed pane still requests redraw"
+            );
+            Events::new(
+                core.events_borrow()
+                    .dispatch(),
+            )
+            .remove_sink(sink);
+        }
+
+        #[test]
+        fn on_free_can_reenter_set_before_the_input_capture_is_dropped() {
+            let core = crate::command::test_support::test_core();
+            crate::command::test_support::initialize_options(core.mux_borrow());
+            let pane = prompt_pane(&core);
+            let trace = Rc::new(RefCell::new(Vec::new()));
+            let capture = InputCapture(Rc::clone(&trace));
+            let free_trace = Rc::clone(&trace);
+            let weak_core = std::rc::Rc::downgrade(&core.shared_state());
+            set_pane_prompt(
+                core.command_borrow(),
+                pane,
+                None,
+                PanePromptSpec::default(),
+                PromptContinuation::Probe(PromptProbe::new(
+                    prompt_probe::observer(move |_, _, _, _| {
+                        let _ = &capture;
+                        crate::ui::prompt::PromptResult::PROMPT_CONTINUE
+                    }),
+                    Some(Box::new(move || {
+                        let root = weak_core
+                            .upgrade()
+                            .unwrap();
+                        let core = root.as_ref();
+                        core.ui_borrow()
+                            .with_pane_ui(pane, |ui| {
+                                assert!(!ui.has_prompt());
+                                assert!(U::pane_ui::prompt_data(ui).is_none());
+                            });
+                        free_trace
+                            .borrow_mut()
+                            .push("free");
+                        set_pane_prompt(
+                            core.command_borrow(),
+                            pane,
+                            None,
+                            PanePromptSpec {
+                                message: b"replacement",
+                                ..Default::default()
+                            },
+                            inert_prompt_continuation(),
+                            None,
+                        );
+                        free_trace
+                            .borrow_mut()
+                            .push("reentered");
+                    })),
+                )),
+                None,
+            );
+            clear_prompt(core.server_borrow(), pane);
+            assert_eq!(*trace.borrow(), ["free", "reentered", "input-drop"]);
+            core.ui_borrow()
+                .with_pane_ui(pane, |ui| {
+                    assert!(ui.has_prompt());
+                    assert!(U::pane_ui::prompt_data(ui).is_some());
+                });
+            clear_prompt(core.server_borrow(), pane);
+        }
+
+        #[test]
+        fn closing_input_does_not_clear_a_reentrant_replacement_or_its_client() {
+            use crate::command::test_support::root::clients::register_test_client;
+            use crate::ui::prompt::PromptResult;
+
+            let core = crate::command::test_support::test_core();
+            crate::command::test_support::initialize_options(core.mux_borrow());
+            let pane = prompt_pane(&core);
+            let client = register_test_client(&core, b"prompt");
+            set_pane_prompt(
+                core.command_borrow(),
+                pane,
+                None,
+                PanePromptSpec {
+                    flags: PromptFlags::SINGLE,
+                    ..Default::default()
+                },
+                prompt_probe::input(move |command, input_client, input, _| {
+                    assert_eq!(input_client, Some(client));
+                    assert_eq!(input, Some(b"x".as_slice()));
+                    set_pane_prompt(
+                        command,
+                        pane,
+                        Some(client),
+                        PanePromptSpec::default(),
+                        inert_prompt_continuation(),
+                        None,
+                    );
+                    PromptResult::PROMPT_CLOSE
+                }),
+                None,
+            );
+            let result =
+                dispatch::pane_key(core.command_borrow(), pane, Some(client), Key::from_char('x'), None);
+            assert!(result.result == PromptKeyResult::PROMPT_KEY_CLOSE);
+            assert!(!result.close, "a reentrant replacement is not eligible for clearing");
+            core.ui_borrow()
+                .with_pane_ui(pane, |ui| {
+                    assert!(ui.has_prompt());
+                    assert_eq!(
+                        U::pane_ui::prompt_data(ui)
+                            .unwrap()
+                            .client(),
+                        Some(client)
+                    );
+                });
+            clear_prompt(core.server_borrow(), pane);
+        }
+    }
+
+    mod prompt_callbacks {
+        use super::*;
+        use crate::command::prompt::dispatch;
+        use crate::command::queue::queues::CommandQueues;
+        use crate::command::test_support::CommandFixture;
+        use crate::command::test_support::prompt_probe as probe;
+        use crate::command::test_support::root::clients::register_test_client;
+        use crate::config::options::OptionDef;
+        use crate::kernel::model_key::ClientKey;
+        use crate::ui::prompt::{PromptFlags, PromptResult};
+        use crate::ui::status::prompt_spec::StatusPromptSpec;
+        use crate::ui::status::view::{PromptAutoAccept, StatusView};
+
+        /// A registered client whose prompt uses the inherited global options.
+        fn prompt_client(core: &CommandFixture) -> ClientKey {
+            let mux = core.mux_borrow();
+            let globals = mux.globals();
+            let mut options = globals
+                .global_session_options()
+                .borrow_mut();
+            for name in [
+                b"status".as_slice(),
+                b"message-style",
+                b"message-command-style",
+                b"prompt-cursor-style",
+                b"prompt-command-cursor-style",
+                b"prompt-cursor-colour",
+                b"prompt-command-cursor-colour",
+                b"message-format",
+                b"status-keys",
+                b"word-separators",
+            ] {
+                options.set_default(OptionDef::find(name).unwrap(), None);
+            }
+            drop(options);
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(OptionDef::find(b"extended-keys").unwrap(), None);
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(OptionDef::find(b"prompt-history-limit").unwrap(), None);
+            let key = register_test_client(core, b"prompt-test");
+            core.client_borrow()
+                .with_clients_mut(|clients| {
+                    clients
+                        .client_mut(key)
+                        .unwrap()
+                        .forget_fd();
+                });
+            key
+        }
+
+        /// C status.c:600–612 queues automatic acceptance only after the owner is published and incremental
+        /// input has run; `set_prompt` reports it and its caller queues it on return.
+        #[test]
+        fn automatic_acceptance_is_queued_by_the_caller_after_owner_and_incremental_input() {
+            use crate::command::queue::cmdq_next;
+            use crate::command::test_support::{IoFixture, run_role};
+
+            run_role(|| async {
+                let owner = crate::command::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = IoFixture::start(owner).unwrap();
+                let client = prompt_client(&core);
+                let trace = Rc::new(std::cell::RefCell::new(Vec::new()));
+                let observed = Rc::clone(&trace);
+                let (accept, initial) = StatusView::new(core.ui_borrow()).set_prompt(
+                    client,
+                    StatusPromptSpec {
+                        target: None,
+                        message: Some(b"Accept: "),
+                        input: None,
+                        flags: PromptFlags::SINGLE | PromptFlags::ACCEPT | PromptFlags::INCREMENTAL,
+                        kind: crate::ui::prompt::PromptKind::PROMPT_TYPE_COMMAND,
+                    },
+                    probe::input(move |command, _, _, _| {
+                        let installed = command
+                            .ui()
+                            .with_client_view(client, |view| {
+                                view.prompt()
+                                    .is_some()
+                            })
+                            .unwrap();
+                        assert!(installed, "prompt input ran before its owner was published");
+                        let mut trace = observed.borrow_mut();
+                        let step = if trace.is_empty() { "incremental" } else { "accepted" };
+                        trace.push(step);
+                        if trace.len() == 1 {
+                            PromptResult::PROMPT_CONTINUE
+                        } else {
+                            PromptResult::PROMPT_CLOSE
+                        }
+                    }),
+                    None,
+                );
+                dispatch::fire(
+                    core.command_borrow(),
+                    Some(client),
+                    &mut StatusView::new(core.ui_borrow()).prompt_input(client),
+                    initial.unwrap(),
+                );
+                trace
+                    .borrow_mut()
+                    .push("returned");
+                assert_eq!(accept, PromptAutoAccept::Queue);
+                assert_eq!(
+                    cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()),
+                    0,
+                    "ui must not queue acceptance"
+                );
+
+                CommandQueues::new(core.command_borrow()).queue_prompt_accept(client);
+                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
+
+                // An incremental prompt also reports the accepted edit, so only the order prefix is fixed.
+                assert_eq!(trace.borrow()[..3], ["incremental", "returned", "accepted"]);
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+    }
+
     mod binding {
         use super::super::*;
-        use super::{Rc, begin};
-        use crate::app::core::CoreState;
-        use crate::app::core::test_support::test_core;
+        use super::{Rc, U, begin};
         use crate::command::prompt::dispatch;
+        use crate::command::test_support::CommandFixture;
+        use crate::command::test_support::test_core;
         use crate::command::test_support::{drain_global_queue, recorded_runs, recording_command};
 
         use crate::ui::prompt::{Prompt, PromptInput, options::PromptOptions};
@@ -502,7 +1069,7 @@ pub(crate) mod tests {
             )
         }
 
-        fn prompt(core: &CoreState, item: Option<QueueItemId>) -> Box<Prompt> {
+        fn prompt(core: &CommandFixture, item: Option<QueueItemId>) -> Box<Prompt> {
             Prompt::new(
                 core.ui_borrow()
                     .prompt(),
@@ -519,7 +1086,7 @@ pub(crate) mod tests {
         fn dropping_the_callbacks_keeps_the_capture_until_both_are_gone() {
             let core = test_core();
             let mut free = prompt(&core, None);
-            let capture = Rc::downgrade(&free.identity());
+            let capture = Rc::downgrade(&U::prompt::identity(&free));
             let input = begin(&core, &mut free);
             drop(input);
             assert!(
@@ -541,9 +1108,9 @@ pub(crate) mod tests {
             let queued = core
                 .client_borrow()
                 .admission()
-                .append(None, crate::command::test_support::empty_command(&core));
+                .append(None, crate::command::test_support::empty_command(core.client_borrow()));
             let mut free = prompt(&core, Some(queued));
-            let item = free.identity();
+            let item = U::prompt::identity(&free);
             let mut call = begin(&core, &mut free);
             let result = dispatch::deliver(core.command_borrow(), None, &mut call);
             let input = Rc::clone(&call.identity);
@@ -579,9 +1146,9 @@ pub(crate) mod tests {
             let queued = core
                 .client_borrow()
                 .admission()
-                .append(None, crate::command::test_support::empty_command(&core));
+                .append(None, crate::command::test_support::empty_command(core.client_borrow()));
             let mut owner = prompt(&core, Some(queued));
-            let item = owner.identity();
+            let item = U::prompt::identity(&owner);
             let slot = Rc::clone(&item);
             let running = begin(&core, &mut owner);
 
@@ -621,8 +1188,8 @@ pub(crate) mod tests {
         /// C cmd-command-prompt.c:262–278 lets input or free continue the waiting item, never both.
         #[test]
         fn input_and_teardown_cannot_continue_an_already_retired_item() {
-            use crate::app::driver::{RoleDriver, run_role};
             use crate::command::queue::cmdq_next;
+            use crate::command::test_support::{IoFixture, run_role};
 
             run_role(|| async {
                 let owner = test_core();
@@ -630,16 +1197,16 @@ pub(crate) mod tests {
                 let command = core.command_borrow();
                 let clients = core.client_borrow();
                 let ui = core.ui_borrow();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 for free_first in [false, true] {
                     let queues = CommandQueues::new(command);
                     let item = clients
                         .admission()
-                        .append(None, crate::command::test_support::waiting_command(&core));
+                        .append(None, crate::command::test_support::waiting_command(core.client_borrow()));
                     let resumed = Rc::new(crate::queue::QueueState::default());
                     clients
                         .admission()
-                        .append(None, recording_command(&core, Rc::clone(&resumed), b"resumed"));
+                        .append(None, recording_command(core.client_borrow(), Rc::clone(&resumed), b"resumed"));
                     assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 0);
                     assert!(
                         queues
@@ -647,10 +1214,10 @@ pub(crate) mod tests {
                             .is_some()
                     );
                     let mut free = Some(prompt(&core, Some(item)));
-                    let token = free
-                        .as_ref()
-                        .unwrap()
-                        .identity();
+                    let token = U::prompt::identity(
+                        free.as_ref()
+                            .unwrap(),
+                    );
                     if free_first {
                         free.take()
                             .unwrap()
@@ -704,9 +1271,9 @@ pub(crate) mod tests {
         /// and the prepared state is released once, by the time input dispatch returns.
         #[test]
         fn freeing_from_the_input_callback_continues_and_releases_once() {
-            use crate::app::driver::{RoleDriver, run_role};
-            use crate::client::test_support::{register_test_client_with_session, session};
             use crate::command::queue::cmdq_next;
+            use crate::command::test_support::root::clients::{register_test_client_with_session, session};
+            use crate::command::test_support::{IoFixture, run_role};
             use crate::kernel::key::Key;
 
             run_role(|| async {
@@ -715,28 +1282,32 @@ pub(crate) mod tests {
                 let command = core.command_borrow();
                 let ui = core.ui_borrow();
                 let session = session(&core, b"inflight");
-                crate::command::test_support::link_window(&core, session, 0, b"inflight");
+                crate::command::test_support::link_window(core.server_borrow(), session, 0, b"inflight");
                 let client = register_test_client_with_session(&core, b"inflight", session);
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 let item = core
                     .client_borrow()
                     .admission()
-                    .append(Some(client), crate::command::test_support::waiting_command(&core));
+                    .append(Some(client), crate::command::test_support::waiting_command(core.client_borrow()));
                 let resumed = Rc::new(crate::queue::QueueState::default());
                 core.client_borrow()
                     .admission()
-                    .append(Some(client), recording_command(&core, Rc::clone(&resumed), b"resumed"));
+                    .append(
+                        Some(client),
+                        recording_command(core.client_borrow(), Rc::clone(&resumed), b"resumed"),
+                    );
                 assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
                 let mut prepared = state();
                 prepared.set_prompts(prompt_entries(b"one,two", None, false, false));
                 let wrapper =
-                    crate::ui::prompt::continuation::probe::input(move |command, client, input, key| {
+                    crate::command::test_support::prompt_probe::input(move |command, client, input, key| {
                         let identity = command
                             .ui()
                             .with_client_view(client.unwrap(), |view| {
-                                view.prompt()
-                                    .unwrap()
-                                    .identity()
+                                U::prompt::identity(
+                                    view.prompt()
+                                        .unwrap(),
+                                )
                             })
                             .unwrap();
                         let result = handle_input(&mut prepared, command, client, &identity, input, key);
@@ -757,9 +1328,10 @@ pub(crate) mod tests {
                 set_status_prompt(command, client, spec, wrapper, Some(item));
                 let token = ui
                     .with_client_view(client, |view| {
-                        view.prompt()
-                            .unwrap()
-                            .identity()
+                        U::prompt::identity(
+                            view.prompt()
+                                .unwrap(),
+                        )
                     })
                     .unwrap();
                 let status = StatusView::new(ui);
@@ -793,11 +1365,11 @@ pub(crate) mod tests {
 
     mod queue_order {
         use super::super::*;
-        use super::{TAIL, recorded_runs, synthetic_command};
-        use crate::app::core::CoreState;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support::{register_test_client_with_session, session};
+        use super::{TAIL, U, recorded_runs, synthetic_command};
         use crate::command::queue::cmdq_next;
+        use crate::command::test_support::CommandFixture;
+        use crate::command::test_support::root::clients::{register_test_client_with_session, session};
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::kernel::geometry::Size;
         use crate::kernel::key::Key;
         use std::rc::Rc;
@@ -806,7 +1378,7 @@ pub(crate) mod tests {
         #[test]
         fn multipart_updates_before_expansion_and_preserves_foreground_and_background_queue_positions() {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let command = core.command_borrow();
                 let clients = core.client_borrow();
@@ -815,9 +1387,9 @@ pub(crate) mod tests {
                     .format_borrow()
                     .buffers();
                 let session = session(&core, b"multipart");
-                crate::command::test_support::link_window(&core, session, 0, b"multipart");
+                crate::command::test_support::link_window(core.server_borrow(), session, 0, b"multipart");
                 let client = register_test_client_with_session(&core, b"multipart", session);
-                crate::client::test_support::install_status_deadline_orders(&core, client);
+                crate::command::test_support::root::clients::install_status_deadline_orders(&core, client);
                 ui.with_client_and_view_mut(client, |client, view| {
                     let tty = client.tty_mut();
                     tty.set_size(
@@ -832,7 +1404,7 @@ pub(crate) mod tests {
                         .init(ui, 80);
                 })
                 .unwrap();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 for background in [false, true] {
                     let flag = if background { "-b" } else { "" };
                     let name = if background { "background" } else { "foreground" };
@@ -858,7 +1430,7 @@ pub(crate) mod tests {
                         .append(
                             Some(client),
                             synthetic_command(
-                                &core,
+                                core.client_borrow(),
                                 &TAIL,
                                 &[name.as_bytes(), name.as_bytes()],
                                 Some(Rc::clone(&tail_ran)),
@@ -883,7 +1455,7 @@ pub(crate) mod tests {
                             .is_some(),
                         !background
                     );
-                    StatusView::new(ui).redraw_prompt(client);
+                    U::status_view::redraw_prompt(&StatusView::new(ui), client);
                     let next_prompt = ui
                         .with_client_view(client, |view| {
                             let screen = view
@@ -966,11 +1538,11 @@ pub(crate) mod tests {
         }
 
         /// Registers an attached client with an initialized 80x24 status line.
-        fn status_client(core: &CoreState, name: &[u8]) -> ClientKey {
+        fn status_client(core: &CommandFixture, name: &[u8]) -> ClientKey {
             let session = session(core, name);
-            crate::command::test_support::link_window(core, session, 0, name);
+            crate::command::test_support::link_window(core.server_borrow(), session, 0, name);
             let client = register_test_client_with_session(core, name, session);
-            crate::client::test_support::install_status_deadline_orders(core, client);
+            crate::command::test_support::root::clients::install_status_deadline_orders(core, client);
             core.ui_borrow()
                 .with_client_and_view_mut(client, |client, view| {
                     let tty = client.tty_mut();
@@ -993,12 +1565,12 @@ pub(crate) mod tests {
         #[test]
         fn clearing_a_waiting_prompt_continues_once_and_returns_the_prepared_pin() {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let command = core.command_borrow();
                 let clients = core.client_borrow();
                 let client = status_client(&core, b"teardown");
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 let list = crate::command::parser::parse(
                     command,
                     b"command-prompt -p first 'set-buffer -b unwanted %1'",
@@ -1013,7 +1585,11 @@ pub(crate) mod tests {
                     .admission()
                     .append(
                         Some(client),
-                        crate::command::test_support::recording_command(&core, Rc::clone(&resumed), b"resumed"),
+                        crate::command::test_support::recording_command(
+                            core.client_borrow(),
+                            Rc::clone(&resumed),
+                            b"resumed",
+                        ),
                     );
                 assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
                 assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(4));
@@ -1068,13 +1644,13 @@ pub(crate) mod tests {
 
             /// A waiting prompt with one pending command and no pane or client.
             fn waiting_prompt(
-                core: &crate::app::core::CoreState,
+                core: &crate::command::test_support::CommandFixture,
                 flags: PromptFlags,
             ) -> (Box<Prompt>, PromptFire) {
                 let item = core
                     .client_borrow()
                     .admission()
-                    .append(None, crate::command::test_support::empty_command(core));
+                    .append(None, crate::command::test_support::empty_command(core.client_borrow()));
                 let state = CommandPromptState::new(
                     Box::default(),
                     flags,
@@ -1101,7 +1677,7 @@ pub(crate) mod tests {
             #[test]
             fn cancellation_clears_the_waiting_item_once() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
+                let core = crate::command::test_support::test_core();
                 let (owner, mut call) = waiting_prompt(&core, PromptFlags::empty());
                 let PromptContinuation::CommandPrompt(prompt) = &mut call.continuation else {
                     unreachable!();
@@ -1153,7 +1729,7 @@ pub(crate) mod tests {
             #[test]
             fn incremental_close_does_not_advance_or_accept_text() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
+                let core = crate::command::test_support::test_core();
                 let (owner, mut call) = waiting_prompt(&core, PromptFlags::INCREMENTAL);
                 let PromptContinuation::CommandPrompt(prompt) = &mut call.continuation else {
                     unreachable!();

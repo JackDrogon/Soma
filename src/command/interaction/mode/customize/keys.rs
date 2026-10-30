@@ -272,7 +272,7 @@ mod tests {
         #[test]
         fn missing_bindings_reject_edits() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let clients = core.client_borrow();
             let item = CustomizeItem::new(Weak::new());
             // When / Then
@@ -296,7 +296,7 @@ mod tests {
 
         #[test]
         fn binding_edits_preserve_snapshot_metadata_and_shared_commands() {
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let original = parse(core.command_borrow(), b"display-message original", None).unwrap();
             let replacement = parse(core.command_borrow(), b"display-message replacement", None).unwrap();
             let bindings = KeyBindings::new();
@@ -357,7 +357,7 @@ mod tests {
 
         #[test]
         fn note_values_resolve_the_live_binding_and_empty_bytes_remove_its_note() {
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let commands = parse(core.command_borrow(), b"display-message live", None).unwrap();
             let bindings = KeyBindings::new();
             let characters = LoggedCharacterTable::default();

@@ -31,7 +31,7 @@ server 侧 `Client` 的连接、identify、输入与文件传输。client **进�
 | `ClientRegistry`：client 的 pinned owner 存储、accept 顺序 `client_order`，持有某个 peer 的 client `client_with_peer`（driver 按它路由帧、判 client 丢失），以及经显式 `&ModelRegistry` 的 session/current window/pane 关系查询（`CoreState.clients`，经 `ClientBorrow::{with_clients[_mut], with_registry_and_clients[_mut]}` 借用） | `client_registry.rs` |
 | 具体 stores 上的 client 目标查询 `ClientTargets`（`client_target`、`inside_pane`、`current_client`、`best_client`），不持有根或对象 pin | `client_targets.rs` |
 | 已 attach client 的纯排序快照 `client_ranks`：尺寸、创建/活动时间与原始字节名字 | `sort.rs` |
-| 共享测试 fixture（注册测试 client、identify 环境） | `test_support.rs`（仅 `cfg(test)`） |
+| client 层夹具 `ClientFixture`（mux 夹具加 client bundle 的全部存储；`split` 借出只出站的 I/O 半 `ClientIoFixture`，与 `RoleDriver` 的帧对照测试在 `src/app/test_support.rs`）、只登记 client 记录的 `insert_client`，以及上层测试够到 `pub(crate)` 项的分组转调（定义处的 `test_hooks`）；根上的注册夹具（view、server 建 session、identify 分派）在 `app::test_support::clients`。单元测试在 soma-client 自己的 lib 测试目标里运行 | `test_support.rs`（`cfg(any(test, feature = "test-support"))`） |
 | client 通知 payload | `src/events/payload/notification.rs` |
 | 协议载荷（identify、command、lifecycle、文件消息）的编解码 | `crates/soma-tmux-ipc/src/message/` |
 | `ClientFile`、`ClientFileState`、交付事件值 `ClientFileEvent` 与续接槽 `FileContinuation { None, Idle, InFlight }`（记录不存闭包、不点名根：创建时按调用方有无业务续接设 None/Idle，交付期间 InFlight 即重入防护；业务状态在 `src/command/file_operations.rs`） | `file/client_file.rs` |

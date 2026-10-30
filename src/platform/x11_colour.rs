@@ -26,8 +26,9 @@ impl X11ColourExt for Colour {
 mod tests {
     use super::{Colour, InvalidColour, X11ColourExt};
     use crate::platform::log::{log_add_level, log_close, log_open};
+    use soma_test_harness::ChildTest;
     use std::fs;
-    use std::process::Command;
+    use std::time::Duration;
 
     #[test]
     fn logged_x11_results_preserve_input_bytes_and_failures() {
@@ -46,31 +47,23 @@ mod tests {
 
         // The process-global logger is exercised in a fresh process, never in
         // parallel with another test's logger or current working directory.
-        let run_root = crate::test_support::repo_root()
+        let run_root = soma_test_harness::repo_root()
             .join("_ref/tmp")
             .join(format!("x11-colour-log-{}", std::process::id()));
         fs::create_dir_all(&run_root).unwrap();
-        let output = Command::new("/usr/bin/timeout")
-            .args(["--signal=TERM", "--kill-after=1s", "5s"])
-            .arg(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "platform::x11_colour::tests::logged_x11_results_preserve_input_bytes_and_failures",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(CHILD_ENV, "1")
-            .env("LC_ALL", "C")
-            .current_dir(&run_root)
-            .output()
-            .unwrap();
+        let output =
+            ChildTest::new("platform::x11_colour::tests::logged_x11_results_preserve_input_bytes_and_failures")
+                .env(CHILD_ENV, "1")
+                .env("LC_ALL", "C")
+                .current_dir(&run_root)
+                .timeout(Duration::from_secs(5))
+                .output();
         assert!(
             output
                 .status
                 .success(),
             "{output:?}"
         );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"), "{output:?}");
         let logs: Vec<_> = fs::read_dir(&run_root)
             .unwrap()
             .collect();

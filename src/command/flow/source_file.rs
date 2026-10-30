@@ -453,17 +453,18 @@ pub(crate) mod tests {
     /// Token execution leaves depth before release; cancellation only disposes ownership, as before.
     #[test]
     fn source_token_execution_and_cancellation_release_records_and_pins_at_their_boundaries() {
-        crate::app::driver::run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
+        crate::command::test_support::run_role(|| async {
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
             let command = core.command_borrow();
             let clients = core.client_borrow();
-            let client = crate::client::test_support::register_test_client(&core, b"source-owner");
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+            let client =
+                crate::command::test_support::root::clients::register_test_client(&core, b"source-owner");
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
             for execute in [false, true] {
                 let anchor = clients
                     .admission()
-                    .append(Some(client), crate::command::test_support::empty_command(&core));
+                    .append(Some(client), crate::command::test_support::empty_command(core.client_borrow()));
                 let pin = clients
                     .with_clients_mut(|clients| clients.retain(client))
                     .unwrap();
@@ -551,166 +552,14 @@ pub(crate) mod tests {
     mod source_file_state {
         use super::super::{BString, CmdParseFlags, SourceFileState, cmd_source_file_complete};
         use crate::command::flow::source_file::{CMD_SOURCE_FILE_DEPTH_LIMIT, cmd_source_file_quote_for_glob};
-        use crate::config::test_support::finish_loading;
-        use crate::kernel::client_flags::ClientFlags;
+        use crate::command::test_support::finish_loading;
         use crate::kernel::error::Message;
         use crate::platform::bytes::built_bytes;
 
         mod parse_options {
             use super::*;
-            use crate::app::test_support::connect_client;
-            use crate::client::test_support;
             use crate::command::queue::cmdq_next;
             use crate::queue::cmdq_get_command;
-            use crate::server::set_client_session;
-
-            /// Given a config assignment and command, when sourced with -n, then neither changes the environment.
-            #[test]
-            fn parse_only_does_not_commit_assignments_or_commands() {
-                source_parse_only(false, false);
-            }
-
-            /// Given a config command, when sourced with -nv, then its source line prints without execution.
-            #[test]
-            fn verbose_parse_only_prints_the_source_line() {
-                source_parse_only(true, false);
-            }
-
-            /// Given a verbose parent command, when it sources with -n, then the child inherits verbose output.
-            #[test]
-            fn parse_only_inherits_verbose_from_the_parent() {
-                source_parse_only(false, true);
-            }
-
-            /// Sources a real local file through the queue and deferred file completion.
-            fn source_parse_only(verbose: bool, inherited_verbose: bool) {
-                crate::app::driver::run_role(|| async {
-                    // Given
-                    let owner = crate::app::core::test_support::test_core();
-                    crate::command::test_support::initialize_options(&owner);
-                    let root = owner.shared_state();
-                    let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                    let directory = crate::test_support::repo_root()
-                        .join("_ref/tmp")
-                        .join(format!("source-parse-options-{}", std::process::id()));
-                    std::fs::create_dir_all(&directory).unwrap();
-                    let path = directory.join("input.conf");
-                    std::fs::write(&path, b"SOURCE_PIN=assignment\nset-environment -g SOURCE_PIN command\n")
-                        .unwrap();
-                    let core = root.as_ref();
-                    let command = core.command_borrow();
-                    let mux = core.mux_borrow();
-                    let globals = mux.globals();
-                    let session = test_support::session(core, b"source-flags");
-                    let window =
-                        crate::server::window_lifecycle::create_window(core.server_borrow(), 300, 24, 0, 0);
-                    let pane = crate::server::pane_create::add_pane(
-                        core.server_borrow(),
-                        window,
-                        None,
-                        0,
-                        Default::default(),
-                    );
-                    mux.with_registry_mut(|registry| {
-                        registry
-                            .window_mut(window)
-                            .unwrap()
-                            .set_active(Some(pane))
-                    });
-                    crate::server::layout_fix::init(core.server_borrow(), window, pane);
-                    let link =
-                        crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
-                    mux.with_registry_mut(|registry| {
-                        registry
-                            .session_mut(session)
-                            .unwrap()
-                            .set_current_key(Some(link))
-                    });
-                    let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-                    let client = connect_client(core, &mut driver, socket.into());
-                    core.client_borrow()
-                        .with_clients_mut(|clients| {
-                            clients
-                                .client_mut(client)
-                                .unwrap()
-                                .apply_flags(ClientFlags::ATTACHED, ClientFlags::empty());
-                        });
-                    set_client_session(core.server_borrow(), client, Some(session));
-                    {
-                        let mut io = driver.io_context();
-                        finish_loading(core, &mut io);
-                        globals
-                            .global_environment()
-                            .borrow_mut()
-                            .set(b"SOURCE_PIN", b"original", false);
-                        let source =
-                            format!("source-file -n{} '{}'", if verbose { "v" } else { "" }, path.display());
-                        let mut input = crate::command::parser::CommandParseInput {
-                            flags: if inherited_verbose {
-                                CmdParseFlags::VERBOSE
-                            } else {
-                                CmdParseFlags::empty()
-                            },
-                            ..Default::default()
-                        };
-                        let list = crate::command::parser::parse(command, source.as_bytes(), Some(&mut input))
-                            .unwrap_or_else(|error| panic!("{:?}", error.message()));
-                        core.client_borrow()
-                            .admission()
-                            .append(Some(client), cmdq_get_command(list, None));
-
-                        // When
-                        cmdq_next(command, Some(client), &mut io);
-                    }
-                    driver.dispatch_file_work(&mut 16);
-                    {
-                        let mut io = driver.io_context();
-                        cmdq_next(command, Some(client), &mut io);
-
-                        // Then
-                        let environment = globals
-                            .global_environment()
-                            .borrow();
-                        assert_eq!(
-                            environment
-                                .find(b"SOURCE_PIN")
-                                .unwrap()
-                                .value(),
-                            Some(BString::from("original"))
-                        );
-                        let expected = format!("{}:2: set-environment -g SOURCE_PIN command", path.display());
-                        let screens = core
-                            .server_borrow()
-                            .visible_screens();
-                        let lines = screens
-                            .read(pane, |screen| {
-                                (0..24)
-                                    .filter_map(|y| {
-                                        screen
-                                            .grid()
-                                            .line_text(y)
-                                    })
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap();
-                        assert_eq!(
-                            lines
-                                .iter()
-                                .any(|line| line
-                                    .windows(expected.len())
-                                    .any(|bytes| bytes == expected.as_bytes())),
-                            verbose || inherited_verbose,
-                            "verbose output expected: {expected}; screen: {lines:?}"
-                        );
-                    }
-                    driver
-                        .shutdown()
-                        .await
-                        .unwrap();
-                    std::fs::remove_dir_all(directory).unwrap();
-                })
-                .unwrap();
-            }
 
             /// Given a missing source path, when run without quiet, then its error is reported.
             #[test]
@@ -727,15 +576,15 @@ pub(crate) mod tests {
             // One role driver per test process: each case runs in its own test.
             fn source_missing_path(quiet: bool) {
                 {
-                    crate::app::driver::run_role(|| async {
+                    crate::command::test_support::run_role(|| async {
                         // Given
-                        let owner = crate::app::core::test_support::test_core();
+                        let owner = crate::command::test_support::test_core();
                         let root = owner.shared_state();
                         let core = root.as_ref();
-                        crate::command::test_support::initialize_options(&owner);
-                        let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                        crate::command::test_support::initialize_options(owner.mux_borrow());
+                        let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                         let mut io = driver.io_context();
-                        finish_loading(core, &mut io);
+                        finish_loading(core.command_borrow(), &mut io);
                         let message_log = core
                             .ui_borrow()
                             .message_log();
@@ -793,24 +642,23 @@ pub(crate) mod tests {
 
         mod completion {
             use super::*;
-            use crate::client::test_support::register_test_client;
             use crate::command::queue::cmdq_next;
             use crate::command::test_support::completed_item;
+            use crate::command::test_support::root::clients::register_test_client;
             use crate::queue::cmdq_get_command;
-            use std::os::unix::ffi::OsStrExt;
 
             /// Given the nesting limit, when sourcing another file, then one refusal is reported before any read.
             #[test]
             fn nesting_limit_reported() {
-                crate::app::driver::run_role(|| async {
-                    let owner = crate::app::core::test_support::test_core();
+                crate::command::test_support::run_role(|| async {
+                    let owner = crate::command::test_support::test_core();
                     let root = owner.shared_state();
                     let core = root.as_ref();
                     let command = core.command_borrow();
-                    crate::command::test_support::initialize_options(&owner);
-                    let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                    crate::command::test_support::initialize_options(owner.mux_borrow());
+                    let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                     let mut io = driver.io_context();
-                    finish_loading(core, &mut io);
+                    finish_loading(core.command_borrow(), &mut io);
                     for _ in 0..CMD_SOURCE_FILE_DEPTH_LIMIT {
                         assert!(
                             command
@@ -841,70 +689,11 @@ pub(crate) mod tests {
                 .unwrap();
             }
 
-            /// Given a directory source, when its read fails, then the raw path follows its OS reason once.
-            #[test]
-            fn read_failure_reports_raw_path() {
-                crate::app::driver::run_role(|| async {
-                    // Given
-                    let owner = crate::app::core::test_support::test_core();
-                    let root = owner.shared_state();
-                    let core = root.as_ref();
-                    let command = core.command_borrow();
-                    crate::command::test_support::initialize_options(&owner);
-                    let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                    let directory = crate::test_support::repo_root()
-                        .join("_ref/tmp")
-                        .join(format!("source-read-failure-{}", std::process::id()));
-                    // The command parser splits a quoted word at an invalid UTF-8 byte, so the name stays ASCII.
-                    let path = directory.join(std::ffi::OsStr::from_bytes(b"raw.conf"));
-                    std::fs::create_dir_all(&path).unwrap();
-                    let mut source = b"source-file -n '".to_vec();
-                    source.extend_from_slice(
-                        path.as_os_str()
-                            .as_bytes(),
-                    );
-                    source.push(b'\'');
-                    // When
-                    {
-                        let mut io = driver.io_context();
-                        finish_loading(core, &mut io);
-                        let list = crate::command::parser::parse(command, &source, None)
-                            .unwrap_or_else(|error| panic!("{:?}", error.message()));
-                        core.client_borrow()
-                            .admission()
-                            .append(None, cmdq_get_command(list, None));
-                        cmdq_next(command, None, &mut io);
-                    }
-                    driver.dispatch_file_work(&mut 16);
-                    // Then
-                    let mut io = driver.io_context();
-                    cmdq_next(command, None, &mut io);
-                    let messages = core
-                        .ui_borrow()
-                        .message_log()
-                        .newest_first();
-                    // The command's own `command:` entry, then the one report.
-                    assert_eq!(messages.len(), 2);
-                    let mut expected = b"message: Is a directory: ".to_vec();
-                    expected.extend_from_slice(
-                        path.as_os_str()
-                            .as_bytes(),
-                    );
-                    assert_eq!(messages[0].text, expected);
-                    driver
-                        .shutdown()
-                        .await
-                        .unwrap();
-                    std::fs::remove_dir_all(directory).unwrap();
-                })
-                .unwrap();
-            }
-
             /// Given an unfinished config load, when source completion is discarded, then its extra client pin drops.
             #[test]
             fn unfinished_config_completion_releases_the_client() {
                 // Given
-                let core = crate::app::core::test_support::shared_core();
+                let core = crate::command::test_support::shared_core();
                 let clients = core.client_borrow();
                 let client = register_test_client(&core, b"source");
                 let pin = clients
@@ -938,7 +727,7 @@ pub(crate) mod tests {
             #[test]
             fn ordered_matches_and_refusals() {
                 // Given
-                let root = crate::test_support::repo_root()
+                let root = soma_test_harness::repo_root()
                     .join("_ref/tmp")
                     .join(format!("source-glob-{}", std::process::id()));
                 std::fs::create_dir_all(&root).expect("create isolated glob directory");

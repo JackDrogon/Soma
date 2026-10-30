@@ -265,31 +265,42 @@ pub fn status_message_plain(
     status_message_set(ui, client_key, None, true, false, false, build);
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::StatusLine;
+
+    /// Whether the base status screen has no message or prompt replacement.
+    pub fn is_base_screen_active(status: &StatusLine) -> bool {
+        status.is_base_screen_active()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::app::core::test_support::test_core;
     use crate::kernel::cell::GRID_DEFAULT_CELL;
     use crate::ui::status::view::StatusView;
+    use crate::ui::test_support::UiFixture;
 
     mod timers {
         use super::super::*;
-        use crate::client::test_support::register_test_client;
+        use crate::ui::test_support::UiFixture;
 
         #[test]
         fn format_cycle_requests_redraw_only_without_message_or_prompt_and_never_rearms() {
             use crate::ui::prompt::{Prompt, options::PromptOptions};
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let ui = core.ui_borrow();
-            let mux = core.mux_borrow();
+            let fixture = UiFixture::new();
+            let ui = fixture.borrow();
+            let mux = ui.mux();
+            let deadlines = mux.deadlines();
             for (message, prompt) in [(false, false), (true, false), (false, true)] {
-                let key = register_test_client(&core, b"cycle");
+                let key = fixture.client(b"cycle");
                 let prepared = prompt.then(|| {
                     Prompt::new(
                         ui.prompt(),
                         PromptOptions {
-                            continuation: Some(crate::app::test_support::inert_prompt_continuation()),
+                            continuation: Some(crate::ui::test_support::inert_prompt_continuation()),
                             ..PromptOptions::default()
                         },
                     )
@@ -314,14 +325,20 @@ mod tests {
                             .new_deadline_order(),
                         now,
                     );
-                let due = core
-                    .pop_due(now, core.deadline_revision_cutoff())
+                let cutoff = deadlines
+                    .records()
+                    .borrow()
+                    .revision_cutoff();
+                let due = deadlines
+                    .records()
+                    .borrow_mut()
+                    .pop_due(now, cutoff)
                     .unwrap();
 
                 format_handle_cycle_due(ui, key, due);
 
                 assert_eq!(
-                    core.client_borrow()
+                    ui.clients()
                         .with_clients(|clients| clients
                             .client(key)
                             .unwrap()
@@ -342,9 +359,11 @@ mod tests {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let client = register_test_client(&core, b"status-timer");
-            let mux = core.mux_borrow();
+            let fixture = UiFixture::new();
+            let client = fixture.client(b"status-timer");
+            let mux = fixture
+                .borrow()
+                .mux();
             mux.deadlines()
                 .arm(
                     DeadlineOwner::Client(client),
@@ -358,7 +377,7 @@ mod tests {
                     .is_armed(DeadlineOwner::Client(client), DeadlineKind::ClientStatus)
             );
             // When
-            StatusView::new(core.ui_borrow()).start_timer(client);
+            StatusView::new(fixture.borrow()).start_timer(client);
             // Then
             assert!(
                 !mux.deadlines()
@@ -369,15 +388,15 @@ mod tests {
 
     mod screen_stack {
         use super::super::StatusLine;
-        use crate::emulator::test_support::screen_write::ScreenOptions;
+        use crate::ui::test_support::ScreenOptions;
 
         /// Given a status screen, when two overlays push and pop, then the first overlay lives until the last pop.
         #[test]
         fn nested_overlays_share_the_first_pushed_screen() {
             // Given
             let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = options.ui();
+            let ui = fixture.borrow();
             let mut status = StatusLine::default();
             status
                 .screen
@@ -425,8 +444,6 @@ mod tests {
 
     mod prompt_cursor {
         use super::*;
-        use crate::client::test_support;
-        use crate::client::test_support::register_test_client_with_flags_and_session;
         use crate::config::options::OptionDef;
         use crate::kernel::client_flags::ClientFlags;
         use crate::kernel::geometry::Point;
@@ -444,9 +461,11 @@ mod tests {
                 (1, 3, 0, 24, ClientFlags::CONTROL, 24),
             ] {
                 // Given
-                let core = test_core();
-                let session = test_support::session(&core, b"prompt-cursor");
-                core.mux_borrow()
+                let fixture = UiFixture::new();
+                let session = fixture.session(b"prompt-cursor");
+                fixture
+                    .borrow()
+                    .mux()
                     .with_registry_mut(|registry| {
                         let session = registry
                             .session_mut(session)
@@ -464,9 +483,9 @@ mod tests {
                             .set_number(b"message-line", line);
                         session.set_status_geometry(lines, session.status_at());
                     });
-                let key =
-                    register_test_client_with_flags_and_session(&core, b"prompt-cursor", flags, Some(session));
-                core.ui_borrow()
+                let key = fixture.client_with(b"prompt-cursor", flags, Some(session));
+                fixture
+                    .borrow()
                     .with_client_and_view_mut(key, |client, view| {
                         let tty = client.tty_mut();
                         let mut size = tty.size();
@@ -478,7 +497,7 @@ mod tests {
                     .unwrap();
 
                 // When
-                let cursor = StatusView::new(core.ui_borrow()).prompt_cursor(key);
+                let cursor = StatusView::new(fixture.borrow()).prompt_cursor(key);
 
                 // Then
                 assert_eq!(
@@ -493,99 +512,26 @@ mod tests {
         }
     }
 
-    mod session_cache {
-        use super::*;
-        use crate::config::options::{OptionDef, OptionScope, OptionStore};
-        use crate::mux::session::SessionInit;
-        use crate::server::option_changes::OptionChanges;
-
-        /// Given status options, when creating and refreshing a session, then disabled, top and bottom caches agree.
-        #[test]
-        fn creation_and_option_changes_preserve_lines_and_position() {
-            for (lines, position, expected) in [(0, 0, -1), (0, 1, -1), (1, 0, 0), (5, 1, 1)] {
-                // Given
-                let core = test_core();
-                let mux = core.mux_borrow();
-                let mut options = Box::new(OptionStore::new(Some(OptionScope::SESSION)));
-                for name in [b"status".as_slice(), b"status-position", b"lock-after-time"] {
-                    options.set_default(OptionDef::find(name).unwrap(), None);
-                }
-                options.set_number(b"status", lines);
-                options.set_number(b"status-position", position);
-                options.set_number(b"lock-after-time", 0);
-
-                // When
-                let key = crate::server::session_lifecycle::create_session(
-                    core.server_borrow(),
-                    SessionInit {
-                        prefix: None,
-                        name: Some(b"cache"),
-                        cwd: None,
-                        environment: Box::default(),
-                        options,
-                        termios: None,
-                    },
-                );
-
-                // Then
-                mux.with_registry(|registry| {
-                    let session = registry
-                        .session(key)
-                        .unwrap();
-                    assert_eq!((session.status_lines(), session.status_at()), (lines as u32, expected));
-                    assert_eq!(session.creation_time(), session.activity_time(), "creation sample is shared");
-                    assert_eq!(registry.session_key_by_name(b"cache"), Some(key), "session is indexed");
-                });
-
-                // When
-                mux.with_registry_mut(|registry| {
-                    let session = registry
-                        .session_mut(key)
-                        .unwrap();
-                    session
-                        .options_mut()
-                        .set_number(b"status", 2);
-                    session
-                        .options_mut()
-                        .set_number(b"status-position", 1 - position);
-                    for _ in 0..7 {
-                        session.note_attached_client();
-                    }
-                });
-                OptionChanges::new(core.server_borrow()).push(b"status-position");
-
-                // Then
-                mux.with_registry(|registry| {
-                    let session = registry
-                        .session(key)
-                        .unwrap();
-                    assert_eq!((session.status_lines(), session.status_at()), (2, (1 - position) as i32));
-                    assert_eq!(session.attached(), 0, "resize pass resets attachment count");
-                });
-            }
-        }
-    }
-
     mod mouse_ranges {
         use super::*;
-        use crate::client::Client;
+        use crate::client::test_support::client;
         use crate::emulator::screen::Screen;
         use crate::emulator::screen_write::ScreenWriter;
-        use crate::emulator::test_support::screen_write::ScreenOptions;
         use crate::format::{FormatDrawInputs, format_draw};
         use crate::kernel::style::RangeType;
         use crate::ui::client_view::ClientViewState;
+        use crate::ui::test_support::ScreenOptions;
 
         /// Given a styled status span, when hit-tested, then its end is excluded and a copied range survives redraw.
         #[test]
         fn hit_testing_copies_half_open_ranges() {
             // Given
-            let mut client = Client::empty();
+            let mut client = client::empty();
             let mut view = ClientViewState::default();
             let options = ScreenOptions::install();
             let ui = options
-                .core()
-                .ui_borrow();
+                .ui()
+                .borrow();
             let mut screen = Screen::default();
             screen.init(ui.screen_resources(), 8, 1, 0);
             let status = view.take_status();
@@ -594,9 +540,8 @@ mod tests {
                 let mut writer = ScreenWriter::start(borrow, &mut screen);
                 format_draw(
                     &FormatDrawInputs {
-                        style_links: options
-                            .core()
-                            .format_borrow()
+                        style_links: ui
+                            .formats()
                             .style_links(),
                         screen_resources: ui.screen_resources(),
                     },
@@ -633,9 +578,9 @@ mod tests {
             // Given
             let options = ScreenOptions::install();
             let ui = options
-                .core()
-                .ui_borrow();
-            let mut client = Client::empty();
+                .ui()
+                .borrow();
+            let mut client = client::empty();
             let mut view = ClientViewState::default();
             let mut status = view.take_status();
             let mut entries = client.take_status_entries();
@@ -646,9 +591,8 @@ mod tests {
                     let mut writer = ScreenWriter::start(borrow, screen);
                     format_draw(
                         &FormatDrawInputs {
-                            style_links: options
-                                .core()
-                                .format_borrow()
+                            style_links: ui
+                                .formats()
                                 .style_links(),
                             screen_resources: ui.screen_resources(),
                         },
@@ -703,15 +647,13 @@ mod tests {
         //! read `display-time` from nor a running event loop to arm a deadline. The
         //! expiry path is not directly asserted by these tests or the existing PTY evidence.
 
-        use crate::app::core::CoreState;
-        use crate::app::role::server::tests::message::MessageFixture;
-        use crate::app::test_support::connect_client;
-        use crate::client::test_support;
-        use crate::client::test_support::register_test_client_with_flags_and_session;
+        use crate::client::test_support::client_registry;
         use crate::config::options::{OptionDef, OptionStore};
         use crate::kernel::geometry::Size;
         use crate::kernel::model_key::SessionKey;
-        use crate::server::set_client_session;
+        use crate::mux::spawn::SpawnFlags;
+        use crate::ui::UiBorrow;
+        use crate::ui::test_support::{self as test_support, MessageFixture, UiFixture};
 
         use super::super::*;
 
@@ -729,9 +671,9 @@ mod tests {
         struct StatusOptions;
 
         impl StatusOptions {
-            fn install(state: &CoreState) -> Self {
-                let globals = state
-                    .mux_borrow()
+            fn install(ui: UiBorrow<'_>) -> Self {
+                let globals = ui
+                    .mux()
                     .globals();
                 {
                     let mut options = globals
@@ -749,7 +691,7 @@ mod tests {
             }
         }
 
-        /// A client that can show a message, and the process-wide state showing one
+        /// A client that can show a message, and the fixture state showing one
         /// reads. Dropping it tears the client down the way the server does, which is
         /// also where a message the test left behind has to be released.
         struct MessageClient {
@@ -764,29 +706,24 @@ mod tests {
             }
 
             /// Configures a registered client without keeping a registry borrow across setup.
-            fn configured(name: &str, configure: impl FnOnce(&CoreState) -> Option<SessionKey>) -> Self {
+            fn configured(name: &str, configure: impl FnOnce(&UiFixture) -> Option<SessionKey>) -> Self {
                 let log = MessageFixture::new(1000);
-                let status_options = StatusOptions::install(log.core());
-                let core = log.core();
-                let session = configure(core);
-                let key = register_test_client_with_flags_and_session(
-                    core,
-                    name.as_bytes(),
-                    ClientFlags::empty(),
-                    session,
-                );
-                core.ui_borrow()
-                    .with_client_and_view_mut(key, |client, view| {
-                        client.forget_fd();
-                        let width = client
-                            .tty()
-                            .size()
-                            .width;
-                        client.reset_status_entries();
-                        view.status_line_mut()
-                            .init(core.ui_borrow(), width);
-                    })
-                    .unwrap();
+                let fixture = log.ui();
+                let ui = fixture.borrow();
+                let status_options = StatusOptions::install(ui);
+                let session = configure(fixture);
+                let key = fixture.client_with(name.as_bytes(), ClientFlags::empty(), session);
+                ui.with_client_and_view_mut(key, |client, view| {
+                    client.forget_fd();
+                    let width = client
+                        .tty()
+                        .size()
+                        .width;
+                    client.reset_status_entries();
+                    view.status_line_mut()
+                        .init(ui, width);
+                })
+                .unwrap();
 
                 Self {
                     key,
@@ -796,24 +733,19 @@ mod tests {
             }
 
             fn clear(&self) {
-                StatusView::new(
-                    self.state()
-                        .ui_borrow(),
-                )
-                .clear_message(self.key);
+                StatusView::new(self.state()).clear_message(self.key);
             }
 
-            fn state(&self) -> &CoreState {
+            fn state(&self) -> UiBorrow<'_> {
                 self.log
-                    .core()
+                    .ui()
+                    .borrow()
             }
 
             /// The message this client is showing, as the bytes a reader sees, or
             /// `None` when it is showing none.
             fn shown(&self) -> Option<Vec<u8>> {
-                let ui = self
-                    .state()
-                    .ui_borrow();
+                let ui = self.state();
                 ui.with_client_view(self.key, |view| {
                     view.message_string()
                         .map(|message| message.to_vec())
@@ -823,7 +755,7 @@ mod tests {
 
             fn tty_flags(&self) -> TtyFlags {
                 self.state()
-                    .client_borrow()
+                    .clients()
                     .with_clients(|clients| {
                         clients
                             .client(self.key)
@@ -836,9 +768,7 @@ mod tests {
             /// How many owners the status line has: the message pushes one screen and
             /// has to pop exactly that one back.
             fn screen_references(&self) -> i32 {
-                let ui = self
-                    .state()
-                    .ui_borrow();
+                let ui = self.state();
                 ui.with_client_view(self.key, |view| {
                     view.status_line()
                         .references
@@ -856,16 +786,7 @@ mod tests {
             }
 
             fn show(&mut self, build: impl FnOnce(&mut ByteWriter)) {
-                status_message_set(
-                    self.state()
-                        .ui_borrow(),
-                    Some(self.key),
-                    Some(0),
-                    false,
-                    false,
-                    false,
-                    build,
-                );
+                status_message_set(self.state(), Some(self.key), Some(0), false, false, false, build);
             }
         }
 
@@ -874,16 +795,14 @@ mod tests {
                 // The registry frees only clients taken out of the attached order and no longer pinned.
                 self.clear();
                 self.state()
-                    .client_borrow()
+                    .clients()
                     .with_clients_mut(|clients| {
                         assert!(clients.detach_client(self.key));
-                        assert_eq!(clients.unpin_client(self.key), Ok(0));
+                        assert_eq!(client_registry::unpin_client(clients, self.key), Ok(0));
                     });
-                crate::server::client_lifecycle::free_deferred(
-                    self.state()
-                        .server_borrow(),
-                    self.key,
-                );
+                self.log
+                    .ui()
+                    .free_client(self.key);
             }
         }
 
@@ -894,7 +813,7 @@ mod tests {
             let mut client = MessageClient::new("redraw-flags");
             client
                 .state()
-                .client_borrow()
+                .clients()
                 .with_clients_mut(|clients| {
                     clients
                         .client_mut(client.key)
@@ -906,7 +825,7 @@ mod tests {
             // Then
             let flags = client
                 .state()
-                .client_borrow()
+                .clients()
                 .with_clients(|clients| {
                     clients
                         .client(client.key)
@@ -922,7 +841,7 @@ mod tests {
             // Then
             let flags = client
                 .state()
-                .client_borrow()
+                .clients()
                 .with_clients(|clients| {
                     clients
                         .client(client.key)
@@ -939,7 +858,7 @@ mod tests {
             let client = MessageClient::new("zero-height-redraw");
             client
                 .state()
-                .client_borrow()
+                .clients()
                 .with_clients_mut(|clients| {
                     let tty = clients
                         .client_mut(client.key)
@@ -950,11 +869,7 @@ mod tests {
                     tty.set_size(size, tty.cell_pixels());
                 });
             // When
-            let view = StatusView::new(
-                client
-                    .state()
-                    .ui_borrow(),
-            );
+            let view = StatusView::new(client.state());
             let (status, message) = (view.redraw(client.key), view.redraw_message(client.key));
             // Then
             assert_eq!((status, message), (1, 0));
@@ -964,7 +879,7 @@ mod tests {
         #[test]
         fn cached_status_and_message_screens_keep_their_changed_results() {
             // Given
-            let mut client = MessageClient::configured("cached-status-redraw", |core| {
+            let mut client = MessageClient::configured("cached-status-redraw", |fixture| {
                 let mut options = Box::new(OptionStore::new(Some(crate::config::options::OptionScope::SESSION)));
                 for name in [
                     b"status".as_slice(),
@@ -984,18 +899,17 @@ mod tests {
                 formats
                     .array_set(b"0", b"#[range=window|3]AB#[norange]C", false)
                     .unwrap();
-                let session = crate::server::session_lifecycle::create_session(
-                    core.server_borrow(),
-                    crate::mux::session::SessionInit {
-                        prefix: None,
-                        name: Some(b"redraw"),
-                        cwd: None,
-                        environment: Box::default(),
-                        options,
-                        termios: None,
-                    },
-                );
-                core.mux_borrow()
+                let session = fixture.create_session(crate::mux::session::SessionInit {
+                    prefix: None,
+                    name: Some(b"redraw"),
+                    cwd: None,
+                    environment: Box::default(),
+                    options,
+                    termios: None,
+                });
+                fixture
+                    .borrow()
+                    .mux()
                     .with_registry_mut(|registry| {
                         let session = registry
                             .session_mut(session)
@@ -1004,8 +918,8 @@ mod tests {
                     });
                 Some(session)
             });
-            let core = client.state();
-            core.client_borrow()
+            let ui = client.state();
+            ui.clients()
                 .with_clients_mut(|clients| {
                     let owner = clients
                         .client_mut(client.key)
@@ -1020,40 +934,33 @@ mod tests {
                     );
                 });
             // When / Then
-            let view = StatusView::new(core.ui_borrow());
+            let view = StatusView::new(ui);
             assert_eq!(view.redraw(client.key), 1, "first status draw changes the screen");
             assert_eq!(view.redraw(client.key), 0, "cached status does not change");
-            core.ui_borrow()
-                .with_client_and_view_mut(client.key, |owner, view| {
-                    assert_eq!(
-                        view.status_line()
-                            .screen
-                            .grid()
-                            .cell(0, 0)
-                            .character
-                            .as_bytes(),
-                        b"A"
-                    );
-                    assert!(
-                        owner
-                            .status_range(1, 0)
-                            .is_some(),
-                        "cached status range is present"
-                    );
-                })
-                .unwrap();
+            ui.with_client_and_view_mut(client.key, |owner, view| {
+                assert_eq!(
+                    view.status_line()
+                        .screen
+                        .grid()
+                        .cell(0, 0)
+                        .character
+                        .as_bytes(),
+                    b"A"
+                );
+                assert!(
+                    owner
+                        .status_range(1, 0)
+                        .is_some(),
+                    "cached status range is present"
+                );
+            })
+            .unwrap();
             client.show(|message| message.bytes(b"M"));
-            let view = StatusView::new(
-                client
-                    .state()
-                    .ui_borrow(),
-            );
+            let view = StatusView::new(client.state());
             assert_eq!(view.redraw_message(client.key), 1, "message replaces the active screen");
             assert_eq!(view.redraw_message(client.key), 0, "identical message does not change");
             client.clear();
-            let ui = client
-                .state()
-                .ui_borrow();
+            let ui = client.state();
             ui.with_client_view(client.key, |view| {
                 let status = view.status_line();
                 assert_eq!(
@@ -1201,21 +1108,11 @@ mod tests {
         fn a_message_that_never_expires_still_accepts_keys() {
             let client = MessageClient::new("ignore-keys");
 
-            status_message_set(
-                client
-                    .state()
-                    .ui_borrow(),
-                Some(client.key),
-                Some(0),
-                false,
-                true,
-                false,
-                |message| message.bytes(b"stays"),
-            );
+            status_message_set(client.state(), Some(client.key), Some(0), false, true, false, |message| {
+                message.bytes(b"stays")
+            });
 
-            let ui = client
-                .state()
-                .ui_borrow();
+            let ui = client.state();
             assert!(
                 !ui.with_client_view(client.key, |view| view.message_ignore_keys())
                     .unwrap()
@@ -1227,9 +1124,7 @@ mod tests {
         fn zero_delay_preserves_an_existing_ignore_keys_policy() {
             // Given
             let client = MessageClient::new("sticky-keys");
-            let ui = client
-                .state()
-                .ui_borrow();
+            let ui = client.state();
             status_message_set(ui, Some(client.key), Some(-2), true, true, false, |message| {
                 message.bytes(b"first")
             });
@@ -1252,99 +1147,98 @@ mod tests {
         /// Given a session display-time, when a plain message is shown, then it ignores styles and arms that delay.
         #[test]
         fn plain_messages_use_the_session_display_time() {
-            crate::app::driver::run_role(|| async {
-                // Given
-                let owner = crate::app::core::test_support::test_core();
-                let root = owner.shared_state();
-                let core = root.as_ref();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                let mux = core.mux_borrow();
-                for definition in crate::config::options::OPTIONS_TABLE {
-                    if definition
-                        .kind
-                        .is_command()
-                    {
-                        continue;
-                    }
-                    let store = if definition
-                        .scope
-                        .contains(crate::config::options::OptionScope::SERVER)
-                    {
-                        mux.globals()
-                            .global_options()
-                    } else if definition
-                        .scope
-                        .contains(crate::config::options::OptionScope::SESSION)
-                    {
-                        mux.globals()
-                            .global_session_options()
-                    } else {
-                        mux.globals()
-                            .global_window_options()
-                    };
-                    store
-                        .borrow_mut()
-                        .set_default(definition, None);
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            // Given
+            let fixture = UiFixture::new();
+            let ui = fixture.borrow();
+            let mux = ui.mux();
+            for definition in crate::config::options::OPTIONS_TABLE {
+                if definition
+                    .kind
+                    .is_command()
+                {
+                    continue;
                 }
-                let session = test_support::session(core, b"plain");
-                let window = crate::server::window_lifecycle::create_window(core.server_borrow(), 80, 24, 0, 0);
-                let pane = crate::server::pane_create::add_pane(
-                    core.server_borrow(),
-                    window,
-                    None,
-                    0,
-                    Default::default(),
-                );
-                mux.with_registry_mut(|registry| {
-                    registry
-                        .window_mut(window)
-                        .unwrap()
-                        .set_active(Some(pane))
-                });
-                crate::server::layout_fix::init(core.server_borrow(), window, pane);
-                let link =
-                    crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
-                mux.with_registry_mut(|registry| {
-                    let session = registry
-                        .session_mut(session)
-                        .unwrap();
-                    session.set_current_key(Some(link));
-                    session
-                        .options_mut()
-                        .set_number(b"display-time", 91);
-                });
-                let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-                let key = connect_client(core, &mut driver, socket.into());
-                set_client_session(core.server_borrow(), key, Some(session));
-                let before = tokio::time::Instant::now();
+                let store = if definition
+                    .scope
+                    .contains(crate::config::options::OptionScope::SERVER)
+                {
+                    mux.globals()
+                        .global_options()
+                } else if definition
+                    .scope
+                    .contains(crate::config::options::OptionScope::SESSION)
+                {
+                    mux.globals()
+                        .global_session_options()
+                } else {
+                    mux.globals()
+                        .global_window_options()
+                };
+                store
+                    .borrow_mut()
+                    .set_default(definition, None);
+            }
+            let session = fixture.session(b"plain");
+            let window = fixture.window(Size {
+                width: 80,
+                height: 24,
+            });
+            let pane = fixture.add_pane(window, None, SpawnFlags::empty());
+            mux.with_registry_mut(|registry| {
+                registry
+                    .window_mut(window)
+                    .unwrap()
+                    .set_active(Some(pane))
+            });
+            fixture.init_layout(window, pane);
+            let link = crate::mux::session::Sessions::new(mux)
+                .link_window(session, window, 0)
+                .unwrap();
+            mux.with_registry_mut(|registry| {
+                let session = registry
+                    .session_mut(session)
+                    .unwrap();
+                session.set_current_key(Some(link));
+                session
+                    .options_mut()
+                    .set_number(b"display-time", 91);
+            });
+            let key = fixture.client_with(b"plain", ClientFlags::empty(), Some(session));
+            test_support::install_status_deadline_orders(ui, key);
+            let before = tokio::time::Instant::now();
 
-                // When
-                status_message_plain(core.ui_borrow(), Some(key), |message| {
-                    message.bytes(b"#[fg=red]literal\xff")
-                });
-                let after = tokio::time::Instant::now();
+            // When
+            status_message_plain(ui, Some(key), |message| message.bytes(b"#[fg=red]literal\xff"));
+            let after = tokio::time::Instant::now();
 
-                // Then
-                core.ui_borrow()
-                    .with_client_view(key, |client| {
-                        assert_eq!(client.message_string(), Some(bstr::BStr::new(b"#[fg=red]literal\xff")));
-                        assert!(client.message_ignore_styles(), "plain messages ignore style markup");
-                        assert!(!client.message_ignore_keys(), "plain messages accept keys");
-                    })
-                    .unwrap();
-                let cutoff = core.deadline_revision_cutoff();
-                assert_eq!(core.pop_due(before + Duration::from_millis(90), cutoff), None);
-                let due = core
-                    .pop_due(after + Duration::from_millis(91), cutoff)
-                    .unwrap();
-                assert_eq!(due.owner, DeadlineOwner::Client(key));
-                assert_eq!(due.kind, DeadlineKind::ClientMessage);
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
+            // Then
+            ui.with_client_view(key, |client| {
+                assert_eq!(client.message_string(), Some(bstr::BStr::new(b"#[fg=red]literal\xff")));
+                assert!(client.message_ignore_styles(), "plain messages ignore style markup");
+                assert!(!client.message_ignore_keys(), "plain messages accept keys");
             })
             .unwrap();
+            let deadlines = mux.deadlines();
+            let cutoff = deadlines
+                .records()
+                .borrow()
+                .revision_cutoff();
+            assert_eq!(
+                deadlines
+                    .records()
+                    .borrow_mut()
+                    .pop_due(before + Duration::from_millis(90), cutoff),
+                None
+            );
+            let due = deadlines
+                .records()
+                .borrow_mut()
+                .pop_due(after + Duration::from_millis(91), cutoff)
+                .unwrap();
+            assert_eq!(due.owner, DeadlineOwner::Client(key));
+            assert_eq!(due.kind, DeadlineKind::ClientMessage);
         }
 
         /// `no_freeze` is the one caller-selected part of the terminal state: the
@@ -1354,17 +1248,9 @@ mod tests {
         fn a_message_can_leave_the_terminal_unfrozen() {
             let client = MessageClient::new("no-freeze");
 
-            status_message_set(
-                client
-                    .state()
-                    .ui_borrow(),
-                Some(client.key),
-                Some(0),
-                false,
-                false,
-                true,
-                |message| message.bytes(b"live"),
-            );
+            status_message_set(client.state(), Some(client.key), Some(0), false, false, true, |message| {
+                message.bytes(b"live")
+            });
 
             assert!(
                 !client
@@ -1395,8 +1281,8 @@ mod tests {
             let log = MessageFixture::new(1000);
 
             status_message_set(
-                log.core()
-                    .ui_borrow(),
+                log.ui()
+                    .borrow(),
                 None,
                 Some(0),
                 false,

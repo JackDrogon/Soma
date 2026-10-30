@@ -29,5 +29,5 @@ pub(crate) mod wait;
 
 pub use command_borrow::CommandBorrow;
 
-#[cfg(test)]
-pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;

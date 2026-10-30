@@ -187,9 +187,11 @@ pub trait Key: Copy + Eq + Ord + Hash + fmt::Debug + From<KeyData> {
 /// Declares one or more opaque, typed keys implementing [`Key`].
 ///
 /// Each declaration generates a transparent wrapper around [`KeyData`] with `Clone`, `Copy`, `Eq`, `Ord`, `Hash`,
-/// `Debug` and `LowerHex` (the [`KeyData`] packed value). The field stays private. In the declaring crate's tests
-/// only, an inherent `from_parts(slot, generation)` constructor is also generated; those tests must enable this
-/// crate's `test-support` feature when using it.
+/// `Debug` and `LowerHex` (the [`KeyData`] packed value). The field stays private. Under the declaring crate's
+/// `cfg(test)` or its own `test-support` feature (so other crates' test fixtures can name its keys), an inherent
+/// `from_parts(slot, generation)` constructor is also generated. The declaring crate must therefore declare a
+/// `test-support` feature (or expect the value through check-cfg), and building `from_parts` needs this crate's
+/// `test-support` feature, which that crate's `test-support` and test builds enable.
 ///
 /// Attributes written inside the macro (docs, lints) apply to the struct only, not to the generated impls. To
 /// declare a key conditionally, put `#[cfg(..)]` on the macro invocation, which removes the struct and its impls
@@ -239,13 +241,14 @@ macro_rules! key_type {
             }
         }
 
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         impl $name {
             /// Fabricates a key from its parts for a test fixture; `None` if either part is zero.
             ///
             /// # Examples
             ///
-            /// Exists only under the declaring crate's `cfg(test)`, so rustdoc never compiles this:
+            /// Exists only under the declaring crate's `cfg(test)` or `test-support`, which its doctests never
+            /// enable, so rustdoc never compiles this:
             ///
             /// ```ignore
             /// let pane = PaneKey::from_parts(4, 1).unwrap();

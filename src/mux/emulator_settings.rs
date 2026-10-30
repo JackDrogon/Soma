@@ -87,3 +87,12 @@ pub fn resolve_emulator_settings(global: OptionView<'_>, window: OptionView<'_>)
 pub(crate) fn resolve_pane_settings(options: OptionView<'_>) -> PaneSettings {
     SettingsSource::Options(options).pane()
 }
+
+#[cfg(test)]
+mod tests {
+    /// The emulator fixture starts from the same settings an empty role derives from the option schema.
+    #[test]
+    fn emulator_fixture_settings_are_the_schema_defaults() {
+        assert_eq!(super::default_emulator_settings(), crate::emulator::test_support::default_settings());
+    }
+}

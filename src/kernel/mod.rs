@@ -44,5 +44,6 @@ pub use root_id::RootId;
 pub use slots::CompanionSlots;
 pub use version::getversion;
 
-#[cfg(test)]
-pub(crate) mod test_support;
+/// Fixtures for this crate's tests and other crates' unit tests through `test-support`; absent from ordinary builds.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;

@@ -29,3 +29,17 @@ impl TerminalKeyInput {
         (self.key, self.mouse, self.bytes)
     }
 }
+
+/// Test hook other crates' tests use; `TerminalKeyInput::new` is not widened for it.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    use super::TerminalKeyInput;
+    use crate::kernel::key::Key;
+    use crate::kernel::mouse::MouseEvent;
+    use std::rc::Rc;
+
+    /// `TerminalKeyInput::new`: decoded input that keeps the decoder's byte owner.
+    pub fn new(key: Key, mouse: MouseEvent, bytes: Rc<[u8]>) -> TerminalKeyInput {
+        TerminalKeyInput::new(key, mouse, bytes)
+    }
+}

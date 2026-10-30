@@ -77,6 +77,7 @@ pub fn apply_style<'options, 'tree, 'core>(
 mod tests {
     use super::*;
     use crate::config::options::{OptionDef, OptionOwner};
+    use crate::format::test_support::FormatFixture;
     use crate::format::{FormatFlags, FormatTag};
     use crate::kernel::attributes::CellAttributes;
     use crate::kernel::colour::{AnsiColour, Colour};
@@ -88,9 +89,9 @@ mod tests {
         #[test]
         fn adding_preserves_default_colours_and_merges_attributes() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let globals = core
-                .mux_borrow()
+            let fixture = FormatFixture::new();
+            let globals = fixture
+                .mux()
                 .globals();
             globals
                 .global_window_options()
@@ -108,15 +109,21 @@ mod tests {
             // When
             style_add(
                 &mut cell,
-                &mut OptionStyleReader::new(core.options(OptionOwner::GlobalWindow), None, || {
-                    FormatTree::new_no_jobs(
-                        core.format_borrow(),
-                        None,
-                        None,
-                        FormatTag::None,
-                        FormatFlags::NO_JOBS,
-                    )
-                }),
+                &mut OptionStyleReader::new(
+                    fixture
+                        .borrow()
+                        .options(OptionOwner::GlobalWindow),
+                    None,
+                    || {
+                        FormatTree::new_no_jobs(
+                            fixture.borrow(),
+                            None,
+                            None,
+                            FormatTag::None,
+                            FormatFlags::NO_JOBS,
+                        )
+                    },
+                ),
                 b"window-style",
             );
             // Then
@@ -129,9 +136,9 @@ mod tests {
         #[test]
         fn invalid_style_uses_default_cell_and_style() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let globals = core
-                .mux_borrow()
+            let fixture = FormatFixture::new();
+            let globals = fixture
+                .mux()
                 .globals();
             globals
                 .global_window_options()
@@ -143,9 +150,15 @@ mod tests {
                 .set_string(b"window-style", b"not-a-style", false);
             let mut cell = Cell::ZEROED;
             // When
-            apply_style(&mut cell, core.options(OptionOwner::GlobalWindow), b"window-style", None, || {
-                FormatTree::new_no_jobs(core.format_borrow(), None, None, FormatTag::None, FormatFlags::NO_JOBS)
-            });
+            apply_style(
+                &mut cell,
+                fixture
+                    .borrow()
+                    .options(OptionOwner::GlobalWindow),
+                b"window-style",
+                None,
+                || FormatTree::new_no_jobs(fixture.borrow(), None, None, FormatTag::None, FormatFlags::NO_JOBS),
+            );
             // Then
             assert_eq!(
                 cell.character
@@ -165,20 +178,22 @@ mod tests {
 
     #[test]
     fn reader_keeps_the_supplied_tree_and_constructs_only_the_fallback() {
-        let core = crate::app::core::test_support::test_core();
-        let options = core.options(OptionOwner::GlobalWindow);
-        let globals = core
-            .mux_borrow()
+        let fixture = FormatFixture::new();
+        let options = fixture
+            .borrow()
+            .options(OptionOwner::GlobalWindow);
+        let globals = fixture
+            .mux()
             .globals();
         globals
             .global_window_options()
             .borrow_mut()
             .set_string(b"@style", b"fg=#{style_colour}", false);
-        let mut tree = FormatTree::new(core.format_borrow(), None, None, FormatTag::None, FormatFlags::empty());
+        let mut tree = FormatTree::new(fixture.borrow(), None, None, FormatTag::None, FormatFlags::empty());
         tree.add_owned(b"style_colour", b"red".into());
         {
             let mut reader = OptionStyleReader::new(options, Some(&mut tree), || {
-                FormatTree::new_no_jobs(core.format_borrow(), None, None, FormatTag::None, FormatFlags::NO_JOBS)
+                FormatTree::new_no_jobs(fixture.borrow(), None, None, FormatTag::None, FormatFlags::NO_JOBS)
             });
             assert!(
                 reader
@@ -203,7 +218,7 @@ mod tests {
         assert_eq!(tree.expand(b"#{style_colour}"), b"red");
 
         let mut reader = OptionStyleReader::new(options, None, || {
-            FormatTree::new_no_jobs(core.format_borrow(), None, None, FormatTag::None, FormatFlags::NO_JOBS)
+            FormatTree::new_no_jobs(fixture.borrow(), None, None, FormatTag::None, FormatFlags::NO_JOBS)
         });
         let fallback = reader
             .own_formats
@@ -224,14 +239,16 @@ mod tests {
 
     #[test]
     fn fallback_factory_is_eager_once_and_skipped_for_a_supplied_tree() {
-        let core = crate::app::core::test_support::test_core();
-        let options = core.options(OptionOwner::GlobalWindow);
+        let fixture = FormatFixture::new();
+        let options = fixture
+            .borrow()
+            .options(OptionOwner::GlobalWindow);
         let constructions = std::cell::Cell::new(0);
-        let mut tree = FormatTree::new(core.format_borrow(), None, None, FormatTag::None, FormatFlags::empty());
+        let mut tree = FormatTree::new(fixture.borrow(), None, None, FormatTag::None, FormatFlags::empty());
         {
             let _reader = OptionStyleReader::new(options, Some(&mut tree), || {
                 constructions.set(constructions.get() + 1);
-                FormatTree::new_no_jobs(core.format_borrow(), None, None, FormatTag::None, FormatFlags::NO_JOBS)
+                FormatTree::new_no_jobs(fixture.borrow(), None, None, FormatTag::None, FormatFlags::NO_JOBS)
             });
             assert_eq!(constructions.get(), 0);
         }
@@ -240,7 +257,7 @@ mod tests {
         {
             let mut reader = OptionStyleReader::new(options, None, || {
                 constructions.set(constructions.get() + 1);
-                FormatTree::new_no_jobs(core.format_borrow(), None, None, FormatTag::None, FormatFlags::NO_JOBS)
+                FormatTree::new_no_jobs(fixture.borrow(), None, None, FormatTag::None, FormatFlags::NO_JOBS)
             });
             assert_eq!(constructions.get(), 1);
             assert!(
@@ -260,29 +277,26 @@ mod tests {
 
     #[test]
     fn supplied_and_owned_readers_expand_with_their_trees_style_links() {
-        let options_core = crate::app::core::test_support::test_core();
-        let tree_core = crate::app::core::test_support::test_core();
-        let globals = options_core
-            .mux_borrow()
+        let options_fixture = FormatFixture::new();
+        let tree_fixture = FormatFixture::new();
+        let globals = options_fixture
+            .mux()
             .globals();
         globals
             .global_window_options()
             .borrow_mut()
             .set_string(b"@style", b"link=#{uri}", false);
-        let options = options_core.options(OptionOwner::GlobalWindow);
-        let mut tree = FormatTree::new_no_jobs(
-            tree_core.format_borrow(),
-            None,
-            None,
-            FormatTag::None,
-            FormatFlags::NO_JOBS,
-        );
+        let options = options_fixture
+            .borrow()
+            .options(OptionOwner::GlobalWindow);
+        let mut tree =
+            FormatTree::new_no_jobs(tree_fixture.borrow(), None, None, FormatTag::None, FormatFlags::NO_JOBS);
         tree.add_owned(b"uri", b"supplied-tree".into());
         let links = tree.style_links();
         assert!(std::ptr::eq(
             links,
-            tree_core
-                .format_borrow()
+            tree_fixture
+                .borrow()
                 .style_links()
         ));
         let mut reader = OptionStyleReader::new(options, Some(&mut tree), || panic!("tree was supplied"));
@@ -293,20 +307,15 @@ mod tests {
         assert_eq!(supplied.to_bytes(links), b"link=supplied-tree");
         assert_eq!(
             supplied.to_bytes(
-                options_core
-                    .format_borrow()
+                options_fixture
+                    .borrow()
                     .style_links()
             ),
             b"default"
         );
 
-        let mut tree = FormatTree::new_no_jobs(
-            tree_core.format_borrow(),
-            None,
-            None,
-            FormatTag::None,
-            FormatFlags::NO_JOBS,
-        );
+        let mut tree =
+            FormatTree::new_no_jobs(tree_fixture.borrow(), None, None, FormatTag::None, FormatFlags::NO_JOBS);
         tree.add_owned(b"uri", b"owned-tree".into());
         let mut reader = OptionStyleReader::with_owned(options, tree);
         let owned = reader

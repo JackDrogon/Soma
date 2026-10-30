@@ -1,18 +1,32 @@
 use super::colour::{AnsiColour, Colour, ThemeColour};
 use super::link::LinkId;
+use super::packed_char::{CharacterTable, PackedUtf8Char};
 use super::style::{StyleLinkSnapshot, StyleLinks};
+use super::utf8::TextDiagnostics;
+use crate::text::utf8::Utf8Char;
 use std::cell::{Cell, Ref, RefCell};
 use std::rc::Rc;
 
+/// The rejection `CompanionSlots::register` returns, for tests of crates that may not depend on `soma-slots`; production
+/// code never names it.
+pub use soma_slots::CompanionError;
+
+/// Packs `character` into `table` without the blank fallback production uses, so a test sees registry exhaustion
+/// as `None`.
+pub fn pack<D: TextDiagnostics>(table: &CharacterTable<D>, character: &Utf8Char) -> Option<PackedUtf8Char> {
+    table.pack(character)
+}
+
 /// Isolated raw targets for parser tests; escaping and eviction belong to emulator tests.
 #[derive(Default)]
-pub(crate) struct StyleLinkFixture {
+pub struct StyleLinkFixture {
     targets: RefCell<Vec<Rc<[u8]>>>,
     traces: RefCell<Vec<Vec<u8>>>,
 }
 
 impl StyleLinkFixture {
-    pub(crate) fn traces(&self) -> Ref<'_, Vec<Vec<u8>>> {
+    /// The style text of every parse traced so far, in order.
+    pub fn traces(&self) -> Ref<'_, Vec<Vec<u8>>> {
         self.traces
             .borrow()
     }
@@ -59,12 +73,12 @@ impl StyleLinkSnapshot for [u8] {
 }
 
 /// Creates an independent link fixture without an emulator registry.
-pub(crate) fn style_links() -> StyleLinkFixture {
+pub fn style_links() -> StyleLinkFixture {
     StyleLinkFixture::default()
 }
 
 /// Every colour except the 16.7M RGB values, which are sampled.
-pub(super) fn sample_colours() -> Vec<Colour> {
+pub fn sample_colours() -> Vec<Colour> {
     let mut colours = vec![Colour::Default, Colour::Terminal];
     colours.extend(AnsiColour::ALL.map(Colour::Basic));
     colours.extend(AnsiColour::ALL.map(Colour::Bright));
@@ -79,12 +93,13 @@ pub(super) fn sample_colours() -> Vec<Colour> {
 
 /// Drop counter shared by the kernel's owner-container tests.
 #[derive(Debug)]
-pub(crate) struct Fixture {
+pub struct Fixture {
     drops: Rc<Cell<usize>>,
 }
 
 impl Fixture {
-    pub(crate) fn new(drops: Rc<Cell<usize>>) -> Self {
+    /// A value that counts its drop into `drops`.
+    pub fn new(drops: Rc<Cell<usize>>) -> Self {
         Self {
             drops,
         }

@@ -1,8 +1,6 @@
 use std::future::{Future, poll_fn};
 use std::io;
 use std::os::fd::OwnedFd;
-use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 
 use rustix::pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, unlockpt};
@@ -12,7 +10,8 @@ use tokio::task::{JoinSet, LocalSet};
 use crate::flow::{DataEntryReceiver, DataEntrySender, DataFact, IoTaskExit, ResourceEpoch};
 use crate::identity::{IoEpoch, ResourceId};
 use crate::{
-    DeadlineRevision, EndpointReadyQueue, IoContext, IoResources, NativeEndpoint, TaskMetadata, TrackTaskError,
+    DeadlineRevision, EndpointReadyQueue, IoContext, IoResources, IoTaskKind, NativeEndpoint, TaskFailure,
+    TaskMetadata, TrackTaskError,
 };
 
 /// One sender's queued bytes and storage, read from its ledger for other crates' tests.
@@ -80,6 +79,32 @@ pub fn track_reserved_task(resources: &mut IoResources, task: tokio::task::Id, m
     resources.track_reserved_task(task, metadata);
 }
 
+/// Retains a real, independently joined task barrier on `source` without extending descriptor ownership, so the
+/// resource cannot retire until [`settle_barrier`] cancels it.
+pub fn block_retirement(io: &mut IoContext<'_>, source: ResourceEpoch) -> tokio::task::JoinHandle<()> {
+    let metadata = TaskMetadata::new(source, IoTaskKind::Pollable);
+    assert!(reserve_task(io.resources_mut(), metadata).is_ok());
+    let task = tokio::task::spawn_local(std::future::pending::<()>());
+    track_reserved_task(io.resources_mut(), task.id(), metadata);
+    task
+}
+
+/// Cancels a [`block_retirement`] task and records the cancellation, releasing its barrier.
+pub async fn settle_barrier(io: &mut IoContext<'_>, task: tokio::task::JoinHandle<()>) {
+    let id = task.id();
+    task.abort();
+    let error = tokio::time::timeout(std::time::Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(error.is_cancelled());
+    assert!(
+        io.resources_mut()
+            .observe_task_failure(id, TaskFailure::Cancelled)
+            .is_ok()
+    );
+}
+
 /// Test table mirroring the role's family names and order, so a census here covers what the role's does.
 #[cfg(soma_internal_resource_probe)]
 pub const OWNER_FAMILIES: [super::census::OwnerFamily; 12] = [
@@ -100,72 +125,6 @@ pub const OWNER_FAMILIES: [super::census::OwnerFamily; 12] = [
 /// A role-owned endpoint with the same nonblocking descriptor setup as production creation.
 pub fn pending_endpoint(fd: OwnedFd, read_enabled: bool, write_enabled: bool) -> Box<NativeEndpoint> {
     Box::new(NativeEndpoint::create(fd, read_enabled, write_enabled))
-}
-
-/// Finds the workspace lockfile above this package so fixtures resolve from the repository root.
-pub fn repo_root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .find(|dir| {
-            dir.join("Cargo.lock")
-                .is_file()
-        })
-        .expect("no Cargo.lock above the package manifest")
-}
-
-/// Runs the named test of the current test binary alone, in a fresh sandbox, and fails unless it passed.
-///
-/// For tests that change process-wide state (signal masks, the umask, the process group) or need the kernel's
-/// view of a lone process: in-process they would leak that state into the tests running beside them. The child
-/// sees `environment` set to `1` (the test runs its body only then), an empty private `/tmp`, and a read-only
-/// root. A selector that runs no test is a failure, not a pass.
-pub fn run_isolated_child(environment: &str, test: &str) {
-    let executable = std::env::current_exe().expect("missing unit-test executable");
-    let output = Command::new("/usr/bin/timeout")
-        .args([
-            "--signal=TERM",
-            "--kill-after=2s",
-            "10s",
-            "/usr/bin/bwrap",
-            "--unshare-all",
-            "--die-with-parent",
-            "--new-session",
-            "--ro-bind",
-            "/",
-            "/",
-            "--tmpfs",
-            "/tmp",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--clearenv",
-            "--setenv",
-            "PATH",
-            "/bin:/usr/bin",
-            "--setenv",
-            environment,
-            "1",
-            "--chdir",
-        ])
-        .arg(repo_root())
-        .arg(executable)
-        .args(["--exact", test, "--nocapture", "--test-threads=1"])
-        .output()
-        .expect("failed to launch isolated test child");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output
-            .status
-            .success(),
-        "isolated test child {test} failed: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        output.status
-    );
-    assert!(
-        stdout.contains("running 1 test"),
-        "isolated test child {test} did not run exactly one test\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
 }
 
 /// Opens a PTY master and slave without close-on-exec or controlling-terminal acquisition.

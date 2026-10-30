@@ -16,8 +16,8 @@ mod process;
 mod process_environment;
 mod process_io;
 pub mod process_state;
-#[cfg(test)]
-pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub use child_envp::ChildEnvp;
 pub(crate) use exec::_exit;

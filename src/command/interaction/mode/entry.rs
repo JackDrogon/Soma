@@ -59,24 +59,266 @@ impl<'a> ModeEntry<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::driver::{RoleDriver, run_role};
+
+    mod modes {
+        use crate::command::test_support::root::PaneFixture;
+        use crate::deadline::ModeInstance;
+        use crate::mux::window::Pane;
+        use crate::ui::mode::id::ModeId;
+        use crate::ui::mode::test_support::TEST_MODE_DESCRIPTOR;
+        use crate::ui::pane::PaneUi;
+        use crate::ui::test_support as U;
+
+        fn insert(ui: &mut PaneUi, pane: &Pane, instance: ModeInstance) -> ModeId {
+            let entry = U::mode_entry::new(pane, None, TEST_MODE_DESCRIPTOR.descriptor(), instance);
+            U::pane_ui::insert_mode_entry(ui, 0, entry)
+        }
+
+        /// Exact copy/view reads share the backing and work under a shared UI borrow, even below another kind.
+        #[test]
+        fn copy_queries_keep_exact_backing_identity_without_dispatch() {
+            use crate::language::Args;
+            use crate::ui::mode::copy::{WINDOW_COPY_MODE, WINDOW_VIEW_MODE};
+            use std::rc::Rc;
+
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            let presentation = core.ui_borrow();
+            let pane = fixture.pane();
+            for descriptor in [&WINDOW_COPY_MODE, &WINDOW_VIEW_MODE] {
+                let mut arguments = Args::default();
+                assert!(
+                    crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
+                        pane,
+                        Some(pane),
+                        descriptor,
+                        None,
+                        None,
+                        Some(&mut arguments),
+                    )
+                );
+                let id = presentation
+                    .with_pane_ui(pane, |ui| {
+                        ui.current_mode_id()
+                            .unwrap()
+                    })
+                    .unwrap();
+                let backing = presentation
+                    .with_pane_ui(pane, |ui| {
+                        assert_eq!(U::pane_ui::copy_mode_offset(ui, id), Some((0, 0)));
+                        let backing = ui
+                            .copy_mode_backing(id)
+                            .unwrap();
+                        let display = ui
+                            .visible_mode()
+                            .unwrap()
+                            .with_screen(std::ptr::from_ref);
+                        assert_ne!(Rc::as_ptr(&backing), display, "backing must not be the visible display");
+                        backing
+                    })
+                    .unwrap();
+                let other = core
+                    .mux_borrow()
+                    .with_registry(|registry| {
+                        presentation
+                            .with_pane_ui_mut(pane, |ui| {
+                                insert(
+                                    ui,
+                                    registry
+                                        .pane(pane)
+                                        .unwrap(),
+                                    U::ui_borrow::new_mode_instance(presentation),
+                                )
+                            })
+                            .unwrap()
+                    });
+                presentation.with_pane_ui(pane, |ui| {
+                    assert_eq!(ui.current_mode_id(), Some(other));
+                    assert_eq!(U::pane_ui::copy_mode_offset(ui, other), None);
+                    assert!(
+                        ui.copy_mode_backing(other)
+                            .is_none()
+                    );
+                    assert!(Rc::ptr_eq(
+                        &backing,
+                        &ui.copy_mode_backing(id)
+                            .unwrap()
+                    ));
+                });
+                presentation.with_pane_ui_mut(pane, |ui| {
+                    assert_eq!(ui.remove_mode_from_stack(0), other);
+                    drop(U::pane_ui::take_mode_entry(ui, other));
+                });
+                drop(backing);
+                crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
+                presentation.with_pane_ui(pane, |ui| {
+                    assert_eq!(U::pane_ui::copy_mode_offset(ui, id), None);
+                    assert!(
+                        ui.copy_mode_backing(id)
+                            .is_none()
+                    );
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn pane_defaults_live_builtins_and_lazy_values_keep_distinct_sampling_points() {
+        use crate::command::test_support::root::PaneFixture;
+        use crate::emulator::screen::Screen;
+        use crate::ui::mode::Modes;
+        use crate::ui::mode::copy::mode::window_copy_add;
+        use crate::ui::mode::copy::{CopyModeState, WINDOW_VIEW_MODE};
+
+        let runtime = crate::runtime::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let fixture = PaneFixture::new(0);
+        let core = fixture.core();
+        let mux = core.mux_borrow();
+        let first = fixture.pane();
+        let window = crate::server::window_lifecycle::create_window(core.server_borrow(), 20, 5, 0, 0);
+        let second =
+            crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
+        for (pane, text) in [(first, b"first".as_slice()), (second, b"second".as_slice())] {
+            assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
+                pane,
+                None,
+                &WINDOW_VIEW_MODE,
+                None,
+                None,
+                None,
+            ));
+            window_copy_add(core.ui_borrow(), pane, false, |message| message.bytes(text));
+        }
+
+        // Step 1: defaults sample immediately, while cursor builtins reread the base screen.
+        let mut tree = crate::command::test_support::root::formats::tree(core);
+        tree.defaults_by_key(None, None, None, Some(first));
+        assert_eq!(format_tree::get(&mut tree, b"top_line_time"), Some(b"0".into()));
+        assert_eq!(format_tree::get(&mut tree, b"copy_cursor_x"), Some(b"0".into()));
+        mux.screens()
+            .with_pane_mut(first, |screens| {
+                screens
+                    .base_mut()
+                    .set_cursor_x(3)
+            });
+        assert_eq!(tree.expand(b"#{cursor_x}"), b"3");
+        mux.screens()
+            .with_pane_mut(first, |screens| {
+                screens
+                    .base_mut()
+                    .set_cursor_x(4)
+            });
+        assert_eq!(tree.expand(b"#{cursor_x}"), b"4");
+        assert_eq!(format_tree::get(&mut tree, b"copy_cursor_x"), Some(b"0".into()));
+
+        // Step 2: retarget without replacing entries; the first lazy read follows the new target.
+        mux.with_registry(|registry| tree.set_pane(registry.pane(second)));
+        assert_eq!(format_tree::get(&mut tree, b"copy_cursor_word"), Some(b"second".into()));
+        assert_eq!(format_tree::get(&mut tree, b"copy_cursor_line"), Some(b"second".into()));
+        mux.with_registry(|registry| tree.set_pane(registry.pane(first)));
+        assert_eq!(format_tree::get(&mut tree, b"copy_cursor_word"), Some(b"second".into()));
+        assert_eq!(format_tree::get(&mut tree, b"copy_cursor_line"), Some(b"second".into()));
+
+        // Step 3: children install independent defaults and lazy entries at their own query points.
+        Modes::new(core.ui_borrow()).with_current(first, |context| {
+            let state = context.state::<CopyModeState>();
+            let mut data = state.borrow_mut();
+            data.cursor_mut()
+                .position_mut()
+                .x = 2;
+        });
+        let mut child = crate::format::test_support::format_tree::create_child(
+            &tree,
+            None,
+            crate::format::test_support::format_tree::tag(&tree),
+        );
+        child.defaults_by_key(None, None, None, Some(first));
+        assert_eq!(format_tree::get(&mut child, b"copy_cursor_x"), Some(b"2".into()));
+        assert_eq!(format_tree::get(&mut child, b"copy_cursor_line"), Some(b"first".into()));
+        assert_eq!(format_tree::with_base_screen(&tree, Screen::cursor_x), Some(4));
+        for pane in [first, second] {
+            crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
+        }
+    }
+
     use crate::client::ClientView;
-    use crate::client::test_support::{
+    use crate::command::queue::cmdq_next;
+    use crate::command::test_support::root::clients::{
         install_status_deadline_orders, register_test_client_with_session, session,
     };
-    use crate::command::queue::cmdq_next;
-    use crate::events::{Events, probe};
+    use crate::command::test_support::{IoFixture, run_role};
+    use crate::events::Events;
+    use crate::format::FormatTree;
+    use crate::format::test_support::format_tree;
     use crate::kernel::DeferredFree;
     use crate::queue::cmdq_get_command;
     use crate::server::pane_mode::reset_pane;
+    use crate::server::test_support::probe;
     use crate::ui::mode::Modes;
     use crate::ui::mode::panes::WINDOW_PANES_MODE;
+
+    fn resolved(tree: &FormatTree) -> Vec<(Vec<u8>, Vec<u8>)> {
+        tree.resolved_entries()
+            .map(|(key, value)| (key.to_vec(), value.to_vec()))
+            .collect()
+    }
+
+    /// C window-copy.c:1108 and format.c:4657 resolve cursor text from the current mode once, then cache it.
+    #[test]
+    fn copy_cursor_lazy_reads_the_replacement_mode_only_on_its_first_lookup() {
+        use crate::command::test_support::root::PaneFixture;
+        use crate::language::Args;
+        use crate::ui::mode::copy::mode::window_copy_add;
+        use crate::ui::mode::copy::{WINDOW_COPY_MODE, WINDOW_VIEW_MODE};
+
+        let runtime = crate::runtime::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let fixture = PaneFixture::new(0);
+        let core = fixture.core();
+        let pane = fixture.pane();
+        let mut arguments = Args::default();
+        assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
+            pane,
+            Some(pane),
+            &WINDOW_COPY_MODE,
+            None,
+            None,
+            Some(&mut arguments)
+        ));
+        let mut tree = crate::command::test_support::root::formats::tree(core);
+        tree.defaults_by_key(None, None, None, Some(pane));
+        assert!(crate::format::test_support::format_tree::has_entry(&tree, b"copy_cursor_line"));
+        assert!(
+            !resolved(&tree)
+                .iter()
+                .any(|(key, _)| key == b"copy_cursor_line")
+        );
+
+        crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
+        assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
+            pane,
+            None,
+            &WINDOW_VIEW_MODE,
+            None,
+            None,
+            None
+        ));
+        window_copy_add(core.ui_borrow(), pane, false, |message| message.bytes(b"replacement"));
+        assert_eq!(format_tree::get(&mut tree, b"copy_cursor_line"), Some(b"replacement".into()));
+        window_copy_add(core.ui_borrow(), pane, false, |message| message.bytes(b"later"));
+        assert_eq!(format_tree::get(&mut tree, b"copy_cursor_line"), Some(b"replacement".into()));
+        assert_eq!(tree.expand(b"#{pane_mode}"), b"view-mode");
+        crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
+    }
 
     /// Copy/view transitions publish redraw flags before their two synchronous notifications.
     #[test]
     fn copy_and_view_redraw_displayed_borders_and_all_containing_status_before_notifications() {
-        use crate::client::test_support::{register_test_client_with_session, session};
-        use crate::emulator::test_support::input::PaneFixture;
+        use crate::command::test_support::root::PaneFixture;
+        use crate::command::test_support::root::clients::{register_test_client_with_session, session};
         use crate::kernel::client_flags::ClientFlags;
         use crate::ui::mode::copy::{WINDOW_COPY_MODE, WINDOW_VIEW_MODE};
         use std::cell::RefCell;
@@ -100,7 +342,7 @@ mod tests {
             .client_borrow()
             .with_clients(|clients| clients.client_keys());
         let containing = session(core, b"hidden-containing");
-        crate::command::test_support::link_window(core, containing, 0, b"selected-other");
+        crate::command::test_support::link_window(core.server_borrow(), containing, 0, b"selected-other");
         crate::server::session_links::attach(core.server_borrow(), containing, window, 1).unwrap();
         let hidden = register_test_client_with_session(core, b"hidden-viewer", containing);
         let trace = Rc::new(RefCell::new(Vec::new()));
@@ -180,12 +422,12 @@ mod tests {
     #[test]
     fn display_panes_reset_returns_its_client_pin_and_defers_the_free_to_the_turn_boundary() {
         run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
             let clients = core.client_borrow();
-            crate::command::test_support::initialize_options(&core);
+            crate::command::test_support::initialize_options(core.mux_borrow());
             let session = session(&core, b"panes-release");
-            let link = crate::command::test_support::link_window(&core, session, 0, b"panes");
+            let link = crate::command::test_support::link_window(core.server_borrow(), session, 0, b"panes");
             let pane = core
                 .mux_borrow()
                 .with_registry(|registry| {
@@ -207,7 +449,7 @@ mod tests {
             clients
                 .admission()
                 .append(Some(client), cmdq_get_command(list, None));
-            let mut driver = RoleDriver::start(owner).unwrap();
+            let mut driver = IoFixture::start(owner).unwrap();
             assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
             assert!(Modes::new(core.ui_borrow()).is_current(pane, &WINDOW_PANES_MODE));
             let pins = || clients.with_clients(|clients| clients.client_pins(client));
@@ -244,17 +486,18 @@ mod tests {
 
     mod zoom {
         use super::reset_pane;
-        use crate::app::core::CoreState;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support::{
+        use crate::command::queue::cmdq_next;
+        use crate::command::test_support::CommandFixture;
+        use crate::command::test_support::root::clients::{
             install_status_deadline_orders, register_test_client_with_session, session,
         };
-        use crate::command::queue::cmdq_next;
-        use crate::events::{Events, probe};
+        use crate::command::test_support::{IoFixture, run_role};
+        use crate::events::Events;
         use crate::kernel::client_flags::ClientFlags;
         use crate::kernel::model_key::{ClientKey, PaneKey, WindowKey};
         use crate::mux::window::WindowFlags;
         use crate::queue::cmdq_get_command;
+        use crate::server::test_support::probe;
         use crate::ui::mode::Modes;
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -266,7 +509,7 @@ mod tests {
 
         /// Live state seen by a test after its mode command has run.
         struct Entered<'a> {
-            core: &'a CoreState,
+            core: &'a CommandFixture,
             pane: PaneKey,
             window: WindowKey,
             client: ClientKey,
@@ -326,7 +569,7 @@ mod tests {
         }
 
         /// Records the zoom, layout and mode transition notifications in their delivery order.
-        fn trace_notifications(core: &CoreState) -> Rc<RefCell<Vec<&'static str>>> {
+        fn trace_notifications(core: &CommandFixture) -> Rc<RefCell<Vec<&'static str>>> {
             let trace = Rc::new(RefCell::new(Vec::new()));
             for name in [
                 "window-zoomed",
@@ -356,11 +599,11 @@ mod tests {
         /// Runs a mode command from an attached client on the active pane of an unzoomed two-pane window.
         fn with_mode_command(command: &[u8], run: impl FnOnce(&Entered<'_>)) {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
-                crate::command::test_support::initialize_options(&core);
+                crate::command::test_support::initialize_options(core.mux_borrow());
                 let session = session(&core, b"mode-zoom");
-                let (window, pane, _) = crate::mux::test_support::split_window(&core, 80, 24);
+                let (window, pane, _) = crate::command::test_support::root::split_window(&core, 80, 24);
                 let link =
                     crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
                 core.mux_borrow()
@@ -377,7 +620,7 @@ mod tests {
                 core.client_borrow()
                     .admission()
                     .append(Some(client), cmdq_get_command(list, None));
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
                 let entered = Entered {
                     core: &core,
@@ -565,7 +808,7 @@ mod tests {
                             .session_key()
                     })
                     .unwrap();
-                let (other, _, _) = crate::mux::test_support::split_window(core, 80, 24);
+                let (other, _, _) = crate::command::test_support::root::split_window(core, 80, 24);
                 crate::server::session_links::attach(core.server_borrow(), session, other, 1).unwrap();
                 // The fixture pins its windows; once linked, the session link alone owns them, as in a server.
                 core.mux_borrow()
@@ -655,7 +898,7 @@ mod tests {
                 assert_eq!(entered.pins(), Some(2), "registration and prepared selection pins");
                 entered.clear_redraw();
 
-                crate::server::window_lifecycle::free_pane_modes(
+                crate::server::test_support::window_lifecycle::free_pane_modes(
                     entered
                         .core
                         .server_borrow(),
@@ -668,6 +911,176 @@ mod tests {
                 assert_eq!(*pins_at_unzoom.borrow(), Some(2), "unzoom runs before the owner is released");
                 assert_eq!(entered.pins(), Some(1), "the selection owner is released");
             });
+        }
+    }
+
+    use crate::command::test_support::root::PaneFixture;
+    use crate::emulator::screen::{CursorStyle, ScreenMode};
+    use crate::emulator::test_support::screen::{default_cursor_style, default_mode};
+    use crate::kernel::colour::{AnsiColour, Colour};
+
+    /// Creation initializes base defaults; each cursor option change updates only the visible mode screen.
+    #[test]
+    fn cursor_defaults_follow_creation_and_option_changes() {
+        let runtime = crate::runtime::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let fixture = PaneFixture::new(0);
+        let core = fixture.core();
+        let mux = core.mux_borrow();
+        let globals = mux.globals();
+        let server = core.server_borrow();
+        globals
+            .global_window_options()
+            .borrow_mut()
+            .set_number(b"cursor-style", 5);
+        globals
+            .global_window_options()
+            .borrow_mut()
+            .set_string(b"cursor-colour", b"red", false);
+        let window = mux.with_registry(|registry| {
+            registry
+                .pane(fixture.pane())
+                .unwrap()
+                .window_key()
+                .unwrap()
+        });
+        let key =
+            crate::server::pane_create::add_pane(server, window, Some(fixture.pane()), 0, Default::default());
+        mux.screens()
+            .with_pane(key, |screens| {
+                assert_eq!(default_cursor_style(screens.base()), CursorStyle::Bar);
+                assert_eq!(
+                    screens
+                        .base()
+                        .default_cursor_colour(),
+                    Colour::Basic(AnsiColour::Red)
+                );
+                assert!(default_mode(screens.base()).contains(ScreenMode::CURSOR_BLINKING));
+            })
+            .unwrap();
+        let mut arguments = crate::language::Args::default();
+        assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
+            key,
+            Some(key),
+            &crate::ui::mode::copy::WINDOW_COPY_MODE,
+            None,
+            None,
+            Some(&mut arguments),
+        ));
+        globals
+            .global_window_options()
+            .borrow_mut()
+            .set_number(b"cursor-style", 3);
+        crate::server::option_changes::OptionChanges::new(server).push(b"cursor-style");
+        server
+            .visible_screens()
+            .read(key, |screen| assert_eq!(default_cursor_style(screen), CursorStyle::Underline))
+            .unwrap();
+        globals
+            .global_window_options()
+            .borrow_mut()
+            .set_string(b"cursor-colour", b"blue", false);
+        crate::server::option_changes::OptionChanges::new(server).push(b"cursor-colour");
+        server
+            .visible_screens()
+            .read(key, |screen| assert_eq!(screen.default_cursor_colour(), Colour::Basic(AnsiColour::Blue)))
+            .unwrap();
+        mux.screens()
+            .with_pane(key, |screens| {
+                assert_eq!(default_cursor_style(screens.base()), CursorStyle::Bar);
+                assert_eq!(
+                    screens
+                        .base()
+                        .default_cursor_colour(),
+                    Colour::Basic(AnsiColour::Red)
+                );
+            })
+            .unwrap();
+    }
+
+    mod reset_state {
+        use crate::emulator::screen::ScreenMode;
+        use crate::server::test_support::client_terminal::ResetProbe;
+        use crate::tty::TtyOutputCommand;
+
+        #[test]
+        fn base_sync_does_not_defer_copy_mode_cursor() {
+            use crate::command::test_support::root::PaneFixture;
+            use crate::language::Args;
+            use crate::ui::mode::copy::WINDOW_COPY_MODE;
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(1);
+            let core = fixture.core();
+            let pane = fixture.pane();
+            let client = core
+                .client_borrow()
+                .with_clients(|clients| clients.client_keys()[0]);
+            core.mux_borrow()
+                .with_registry_mut(|registry| {
+                    let window = registry
+                        .pane(pane)
+                        .unwrap()
+                        .window_key()
+                        .unwrap();
+                    crate::mux::test_support::window::set_active_key(
+                        registry
+                            .window_mut(window)
+                            .unwrap(),
+                        Some(pane),
+                    );
+                });
+            fixture.parse(b"copy cursor");
+            let mut args = Args::default();
+            assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
+                pane,
+                Some(pane),
+                &WINDOW_COPY_MODE,
+                None,
+                None,
+                Some(&mut args)
+            ));
+            core.mux_borrow()
+                .with_registry_and_screens_mut(|_, screens| {
+                    screens
+                        .get_mut(pane)
+                        .unwrap()
+                        .base_mut()
+                        .insert_mode(ScreenMode::SYNC)
+                });
+            core.client_borrow()
+                .output()
+                .send(client, TtyOutputCommand::Cursor(0, 4));
+            let before = fixture
+                .tty_bytes(0)
+                .len();
+            let reset = ResetProbe::capture(core.server_borrow(), client).unwrap();
+            assert!(reset.has_pane());
+            assert!(
+                !reset
+                    .screen_mode()
+                    .contains(ScreenMode::SYNC)
+            );
+            let expected = format!(
+                "C{};{};",
+                reset
+                    .screen_cursor()
+                    .1
+                    + 1,
+                reset
+                    .screen_cursor()
+                    .0
+                    + 1
+            );
+            reset.apply(core.server_borrow(), client);
+            let output = fixture.tty_bytes(0);
+            assert!(
+                output[before..]
+                    .windows(expected.len())
+                    .any(|bytes| bytes == expected.as_bytes()),
+                "copy cursor not sent during base sync: {:?}",
+                &output[before..]
+            );
         }
     }
 }

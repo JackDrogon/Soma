@@ -168,7 +168,7 @@ mod tests {
                 .build()
                 .unwrap();
             let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let command = core.command_borrow();
             let mux = core.mux_borrow();
             let state = delayed_shell();
@@ -217,7 +217,7 @@ mod tests {
                 .build()
                 .unwrap();
             let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let command = core.command_borrow();
             let mux = core.mux_borrow();
             let [key, other] = [delayed_shell(), delayed_shell()].map(|state| {

@@ -335,7 +335,7 @@ class ArchitectureTests(unittest.TestCase):
             "src/kernel/environment.rs": "kernel",
             "src/kernel/geometry.rs": "kernel",
             "src/kernel/error.rs": "kernel",
-            "src/unit.rs": "app",
+            "src/reach.rs": "app",
             "src/main.rs": "app",
         }
         for context in ("command", "config", "control", "events", "format", "mux",
@@ -352,7 +352,7 @@ class ArchitectureTests(unittest.TestCase):
         kernel_prefixes = [prefix for prefix, context in check.CONTEXT_PREFIXES if context == "kernel"]
         self.assertEqual(kernel_prefixes, ["src/kernel/"])
         nested = [prefix for prefix, _ in check.CONTEXT_PREFIXES
-                  if prefix not in ("src/unit.rs", "src/main.rs") and not re.fullmatch(r"src/\w+/", prefix)]
+                  if prefix not in ("src/reach.rs", "src/main.rs") and not re.fullmatch(r"src/\w+/", prefix)]
         self.assertEqual(nested, [], "ownership is by top-level directory only")
         self.assertEqual([len(prefix) for prefix, _ in check.CONTEXT_PREFIXES],
                          sorted((len(prefix) for prefix, _ in check.CONTEXT_PREFIXES), reverse=True))
@@ -1447,7 +1447,7 @@ type Allowed = Result<Array<{ ('>', ',', "Result<A, B>") }>>;
                     "dependencies": [{"name": "soma-test-harness", "rename": None, "kind": None, "target": None,
                                       "optional": optional}]}
         # A whole-tree package may reach it as a dev-dependency.
-        unit = member("soma-unit", False, {})
+        unit = member("soma-reach", False, {})
         unit["dependencies"][0]["kind"] = "dev"
         output = self.crate_manifest_scan({
             "tty": (({"name": "soma-test-harness", "kind": "dev"},), ()),

@@ -531,15 +531,15 @@ mod tests {
     use tokio::sync::{oneshot, watch};
 
     use super::*;
-    use crate::app::core::test_support::test_core;
-    use crate::app::driver::{RoleDriver, run_role};
+    use crate::process::ProcessIo;
     use crate::process::job::{JobInit, JobNotifications, JobOwner};
+    use crate::process::test_support::ProcessFixture;
     use crate::runtime::flow::{
         IoFailure, IoTaskExit, ResourceEpoch, ResourceFlowProducer, TerminalCause, TransitBytes,
     };
     use crate::runtime::identity::ResourceId;
+    use crate::runtime::test_support::run_local;
     use crate::runtime::{IoTaskKind, StreamTerminalCause, TaskMetadata, UnregisteredResource, channel};
-    use crate::server::ServerIo;
 
     /// Real child, indexed job and socket root; tests inject only the ordered driver events.
     struct RegisteredJob {
@@ -552,8 +552,7 @@ mod tests {
     }
 
     /// Keeps event delivery separate from reaping so either completion ordering is reproducible.
-    fn registered_job(io: &mut ServerIo<'_>, notifications: JobNotifications) -> RegisteredJob {
-        let io = io.process_io();
+    fn registered_job(io: &mut ProcessIo<'_>, notifications: JobNotifications) -> RegisteredJob {
         let id = io
             .jobs_mut()
             .next_id()
@@ -610,20 +609,17 @@ mod tests {
         }
     }
 
-    fn dispatch_job_event(io: &mut ServerIo<'_>, event: JobDriverEvent) {
+    fn dispatch_job_event(io: &mut ProcessIo<'_>, event: JobDriverEvent) {
         assert!(
-            io.process_io()
-                .jobs_mut()
+            io.jobs_mut()
                 .prepare_event(event)
                 .is_none(),
             "unexpected update delivery"
         );
     }
 
-    fn drive_job(io: &mut ServerIo<'_>, id: JobId) -> Option<JobDrive> {
-        let (jobs, resources) = io
-            .process_io()
-            .jobs_and_resources();
+    fn drive_job(io: &mut ProcessIo<'_>, id: JobId) -> Option<JobDrive> {
+        let (jobs, resources) = io.jobs_and_resources();
         super::drive_job(jobs, resources, id)
     }
 
@@ -637,19 +633,13 @@ mod tests {
     /// C job.c:309–315 exposes buffered input to update, allowing its owner to close the job reentrantly.
     #[test]
     fn update_sees_input_before_reentrant_output_and_close() {
-        run_role(|| async {
-            let mut driver = RoleDriver::start(test_core()).unwrap();
+        run_local(|| async {
+            let mut fixture = ProcessFixture::start().unwrap();
             let updates = Rc::new(RefCell::new(Vec::new()));
-            let job = registered_job(&mut driver.io_context(), JobNotifications::OUTPUT);
-            let mut io = driver.io_context();
-            job_check_died(
-                io.process_io()
-                    .jobs_mut(),
-                job.pid,
-                job.status,
-            );
+            let job = registered_job(&mut fixture.io(), JobNotifications::OUTPUT);
+            let mut io = fixture.io();
+            job_check_died(io.jobs_mut(), job.pid, job.status);
             let delivery = io
-                .process_io()
                 .jobs_mut()
                 .prepare_event(JobDriverEvent::Output {
                     source: job.source,
@@ -667,13 +657,11 @@ mod tests {
                 updates
                     .borrow_mut()
                     .push(
-                        io.process_io()
-                            .jobs_mut()
+                        io.jobs_mut()
                             .take_output(id)
                             .unwrap(),
                     );
                 let source = io
-                    .process_io()
                     .jobs()
                     .jobs[&id]
                     .source();
@@ -685,21 +673,17 @@ mod tests {
                     },
                 );
                 assert_eq!(
-                    io.process_io()
-                        .jobs_mut()
+                    io.jobs_mut()
                         .take_output(id)
                         .unwrap(),
                     b"nested-\xff"
                 );
-                io.process_io()
-                    .jobs_mut()
+                io.jobs_mut()
                     .close(id);
-                io.process_io()
-                    .jobs_mut()
+                io.jobs_mut()
                     .close(id);
             }
-            io.process_io()
-                .jobs_mut()
+            io.jobs_mut()
                 .finish_update(delivery);
             dispatch_job_event(
                 &mut io,
@@ -709,9 +693,7 @@ mod tests {
                 },
             );
             assert_eq!(*updates.borrow(), [b"first\0\xfe".to_vec()]);
-            let jobs = io
-                .process_io()
-                .jobs_mut();
+            let jobs = io.jobs_mut();
             assert!(
                 jobs.take_output(job.id)
                     .unwrap()
@@ -720,7 +702,7 @@ mod tests {
             let released = released(drive_job(&mut io, job.id).expect("cancelled job releases once"));
             assert_eq!(released.owner(), JobOwner::Detached);
             assert!(drive_job(&mut io, job.id).is_none());
-            driver
+            fixture
                 .shutdown()
                 .await
                 .unwrap();
@@ -731,13 +713,12 @@ mod tests {
     /// C job.c:309–315 reuses the same owner's update subscription for successive output batches.
     #[test]
     fn update_delivery_restores_its_subscription_for_the_next_output() {
-        run_role(|| async {
-            let mut driver = RoleDriver::start(test_core()).unwrap();
+        run_local(|| async {
+            let mut fixture = ProcessFixture::start().unwrap();
             let updates = Rc::new(RefCell::new(Vec::new()));
-            let job = registered_job(&mut driver.io_context(), JobNotifications::OUTPUT);
-            let mut io = driver.io_context();
+            let job = registered_job(&mut fixture.io(), JobNotifications::OUTPUT);
+            let mut io = fixture.io();
             let delivery = io
-                .process_io()
                 .jobs_mut()
                 .prepare_event(JobDriverEvent::Output {
                     source: job.source,
@@ -753,9 +734,7 @@ mod tests {
             };
             assert_eq!(id, job.id);
             assert_eq!(owner, JobOwner::Detached);
-            let jobs = io
-                .process_io()
-                .jobs_mut();
+            let jobs = io.jobs_mut();
             let pending = jobs
                 .get_mut(id)
                 .unwrap()
@@ -768,16 +747,13 @@ mod tests {
             updates
                 .borrow_mut()
                 .push(
-                    io.process_io()
-                        .jobs_mut()
+                    io.jobs_mut()
                         .take_output(id)
                         .unwrap(),
                 );
-            io.process_io()
-                .jobs_mut()
+            io.jobs_mut()
                 .finish_update(delivery);
             let delivery = io
-                .process_io()
                 .jobs_mut()
                 .prepare_event(JobDriverEvent::Output {
                     source: job.source,
@@ -787,18 +763,14 @@ mod tests {
             updates
                 .borrow_mut()
                 .push(
-                    io.process_io()
-                        .jobs_mut()
+                    io.jobs_mut()
                         .take_output(id)
                         .unwrap(),
                 );
-            io.process_io()
-                .jobs_mut()
+            io.jobs_mut()
                 .finish_update(delivery);
             assert_eq!(*updates.borrow(), [b"first".to_vec(), b"second".to_vec()]);
-            let jobs = io
-                .process_io()
-                .jobs_mut();
+            let jobs = io.jobs_mut();
             let pending = jobs
                 .get_mut(id)
                 .unwrap()
@@ -808,18 +780,12 @@ mod tests {
                     .update
                     .is_some()
             );
-            job_check_died(
-                io.process_io()
-                    .jobs_mut(),
-                job.pid,
-                job.status,
-            );
-            io.process_io()
-                .jobs_mut()
+            job_check_died(io.jobs_mut(), job.pid, job.status);
+            io.jobs_mut()
                 .close(id);
             let released = released(drive_job(&mut io, id).expect("cancelled owner releases once"));
             assert_eq!(released.owner(), owner);
-            driver
+            fixture
                 .shutdown()
                 .await
                 .unwrap();
@@ -830,45 +796,39 @@ mod tests {
     /// C job.c:339–353,358–385 keeps input/status alive through complete; Rust finishes delivery before release.
     #[test]
     fn complete_delivery_keeps_the_job_alive_until_explicit_finish() {
-        run_role(|| async {
-            let mut driver = RoleDriver::start(test_core()).unwrap();
+        run_local(|| async {
+            let mut fixture = ProcessFixture::start().unwrap();
             for close_during_complete in [false, true] {
                 let completions = Rc::new(Cell::new(0));
                 let completed = Rc::clone(&completions);
-                let complete = move |id, io: &mut ServerIo<'_>| {
+                let complete = move |id, io: &mut ProcessIo<'_>| {
                     assert!(
-                        io.process_io()
-                            .jobs()
+                        io.jobs()
                             .complete_in_flight
                             .contains(&id)
                     );
                     assert!(
-                        io.process_io()
-                            .jobs_mut()
+                        io.jobs_mut()
                             .prepare_complete(id)
                             .is_none()
                     );
                     assert_eq!(
-                        io.process_io()
-                            .jobs()
+                        io.jobs()
                             .status(id),
                         Some(7 << 8)
                     );
                     assert_eq!(
-                        io.process_io()
-                            .jobs_mut()
+                        io.jobs_mut()
                             .take_output(id)
                             .unwrap(),
                         b"tail\0\xff"
                     );
                     if close_during_complete {
-                        io.process_io()
-                            .jobs_mut()
+                        io.jobs_mut()
                             .close(id);
                     }
                     assert!(drive_job(io, id).is_none(), "in-flight completion cannot release its owner");
                     let resource = io
-                        .process_io()
                         .jobs()
                         .jobs[&id]
                         .resource();
@@ -881,8 +841,8 @@ mod tests {
                     );
                     completed.set(completed.get() + 1);
                 };
-                let mut job = registered_job(&mut driver.io_context(), JobNotifications::COMPLETE);
-                let mut io = driver.io_context();
+                let mut job = registered_job(&mut fixture.io(), JobNotifications::COMPLETE);
+                let mut io = fixture.io();
                 dispatch_job_event(
                     &mut io,
                     JobDriverEvent::Output {
@@ -890,12 +850,7 @@ mod tests {
                         bytes: TransitBytes::hold(b"tail\0\xff".to_vec()),
                     },
                 );
-                job_check_died(
-                    io.process_io()
-                        .jobs_mut(),
-                    job.pid,
-                    job.status,
-                );
+                job_check_died(io.jobs_mut(), job.pid, job.status);
                 dispatch_job_event(
                     &mut io,
                     JobDriverEvent::Terminal {
@@ -903,9 +858,7 @@ mod tests {
                         cause: StreamTerminalCause::Eof,
                     },
                 );
-                let jobs = io
-                    .process_io()
-                    .jobs_mut();
+                let jobs = io.jobs_mut();
                 let delivery = jobs
                     .prepare_complete(job.id)
                     .unwrap();
@@ -918,9 +871,7 @@ mod tests {
                 };
                 assert_eq!(id, job.id);
                 assert_eq!(owner, JobOwner::Detached);
-                let jobs = io
-                    .process_io()
-                    .jobs_mut();
+                let jobs = io.jobs_mut();
                 let pending = jobs
                     .get_mut(id)
                     .unwrap()
@@ -934,19 +885,16 @@ mod tests {
                 complete(id, &mut io);
                 assert_eq!(completions.get(), 1);
                 assert!(
-                    io.process_io()
-                        .jobs_mut()
+                    io.jobs_mut()
                         .finish_complete(delivery)
                 );
                 assert!(
-                    !io.process_io()
-                        .jobs()
+                    !io.jobs()
                         .complete_in_flight
                         .contains(&id)
                 );
                 assert!(
-                    io.process_io()
-                        .jobs_mut()
+                    io.jobs_mut()
                         .prepare_complete(id)
                         .is_none(),
                     "completion is one-shot"
@@ -969,7 +917,7 @@ mod tests {
                 assert!(drive_job(&mut io, id).is_none());
                 assert_eq!(completions.get(), 1);
             }
-            driver
+            fixture
                 .shutdown()
                 .await
                 .unwrap();
@@ -980,8 +928,8 @@ mod tests {
     /// C job.c:339–353,358–385 completes once after both EOF/error and reap, before freeing the job.
     #[test]
     fn completion_precedes_resource_close_in_both_reap_orders() {
-        run_role(|| async {
-            let mut driver = RoleDriver::start(test_core()).unwrap();
+        run_local(|| async {
+            let mut fixture = ProcessFixture::start().unwrap();
             for terminal_first in [false, true] {
                 for cause in [
                     StreamTerminalCause::Eof,
@@ -989,9 +937,8 @@ mod tests {
                 ] {
                     let trace = Rc::new(RefCell::new(Vec::new()));
                     let completed = Rc::clone(&trace);
-                    let complete = move |id, io: &mut ServerIo<'_>| {
+                    let complete = move |id, io: &mut ProcessIo<'_>| {
                         let job = &io
-                            .process_io()
                             .jobs()
                             .jobs[&id];
                         let resource = job.resource();
@@ -1003,14 +950,12 @@ mod tests {
                             ResourceLifecycle::Active
                         );
                         assert_eq!(
-                            io.process_io()
-                                .jobs()
+                            io.jobs()
                                 .status(id),
                             Some(7 << 8)
                         );
                         assert_eq!(
-                            io.process_io()
-                                .jobs_mut()
+                            io.jobs_mut()
                                 .take_output(id)
                                 .unwrap(),
                             b"tail\0\xff"
@@ -1019,8 +964,8 @@ mod tests {
                             .borrow_mut()
                             .push("complete");
                     };
-                    let mut job = registered_job(&mut driver.io_context(), JobNotifications::COMPLETE);
-                    let mut context = driver.io_context();
+                    let mut job = registered_job(&mut fixture.io(), JobNotifications::COMPLETE);
+                    let mut context = fixture.io();
                     let io = context.io();
                     let lease = io
                         .resources()
@@ -1029,7 +974,7 @@ mod tests {
                     let source = job.source;
                     let producer = ResourceFlowProducer::new(source, io.data_entry());
                     let (release_task, task_released) = oneshot::channel();
-                    driver
+                    fixture
                         .try_spawn_io_task(TaskMetadata::new(job.source, IoTaskKind::Pollable), async move {
                             let _lease = lease;
                             task_released
@@ -1038,7 +983,7 @@ mod tests {
                             IoTaskExit::new(source, producer.write_fence(TerminalCause::Drained))
                         })
                         .unwrap_or_else(|_| panic!("tracked job task admission"));
-                    let mut io = driver.io_context();
+                    let mut io = fixture.io();
                     dispatch_job_event(
                         &mut io,
                         JobDriverEvent::Output {
@@ -1055,12 +1000,7 @@ mod tests {
                             },
                         );
                     } else {
-                        job_check_died(
-                            io.process_io()
-                                .jobs_mut(),
-                            job.pid,
-                            job.status,
-                        );
+                        job_check_died(io.jobs_mut(), job.pid, job.status);
                     }
                     assert!(drive_job(&mut io, job.id).is_none());
                     assert!(
@@ -1069,12 +1009,7 @@ mod tests {
                             .is_empty()
                     );
                     if terminal_first {
-                        job_check_died(
-                            io.process_io()
-                                .jobs_mut(),
-                            job.pid,
-                            job.status,
-                        );
+                        job_check_died(io.jobs_mut(), job.pid, job.status);
                     } else {
                         dispatch_job_event(
                             &mut io,
@@ -1096,32 +1031,28 @@ mod tests {
                         .unwrap();
                     tokio::time::timeout(Duration::from_secs(3), async {
                         while {
-                            let mut io = driver.io_context();
+                            let mut io = fixture.io();
                             io.io()
                                 .resources()
                                 .has_task(job.source)
                         } {
                             // Waiting alone can observe the child's pending signal without polling its job task.
                             tokio::task::yield_now().await;
-                            driver
-                                .dispatch_signal_turn(|_, _| {})
-                                .unwrap();
-                            driver
+                            fixture.dispatch_signal_turn();
+                            fixture
                                 .dispatch_io_turn()
                                 .unwrap();
                         }
                     })
                     .await
                     .expect("job task join");
-                    let mut io = driver.io_context();
+                    let mut io = fixture.io();
                     let JobDrive::Complete(delivery) = drive_job(&mut io, job.id).expect("ready completion")
                     else {
                         panic!("completion must precede release");
                     };
                     complete(job.id, &mut io);
-                    let (jobs, resources) = io
-                        .process_io()
-                        .jobs_and_resources();
+                    let (jobs, resources) = io.jobs_and_resources();
                     let released = finish_job_complete(jobs, resources, delivery).expect("ready job release");
                     assert!(
                         io.io()
@@ -1141,20 +1072,14 @@ mod tests {
                         .push("quiesced");
                     assert_eq!(released.owner(), JobOwner::Detached);
                     assert!(
-                        !io.process_io()
-                            .jobs()
+                        !io.jobs()
                             .ids()
                             .contains(&job.id)
                     );
                     trace
                         .borrow_mut()
                         .push("release");
-                    job_check_died(
-                        io.process_io()
-                            .jobs_mut(),
-                        job.pid,
-                        job.status,
-                    );
+                    job_check_died(io.jobs_mut(), job.pid, job.status);
                     dispatch_job_event(
                         &mut io,
                         JobDriverEvent::Terminal {
@@ -1166,7 +1091,7 @@ mod tests {
                     assert_eq!(*trace.borrow(), ["complete", "quiesced", "release"]);
                 }
             }
-            driver
+            fixture
                 .shutdown()
                 .await
                 .unwrap();
@@ -1177,18 +1102,13 @@ mod tests {
     /// C job.c:269–286 frees without complete; Rust shutdown cancellation also suppresses job.c:339/358 completion.
     #[test]
     fn cancellation_and_shutdown_suppress_ready_completion_and_stale_events() {
-        run_role(|| async {
-            let mut driver = RoleDriver::start(test_core()).unwrap();
+        run_local(|| async {
+            let mut fixture = ProcessFixture::start().unwrap();
             for shutdown in [false, true] {
                 let completions = Rc::new(Cell::new(0));
-                let job = registered_job(&mut driver.io_context(), JobNotifications::COMPLETE);
-                let mut io = driver.io_context();
-                job_check_died(
-                    io.process_io()
-                        .jobs_mut(),
-                    job.pid,
-                    job.status,
-                );
+                let job = registered_job(&mut fixture.io(), JobNotifications::COMPLETE);
+                let mut io = fixture.io();
+                job_check_died(io.jobs_mut(), job.pid, job.status);
                 dispatch_job_event(
                     &mut io,
                     JobDriverEvent::Terminal {
@@ -1200,25 +1120,16 @@ mod tests {
                     },
                 );
                 if shutdown {
-                    job_kill_all(
-                        io.process_io()
-                            .jobs_mut(),
-                    );
-                    job_kill_all(
-                        io.process_io()
-                            .jobs_mut(),
-                    );
+                    job_kill_all(io.jobs_mut());
+                    job_kill_all(io.jobs_mut());
                     assert!(
-                        io.process_io()
-                            .jobs()
+                        io.jobs()
                             .closing
                     );
                 } else {
-                    io.process_io()
-                        .jobs_mut()
+                    io.jobs_mut()
                         .close(job.id);
-                    io.process_io()
-                        .jobs_mut()
+                    io.jobs_mut()
                         .close(job.id);
                 }
                 let step = drive_job(&mut io, job.id).expect("cancelled owner releases once");
@@ -1237,7 +1148,7 @@ mod tests {
                 assert!(drive_job(&mut io, job.id).is_none());
                 assert_eq!(completions.get(), 0);
             }
-            driver
+            fixture
                 .shutdown()
                 .await
                 .unwrap();

@@ -1,55 +1,288 @@
 //! Shared emulator fixtures for input parsing, screen writing and isolated grids.
 
-pub(crate) mod input {
-    /// Completes sparse fixture option stores, then uses the real maintenance path after direct test edits.
-    /// Production commits use `OptionChanges::push`; tests never refresh inside parsing or writing.
-    pub(crate) fn refresh_settings(core: &crate::app::core::CoreState) {
-        use crate::config::options::{OPTIONS_TABLE, OptionEffects, OptionOwner, OptionScope};
-        let mux = core.mux_borrow();
-        // Step 1: sparse fixtures install only the options their original behavior test needed.
-        for definition in OPTIONS_TABLE {
-            if !definition
-                .effects
-                .contains(OptionEffects::EMULATOR_SETTINGS)
-            {
-                continue;
-            }
-            let (owner, store) = if definition
-                .scope
-                .contains(OptionScope::SERVER)
-            {
-                (
-                    OptionOwner::Global,
-                    mux.globals()
-                        .global_options(),
-                )
-            } else {
-                (
-                    OptionOwner::GlobalWindow,
-                    mux.globals()
-                        .global_window_options(),
-                )
-            };
-            let missing = core
-                .options(owner)
-                .with_entry(
-                    definition
-                        .name
-                        .as_bytes(),
-                    |entry| entry.is_none(),
-                );
-            if missing {
-                store
-                    .borrow_mut()
-                    .set_default(definition, None);
-            }
+pub use fixture::{EmulatorFixture, default_settings};
+
+mod fixture {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use crate::buffer::BufferState;
+    use crate::deadline::DeadlineState;
+    use crate::emulator::drawing_context::DrawingContext;
+    use crate::emulator::emulator_settings::EmulatorSettings;
+    use crate::emulator::emulator_state::EmulatorState;
+    use crate::emulator::grid::HistoryClock;
+    use crate::emulator::hyperlinks::HyperlinkStore;
+    use crate::emulator::input_borrow::InputBorrow;
+    use crate::emulator::pane_settings::PaneSettings;
+    use crate::emulator::screen_output::{DrawingRanges, Redraw, ScreenOutput, ScreenOutputCommand};
+    use crate::emulator::screen_resources::ScreenResources;
+    use crate::emulator::screen_write::WriterScreen;
+    use crate::emulator::style_links::StyleHyperlinkStore;
+    use crate::emulator::writer_borrow::WriterBorrow;
+    use crate::emulator::writer_dispatch_state::WriterDispatchState;
+    use crate::emulator::{PaneScreenStore, PaneScreens};
+    use crate::kernel::geometry::Point;
+    use crate::kernel::key::Key;
+    use crate::kernel::model_key::PaneKey;
+    use crate::kernel::option_choices::{
+        AllowPassthrough, CursorStyleChoice, ExtendedKeys, ExtendedKeysFormat, GetClipboard, SetClipboard,
+    };
+    use crate::platform::text_diagnostics::LoggedCharacterTable;
+    use crate::process::process_state::ProcessState;
+    use crate::text::width::WidthTable;
+
+    /// The option schema's emulator defaults, as an empty role starts with them; mux pins the equality.
+    pub fn default_settings() -> EmulatorSettings {
+        EmulatorSettings {
+            backspace: Key::from(0x7f_u64),
+            extended_keys: ExtendedKeys::Off,
+            extended_keys_format: ExtendedKeysFormat::Xterm,
+            get_clipboard: GetClipboard::Buffer,
+            set_clipboard: SetClipboard::External,
+            buffer_limit: 50,
+            variation_selector_always_wide: true,
+            window_defaults: PaneSettings {
+                allow_set_title: true,
+                cursor_style: CursorStyleChoice::Default,
+                allow_passthrough: AllowPassthrough::Off,
+                allow_rename: false,
+                scroll_on_clear: true,
+                alternate_screen: true,
+            },
         }
-        // Step 2: publish through the same global and per-pane fan-out as a production option commit.
-        crate::server::option_changes::OptionChanges::new(core.server_borrow()).refresh_emulator_settings();
     }
 
+    /// Role-local emulator state segments that a detached write or a paneless parse borrows, without a role root.
+    /// Settings are given directly; the configuration-to-settings maintenance belongs to the layers above.
+    pub struct EmulatorFixture {
+        widths: Rc<WidthTable>,
+        characters: Rc<LoggedCharacterTable>,
+        hyperlink_store: Rc<RefCell<HyperlinkStore>>,
+        style_links: StyleHyperlinkStore,
+        screens: PaneScreenStore,
+        emulator: EmulatorState,
+        deadlines: DeadlineState,
+        process: ProcessState,
+        buffers: BufferState,
+        next_pane: Cell<u32>,
+    }
+
+    impl EmulatorFixture {
+        /// Fresh role resources and stores with the schema default settings.
+        pub fn new() -> Self {
+            let widths = Rc::new(WidthTable::default());
+            let hyperlink_store = Rc::new(RefCell::new(HyperlinkStore::new(Rc::clone(&widths))));
+            Self {
+                style_links: StyleHyperlinkStore::with_store(Rc::clone(&hyperlink_store)),
+                widths,
+                characters: Rc::new(LoggedCharacterTable::default()),
+                hyperlink_store,
+                screens: PaneScreenStore::default(),
+                emulator: EmulatorState::new(default_settings()),
+                deadlines: DeadlineState::new(),
+                process: ProcessState::new(),
+                buffers: BufferState::default(),
+                next_pane: Cell::new(1),
+            }
+        }
+
+        pub fn emulator(&self) -> &EmulatorState {
+            &self.emulator
+        }
+
+        pub fn screens(&self) -> &PaneScreenStore {
+            &self.screens
+        }
+
+        pub fn deadlines(&self) -> &DeadlineState {
+            &self.deadlines
+        }
+
+        pub fn buffers(&self) -> &BufferState {
+            &self.buffers
+        }
+
+        pub fn process(&self) -> &ProcessState {
+            &self.process
+        }
+
+        pub fn widths(&self) -> &Rc<WidthTable> {
+            &self.widths
+        }
+
+        pub fn characters(&self) -> &Rc<LoggedCharacterTable> {
+            &self.characters
+        }
+
+        pub fn hyperlink_store(&self) -> &Rc<RefCell<HyperlinkStore>> {
+            &self.hyperlink_store
+        }
+
+        pub fn style_links(&self) -> &StyleHyperlinkStore {
+            &self.style_links
+        }
+
+        /// Shares this role's resources and the current extended-keys setting, as a pane or mode screen receives them.
+        pub fn screen_resources(&self) -> ScreenResources {
+            ScreenResources {
+                widths: Rc::clone(&self.widths),
+                characters: Rc::clone(&self.characters),
+                hyperlink_store: Rc::clone(&self.hyperlink_store),
+                extended_keys: self
+                    .emulator
+                    .settings()
+                    .extended_keys,
+            }
+        }
+
+        /// The history time of a role whose turn clock was never sampled and whose start time is the epoch.
+        pub fn history_clock(&self) -> HistoryClock {
+            HistoryClock {
+                current_time: 0,
+                start_time_seconds: 0,
+            }
+        }
+
+        /// Registers screens for a fresh pane key with the current window settings, as model registration does.
+        ///
+        /// # Panics
+        /// Panics if the key is already registered, which a fresh index cannot be.
+        pub fn register_pane(&self) -> PaneKey {
+            let index = self
+                .next_pane
+                .replace(
+                    self.next_pane
+                        .get()
+                        + 1,
+                );
+            let key = PaneKey::from_parts(index, 1).expect("fixture pane index is valid");
+            let settings = self
+                .emulator
+                .settings()
+                .window_defaults;
+            self.screens
+                .borrow_mut()
+                .register(key, PaneScreens::new(settings))
+                .expect("fresh fixture pane key");
+            key
+        }
+
+        /// Lends writer inputs for detached targets; the output port fails the test if a write reaches it.
+        pub fn with_writer<R>(&self, write: impl FnOnce(WriterBorrow<'_>) -> R) -> R {
+            write(WriterBorrow::new(
+                &self.screens,
+                &self.emulator,
+                &self.deadlines,
+                &DetachedOutput,
+                self.history_clock(),
+                None,
+            ))
+        }
+
+        /// Lends parser inputs for parsers created without a pane owner.
+        pub fn with_paneless_input<R>(&self, parse: impl FnOnce(InputBorrow<'_>) -> R) -> R {
+            self.with_writer(|writer| {
+                parse(InputBorrow::paneless(&self.emulator, writer, &self.process, &self.buffers))
+            })
+        }
+    }
+
+    /// The writer consults its output port only for pane targets, so a detached write never reaches this one;
+    /// a test driving a pane-target step through it fails on the first output query.
+    struct DetachedOutput;
+
+    const DETACHED: &str = "the emulator fixture has no terminal output; a write reached the output port";
+
+    impl ScreenOutput for DetachedOutput {
+        fn install_pane_target(&self, _: &mut DrawingContext, _: PaneKey) {
+            unreachable!("{DETACHED}")
+        }
+
+        fn pane_needs_sync(&self, _: PaneKey) -> bool {
+            unreachable!("{DETACHED}")
+        }
+
+        fn send(
+            &self,
+            _: &mut WriterDispatchState,
+            _: &mut WriterScreen<'_>,
+            _: ScreenOutputCommand<'_>,
+            _: &mut DrawingContext,
+        ) {
+            unreachable!("{DETACHED}")
+        }
+
+        fn redraw_line(
+            &self,
+            _: &mut WriterDispatchState,
+            _: &mut WriterScreen<'_>,
+            _: &mut DrawingContext,
+            _: u32,
+        ) {
+            unreachable!("{DETACHED}")
+        }
+
+        fn redraw_pane(&self, _: &mut WriterDispatchState, _: &mut WriterScreen<'_>, _: &mut DrawingContext) {
+            unreachable!("{DETACHED}")
+        }
+
+        fn dispatch_or_redraw(
+            &self,
+            _: &mut WriterDispatchState,
+            _: &mut WriterScreen<'_>,
+            _: &mut DrawingContext,
+            _: ScreenOutputCommand<'_>,
+            _: Redraw,
+        ) {
+            unreachable!("{DETACHED}")
+        }
+
+        fn redraw(&self, _: &DrawingContext, _: u32, _: u32) {
+            unreachable!("{DETACHED}")
+        }
+
+        fn pane_is_obscured(&self, _: PaneKey) -> bool {
+            unreachable!("{DETACHED}")
+        }
+
+        fn uncovered_ranges(
+            &self,
+            _: PaneKey,
+            _: &mut WriterScreen<'_>,
+            _: i32,
+            _: i32,
+            _: u32,
+        ) -> DrawingRanges {
+            unreachable!("{DETACHED}")
+        }
+
+        fn pane_offset(&self, _: PaneKey) -> Point<i32> {
+            unreachable!("{DETACHED}")
+        }
+
+        fn cursor_moved(&self, _: PaneKey) {
+            unreachable!("{DETACHED}")
+        }
+
+        fn send_sync_scroll(
+            &self,
+            _: &mut WriterDispatchState,
+            _: &mut WriterScreen<'_>,
+            _: &mut DrawingContext,
+            _: u32,
+        ) {
+            unreachable!("{DETACHED}")
+        }
+    }
+}
+
+pub mod input {
+    pub use crate::emulator::input::test_hooks::{
+        link_palette_request, parser_at_ground, queue_reply, reply_queue_is_empty,
+    };
     /// Test output fixtures may flush collected input through their own `ScreenOutput` implementation.
-    pub(crate) trait PendingInput {
+    pub trait PendingInput {
         fn parse_collecting(
             &mut self,
             input: crate::emulator::input_borrow::InputBorrow<'_>,
@@ -58,43 +291,14 @@ pub(crate) mod input {
         );
     }
 
-    pub(crate) trait ReplyCapture {
+    pub trait ReplyCapture {
         fn capture(&mut self);
         fn take_replies(&mut self) -> Vec<u8>;
     }
 
-    /// Registers a parser whose replies are retained for deterministic byte assertions.
-    ///
-    /// # Panics
-    /// Panics if registration identities or deadline orders are exhausted.
-    pub(crate) fn reply_parser(
-        core: &crate::app::core::CoreState,
-        owner: crate::emulator::input::InputOwner,
-    ) -> crate::emulator::input::InputParserHandle {
-        let handle = core
-            .server_borrow()
-            .with_input(None, |input| crate::emulator::input::InputParserHandle::new(input, owner));
-        let emulator = core
-            .ui_borrow()
-            .emulator();
-        emulator
-            .with_input_parser(handle.owner(), ReplyCapture::capture)
-            .unwrap();
-        handle
-    }
-
-    /// Counts live parser registrations, including owners no longer held by a pane or mode.
-    ///
-    /// # Panics
-    /// Panics if a parser is currently being dispatched; call only at use-case boundaries.
-    pub(crate) fn registered_parser_count(core: &crate::app::core::CoreState) -> usize {
-        core.server_borrow()
-            .with_input(None, |input| parser_count(input.emulator()))
-    }
-
     /// Counts registrations directly from the parser store at a use-case boundary.
     /// Panics if a parser is currently being dispatched.
-    pub(crate) fn parser_count(emulator: &crate::emulator::emulator_state::EmulatorState) -> usize {
+    pub fn parser_count(emulator: &crate::emulator::emulator_state::EmulatorState) -> usize {
         let next = emulator.next_input_owner();
         (1..next)
             .filter(|&id| {
@@ -104,8 +308,33 @@ pub(crate) mod input {
             })
             .count()
     }
+
+    /// `InputBorrow::pane_settings`: the pane's settings, or the window defaults without a pane.
+    pub fn pane_settings(
+        input: crate::emulator::input_borrow::InputBorrow<'_>,
+        pane: Option<crate::kernel::model_key::PaneKey>,
+    ) -> crate::emulator::pane_settings::PaneSettings {
+        input.pane_settings(pane)
+    }
+
+    /// Registers a paneless parser whose replies remain available to the test.
+    #[cfg(test)]
+    pub(crate) fn capturing_parser(
+        fixture: &super::EmulatorFixture,
+        owner: crate::emulator::input::InputOwner,
+    ) -> crate::emulator::input::InputParserHandle {
+        let handle =
+            fixture.with_paneless_input(|input| crate::emulator::input::InputParserHandle::new(input, owner));
+        fixture
+            .emulator()
+            .with_input_parser(handle.owner(), ReplyCapture::capture)
+            .unwrap();
+        handle
+    }
+    #[cfg(test)]
     pub(crate) use corpus::{CorpusDigest, each_concatenation, each_sequence, each_string};
-    pub(crate) use fixtures::{PaneFixture, ReplyFixture};
+    #[cfg(test)]
+    pub(crate) use fixtures::ReplyFixture;
 
     #[cfg(test)]
     mod corpus {
@@ -190,289 +419,19 @@ pub(crate) mod input {
 
     #[cfg(test)]
     mod fixtures {
-        use crate::app::CoreOwner;
-        use crate::app::core::CoreState;
-        use crate::app::role::server::tests::message::MessageFixture;
-        use crate::config::options::OptionDef;
+        use super::super::EmulatorFixture;
+        use super::{ReplyCapture, capturing_parser, parser_count};
+        use crate::emulator::input_borrow::InputBorrow;
         use crate::emulator::screen::Screen;
         use crate::emulator::screen_write::{InitDrawingContext, WriterTarget};
 
         use crate::emulator::input::{InputOwner, InputParser, InputParserHandle, input_parse_screen};
 
-        pub(crate) mod pane_fixture {
-            use super::*;
-            use crate::client::test_support::register_test_client_with_flags_and_session;
-            use crate::config::options::{OPTIONS_TABLE, OptionScope};
-            use crate::emulator::test_support::screen_write::ScreenOptions;
-            use crate::kernel::client_flags::ClientFlags;
-            use crate::kernel::geometry::Size;
-            use crate::kernel::model_key::{ClientKey, PaneKey};
-            use crate::mux::session::SessionInit;
-            use crate::server::terminal_viewport;
-            use crate::tty::term::TermCaps;
-            use crate::tty::test_support;
-            use std::fs::{File, OpenOptions};
-            use std::io::{Read, Seek, SeekFrom, Write};
-
-            /// A real pane, layout and attached clients with deterministic terminal capabilities.
-            pub(crate) struct PaneFixture {
-                options: ScreenOptions,
-                pane: PaneKey,
-                clients: Vec<ClientKey>,
-                output: Vec<File>,
-            }
-
-            impl PaneFixture {
-                pub(crate) fn new(client_count: usize) -> Self {
-                    let options = ScreenOptions::install();
-                    let core = options.core();
-                    let mux = core.mux_borrow();
-                    let globals = mux.globals();
-                    let server = core.server_borrow();
-                    for definition in OPTIONS_TABLE {
-                        // Command defaults parse aliases and would re-enter the borrowed option store.
-                        if definition
-                            .kind
-                            .is_command()
-                        {
-                            continue;
-                        }
-                        let store = if definition
-                            .scope
-                            .contains(OptionScope::SERVER)
-                        {
-                            globals.global_options()
-                        } else if definition
-                            .scope
-                            .contains(OptionScope::SESSION)
-                        {
-                            globals.global_session_options()
-                        } else {
-                            globals.global_window_options()
-                        };
-                        store
-                            .borrow_mut()
-                            .set_default(definition, None);
-                    }
-                    globals
-                        .global_session_options()
-                        .borrow_mut()
-                        .set_number(b"status", 0);
-                    let window = crate::server::window_lifecycle::create_window(server, 20, 5, 0, 0);
-                    let pane = crate::server::pane_create::add_pane(server, window, None, 0, Default::default());
-                    crate::server::layout_fix::init(server, window, pane);
-                    let session = crate::server::session_lifecycle::create_session(
-                        server,
-                        SessionInit {
-                            prefix: None,
-                            name: Some(b"input-fixture"),
-                            cwd: None,
-                            environment: Box::default(),
-                            options: Box::new(crate::config::options::OptionStore::new(Some(
-                                OptionScope::SESSION,
-                            ))),
-                            termios: None,
-                        },
-                    );
-                    let link = crate::server::session_links::attach(server, session, window, 0).unwrap();
-                    mux.with_registry_mut(|registry| {
-                        registry
-                            .session_mut(session)
-                            .unwrap()
-                            .set_current_key(Some(link));
-                    });
-                    let clients: Vec<_> = (0..client_count)
-                        .map(|_| {
-                            let key = register_test_client_with_flags_and_session(
-                                core,
-                                b"input-fixture",
-                                ClientFlags::TERMINAL,
-                                Some(session),
-                            );
-                            let mut term = Box::new(TermCaps::new(b"test", None));
-                            for capability in [
-                                b"cup=C%i%p1%d;%p2%d;".as_slice(),
-                                b"el=E",
-                                b"sgr0=Z",
-                                b"setaf=F%p1%d;",
-                                b"Sync=S%p1%d;",
-                                b"smcup=A",
-                                b"rmcup=a",
-                            ] {
-                                term.apply(capability, false);
-                            }
-                            core.client_borrow()
-                                .with_clients_mut(|clients| {
-                                    let client = clients
-                                        .client_mut(key)
-                                        .unwrap();
-                                    let tty = client.tty_mut();
-                                    tty.set_size(
-                                        Size {
-                                            width: 20,
-                                            height: 5,
-                                        },
-                                        tty.cell_pixels(),
-                                    );
-                                    tty.install_term(term);
-                                });
-                            // The viewport covers the whole terminal; the redraw it requests has already run.
-                            terminal_viewport::update_client(server, key);
-                            core.client_borrow()
-                                .with_clients_mut(|clients| {
-                                    clients
-                                        .client_mut(key)
-                                        .unwrap()
-                                        .apply_flags(ClientFlags::empty(), ClientFlags::ALL_REDRAW);
-                                });
-                            key
-                        })
-                        .collect();
-                    let parser =
-                        crate::emulator::test_support::input::reply_parser(core, InputOwner::Pane(pane));
-                    mux.with_registry_and_screens_mut(|registry, screens| {
-                        let previous = screens
-                            .get_mut(pane)
-                            .unwrap()
-                            .install_input_parser(parser);
-                        assert!(previous.is_none());
-                        let pane = registry
-                            .pane_mut(pane)
-                            .unwrap();
-                        screens
-                            .get_mut(pane.model_key())
-                            .unwrap()
-                            .remove_flags(crate::emulator::pane_screens::ScreenFlags::REDRAW);
-                    });
-                    let directory = crate::test_support::repo_root().join("_ref/tmp");
-                    std::fs::create_dir_all(&directory).expect("TTY fixture output directory");
-                    let output = (0..client_count)
-                        .map(|index| {
-                            let path = directory.join(format!("pane-tty-{}-{index}.log", std::process::id()));
-                            let mut options = OpenOptions::new();
-                            options
-                                .create_new(true)
-                                .read(true)
-                                .write(true);
-                            let file = options
-                                .open(&path)
-                                .expect("TTY fixture output file");
-                            std::fs::remove_file(path).expect("unlink owned TTY fixture output");
-                            file
-                        })
-                        .collect();
-                    Self {
-                        options,
-                        pane,
-                        clients,
-                        output,
-                    }
-                }
-
-                pub(crate) fn core(&self) -> &CoreOwner {
-                    self.options
-                        .core()
-                }
-                pub(crate) fn pane(&self) -> PaneKey {
-                    self.pane
-                }
-
-                pub(crate) fn parse(&self, bytes: &[u8]) {
-                    crate::server::pane_input::parse_buffer(
-                        self.core()
-                            .server_borrow(),
-                        self.pane,
-                        bytes,
-                    );
-                }
-
-                pub(crate) fn replies(&self) -> Vec<u8> {
-                    let core = self.core();
-                    let owner = core
-                        .mux_borrow()
-                        .with_registry_and_screens(|_, screens| {
-                            screens
-                                .get(self.pane)
-                                .unwrap()
-                                .input_parser_owner()
-                                .unwrap()
-                        });
-                    let emulator = core
-                        .ui_borrow()
-                        .emulator();
-                    emulator
-                        .with_input_parser(
-                            owner,
-                            crate::emulator::test_support::input::ReplyCapture::take_replies,
-                        )
-                        .unwrap()
-                }
-
-                pub(crate) fn tty_bytes(&self, index: usize) -> Vec<u8> {
-                    let written = test_support::tty_bytes(self.core(), self.clients[index]);
-                    // Preserve the fixture's cumulative transcript even though the real transport drains its queue.
-                    let mut output = &self.output[index];
-                    output
-                        .seek(SeekFrom::End(0))
-                        .expect("append TTY transcript");
-                    output
-                        .write_all(&written)
-                        .expect("record written TTY bytes");
-                    output
-                        .rewind()
-                        .expect("rewind TTY transcript");
-                    let mut bytes = Vec::new();
-                    output
-                        .read_to_end(&mut bytes)
-                        .expect("read TTY transcript");
-                    bytes
-                }
-            }
-
-            impl Drop for PaneFixture {
-                fn drop(&mut self) {
-                    let core = self
-                        .options
-                        .core();
-                    let before = super::super::registered_parser_count(core);
-                    let parser = core
-                        .mux_borrow()
-                        .with_registry_and_screens_mut(|_, screens| {
-                            screens
-                                .get_mut(self.pane)
-                                .unwrap()
-                                .take_input_parser()
-                        });
-                    let expected = before - usize::from(parser.is_some());
-                    if let Some(parser) = parser {
-                        core.server_borrow()
-                            .with_input(Some(self.pane), |input| parser.release(input));
-                    }
-                    assert_eq!(super::super::registered_parser_count(core), expected);
-                    for &client in &self.clients {
-                        let owner = core
-                            .client_borrow()
-                            .with_clients_mut(|clients| {
-                                assert!(clients.detach_client(client));
-                                assert_eq!(clients.unpin_client(client), Ok(0));
-                                clients
-                                    .remove_client(client)
-                                    .unwrap()
-                            });
-                        drop(owner);
-                    }
-                }
-            }
-        }
-
-        pub(crate) use pane_fixture::PaneFixture;
-
         /// A paneless parser whose replies remain available to the test.
         pub(crate) struct ReplyFixture {
             context: InputParserHandle,
             screen: Screen,
-            /// Exclusive use of the process-wide server options every screen reads.
-            _options: MessageFixture,
+            fixture: EmulatorFixture,
         }
 
         impl ReplyFixture {
@@ -492,33 +451,14 @@ pub(crate) mod input {
             }
 
             pub(crate) fn new() -> Self {
-                let options = MessageFixture::new(1000);
-                let definition = OptionDef::find(b"extended-keys").expect("extended-keys is a known option");
-                let globals = options
-                    .core()
-                    .mux_borrow()
-                    .globals();
-                let global_options = globals.global_options();
-                global_options
-                    .borrow_mut()
-                    .set_default(definition, None);
-
+                let fixture = EmulatorFixture::new();
                 let mut screen = Screen::default();
-                screen.init(
-                    options
-                        .core()
-                        .ui_borrow()
-                        .screen_resources(),
-                    80,
-                    24,
-                    0,
-                );
-                let context =
-                    crate::emulator::test_support::input::reply_parser(options.core(), InputOwner::default());
+                screen.init(fixture.screen_resources(), 80, 24, 0);
+                let context = capturing_parser(&fixture, InputOwner::default());
                 Self {
                     context,
                     screen,
-                    _options: options,
+                    fixture,
                 }
             }
 
@@ -526,64 +466,55 @@ pub(crate) mod input {
                 self.parse_with_callback(bytes, None);
             }
 
-            pub(crate) fn core(&self) -> &CoreOwner {
-                self._options
-                    .core()
+            pub(crate) fn fixture(&self) -> &EmulatorFixture {
+                &self.fixture
             }
 
             pub(crate) fn parse_with_callback(&mut self, bytes: &[u8], callback: Option<InitDrawingContext>) {
-                let core = self
-                    ._options
-                    .core();
-                let emulator = core
-                    .ui_borrow()
-                    .emulator();
+                let Self {
+                    context,
+                    screen,
+                    fixture,
+                } = self;
+                let emulator = fixture.emulator();
                 emulator
-                    .with_input_parser(
-                        self.context
-                            .owner(),
-                        |parser| {
-                            core.server_borrow()
-                                .with_input(None, |input| {
-                                    input_parse_screen(
-                                        input,
-                                        parser,
-                                        &mut self.screen,
-                                        callback,
-                                        WriterTarget::Detached,
-                                        bytes,
-                                    )
-                                });
-                        },
-                    )
+                    .with_input_parser(context.owner(), |parser| {
+                        fixture.with_paneless_input(|input| {
+                            input_parse_screen(input, parser, screen, callback, WriterTarget::Detached, bytes)
+                        });
+                    })
                     .unwrap();
             }
 
             /// Returns the replies so far and clears the sink for the next step.
             pub(crate) fn replies(&mut self) -> Vec<u8> {
                 let emulator = self
-                    .core()
-                    .ui_borrow()
+                    .fixture
                     .emulator();
                 emulator
                     .with_input_parser(
                         self.context
                             .owner(),
-                        crate::emulator::test_support::input::ReplyCapture::take_replies,
+                        ReplyCapture::take_replies,
                     )
                     .unwrap()
             }
 
-            pub(crate) fn with_parser<R>(&self, access: impl FnOnce(&CoreState, &mut InputParser) -> R) -> R {
-                let core = self.core();
-                let emulator = core
-                    .ui_borrow()
+            pub(crate) fn with_parser<R>(
+                &self,
+                access: impl FnOnce(InputBorrow<'_>, &mut InputParser) -> R,
+            ) -> R {
+                let emulator = self
+                    .fixture
                     .emulator();
                 emulator
                     .with_input_parser(
                         self.context
                             .owner(),
-                        |parser| access(core, parser),
+                        |parser| {
+                            self.fixture
+                                .with_paneless_input(|input| access(input, parser))
+                        },
                     )
                     .unwrap()
             }
@@ -596,88 +527,90 @@ pub(crate) mod input {
                 let Self {
                     context,
                     mut screen,
-                    _options,
+                    fixture,
                 } = self;
-                let core = _options.core();
-                core.server_borrow()
-                    .with_input(None, |input| context.release(input));
-                assert_eq!(super::registered_parser_count(core), 0);
+                fixture.with_paneless_input(|input| context.release(input));
+                assert_eq!(parser_count(fixture.emulator()), 0);
                 screen.free();
             }
         }
     }
 }
 
-pub(crate) mod screen_write {
-    use crate::app::role::server::tests::message::MessageFixture;
-    use crate::config::options::OptionDef;
-    use crate::emulator::screen::Screen;
-    use crate::kernel::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
+/// Writer fixtures, and forwarders to crate-private writer steps that other crates' tests drive directly; each
+/// forwarder calls the step it is named after, whose visibility stays as it is.
+pub mod screen_write {
+    use crate::kernel::cell::{Cell, CellFlags};
+    use crate::kernel::colour::Colour;
 
-    use crate::emulator::screen_write::ScreenWriter;
+    use crate::emulator::screen::{Screen, ScreenMode};
+    use crate::emulator::screen_write::{DirtyRows, ScreenWriter};
 
-    /// Exclusive use of the process-wide message log needed by screen tests.
-    pub(crate) struct ScreenOptions {
-        _log: MessageFixture,
-    }
-
-    impl ScreenOptions {
-        pub(crate) fn install() -> Self {
-            let log = MessageFixture::new(1000);
-            let definition = OptionDef::find(b"extended-keys").expect("extended-keys is a known option");
-            let globals = log
-                .core()
-                .mux_borrow()
-                .globals();
-            let global_options = globals.global_options();
-            global_options
-                .borrow_mut()
-                .set_default(definition, None);
-            Self {
-                _log: log,
-            }
-        }
-
-        pub(crate) fn core(&self) -> &crate::app::CoreOwner {
-            self._log
-                .core()
-        }
-    }
-
+    #[cfg(test)]
     pub(crate) fn default_cell() -> &'static Cell {
-        &GRID_DEFAULT_CELL
+        &crate::kernel::cell::GRID_DEFAULT_CELL
     }
 
-    /// Runs one write against a fresh screen and returns its cells.
-    pub(crate) fn render(sx: u32, sy: u32, write: impl FnOnce(&mut ScreenWriter<'_>)) -> Vec<Vec<Cell>> {
-        render_with_core(sx, sy, |_, writer| write(writer))
+    /// Adds one cell to the writer's collected row, as printable input does before a flush.
+    pub fn collect_add(writer: &mut ScreenWriter<'_>, cell: &Cell) {
+        writer.collect_add(cell);
     }
 
-    /// Lends fixture inputs explicitly to drawing tests that need more than screen writing.
-    pub(crate) fn render_with_core(
-        sx: u32,
-        sy: u32,
-        write: impl FnOnce(&crate::app::core::CoreState, &mut ScreenWriter<'_>),
-    ) -> Vec<Vec<Cell>> {
-        let _options = ScreenOptions::install();
+    /// Ends the current collected run, as a cursor move or a non-printable command does.
+    pub fn collect_end(writer: &mut ScreenWriter<'_>) {
+        writer.collect_end();
+    }
+
+    pub fn mode_set(writer: &mut ScreenWriter<'_>, mode: ScreenMode) {
+        writer.mode_set(mode);
+    }
+
+    pub fn mode_clear(writer: &mut ScreenWriter<'_>, mode: ScreenMode) {
+        writer.mode_clear(mode);
+    }
+
+    pub fn scroll_up(writer: &mut ScreenWriter<'_>, count: u32, background: Colour) {
+        writer.scroll_up(count, background);
+    }
+
+    pub fn clear_line(writer: &mut ScreenWriter<'_>, background: Colour) {
+        writer.clear_line(background);
+    }
+
+    pub fn clear_start_of_line(writer: &mut ScreenWriter<'_>, background: Colour) {
+        writer.clear_start_of_line(background);
+    }
+
+    pub fn insert_character(writer: &mut ScreenWriter<'_>, count: u32, background: Colour) {
+        writer.insert_character(count, background);
+    }
+
+    pub fn delete_character(writer: &mut ScreenWriter<'_>, count: u32, background: Colour) {
+        writer.delete_character(count, background);
+    }
+
+    /// `DirtyRows::scroll`: records a held scroll of the synchronized region.
+    pub fn scroll_dirty_rows(
+        rows: &mut DirtyRows,
+        height: u32,
+        upper: u32,
+        lower: u32,
+        count: u32,
+        background: Colour,
+    ) {
+        rows.scroll(height, upper, lower, count, background);
+    }
+
+    /// Runs one detached write against a fresh screen and returns its cells.
+    pub fn render(sx: u32, sy: u32, write: impl FnOnce(&mut ScreenWriter<'_>)) -> Vec<Vec<Cell>> {
+        let fixture = super::EmulatorFixture::new();
         let mut screen = Screen::default();
-        screen.init(
-            _options
-                .core()
-                .ui_borrow()
-                .screen_resources(),
-            sx,
-            sy,
-            0,
-        );
-        _options
-            .core()
-            .ui_borrow()
-            .with_writer(|borrow| {
-                let mut writer = ScreenWriter::start(borrow, &mut screen);
-                write(_options.core(), &mut writer);
-                writer.finish();
-            });
+        screen.init(fixture.screen_resources(), sx, sy, 0);
+        fixture.with_writer(|borrow| {
+            let mut writer = ScreenWriter::start(borrow, &mut screen);
+            write(&mut writer);
+            writer.finish();
+        });
         let rows = (0..sy)
             .map(|y| {
                 (0..sx)
@@ -694,7 +627,7 @@ pub(crate) mod screen_write {
     }
 
     /// Reads a row without wide-character padding or trailing blanks.
-    pub(crate) fn row_bytes(row: &[Cell]) -> Vec<u8> {
+    pub fn row_bytes(row: &[Cell]) -> Vec<u8> {
         let mut text: Vec<u8> = row
             .iter()
             .filter(|cell| {
@@ -715,6 +648,7 @@ pub(crate) mod screen_write {
         text
     }
 
+    #[cfg(test)]
     pub(crate) fn occupied(row: &[Cell]) -> Vec<&Cell> {
         row.iter()
             .filter(|cell| {
@@ -730,12 +664,211 @@ pub(crate) mod screen_write {
     }
 }
 
-pub(crate) mod grid {
-    use crate::emulator::grid::Grid;
+/// Grid fixtures, and forwarders to the crate-private grid and line steps other crates' tests use to build a scene or
+/// read stored metadata; each forwarder calls the method it is named after, whose visibility stays as it is.
+pub mod grid {
+    use crate::emulator::grid::{Grid, GridFlags, HistoryClock, Line};
+    use crate::kernel::cell::Cell;
+    use crate::kernel::colour::Colour;
+    use crate::platform::text_diagnostics::LoggedCharacterTable;
+    use crate::text::width::WidthTable;
     use std::rc::Rc;
 
     /// Creates an isolated grid through the production constructor without a role root.
-    pub(crate) fn standalone_grid(width: u32, height: u32, history_limit: u32) -> Grid {
+    pub fn standalone_grid(width: u32, height: u32, history_limit: u32) -> Grid {
         Grid::new(Rc::default(), Rc::default(), width, height, history_limit)
+    }
+
+    /// `Grid::new` with the caller's role tables.
+    pub fn new_grid(
+        widths: Rc<WidthTable>,
+        characters: Rc<LoggedCharacterTable>,
+        width: u32,
+        height: u32,
+        history_limit: u32,
+    ) -> Grid {
+        Grid::new(widths, characters, width, height, history_limit)
+    }
+
+    pub fn grid_flags(grid: &Grid) -> GridFlags {
+        grid.grid_flags()
+    }
+
+    pub fn set_cell(grid: &mut Grid, x: u32, y: u32, cell: &Cell) {
+        grid.set_cell(x, y, cell);
+    }
+
+    pub fn set_cells(grid: &mut Grid, x: u32, y: u32, cell: &Cell, text: &[u8]) {
+        grid.set_cells(x, y, cell, text);
+    }
+
+    pub fn set_padding(grid: &mut Grid, x: u32, y: u32, background: Colour) {
+        grid.set_padding(x, y, background);
+    }
+
+    pub fn view_set_cell(grid: &mut Grid, x: u32, y: u32, cell: &Cell) {
+        grid.view_set_cell(x, y, cell);
+    }
+
+    pub fn view_set_cells(grid: &mut Grid, x: u32, y: u32, cell: &Cell, bytes: &[u8]) {
+        grid.view_set_cells(x, y, cell, bytes);
+    }
+
+    pub fn view_set_padding(grid: &mut Grid, x: u32, y: u32, background: Colour) {
+        grid.view_set_padding(x, y, background);
+    }
+
+    pub fn scroll_history(grid: &mut Grid, clock: HistoryClock, background: Colour) {
+        grid.scroll_history(clock, background);
+    }
+
+    pub fn start_prompt(line: &mut Line, column: u16) {
+        line.start_prompt(column);
+    }
+
+    pub fn start_output(line: &mut Line, column: u16) {
+        line.start_output(column);
+    }
+
+    pub fn end_output(line: &mut Line, column: u16, status: u8) {
+        line.end_output(column, status);
+    }
+}
+
+/// Forwarders to crate-private screen accessors that other crates' tests use; each calls the method it is named after.
+pub mod screen {
+    use crate::emulator::screen::{CursorStyle, Screen, ScreenMode};
+
+    pub fn set_cursor_style(screen: &mut Screen, style: CursorStyle) {
+        screen.set_cursor_style(style);
+    }
+
+    pub fn default_cursor_style(screen: &Screen) -> CursorStyle {
+        screen.default_cursor_style()
+    }
+
+    pub fn default_mode(screen: &Screen) -> ScreenMode {
+        screen.default_mode()
+    }
+
+    pub fn set_scroll_region(screen: &mut Screen, upper: u32, lower: u32) {
+        screen.set_scroll_region(upper, lower);
+    }
+
+    /// Whether the screen holds no pending write lines (`Screen::write_list`, whose element type stays crate-private).
+    pub fn write_list_is_empty(screen: &Screen) -> bool {
+        screen
+            .write_list()
+            .is_empty()
+    }
+}
+
+/// Forwarders to crate-private per-pane screen state that other crates' tests read or set up; each calls the method it
+/// is named after.
+pub mod pane_screens {
+    use crate::emulator::PaneScreens;
+    use crate::emulator::pane_screens::ScreenFlags;
+    use crate::emulator::pane_settings::PaneSettings;
+    use crate::kernel::cell::Cell;
+    use crate::runtime::DeadlineDispatchOrder;
+
+    pub fn settings(screens: &PaneScreens) -> PaneSettings {
+        screens.settings()
+    }
+
+    pub fn flags(screens: &PaneScreens) -> ScreenFlags {
+        screens.flags()
+    }
+
+    pub fn remove_flags(screens: &mut PaneScreens, flags: ScreenFlags) {
+        screens.remove_flags(flags);
+    }
+
+    pub fn cached_window_cell(screens: &PaneScreens, active: bool) -> (Cell, u32) {
+        screens.cached_window_cell(active)
+    }
+
+    pub fn sync_deadline_order(screens: &PaneScreens) -> Option<DeadlineDispatchOrder> {
+        screens.sync_deadline_order()
+    }
+
+    /// `PaneScreens::sync_dirty_rows_mut`: the rows held until synchronized output ends.
+    pub fn sync_dirty_rows(screens: &mut PaneScreens) -> &mut Vec<bool> {
+        screens.sync_dirty_rows_mut()
+    }
+}
+
+/// Forwarders to the crate-private output-port pieces that the port implementation's tests (in other crates) drive:
+/// dispatch state, drawing context and span arithmetic; each calls the item it is named after.
+pub mod screen_output {
+    use crate::emulator::drawing_context::DrawingContext;
+    use crate::emulator::screen_output::ScreenOutput;
+    use crate::emulator::screen_write::{WriterScreen, WriterTarget};
+    use crate::emulator::writer_dispatch_state::WriterDispatchState;
+    use crate::kernel::colour::Colour;
+    use crate::kernel::geometry::Point;
+    use crate::kernel::model_key::PaneKey;
+    use std::ops::Range;
+
+    pub fn visible_width(ranges: &[Range<u32>]) -> u32 {
+        crate::emulator::screen_output::visible_width(ranges)
+    }
+
+    pub fn clear_with(context: &mut DrawingContext, background: Colour) {
+        context.clear_with(background);
+    }
+
+    pub fn window_offset(context: &DrawingContext) -> Point<i32> {
+        context.window_offset()
+    }
+
+    /// `WriterDispatchState::for_pane`.
+    pub fn dispatch_for_pane(pane: PaneKey) -> WriterDispatchState {
+        WriterDispatchState::for_pane(pane)
+    }
+
+    /// `WriterDispatchState::for_callback`.
+    pub fn dispatch_for_callback(
+        initialize: Option<fn(WriterTarget, &mut DrawingContext)>,
+        target: WriterTarget,
+    ) -> WriterDispatchState {
+        WriterDispatchState::for_callback(initialize, target)
+    }
+
+    pub fn initialize(
+        state: &mut WriterDispatchState,
+        host: &dyn ScreenOutput,
+        screen: &mut WriterScreen<'_>,
+        context: &mut DrawingContext,
+        is_sync: bool,
+        check_obscured: bool,
+    ) {
+        state.initialize(host, screen, context, is_sync, check_obscured);
+    }
+
+    pub fn pane_is_obscured(state: &mut WriterDispatchState, host: &dyn ScreenOutput) -> bool {
+        state.pane_is_obscured(host)
+    }
+
+    pub fn send_sync_scroll(
+        state: &mut WriterDispatchState,
+        host: &dyn ScreenOutput,
+        screen: &mut WriterScreen<'_>,
+        context: &mut DrawingContext,
+        count: u32,
+    ) {
+        state.send_sync_scroll(host, screen, context, count);
+    }
+}
+
+/// Forwarder to the crate-private hyperlink registry constructor.
+pub mod hyperlinks {
+    use crate::emulator::hyperlinks::{HyperlinkStore, Hyperlinks};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// `Hyperlinks::new`: a registry in `store`.
+    pub fn new_hyperlinks(store: Rc<RefCell<HyperlinkStore>>) -> Hyperlinks {
+        Hyperlinks::new(store)
     }
 }

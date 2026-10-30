@@ -744,10 +744,14 @@ pub fn input_set_buffer_size(emulator: &EmulatorState, buffer_size: usize) {
     emulator.set_input_buffer_size(buffer_size);
 }
 
-#[cfg(test)]
-mod tests {
+/// Test hooks other crates' tests use as well, so they sit outside `mod tests`; nothing here is widened for them.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{InputParser, InputState};
+    use crate::emulator::test_support::input::{PendingInput, ReplyCapture};
+
     /// Leaves collection pending so output-service fixtures can observe the real flush boundary.
-    impl crate::emulator::test_support::input::PendingInput for super::InputParser {
+    impl PendingInput for InputParser {
         fn parse_collecting(
             &mut self,
             input: crate::emulator::input_borrow::InputBorrow<'_>,
@@ -761,9 +765,7 @@ mod tests {
         }
     }
 
-    use crate::emulator::test_support::input::ReplyCapture;
-
-    impl ReplyCapture for super::InputParser {
+    impl ReplyCapture for InputParser {
         fn capture(&mut self) {
             self.queue
                 .capture();
@@ -774,6 +776,15 @@ mod tests {
                 .take_replies()
         }
     }
+
+    /// Whether the parser is between sequences, as a reset or a completed sequence leaves it.
+    pub fn parser_at_ground(parser: &InputParser) -> bool {
+        parser.state == InputState::Ground
+    }
+}
+
+#[cfg(test)]
+mod tests {
     mod sgr_and_replies {
         use crate::emulator::test_support::input::ReplyFixture;
         use crate::kernel::attributes::CellAttributes;
@@ -972,14 +983,16 @@ mod tests {
         use std::fmt::Write as _;
         use std::rc::Rc;
 
-        use crate::app::core::CoreState;
-        use crate::app::role::server::tests::message::MessageFixture;
-        use crate::config::options::OptionDef;
+        use crate::emulator::emulator_settings::EmulatorSettings;
+        use crate::emulator::pane_settings::PaneSettings;
         use crate::emulator::screen::Screen;
         use crate::emulator::screen_write::WriterTarget;
+        use crate::emulator::test_support::EmulatorFixture;
+        use crate::emulator::test_support::input::{capturing_parser, parser_count};
         use crate::kernel::cell::Cell;
         use crate::kernel::colour::{Colour, ColourPalette};
         use crate::kernel::input_limit::INPUT_BUF_DEFAULT_SIZE;
+        use crate::kernel::option_choices::{AllowPassthrough, SetClipboard};
 
         use crate::emulator::input::{InputOwner, InputParser, input_parse_screen, input_set_buffer_size};
 
@@ -1351,33 +1364,24 @@ mod tests {
         }
 
         /// Runs one case with one split and renders everything it changed.
-        fn run(core: &CoreState, case: &Case, split: Split) -> String {
-            let server = core.server_borrow();
-            server.with_input(None, |input| input_set_buffer_size(input.emulator(), case.buffer_size));
+        fn run(fixture: &EmulatorFixture, case: &Case, split: Split) -> String {
+            let emulator = fixture.emulator();
+            input_set_buffer_size(emulator, case.buffer_size);
             let mut screen = Screen::default();
-            screen.init(
-                core.ui_borrow()
-                    .screen_resources(),
-                20,
-                5,
-                10,
-            );
+            screen.init(fixture.screen_resources(), 20, 5, 10);
             let palette = Rc::new(RefCell::new(ColourPalette::default()));
-            let handle = crate::emulator::test_support::input::reply_parser(
-                core,
+            let handle = capturing_parser(
+                fixture,
                 InputOwner::Screen {
                     palette: Some(Rc::clone(&palette)),
                 },
             );
 
-            let emulator = core
-                .ui_borrow()
-                .emulator();
             let mut out = emulator
                 .with_input_parser(handle.owner(), |parser| {
                     let mut replies = Vec::new();
                     for chunk in split.chunks(&case.bytes) {
-                        server.with_input(None, |input| {
+                        fixture.with_paneless_input(|input| {
                             input_parse_screen(input, parser, &mut screen, None, WriterTarget::Detached, chunk)
                         });
                         replies.extend(crate::emulator::test_support::input::ReplyCapture::take_replies(parser));
@@ -1395,10 +1399,10 @@ mod tests {
                 .unwrap();
             render_screen(&mut out, &mut screen, &palette.borrow());
 
-            server.with_input(None, |input| handle.release(input));
-            assert_eq!(crate::emulator::test_support::input::registered_parser_count(core), 0);
+            fixture.with_paneless_input(|input| handle.release(input));
+            assert_eq!(parser_count(emulator), 0);
             screen.free();
-            server.with_input(None, |input| input_set_buffer_size(input.emulator(), INPUT_BUF_DEFAULT_SIZE));
+            input_set_buffer_size(emulator, INPUT_BUF_DEFAULT_SIZE);
             out
         }
 
@@ -1411,62 +1415,28 @@ mod tests {
                 })
         }
 
-        /// The process-wide policies the parser reads, set and maintained for the corpus.
-        fn install_options(core: &CoreState) {
-            let mux = core.mux_borrow();
-            for (name, value) in [("extended-keys", None), ("get-clipboard", None), ("set-clipboard", Some(2))] {
-                {
-                    let mut global_options = mux
-                        .globals()
-                        .global_options()
-                        .borrow_mut();
-                    let definition = OptionDef::find(name.as_bytes()).expect("input option is in the schema");
-                    global_options.set_default(definition, None);
-                }
-                if let Some(value) = value {
-                    let options = mux
-                        .globals()
-                        .global_options();
-                    options
-                        .borrow_mut()
-                        .set_number(name.as_bytes(), value);
-                }
-            }
-            for (name, value) in [("cursor-style", None), ("allow-passthrough", Some(1))] {
-                {
-                    let mut global_window_options = mux
-                        .globals()
-                        .global_window_options()
-                        .borrow_mut();
-                    let definition = OptionDef::find(name.as_bytes()).expect("input option is in the schema");
-                    global_window_options.set_default(definition, None);
-                }
-                if let Some(value) = value {
-                    let options = mux
-                        .globals()
-                        .global_window_options();
-                    options
-                        .borrow_mut()
-                        .set_number(name.as_bytes(), value);
-                }
-            }
-            crate::emulator::test_support::input::refresh_settings(core);
-        }
-
         #[test]
         fn corpus_transcript_matches_the_c_shaped_parser_for_every_split() {
             let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
             let _entered = runtime.enter();
-            let options = MessageFixture::new(1000);
-            let core = options.core();
-            install_options(core);
+            let fixture = EmulatorFixture::new();
+            let emulator = fixture.emulator();
+            let settings = emulator.settings();
+            emulator.set_settings(EmulatorSettings {
+                set_clipboard: SetClipboard::from(2),
+                window_defaults: PaneSettings {
+                    allow_passthrough: AllowPassthrough::from(1),
+                    ..settings.window_defaults
+                },
+                ..settings
+            });
 
             let mut transcript = String::new();
             for case in corpus() {
-                let whole = run(core, &case, Split::Whole);
+                let whole = run(&fixture, &case, Split::Whole);
                 let _ = write!(transcript, "== {} ==\n{whole}", case.name);
                 for split in &SPLITS[1..] {
-                    let result = run(core, &case, *split);
+                    let result = run(&fixture, &case, *split);
                     if result == whole {
                         let _ = writeln!(transcript, "{}: same", split.label());
                     } else {
@@ -1488,6 +1458,8 @@ mod tests {
     mod deadline_tests {
         use super::super::*;
         use crate::emulator::input::InputParserHandle;
+        use crate::emulator::test_support::EmulatorFixture;
+        use crate::emulator::test_support::input::parser_count;
 
         /// Given a live parser, when each deadline is rearmed, then its stored revision matches only the new timer.
         #[test]
@@ -1495,14 +1467,12 @@ mod tests {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let server = core.server_borrow();
-            let context = server.with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
+            let fixture = EmulatorFixture::new();
+            let context =
+                fixture.with_paneless_input(|input| InputParserHandle::new(input, InputOwner::default()));
             let owner = context.owner();
             let now = Instant::now();
-            let emulator = core
-                .ui_borrow()
-                .emulator();
+            let emulator = fixture.emulator();
             for kind in [DeadlineKind::InputGround, DeadlineKind::InputRequest] {
                 // When
                 let (previous, current) = emulator
@@ -1513,11 +1483,11 @@ mod tests {
                             DeadlineKind::InputRequest => &state.request_revision,
                             _ => unreachable!(),
                         };
-                        server.with_input(None, |input| parser.arm_deadline(input, kind, now));
+                        fixture.with_paneless_input(|input| parser.arm_deadline(input, kind, now));
                         let previous = revision
                             .get()
                             .unwrap();
-                        server.with_input(None, |input| {
+                        fixture.with_paneless_input(|input| {
                             parser.arm_deadline(input, kind, now + Duration::from_secs(1))
                         });
                         (
@@ -1531,33 +1501,38 @@ mod tests {
 
                 // Then
                 assert_ne!(previous, current, "revision unchanged for {kind:?}");
-                assert_eq!(core.pop_due(now, core.deadline_revision_cutoff()), None, "old timer remained due");
-                let due = core
-                    .pop_due(now + Duration::from_secs(1), core.deadline_revision_cutoff())
+                let records = fixture
+                    .deadlines()
+                    .records();
+                let mut deadlines = records.borrow_mut();
+                let cutoff = deadlines.revision_cutoff();
+                assert_eq!(deadlines.pop_due(now, cutoff), None, "old timer remained due");
+                let due = deadlines
+                    .pop_due(now + Duration::from_secs(1), cutoff)
                     .expect("rearmed parser deadline was not due");
                 assert_eq!(due.owner, DeadlineOwner::Input(owner), "wrong parser owner");
                 assert_eq!(due.kind, kind, "wrong parser deadline kind");
                 assert_eq!(due.revision, current, "stored revision differs from dispatched revision");
             }
-            server.with_input(None, |input| context.release(input));
-            assert_eq!(crate::emulator::test_support::input::registered_parser_count(&core), 0);
+            fixture.with_paneless_input(|input| context.release(input));
+            assert_eq!(parser_count(emulator), 0);
         }
 
         #[test]
         fn parser_deadlines_rearm_cancel_and_release_immediately() {
             let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
             let entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let server = core.server_borrow();
-            let context = server.with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
+            let fixture = EmulatorFixture::new();
+            let context =
+                fixture.with_paneless_input(|input| InputParserHandle::new(input, InputOwner::default()));
             let input_owner = context.owner();
             let owner = DeadlineOwner::Input(input_owner);
-            let ui = core.ui_borrow();
-            let mux = core.mux_borrow();
+            let emulator = fixture.emulator();
+            let deadlines = fixture.deadlines();
 
-            ui.emulator()
+            emulator
                 .with_input_parser(input_owner, |parser| {
-                    server.with_input(None, |input| {
+                    fixture.with_paneless_input(|input| {
                         parser.arm_deadline(
                             input,
                             DeadlineKind::InputGround,
@@ -1566,19 +1541,12 @@ mod tests {
                     });
                 })
                 .unwrap();
-            assert_eq!(
-                ui.emulator()
-                    .with_input_parser(input_owner, |_| ()),
-                Some(())
-            );
-            assert!(
-                mux.deadlines()
-                    .is_armed(owner, DeadlineKind::InputGround)
-            );
+            assert_eq!(emulator.with_input_parser(input_owner, |_| ()), Some(()));
+            assert!(deadlines.is_armed(owner, DeadlineKind::InputGround));
 
-            ui.emulator()
+            emulator
                 .with_input_parser(input_owner, |parser| {
-                    server.with_input(None, |input| {
+                    fixture.with_paneless_input(|input| {
                         parser.arm_deadline(
                             input,
                             DeadlineKind::InputGround,
@@ -1587,31 +1555,25 @@ mod tests {
                     });
                 })
                 .unwrap();
-            assert!(
-                mux.deadlines()
-                    .is_armed(owner, DeadlineKind::InputGround)
-            );
+            assert!(deadlines.is_armed(owner, DeadlineKind::InputGround));
 
-            ui.emulator()
+            emulator
                 .with_input_parser(input_owner, |parser| {
-                    server.with_input(None, |input| parser.cancel_deadline(input, DeadlineKind::InputGround))
+                    fixture.with_paneless_input(|input| parser.cancel_deadline(input, DeadlineKind::InputGround))
                 })
                 .unwrap();
-            assert!(
-                !mux.deadlines()
-                    .is_armed(owner, DeadlineKind::InputGround)
-            );
+            assert!(!deadlines.is_armed(owner, DeadlineKind::InputGround));
 
-            ui.emulator()
+            emulator
                 .with_input_parser(input_owner, |parser| {
-                    server.with_input(None, |input| {
+                    fixture.with_paneless_input(|input| {
                         parser.arm_deadline(
                             input,
                             DeadlineKind::InputGround,
                             Instant::now() + Duration::from_secs(5),
                         )
                     });
-                    server.with_input(None, |input| {
+                    fixture.with_paneless_input(|input| {
                         parser.arm_deadline(
                             input,
                             DeadlineKind::InputRequest,
@@ -1620,30 +1582,14 @@ mod tests {
                     });
                 })
                 .unwrap();
-            assert!(
-                mux.deadlines()
-                    .is_armed(owner, DeadlineKind::InputGround)
-            );
-            assert!(
-                mux.deadlines()
-                    .is_armed(owner, DeadlineKind::InputRequest)
-            );
+            assert!(deadlines.is_armed(owner, DeadlineKind::InputGround));
+            assert!(deadlines.is_armed(owner, DeadlineKind::InputRequest));
 
-            server.with_input(None, |input| context.release(input));
-            assert_eq!(crate::emulator::test_support::input::registered_parser_count(&core), 0);
-            assert_eq!(
-                ui.emulator()
-                    .with_input_parser(input_owner, |_| ()),
-                None
-            );
-            assert!(
-                !mux.deadlines()
-                    .is_armed(owner, DeadlineKind::InputGround)
-            );
-            assert!(
-                !mux.deadlines()
-                    .is_armed(owner, DeadlineKind::InputRequest)
-            );
+            fixture.with_paneless_input(|input| context.release(input));
+            assert_eq!(parser_count(emulator), 0);
+            assert_eq!(emulator.with_input_parser(input_owner, |_| ()), None);
+            assert!(!deadlines.is_armed(owner, DeadlineKind::InputGround));
+            assert!(!deadlines.is_armed(owner, DeadlineKind::InputRequest));
             drop(entered);
         }
 
@@ -1651,14 +1597,14 @@ mod tests {
         fn pane_popup_and_copy_parsers_have_distinct_owners_and_orders() {
             let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
             let entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let server = core.server_borrow();
-            let pane = server.with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
-            let popup = server.with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
-            let copy = server.with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
-            let ui = core.ui_borrow();
+            let fixture = EmulatorFixture::new();
+            let pane = fixture.with_paneless_input(|input| InputParserHandle::new(input, InputOwner::default()));
+            let popup =
+                fixture.with_paneless_input(|input| InputParserHandle::new(input, InputOwner::default()));
+            let copy = fixture.with_paneless_input(|input| InputParserHandle::new(input, InputOwner::default()));
+            let emulator = fixture.emulator();
             let orders = |owner| {
-                ui.emulator()
+                emulator
                     .with_input_parser(owner, |parser| {
                         let state = parser.deadline_state();
                         (state.ground_order, state.request_order)
@@ -1678,23 +1624,15 @@ mod tests {
             assert_ne!(popup_orders.1, copy_orders.1);
             let owners = [pane.owner(), popup.owner(), copy.owner()];
             for owner in owners {
-                assert_eq!(
-                    ui.emulator()
-                        .with_input_parser(owner, |_| ()),
-                    Some(())
-                );
+                assert_eq!(emulator.with_input_parser(owner, |_| ()), Some(()));
             }
 
-            server.with_input(None, |input| pane.release(input));
-            server.with_input(None, |input| popup.release(input));
-            server.with_input(None, |input| copy.release(input));
-            assert_eq!(crate::emulator::test_support::input::registered_parser_count(&core), 0);
+            fixture.with_paneless_input(|input| pane.release(input));
+            fixture.with_paneless_input(|input| popup.release(input));
+            fixture.with_paneless_input(|input| copy.release(input));
+            assert_eq!(parser_count(emulator), 0);
             for owner in owners {
-                assert_eq!(
-                    ui.emulator()
-                        .with_input_parser(owner, |_| ()),
-                    None
-                );
+                assert_eq!(emulator.with_input_parser(owner, |_| ()), None);
             }
             drop(entered);
         }
@@ -1708,7 +1646,7 @@ mod tests {
             let entered = runtime.enter();
             let mut fixture = ReplyFixture::new();
             fixture.parse(b"\x1b]0;partial");
-            let core = fixture.core();
+            let state = fixture.fixture();
             assert_ne!(fixture.with_parser(|_, parser| parser.state), InputState::Ground);
             let owner = DeadlineOwner::Input(
                 fixture
@@ -1716,23 +1654,28 @@ mod tests {
                     .owner(),
             );
             assert!(
-                core.mux_borrow()
+                state
                     .deadlines()
                     .is_armed(owner, DeadlineKind::InputGround)
             );
 
             // When
-            let due = core
-                .pop_due(Instant::now() + Duration::from_secs(6), core.deadline_revision_cutoff())
-                .expect("ground deadline was not due");
-            core.server_borrow()
-                .with_input(None, |input| input_handle_deadline(input, due));
+            let due = {
+                let records = state
+                    .deadlines()
+                    .records();
+                let mut deadlines = records.borrow_mut();
+                let cutoff = deadlines.revision_cutoff();
+                deadlines
+                    .pop_due(Instant::now() + Duration::from_secs(6), cutoff)
+                    .expect("ground deadline was not due")
+            };
+            state.with_paneless_input(|input| input_handle_deadline(input, due));
 
             // Then
             assert_eq!(fixture.with_parser(|_, parser| parser.state), InputState::Ground);
             assert!(
-                !core
-                    .mux_borrow()
+                !state
                     .deadlines()
                     .is_armed(owner, DeadlineKind::InputGround),
                 "ground timeout remained armed"
@@ -1745,55 +1688,46 @@ mod tests {
         #[test]
         fn stale_deadline_cannot_reach_a_freed_parser() {
             // Given
-            use crate::emulator::test_support::input::PaneFixture;
             let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
             let entered = runtime.enter();
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let server = core.server_borrow();
-            let mux = core.mux_borrow();
-            let owner = mux.with_registry_and_screens(|_, screens| {
-                let pane = screens
-                    .get(fixture.pane())
-                    .unwrap();
-                pane.input_parser_owner()
-                    .unwrap()
-            });
-            core.ui_borrow()
+            let fixture = EmulatorFixture::new();
+            let handle =
+                fixture.with_paneless_input(|input| InputParserHandle::new(input, InputOwner::default()));
+            let owner = handle.owner();
+            fixture
                 .emulator()
                 .with_input_parser(owner, |parser| {
-                    server.with_input(None, |input| {
+                    fixture.with_paneless_input(|input| {
                         parser.arm_deadline(input, DeadlineKind::InputGround, Instant::now())
                     })
                 });
-            let due = core
-                .pop_due(Instant::now() + Duration::from_secs(1), core.deadline_revision_cutoff())
+            let cutoff = fixture
+                .deadlines()
+                .records()
+                .borrow()
+                .revision_cutoff();
+            let due = fixture
+                .deadlines()
+                .records()
+                .borrow_mut()
+                .pop_due(Instant::now() + Duration::from_secs(1), cutoff)
                 .expect("ground deadline was not due");
-            let context = mux.with_registry_and_screens_mut(|_, screens| {
-                screens
-                    .get_mut(fixture.pane())
-                    .unwrap()
-                    .take_input_parser()
-            });
-            server.with_input(None, |input| {
-                context
-                    .unwrap()
-                    .release(input)
-            });
-            assert_eq!(crate::emulator::test_support::input::registered_parser_count(core), 0);
+            fixture.with_paneless_input(|input| handle.release(input));
+            assert_eq!(parser_count(fixture.emulator()), 0);
 
             // When
-            server.with_input(None, |input| input_handle_deadline(input, due));
+            fixture.with_paneless_input(|input| input_handle_deadline(input, due));
 
             // Then
             assert_eq!(
-                core.ui_borrow()
+                fixture
                     .emulator()
                     .with_input_parser(owner, |_| ()),
                 None
             );
             assert!(
-                !mux.deadlines()
+                !fixture
+                    .deadlines()
                     .is_armed(DeadlineOwner::Input(owner), DeadlineKind::InputGround)
             );
             drop(fixture);

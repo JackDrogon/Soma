@@ -386,18 +386,41 @@ pub(crate) fn format_table_get(key: &[u8]) -> Option<super::BuiltinEntry> {
         .map(|at| FORMAT_TABLE[at])
 }
 
+/// Test hook other contexts' tests use instead of naming the module-private `format_cb_*` producers.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{BuiltinCallback, format_table_get};
+    use crate::format::StringCallback;
+
+    /// The string producer the builtin table holds for `key`. Each row names its producer after its key
+    /// (`cursor_x` holds `format_cb_cursor_x`), so a test calls the same function it would call by name.
+    ///
+    /// # Panics
+    /// Panics if `key` is not a string builtin.
+    pub fn string_builtin(key: &[u8]) -> StringCallback {
+        let Some(entry) = format_table_get(key) else {
+            panic!("no builtin {:?}", bstr::BStr::new(key));
+        };
+        let BuiltinCallback::String(callback) = entry.callback else {
+            panic!("builtin {:?} is a timestamp", bstr::BStr::new(key));
+        };
+        callback
+    }
+}
+
 #[cfg(test)]
 mod tests {
     mod absent_targets {
         use super::super::FORMAT_TABLE;
+        use crate::format::test_support::FormatFixture;
         use bstr::ByteSlice;
 
         /// Given no target objects or mouse event, when target builtins run, then no value is produced.
         #[test]
         fn target_builtins_remain_absent_without_objects() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mut tree = crate::format::test_support::tree(&core);
+            let fixture = FormatFixture::new();
+            let mut tree = fixture.tree();
             let keys: &[&[u8]] = &[
                 b"window_bigger",
                 b"window_offset_x",
@@ -477,6 +500,7 @@ mod tests {
 
         use super::super::append_fixed_float;
         use crate::format::expander::ExpandFlags;
+        use crate::format::test_support::FormatFixture;
         use crate::format::{Expander, FormatFlags, FormatTag, FormatTree};
 
         fn built(build: impl FnOnce(&mut ByteWriter)) -> Vec<u8> {
@@ -485,8 +509,8 @@ mod tests {
         }
 
         fn with_expand_state(flags: FormatFlags, body: impl FnOnce(&mut Expander<'_, '_>)) {
-            let core = crate::app::core::test_support::test_core();
-            let mut tree = FormatTree::new_no_jobs(core.format_borrow(), None, None, FormatTag::None, flags);
+            let fixture = FormatFixture::new();
+            let mut tree = FormatTree::new_no_jobs(fixture.borrow(), None, None, FormatTag::None, flags);
             body(&mut Expander::new(&mut tree, ExpandFlags::empty()));
         }
 

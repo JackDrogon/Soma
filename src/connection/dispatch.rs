@@ -228,10 +228,11 @@ fn command(command: CommandBorrow<'_>, key: ClientKey, message: &PeerMessage) ->
 
 #[cfg(test)]
 mod tests {
-    use crate::client::test_support;
+    use crate::client::test_support::{client, identified_descriptors};
     use crate::client::{Client, ClientView};
     use crate::command::queue::cmdq_next;
-    use crate::config::options::OptionOwner;
+    use crate::command::test_support::lower_contexts::OptionOwner;
+    use crate::command::test_support::root::clients as test_support;
     use crate::kernel::client_flags::ClientFlags;
     use crate::tmux_transport::PeerMessage;
     use crate::tmux_transport::test_support::received_message;
@@ -257,14 +258,16 @@ mod tests {
     fn exiting_client_ignores_a_two_byte_command_without_queueing_an_error() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = owner.shared_state();
-        let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+        let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
         let key = test_support::register_test_client_with_flags(&core, b"exiting", ClientFlags::EXIT);
         let client = ClientView::new(core.client_borrow(), key);
         let mut message = wire_message(u32::from(MessageType::MSG_COMMAND), &[0xff, 0xff]);
 
-        let (mut io, peers) = driver.io_context_and_peers();
+        let (mut io, peers) = driver
+            .server_io()
+            .io_context_and_peers();
         crate::connection::dispatch(core.command_borrow(), key, Some(&mut message), peers, io.process_io());
 
         assert_eq!(client.read(Client::flags), ClientFlags::EXIT);
@@ -276,19 +279,21 @@ mod tests {
     fn identify_done_with_a_three_byte_payload_completes_identification() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = owner.shared_state();
-        crate::command::test_support::initialize_options(&core);
-        let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+        crate::command::test_support::initialize_options(core.mux_borrow());
+        let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
         let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-        let key = crate::app::test_support::connect_client(&core, &mut driver, socket.into());
+        let key = crate::command::test_support::root::connect_client(&core, &mut driver, socket.into());
         let client = ClientView::new(core.client_borrow(), key);
         let peer_id = client
             .read(Client::peer_id)
             .unwrap();
         let mut message = wire_message(u32::from(MessageType::MSG_IDENTIFY_DONE), b"abc");
 
-        let (mut io, peers) = driver.io_context_and_peers();
+        let (mut io, peers) = driver
+            .server_io()
+            .io_context_and_peers();
         crate::connection::dispatch(core.command_borrow(), key, Some(&mut message), peers, io.process_io());
 
         assert!(
@@ -302,7 +307,10 @@ mod tests {
                 .map(BStr::to_owned)),
             Some(BString::from(b"unknown"))
         );
-        let peers = driver.peers_mut();
+        let peers = driver
+            .server_io()
+            .io_context_and_peers()
+            .1;
         assert!(
             !peers
                 .peer(peer_id)
@@ -319,9 +327,9 @@ mod tests {
     fn wakeup_and_unlock_share_resume_gates_and_the_session_activity_sample() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = owner.shared_state();
-        let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+        let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
         let session = test_support::session(&core, b"wakeup");
         let (descriptor, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
         for message_type in [MessageType::MSG_WAKEUP, MessageType::MSG_UNLOCK] {
@@ -342,15 +350,15 @@ mod tests {
                 let client = ClientView::new(core.client_borrow(), key);
                 client.update(|client| {
                     if has_fd {
-                        client
-                            .peer_identity_mut()
-                            .set_fd(descriptor.as_raw_fd());
+                        client::set_fd(client, descriptor.as_raw_fd());
                     } else {
                         client.forget_fd();
                     }
                 });
                 let before = client.read(Client::activity_time);
-                let (mut io, peers) = driver.io_context_and_peers();
+                let (mut io, peers) = driver
+                    .server_io()
+                    .io_context_and_peers();
                 crate::connection::dispatch(
                     core.command_borrow(),
                     key,
@@ -390,18 +398,24 @@ mod tests {
 
     #[test]
     fn empty_command_reads_default_client_command_when_the_callback_runs() {
-        crate::app::driver::run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
+        crate::command::test_support::run_role(|| async {
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
-            crate::config::test_support::install_non_command_defaults(&core);
+            crate::command::test_support::lower_contexts::install_non_command_defaults(
+                core.mux_borrow()
+                    .globals(),
+            );
             let globals = core
                 .mux_borrow()
                 .globals();
             globals
                 .global_options()
                 .borrow_mut()
-                .entry_or_insert(crate::config::options::OptionDef::find(b"default-client-command").unwrap());
-            let client = crate::control::test_support::queued_client(&core);
+                .entry_or_insert(
+                    crate::command::test_support::lower_contexts::OptionDef::find(b"default-client-command")
+                        .unwrap(),
+                );
+            let client = crate::command::test_support::root::control::queued_client(&core);
             core.client_borrow()
                 .with_clients_mut(|clients| {
                     clients
@@ -409,7 +423,7 @@ mod tests {
                         .unwrap()
                         .apply_flags(ClientFlags::CONTROL, ClientFlags::empty())
                 });
-            let original = crate::command::parser::parse(
+            let original = crate::command::test_support::parser::parse(
                 core.command_borrow(),
                 b"set-option -sg @client-default original",
                 None,
@@ -420,8 +434,10 @@ mod tests {
                 .global_options()
                 .borrow_mut()
                 .set_command(b"default-client-command", original);
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            let (mut io, peers) = driver.io_context_and_peers();
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+            let (mut io, peers) = driver
+                .server_io()
+                .io_context_and_peers();
             crate::connection::dispatch(
                 core.command_borrow(),
                 client,
@@ -430,7 +446,7 @@ mod tests {
                 io.process_io(),
             );
             assert_eq!(old.strong_count(), 1, "the callback must not snapshot the default on insertion");
-            let replacement = crate::command::parser::parse(
+            let replacement = crate::command::test_support::parser::parse(
                 core.command_borrow(),
                 b"set-option -sg @client-default replacement",
                 None,
@@ -464,9 +480,9 @@ mod tests {
     fn identify_startup_handoff_precedes_command_admission_on_the_same_frame_path() {
         use std::os::unix::ffi::OsStrExt;
 
-        crate::app::driver::run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
-            crate::command::test_support::initialize_options(&owner);
+        crate::command::test_support::run_role(|| async {
+            let owner = crate::command::test_support::test_core();
+            crate::command::test_support::initialize_options(owner.mux_borrow());
             let core = owner.shared_state();
             let mux = core.mux_borrow();
             let globals = mux.globals();
@@ -482,9 +498,11 @@ mod tests {
                 )]);
             let first = test_support::register_test_client(&core, b"first");
             let later = test_support::register_test_client(&core, b"later");
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
 
-            let (mut io, peers) = driver.io_context_and_peers();
+            let (mut io, peers) = driver
+                .server_io()
+                .io_context_and_peers();
             crate::connection::dispatch(
                 core.command_borrow(),
                 later,
@@ -493,7 +511,9 @@ mod tests {
                 io.process_io(),
             );
             assert_eq!(globals.cfg_client(), None);
-            let (mut io, peers) = driver.io_context_and_peers();
+            let (mut io, peers) = driver
+                .server_io()
+                .io_context_and_peers();
             crate::connection::dispatch(
                 core.command_borrow(),
                 first,
@@ -502,7 +522,7 @@ mod tests {
                 io.process_io(),
             );
             assert_eq!(globals.cfg_client(), Some(first));
-            assert!(crate::config::test_support::wait_item(clients.config()).is_some());
+            assert!(crate::command::test_support::lower_contexts::wait_item(clients.config()).is_some());
             assert!(
                 !clients
                     .config()
@@ -517,7 +537,9 @@ mod tests {
             );
 
             let command = message::Command::encode(&[b"set-option", b"-g", b"@handoff-client", b"ran"]).unwrap();
-            let (mut io, peers) = driver.io_context_and_peers();
+            let (mut io, peers) = driver
+                .server_io()
+                .io_context_and_peers();
             crate::connection::dispatch(
                 core.command_borrow(),
                 first,
@@ -558,16 +580,18 @@ mod tests {
     #[test]
     fn unknown_types_leave_the_client_registered_and_unchanged() {
         // Given
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = owner.shared_state();
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+        let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
         let key = test_support::register_test_client(&core, b"wire-client");
 
         // When
         for wire in [0, 12, 103, 113, 199, 203, 219, 299, 309, u32::MAX] {
-            let (mut io, peers) = driver.io_context_and_peers();
+            let (mut io, peers) = driver
+                .server_io()
+                .io_context_and_peers();
             crate::connection::dispatch(
                 core.command_borrow(),
                 key,
@@ -594,15 +618,17 @@ mod tests {
     #[test]
     fn identify_wire_type_routes_raw_terminal_bytes() {
         // Given
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = owner.shared_state();
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+        let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
         let key = test_support::register_test_client(&core, b"wire-client");
 
         // When
-        let (mut io, peers) = driver.io_context_and_peers();
+        let (mut io, peers) = driver
+            .server_io()
+            .io_context_and_peers();
         crate::connection::dispatch(
             core.command_borrow(),
             key,
@@ -628,18 +654,21 @@ mod tests {
     #[test]
     fn command_wire_type_keeps_argument_error_handling() {
         // Given
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = owner.shared_state();
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+        let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
         let globals = core
             .mux_borrow()
             .globals();
         globals
             .global_options()
             .borrow_mut()
-            .set_default(crate::config::options::OptionDef::find(b"message-limit").unwrap(), None);
+            .set_default(
+                crate::command::test_support::lower_contexts::OptionDef::find(b"message-limit").unwrap(),
+                None,
+            );
         let key = test_support::register_test_client(&core, b"wire-client");
         let mut payload = 2_i32
             .to_ne_bytes()
@@ -647,7 +676,9 @@ mod tests {
         payload.extend_from_slice(b"only-one\0");
 
         // When
-        let (mut io, peers) = driver.io_context_and_peers();
+        let (mut io, peers) = driver
+            .server_io()
+            .io_context_and_peers();
         crate::connection::dispatch(
             core.command_borrow(),
             key,
@@ -669,23 +700,28 @@ mod tests {
     #[test]
     fn exiting_wire_type_releases_the_client_session() {
         // Given
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = owner.shared_state();
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+        let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
         let globals = core
             .mux_borrow()
             .globals();
         globals
             .global_session_options()
             .borrow_mut()
-            .set_default(crate::config::options::OptionDef::find(b"destroy-unattached").unwrap(), None);
+            .set_default(
+                crate::command::test_support::lower_contexts::OptionDef::find(b"destroy-unattached").unwrap(),
+                None,
+            );
         let session = test_support::session(&core, b"wire-session");
         let key = test_support::register_test_client_with_session(&core, b"wire-client", session);
 
         // When
-        let (mut io, peers) = driver.io_context_and_peers();
+        let (mut io, peers) = driver
+            .server_io()
+            .io_context_and_peers();
         crate::connection::dispatch(
             core.command_borrow(),
             key,
@@ -703,17 +739,17 @@ mod tests {
     fn lifecycle_frames_reject_payloads_and_run_their_call_when_empty() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = owner.shared_state();
-        crate::command::test_support::initialize_options(&core);
-        let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+        crate::command::test_support::initialize_options(core.mux_borrow());
+        let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
         let session = test_support::session(&core, b"lifecycle");
         for message_type in
             [MessageType::MSG_RESIZE, MessageType::MSG_EXITING, MessageType::MSG_WAKEUP, MessageType::MSG_UNLOCK]
         {
             for payload in [b"x".as_slice(), b""] {
                 let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-                let key = crate::app::test_support::connect_client(&core, &mut driver, socket.into());
+                let key = crate::command::test_support::root::connect_client(&core, &mut driver, socket.into());
                 let client = ClientView::new(core.client_borrow(), key);
                 let attached = (message_type == MessageType::MSG_EXITING).then_some(session);
                 client.update(|client| {
@@ -723,7 +759,9 @@ mod tests {
                 let peer_id = client
                     .read(Client::peer_id)
                     .unwrap();
-                let (mut io, peers) = driver.io_context_and_peers();
+                let (mut io, peers) = driver
+                    .server_io()
+                    .io_context_and_peers();
                 crate::connection::dispatch(
                     core.command_borrow(),
                     key,
@@ -732,7 +770,10 @@ mod tests {
                     io.process_io(),
                 );
                 let rejected = !payload.is_empty();
-                let peers = driver.peers_mut();
+                let peers = driver
+                    .server_io()
+                    .io_context_and_peers()
+                    .1;
                 assert_eq!(
                     peers
                         .peer(peer_id)
@@ -774,9 +815,9 @@ mod tests {
 
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = owner.shared_state();
-        let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+        let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
         let size = Size {
             width: 37,
             height: 11,
@@ -794,7 +835,9 @@ mod tests {
                     .tty_mut()
                     .set_size(size, Size::default())
             });
-            let (mut io, peers) = driver.io_context_and_peers();
+            let (mut io, peers) = driver
+                .server_io()
+                .io_context_and_peers();
             crate::connection::dispatch(
                 core.command_borrow(),
                 key,
@@ -827,16 +870,17 @@ mod tests {
     /// C server-client.c:2923-2944 fires client-created before paste expiry and first-client configuration.
     #[test]
     fn identify_publishes_created_before_paste_expiry_and_configuration() {
-        use crate::events::{Events, probe};
+        use crate::events::Events;
+        use crate::server::test_support::probe;
         use std::cell::RefCell;
         use std::rc::Rc;
 
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = owner.shared_state();
-        crate::command::test_support::initialize_options(&core);
-        let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+        crate::command::test_support::initialize_options(core.mux_borrow());
+        let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
         let pasting = ClientFlags::BRACKET_PASTING;
         let key =
             test_support::register_test_client_with_flags(&core, b"created", ClientFlags::CONTROL | pasting);
@@ -866,7 +910,9 @@ mod tests {
             }),
         );
 
-        let (mut io, peers) = driver.io_context_and_peers();
+        let (mut io, peers) = driver
+            .server_io()
+            .io_context_and_peers();
         crate::connection::dispatch(
             core.command_borrow(),
             key,
@@ -888,7 +934,7 @@ mod tests {
                 .cfg_client(),
             Some(key)
         );
-        assert!(crate::config::test_support::wait_item(clients.config()).is_some());
+        assert!(crate::command::test_support::lower_contexts::wait_item(clients.config()).is_some());
         Events::new(
             core.events_borrow()
                 .dispatch(),
@@ -902,19 +948,20 @@ mod tests {
     /// C server-client.c:2912-2924 resizes before TERMINAL, stdout close and client-created.
     #[test]
     fn identify_resizes_and_closes_stdout_before_client_created() {
-        use crate::events::{Events, probe};
+        use crate::events::Events;
         use crate::kernel::geometry::Size;
         use crate::runtime::witness::Descriptor;
+        use crate::server::test_support::probe;
         use std::cell::RefCell;
         use std::os::unix::net::UnixStream;
         use std::rc::Rc;
 
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = owner.shared_state();
-        crate::command::test_support::initialize_options(&core);
-        let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+        crate::command::test_support::initialize_options(core.mux_borrow());
+        let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
         let key = test_support::register_test_client(&core, b"terminal-created");
         let client = ClientView::new(core.client_borrow(), key);
         let size = Size {
@@ -934,12 +981,8 @@ mod tests {
         let (_master, slave) = pty.into_parts();
         let (stdout, _stdout_peer) = UnixStream::pair().unwrap();
         client.update(|client| {
-            client
-                .identified()
-                .replace_stdin(Some(Descriptor::owned(slave)));
-            client
-                .identified()
-                .replace_stdout(Some(Descriptor::owned(stdout.into())));
+            identified_descriptors::replace_stdin(client.identified(), Some(Descriptor::owned(slave)));
+            identified_descriptors::replace_stdout(client.identified(), Some(Descriptor::owned(stdout.into())));
         });
         let observed = Rc::new(RefCell::new(Vec::new()));
         let recorded = Rc::clone(&observed);
@@ -963,18 +1006,17 @@ mod tests {
                             .cell_pixels(),
                     )
                 });
-                let stdout_open = client.update(|client| {
-                    client
-                        .identified()
-                        .has_stdout()
-                });
+                let stdout_open =
+                    client.update(|client| identified_descriptors::has_stdout(client.identified()));
                 recorded
                     .borrow_mut()
                     .push((flags.contains(ClientFlags::TERMINAL), size, pixels, stdout_open));
             }),
         );
 
-        let (mut io, peers) = driver.io_context_and_peers();
+        let (mut io, peers) = driver
+            .server_io()
+            .io_context_and_peers();
         crate::connection::dispatch(
             core.command_borrow(),
             key,
@@ -1002,7 +1044,7 @@ mod tests {
                 .cfg_client(),
             Some(key)
         );
-        assert!(crate::config::test_support::wait_item(clients.config()).is_some());
+        assert!(crate::command::test_support::lower_contexts::wait_item(clients.config()).is_some());
         Events::new(
             core.events_borrow()
                 .dispatch(),
@@ -1040,15 +1082,15 @@ mod tests {
     /// Given a configured default shell, when requested, then the peer receives its literal wire string.
     #[test]
     fn shell_frame_contains_the_selected_default_shell() {
-        use crate::app::test_support::connect_client;
+        use crate::command::test_support::root::connect_client;
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
 
-        crate::app::driver::run_role(|| async {
+        crate::command::test_support::run_role(|| async {
             // Given
-            let root = crate::app::core::test_support::test_core();
+            let root = crate::command::test_support::test_core();
             let core = root.shared_state();
-            crate::command::test_support::initialize_options(&core);
+            crate::command::test_support::initialize_options(core.mux_borrow());
             let globals = core
                 .mux_borrow()
                 .globals();
@@ -1056,7 +1098,7 @@ mod tests {
                 .global_session_options()
                 .borrow_mut()
                 .set_string(b"default-shell", b"/bin/sh", false);
-            let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
+            let mut driver = crate::command::test_support::IoFixture::start(root).unwrap();
             let (socket, mut peer) = UnixStream::pair().unwrap();
             peer.set_nonblocking(true)
                 .unwrap();
@@ -1066,7 +1108,9 @@ mod tests {
                 .unwrap();
 
             // When
-            let (mut io, peers) = driver.io_context_and_peers();
+            let (mut io, peers) = driver
+                .server_io()
+                .io_context_and_peers();
             crate::connection::dispatch(
                 core.command_borrow(),
                 key,
@@ -1074,9 +1118,14 @@ mod tests {
                 peers,
                 io.process_io(),
             );
-            let flushed = tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
-                .await
-                .unwrap();
+            let flushed = tokio::time::timeout(
+                Duration::from_secs(2),
+                driver
+                    .server_io()
+                    .flush_peer(peer_id),
+            )
+            .await
+            .unwrap();
 
             // Then
             // Shell dispatch kills the peer after queuing its reply; flush observes that retirement.
@@ -1098,16 +1147,16 @@ mod tests {
     /// Given a non-TTY client, when it reports exiting, then the server acknowledges with an empty frame.
     #[test]
     fn nonterminal_exiting_sends_an_empty_exited_frame() {
-        use crate::app::test_support::connect_client;
+        use crate::command::test_support::root::connect_client;
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
 
-        crate::app::driver::run_role(|| async {
+        crate::command::test_support::run_role(|| async {
             // Given
-            let root = crate::app::core::test_support::test_core();
+            let root = crate::command::test_support::test_core();
             let core = root.shared_state();
-            crate::command::test_support::initialize_options(&core);
-            let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
+            crate::command::test_support::initialize_options(core.mux_borrow());
+            let mut driver = crate::command::test_support::IoFixture::start(root).unwrap();
             let (socket, mut peer) = UnixStream::pair().unwrap();
             peer.set_nonblocking(true)
                 .unwrap();
@@ -1127,12 +1176,19 @@ mod tests {
             );
 
             // When
-            let (mut io, peers) = driver.io_context_and_peers();
+            let (mut io, peers) = driver
+                .server_io()
+                .io_context_and_peers();
             crate::connection::dispatch(core.command_borrow(), key, Some(&mut request), peers, io.process_io());
-            tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
-                .await
-                .unwrap()
-                .unwrap();
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                driver
+                    .server_io()
+                    .flush_peer(peer_id),
+            )
+            .await
+            .unwrap()
+            .unwrap();
 
             // Then
             assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_EXITED), Vec::new()));
@@ -1153,11 +1209,11 @@ mod tests {
             .build()
             .unwrap();
         let _entered = runtime.enter();
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let root = owner.shared_state();
         let core = root.as_ref();
-        let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-        let key = crate::control::test_support::queued_client(core);
+        let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+        let key = crate::command::test_support::root::control::queued_client(core);
         let clients = core.client_borrow();
         let active_before = clients.with_clients(|clients| clients.client_keys());
         let peer_before = ClientView::new(clients, key).read(|client| client.peer_id());
@@ -1165,11 +1221,13 @@ mod tests {
             let client = clients
                 .client_mut(key)
                 .unwrap();
-            client.mark_dead();
+            client::mark_dead(client);
         });
 
         // When
-        let (mut io, peers) = driver.io_context_and_peers();
+        let (mut io, peers) = driver
+            .server_io()
+            .io_context_and_peers();
         crate::connection::dispatch(core.command_borrow(), key, None, peers, io.process_io());
 
         // Then

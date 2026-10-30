@@ -170,9 +170,9 @@ mod tests {
         /// Given user and group access, when listed, then root is hidden and permission labels keep their bytes.
         #[test]
         fn listing_keeps_user_group_order_and_permission_labels() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let core = crate::app::core::test_support::test_core();
+                let core = crate::command::test_support::test_core();
                 let clients = core.client_borrow();
                 let acl = ServerAcl::new(
                     core.server_borrow()
@@ -185,7 +185,7 @@ mod tests {
                 acl.allow(ServerAclPrincipal::User(uid));
                 acl.set_read_only(ServerAclPrincipal::User(uid), true);
                 acl.allow(ServerAclPrincipal::Group(gid));
-                let client = crate::control::test_support::queued_client(&core);
+                let client = crate::command::test_support::root::control::queued_client(&core);
                 clients.with_clients_mut(|clients| {
                     clients
                         .client_mut(client)
@@ -198,13 +198,13 @@ mod tests {
                     .admission()
                     .append(Some(client), cmdq_get_command(list, None));
                 let root = core.shared_state();
-                let mut driver = crate::app::driver::RoleDriver::start(core).unwrap();
+                let mut driver = crate::command::test_support::IoFixture::start(core).unwrap();
 
                 // When
                 cmdq_next(root.command_borrow(), Some(client), &mut driver.io_context());
 
                 // Then
-                let replies = crate::control::test_support::replies(&root, client);
+                let replies = crate::command::test_support::root::control::replies(&root, client);
                 let lines: Vec<_> = replies
                     .iter()
                     .filter(|line| !line.starts_with(b"%"))
@@ -241,9 +241,9 @@ mod tests {
         /// Given invalid ACL updates, when executed, then lookup and owner denial messages stay byte-identical.
         #[test]
         fn denial_messages_keep_bytes() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let core = crate::app::core::test_support::test_core();
+                let core = crate::command::test_support::test_core();
                 let globals = core
                     .mux_borrow()
                     .globals();
@@ -260,7 +260,7 @@ mod tests {
                 acl.init();
                 let (gid, _) = account::group_by_name(b"root").expect("root group exists");
                 acl.allow(ServerAclPrincipal::Group(gid));
-                let client = crate::control::test_support::queued_client(&core);
+                let client = crate::command::test_support::root::control::queued_client(&core);
                 core.client_borrow()
                     .with_clients_mut(|clients| {
                         clients
@@ -269,7 +269,7 @@ mod tests {
                             .apply_flags(ClientFlags::CONTROL | ClientFlags::UTF8, ClientFlags::empty());
                     });
                 let root = core.shared_state();
-                let mut driver = crate::app::driver::RoleDriver::start(core).unwrap();
+                let mut driver = crate::command::test_support::IoFixture::start(core).unwrap();
                 for (command, expected) in [
                     (b"server-access -a".as_slice(), b"missing user or group argument".as_slice()),
                     (b"server-access -a soma-no-such-acl-user", b"unknown user: soma-no-such-acl-user"),
@@ -295,7 +295,7 @@ mod tests {
                     cmdq_next(root.command_borrow(), Some(client), &mut driver.io_context());
 
                     // Then
-                    let replies = crate::control::test_support::replies(&root, client);
+                    let replies = crate::command::test_support::root::control::replies(&root, client);
                     assert!(
                         replies
                             .iter()

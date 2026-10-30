@@ -184,7 +184,7 @@ pub fn args_escape_into(utf8: &WidthTable, word: &[u8], out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::{args_escape, cmd_stringify_words, template_replace};
-    use crate::app::core::test_support::test_core;
+    use crate::text::width::WidthTable;
 
     #[test]
     fn template_forms() {
@@ -217,34 +217,18 @@ mod tests {
     #[test]
     fn escaping_keeps_four_byte_characters() {
         // Given
-        let _ctype = test_core();
+        let widths = WidthTable::default();
 
         // When / Then
-        assert_eq!(
-            args_escape(
-                _ctype
-                    .mux_borrow()
-                    .widths(),
-                "😀".as_bytes()
-            ),
-            "😀".as_bytes()
-        );
-        assert_eq!(
-            args_escape(
-                _ctype
-                    .mux_borrow()
-                    .widths(),
-                b"a\xf0\x9f\x98\x80\xff"
-            ),
-            b"a\xf0\x9f\x98\x80\\377"
-        );
+        assert_eq!(args_escape(&widths, "😀".as_bytes()), "😀".as_bytes());
+        assert_eq!(args_escape(&widths, b"a\xf0\x9f\x98\x80\xff"), b"a\xf0\x9f\x98\x80\\377");
     }
 
     /// Escaping forms kept from the differential run against the C-shaped
     /// `args_escape`.
     #[test]
     fn escaping_edge_cases() {
-        let _guard = test_core();
+        let widths = WidthTable::default();
         let cases: &[(&[u8], &[u8])] = &[
             (b"~x", b"\\~x"),
             (b"~/dir", b"\\~/dir"),
@@ -258,29 +242,17 @@ mod tests {
             (b"\x63\x61\x66\xc3\xa9", b"\x63\x61\x66\xc3\xa9"),
         ];
         for &(word, escaped) in cases {
-            assert_eq!(
-                args_escape(
-                    _guard
-                        .mux_borrow()
-                        .widths(),
-                    word
-                ),
-                escaped,
-                "{}",
-                word.escape_ascii()
-            );
+            assert_eq!(args_escape(&widths, word), escaped, "{}", word.escape_ascii());
         }
     }
 
     #[test]
     fn argv_stringifying() {
-        let _guard = test_core();
+        let widths = WidthTable::default();
         let words = [b"new-window".as_slice(), b"", b"echo hi", b"~", b"\xe9"];
         let line = |count: usize| {
             cmd_stringify_words(
-                _guard
-                    .mux_borrow()
-                    .widths(),
+                &widths,
                 words[..count]
                     .iter()
                     .copied(),

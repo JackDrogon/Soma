@@ -676,7 +676,7 @@ pub(crate) fn window_copy_drag_release(command: CommandBorrow<'_>, _client: Clie
 mod tests {
     mod mouse_mode_target {
         use super::super::*;
-        use crate::emulator::test_support::input::PaneFixture;
+        use crate::command::test_support::root::PaneFixture;
         use crate::kernel::pane_id::PaneId;
         use crate::language::Args;
         use crate::ui::mode::copy::{WINDOW_COPY_MODE, WINDOW_VIEW_MODE};

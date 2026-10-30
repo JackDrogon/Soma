@@ -226,7 +226,6 @@ impl OptionDef {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::role::server::tests::message::global_options_guard;
     use crate::kernel::error::Message;
     use crate::kernel::key::Key;
 
@@ -240,7 +239,6 @@ mod tests {
 
     #[test]
     fn defaults_render_every_type() {
-        let _guard = global_options_guard();
         let utf8 = LoggedCharacterTable::default();
         let mut string = table_entry("d-string", OptionKind::String);
         string.default_string = Some("a default");
@@ -349,7 +347,7 @@ mod tests {
         #[test]
         fn formats_bypass_literal_style_validation_and_errors_keep_the_value() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let links = crate::kernel::test_support::style_links();
             let definition = OptionDef::find(b"status-style").expect("status-style schema");
             for (value, expected) in [
                 (b"fg=red".as_slice(), None),
@@ -357,10 +355,7 @@ mod tests {
                 (b"fg=not-a-colour".as_slice(), Some(b"invalid style: fg=not-a-colour".as_slice())),
             ] {
                 // When
-                let style_links = core
-                    .format_borrow()
-                    .style_links();
-                let result = definition.validate(style_links, value);
+                let result = definition.validate(&links, value);
 
                 // Then
                 let error = result

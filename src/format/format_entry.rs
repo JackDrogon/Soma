@@ -94,7 +94,7 @@ pub(super) fn owned_format_value(mut bytes: Vec<u8>) -> BString {
 #[cfg(test)]
 mod tests {
     use super::{BString, FormatTree};
-    use crate::format::test_support::{LazySource, arm_builtin_table, tree};
+    use crate::format::test_support::{FormatFixture, LazySource};
     use crate::format::{FormatFlags, FormatTag};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -175,58 +175,10 @@ mod tests {
             .collect()
     }
 
-    /// C window-copy.c:1108 and format.c:4657 resolve cursor text from the current mode once, then cache it.
-    #[test]
-    fn copy_cursor_lazy_reads_the_replacement_mode_only_on_its_first_lookup() {
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::language::Args;
-        use crate::ui::mode::copy::mode::window_copy_add;
-        use crate::ui::mode::copy::{WINDOW_COPY_MODE, WINDOW_VIEW_MODE};
-
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let fixture = PaneFixture::new(0);
-        let core = fixture.core();
-        let pane = fixture.pane();
-        let mut arguments = Args::default();
-        assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
-            pane,
-            Some(pane),
-            &WINDOW_COPY_MODE,
-            None,
-            None,
-            Some(&mut arguments)
-        ));
-        let mut tree = tree(core);
-        tree.defaults_by_key(None, None, None, Some(pane));
-        assert!(tree.has_entry(b"copy_cursor_line"));
-        assert!(
-            !resolved(&tree)
-                .iter()
-                .any(|(key, _)| key == b"copy_cursor_line")
-        );
-
-        crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
-        assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
-            pane,
-            None,
-            &WINDOW_VIEW_MODE,
-            None,
-            None,
-            None
-        ));
-        window_copy_add(core.ui_borrow(), pane, false, |message| message.bytes(b"replacement"));
-        assert_eq!(tree.get(b"copy_cursor_line"), Some(b"replacement".into()));
-        window_copy_add(core.ui_borrow(), pane, false, |message| message.bytes(b"later"));
-        assert_eq!(tree.get(b"copy_cursor_line"), Some(b"replacement".into()));
-        assert_eq!(tree.expand(b"#{pane_mode}"), b"view-mode");
-        crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
-    }
-
     #[test]
     fn entries_are_ordered_by_raw_key_bytes() {
-        let core = crate::app::core::test_support::test_core();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::new();
+        let mut tree = fixture.tree();
         tree.add(b"beta\0", |message| message.bytes(b"2\0"));
         tree.add(b"\x80high\0", |message| message.bytes(b"3\0"));
         tree.add(b"Beta\0", |message| message.bytes(b"1\0"));
@@ -240,16 +192,16 @@ mod tests {
 
     #[test]
     fn a_value_keeps_its_raw_bytes() {
-        let core = crate::app::core::test_support::test_core();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::new();
+        let mut tree = fixture.tree();
         tree.add(b"raw\0", |message| message.bytes(b"\xff\xfe ok\0"));
         assert_eq!(resolved(&tree), vec![(b"raw".to_vec(), b"\xff\xfe ok".to_vec())]);
     }
 
     #[test]
     fn lazy_entries_cache_once_and_relook_up_after_callback_reordering() {
-        let core = crate::app::core::test_support::test_core();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::new();
+        let mut tree = fixture.tree();
         tree.add_callback(b"lazy\0", string_source_cb);
         assert!(tree.has_entry(b"lazy"), "the unresolved entry must exist");
         assert!(resolved(&tree).is_empty(), "adding must not compute the value");
@@ -277,8 +229,8 @@ mod tests {
             .lock()
             .expect("reentrant format event log poisoned")
             .clear();
-        let core = arm_builtin_table();
-        let mut tree = FormatTree::new(core.format_borrow(), None, None, FormatTag::None, FormatFlags::empty());
+        let fixture = FormatFixture::armed();
+        let mut tree = FormatTree::new(fixture.borrow(), None, None, FormatTag::None, FormatFlags::empty());
         tree.add_callback(b"reentrant_inner", reentrant_inner_cb);
         tree.add_callback(b"reentrant_outer", reentrant_outer_cb);
         tree.add_callback(b"reentrant_job", reentrant_job_cb);
@@ -296,7 +248,8 @@ mod tests {
             ["outer-start", "inner", "outer-end", "job-start", "job-end"]
         );
         assert_eq!(
-            core.format_borrow()
+            fixture
+                .borrow()
                 .jobs()
                 .with_registry(|jobs| jobs
                     .format_job_keys_all()
@@ -307,8 +260,8 @@ mod tests {
 
     #[test]
     fn a_null_lazy_result_caches_as_the_empty_string() {
-        let core = crate::app::core::test_support::test_core();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::new();
+        let mut tree = fixture.tree();
         tree.add_callback(b"empty\0", null_source_cb);
         tree.resolve_entry(b"empty");
         tree.resolve_entry(b"empty");
@@ -318,8 +271,8 @@ mod tests {
 
     #[test]
     fn adding_a_key_twice_replaces_every_part_of_the_entry() {
-        let core = crate::app::core::test_support::test_core();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::new();
+        let mut tree = fixture.tree();
         tree.add_callback(b"key\0", replaced_source_cb);
         tree.resolve_entry(b"key");
         assert_eq!(REPLACED_SOURCE.calls(), 1);
@@ -344,8 +297,8 @@ mod tests {
 
     #[test]
     fn a_zero_timestamp_is_stored_without_a_value() {
-        let core = crate::app::core::test_support::test_core();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::new();
+        let mut tree = fixture.tree();
         tree.add_time(b"never\0", 0);
         assert!(tree.has_entry(b"never"), "a zero timestamp still occupies its key");
         assert!(resolved(&tree).is_empty(), "a zero timestamp has no stored value");
@@ -354,10 +307,10 @@ mod tests {
 
     #[test]
     fn byte_methods_cover_owned_values_lookup_iteration_callbacks_and_merge() {
-        let core = arm_builtin_table();
-        let mut source = tree(&core);
+        let fixture = FormatFixture::armed();
+        let mut source = fixture.tree();
         source.add_owned(b"merged", BString::from(b"copied".as_slice()));
-        let mut tree = tree(&core);
+        let mut tree = fixture.tree();
         tree.add(b"built", |message| message.bytes(b"raw\xff\0ignored"));
         tree.add_owned(b"\xffkey\0ignored", BString::from(b"\xfevalue\0ignored".as_slice()));
         tree.add_owned(b"empty", BString::from(b"".as_slice()));
@@ -429,15 +382,15 @@ mod tests {
     }
 
     mod value_growth {
-        use super::{BString, tree};
+        use super::{BString, FormatFixture};
 
         /// Given an existing entry, when replaced by a long value, then the whole value is readable.
         #[test]
         fn replacing_an_entry_keeps_the_complete_value() {
             // Given
             let text = vec![b'x'; 6187];
-            let core = crate::app::core::test_support::test_core();
-            let mut tree = tree(&core);
+            let fixture = FormatFixture::new();
+            let mut tree = fixture.tree();
             tree.add(b"kept\0", |message| message.bytes(b"default\0"));
             // When
             tree.add(b"kept\0", |message| message.bytes(&text));

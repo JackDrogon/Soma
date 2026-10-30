@@ -90,19 +90,13 @@ pub struct PaneScrollbarModes {
 /// Pane-owned current close barrier/continuation plus later actions in arrival order.
 /// The current action and barrier may be temporarily taken for dispatch; queued requests retain
 /// ownership until completion or explicit cancellation, and advancement snapshots remaining endpoints.
-pub(super) struct PanePendingLifecycle {
+pub struct PanePendingLifecycle {
     close: Option<PaneCloseSet>,
     action: Option<PaneCloseAction>,
     queued: VecDeque<PaneCloseAction>,
 }
 
 impl PanePendingLifecycle {
-    /// Borrows the action retained behind the current barrier.
-    #[cfg(test)]
-    pub(crate) fn action(&self) -> &Option<PaneCloseAction> {
-        &self.action
-    }
-
     /// Transfers later lifecycle actions, leaving an empty FIFO.
     pub(crate) fn take_queued(&mut self) -> VecDeque<PaneCloseAction> {
         std::mem::take(&mut self.queued)
@@ -941,51 +935,106 @@ impl Pane {
     }
 }
 
+/// Test hooks other crates' tests use as well, so they sit outside `mod tests`; nothing here is widened for them.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{Pane, PanePendingLifecycle};
+    use crate::mux::window::PaneLifecycleResult;
+    use crate::mux::window::pane_close_set::{PaneCloseAction, PaneCloseSet};
+    use crate::process::{PaneIo, PaneResize};
+
+    /// The pane's current close barrier and queued actions, if any.
+    pub fn pending_lifecycle(pane: &Pane) -> Option<&PanePendingLifecycle> {
+        pane.pending_lifecycle()
+    }
+
+    /// Mutable access to the pane's current close barrier and queued actions, if any.
+    pub fn pending_lifecycle_mut(pane: &mut Pane) -> Option<&mut PanePendingLifecycle> {
+        pane.pending_lifecycle_mut()
+    }
+
+    /// Queues a resize for the pane's process and commits the model size.
+    pub fn queue_resize(pane: &mut Pane, io: &mut PaneIo, width: u32, height: u32) -> PaneResize {
+        pane.queue_resize(io, width, height)
+    }
+
+    /// Advances the pane's lifecycle to its next queued action.
+    pub fn advance_lifecycle(pane: &mut Pane, io: &PaneIo) {
+        pane.advance_lifecycle(io);
+    }
+
+    /// Starts `action` or queues it behind the pane's current barrier.
+    pub fn enqueue_lifecycle(pane: &mut Pane, io: &PaneIo, action: PaneCloseAction) -> PaneLifecycleResult {
+        pane.enqueue_lifecycle(io, action)
+    }
+
+    /// Temporarily transfers the current close barrier for inspection.
+    pub fn take_close(pending: &mut PanePendingLifecycle) -> PaneCloseSet {
+        pending.take_close()
+    }
+
+    /// Returns a barrier taken by `take_close`.
+    pub fn restore_close(pending: &mut PanePendingLifecycle, close: PaneCloseSet) {
+        pending.restore_close(close);
+    }
+
+    /// The action retained behind the current barrier.
+    pub fn action(pending: &PanePendingLifecycle) -> &Option<PaneCloseAction> {
+        &pending.action
+    }
+
+    /// Transfers later lifecycle actions, leaving an empty FIFO.
+    pub fn take_queued(pending: &mut PanePendingLifecycle) -> std::collections::VecDeque<PaneCloseAction> {
+        pending.take_queued()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::deadline::{DeadlineKind, DeadlineOwner};
-    use crate::emulator::screen::ScreenMode;
     use crate::kernel::PaneBufferOffset;
+    use crate::mux::test_support;
+    use crate::mux::test_support::MuxFixture;
+    use crate::mux::test_support::window_empty;
     use crate::mux::window::Panes;
-    use crate::mux::window::test_support;
-    use crate::mux::window::test_support::window_empty;
 
     mod mouse_positions {
-        use crate::emulator::test_support::input::PaneFixture;
         use crate::kernel::geometry::{Point, Size};
+        use crate::kernel::model_key::PaneKey;
         use crate::kernel::mouse::MouseEvent;
+        use crate::mux::test_support::MuxFixture;
 
         /// A pane offset from the viewport origin, with distinct right and bottom edges.
-        fn pane() -> PaneFixture {
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            crate::server::layout_fix::resize_pane(
-                core.server_borrow(),
-                fixture.pane(),
+        fn pane() -> (MuxFixture, PaneKey) {
+            let fixture = MuxFixture::new();
+            let pane = fixture.linked_pane();
+            fixture.resize_pane(
+                pane,
                 Size {
                     width: 20,
                     height: 10,
                 },
             );
-            core.mux_borrow()
+            fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     registry
-                        .pane_mut(fixture.pane())
+                        .pane_mut(pane)
                         .unwrap()
                         .set_position(Point {
                             x: 10,
                             y: 5,
                         });
                 });
-            fixture
+            (fixture, pane)
         }
 
         /// Given viewport and status offsets, when translating either report, then pane coordinates keep both.
         #[test]
         fn status_viewport_offsets_previous_reports_and_pane_edges_are_preserved() {
             // Given
-            let fixture = pane();
+            let (fixture, key) = pane();
             let mut mouse = MouseEvent {
                 x: 10,
                 y: 6,
@@ -997,11 +1046,10 @@ mod tests {
             };
             // When / Then
             fixture
-                .core()
-                .mux_borrow()
+                .mux()
                 .with_registry(|registry| {
                     let pane = registry
-                        .pane(fixture.pane())
+                        .pane(key)
                         .unwrap();
                     assert_eq!(pane.mouse_position(&mouse, false), Some((0, 0)));
                     assert_eq!(pane.mouse_position(&mouse, true), Some((2, 2)));
@@ -1021,7 +1069,7 @@ mod tests {
         #[test]
         fn right_bottom_and_wrapped_coordinates_stay_outside() {
             // Given
-            let fixture = pane();
+            let (fixture, key) = pane();
             for (x, y, expected) in [
                 (10, 5, Some((0, 0))),
                 (29, 14, Some((19, 9))),
@@ -1038,11 +1086,10 @@ mod tests {
                 };
                 // When / Then
                 fixture
-                    .core()
-                    .mux_borrow()
+                    .mux()
                     .with_registry(|registry| {
                         let pane = registry
-                            .pane(fixture.pane())
+                            .pane(key)
                             .unwrap();
                         assert_eq!(pane.mouse_position(&mouse, false), expected, "report ({x}, {y})");
                     });
@@ -1194,15 +1241,15 @@ mod tests {
     }
 
     mod full_geometry {
-        use super::{Pane, Point, Rect, Size, test_support};
+        use super::{MuxFixture, Pane, Point, Rect, Size, test_support};
         use crate::process::PaneIo;
 
         /// Given a pane at a negative offset without a reserved scrollbar, when measured, then its rect is exact.
         #[test]
         fn an_unreserved_scrollbar_leaves_position_and_size_unchanged() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let window = test_support::window(&core, Size::default());
+            let fixture = MuxFixture::bare();
+            let window = test_support::window(fixture.mux(), Size::default());
             let mut pane = Pane::empty();
             let position = Point {
                 x: -3,
@@ -1216,8 +1263,8 @@ mod tests {
             pane.queue_resize(&mut PaneIo::default(), size.width, size.height);
 
             // When
-            let geometry = core
-                .mux_borrow()
+            let geometry = fixture
+                .mux()
                 .with_registry(|_| pane.full_geometry(&window, false, false));
 
             // Then
@@ -1347,7 +1394,6 @@ mod tests {
 
     mod search {
         use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
 
         /// Given visible text, when searched, then glob and regex matching keep line numbers and C-string bounds.
         #[test]
@@ -1355,8 +1401,9 @@ mod tests {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let fixture = PaneFixture::new(0);
-            fixture.parse(b"alpha \r\nBeta42\t\r\nomega");
+            let fixture = MuxFixture::new();
+            let pane = fixture.linked_pane();
+            fixture.write_base(pane, b"alpha \r\nBeta42\t\r\nomega");
             let cases: [(&[u8], bool, bool, u32); 7] = [
                 (b"alpha", false, false, 1),
                 (b"alpha\0missing", false, false, 1),
@@ -1369,11 +1416,10 @@ mod tests {
 
             // When / Then
             fixture
-                .core()
-                .mux_borrow()
+                .mux()
                 .with_registry_and_screens(|_, screens| {
                     let pane = screens
-                        .get(fixture.pane())
+                        .get(pane)
                         .unwrap();
                     for (term, regex, ignore_case, expected) in cases {
                         assert_eq!(
@@ -1382,28 +1428,6 @@ mod tests {
                             "{term:?}"
                         );
                     }
-                });
-        }
-
-        /// Given a mode above the base screen, when searched, then the base screen still supplies matches.
-        #[test]
-        fn mode_screens_do_not_replace_the_search_source() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(0);
-            fixture.parse(b"base text");
-            test_support::install_mode_screen(fixture.core(), fixture.pane(), Screen::default());
-
-            // When / Then
-            fixture
-                .core()
-                .mux_borrow()
-                .with_registry_and_screens(|_, screens| {
-                    let pane = screens
-                        .get(fixture.pane())
-                        .unwrap();
-                    assert_eq!(Pane::search_visible_line(pane.base(), b"base", false, false), 1);
                 });
         }
     }
@@ -1533,6 +1557,7 @@ mod tests {
 
     mod appearance {
         use super::*;
+        use crate::emulator::test_support::pane_screens::flags;
 
         /// Given identical style caches, when only active dimming changes, then the pane needs redraw.
         #[test]
@@ -1543,17 +1568,9 @@ mod tests {
             let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
             let mut screens = PaneScreens::new(settings);
             pane.redraw_active_style(&mut screens, [(Cell::ZEROED, 0); 2]);
-            assert!(
-                !screens
-                    .flags()
-                    .contains(ScreenFlags::REDRAW)
-            );
+            assert!(!flags(&screens).contains(ScreenFlags::REDRAW));
             pane.redraw_active_style(&mut screens, [(Cell::ZEROED, 0), (Cell::ZEROED, 1)]);
-            assert!(
-                screens
-                    .flags()
-                    .contains(ScreenFlags::REDRAW)
-            );
+            assert!(flags(&screens).contains(ScreenFlags::REDRAW));
         }
 
         /// Given all pane flags, when rendered or zoomed, then order and current-layout visibility stay fixed.
@@ -1591,182 +1608,6 @@ mod tests {
         }
     }
 
-    mod theme {
-        use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::server::pane_presentation::PanePresentation;
-
-        /// Given a cursor-dependent background, when theme updates are enabled, then the saved theme is live.
-        #[test]
-        fn theme_updates_follow_live_style() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let style = b"bg=#{?#{==:#{cursor_x},1},white,black}";
-
-            for (input, expected) in
-                [(b"".as_slice(), ClientTheme::THEME_DARK), (b"A".as_slice(), ClientTheme::THEME_LIGHT)]
-            {
-                // When
-                fixture.parse(input);
-                fixture
-                    .core()
-                    .mux_borrow()
-                    .with_registry_mut(|registry| {
-                        let pane = registry
-                            .pane_mut(fixture.pane())
-                            .unwrap();
-                        pane.options_mut()
-                            .set_string(b"window-style", style, false);
-                        core.mux_borrow()
-                            .screens()
-                            .mark_style_changed(pane.model_key(), false);
-                    });
-                fixture.parse(b"\x1b[?2031h");
-
-                // Then
-                assert_eq!(
-                    fixture
-                        .core()
-                        .ui_borrow()
-                        .with_pane_ui(fixture.pane(), |ui| ui.last_theme()),
-                    Some(expected)
-                );
-            }
-        }
-
-        /// Theme queries commit presentation before clearing the pending flag and emitting the exact reply.
-        #[test]
-        fn theme_query_records_state_clears_pending_and_preserves_reply_bytes() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            for (style, theme, reply) in [
-                (b"bg=white".as_slice(), ClientTheme::THEME_LIGHT, b"\x1b[?997;2n".as_slice()),
-                (b"bg=black".as_slice(), ClientTheme::THEME_DARK, b"\x1b[?997;1n".as_slice()),
-            ] {
-                mux.with_registry_mut(|registry| {
-                    let pane = registry
-                        .pane_mut(fixture.pane())
-                        .unwrap();
-                    pane.options_mut()
-                        .set_string(b"window-style", style, false);
-                    mux.screens()
-                        .mark_style_changed(pane.model_key(), true);
-                });
-                fixture.parse(b"\x1b[?996n");
-                assert_eq!(fixture.replies(), reply);
-                assert_eq!(
-                    core.ui_borrow()
-                        .with_pane_ui(fixture.pane(), |ui| ui.last_theme()),
-                    Some(theme)
-                );
-                mux.with_registry(|registry| {
-                    let pane = registry
-                        .pane(fixture.pane())
-                        .unwrap();
-                    assert!(
-                        !mux.screens()
-                            .flags(pane.model_key())
-                            .contains(ScreenFlags::THEMECHANGED)
-                    );
-                });
-            }
-        }
-
-        /// Given a pending theme change, when the theme is unchanged, then only a later change commits it.
-        #[test]
-        fn unchanged_theme_preserves_pending_change_and_changed_theme_commits_it() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            let key = fixture.pane();
-            let (endpoint, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-            core.ui_borrow()
-                .with_pane_ui_mut(key, |ui| ui.set_last_theme(ClientTheme::THEME_LIGHT));
-            mux.with_registry_and_pane_process_mut(|registry, processes| {
-                let pane = registry
-                    .pane_mut(key)
-                    .unwrap();
-                processes
-                    .get_mut(key)
-                    .unwrap()
-                    .io_mut()
-                    .install_endpoint(NativeEndpoint::create(endpoint.into(), true, true));
-                mux.screens()
-                    .with_pane_mut(key, |screens| {
-                        screens
-                            .base_mut()
-                            .set_mode(ScreenMode::THEME_UPDATES)
-                    })
-                    .unwrap();
-                pane.options_mut()
-                    .set_string(b"window-style", b"bg=white", false);
-                mux.screens()
-                    .mark_style_changed(pane.model_key(), true);
-            });
-            // When / Then
-            PanePresentation::new(core.server_borrow()).send_theme_update(key);
-            mux.with_registry_and_pane_process_mut(|registry, processes| {
-                let pane = registry
-                    .pane_mut(key)
-                    .unwrap();
-                assert!(
-                    mux.screens()
-                        .flags(pane.model_key())
-                        .contains(ScreenFlags::THEMECHANGED)
-                );
-                assert_eq!(
-                    processes
-                        .get(key)
-                        .unwrap()
-                        .io()
-                        .endpoint()
-                        .unwrap()
-                        .pending_write_bytes(),
-                    0
-                );
-                pane.options_mut()
-                    .set_string(b"window-style", b"bg=black", false);
-                mux.screens()
-                    .mark_style_changed(pane.model_key(), false);
-            });
-            PanePresentation::new(core.server_borrow()).send_theme_update(key);
-            assert_eq!(
-                core.ui_borrow()
-                    .with_pane_ui(key, |ui| ui.last_theme()),
-                Some(ClientTheme::THEME_DARK)
-            );
-            mux.with_registry_and_pane_process(|registry, processes| {
-                let pane = registry
-                    .pane(key)
-                    .unwrap();
-                assert!(
-                    !mux.screens()
-                        .flags(pane.model_key())
-                        .contains(ScreenFlags::THEMECHANGED)
-                );
-                assert_eq!(
-                    processes
-                        .get(key)
-                        .unwrap()
-                        .io()
-                        .endpoint()
-                        .unwrap()
-                        .pending_write_bytes(),
-                    b"\x1b[?997;1n".len()
-                );
-            });
-        }
-    }
-
     mod scrollbar {
         use super::*;
 
@@ -1778,7 +1619,7 @@ mod tests {
             #[test]
             fn borrowed_queries_preserve_scrollbar_policies() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
+                let fixture = MuxFixture::bare();
                 let mut window = window_empty();
                 let pane = Pane::empty();
                 let cases = [
@@ -1796,8 +1637,8 @@ mod tests {
                             .1,
                     );
                     // When
-                    let actual = core
-                        .mux_borrow()
+                    let actual = fixture
+                        .mux()
                         .with_registry(|_| {
                             let modes = PaneScrollbarModes::default();
                             let overlay = pane.scrollbar_overlay(&window, modes, false);
@@ -1821,9 +1662,9 @@ mod tests {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let key = test_support::pane(&core, Size::default());
+            let fixture = MuxFixture::bare();
+            let mux = fixture.mux();
+            let key = crate::mux::test_support::model_pane(mux, Size::default());
             Panes::new(mux).set_scrollbar_visible(key, true);
             Panes::new(mux).set_scrollbar_hover(key, true);
             let order = mux.with_registry(|registry| {
@@ -1836,14 +1677,14 @@ mod tests {
             let now = tokio::time::Instant::now();
             mux.deadlines()
                 .arm(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar, order, now);
-            let due = core
-                .pop_due(now, core.deadline_revision_cutoff())
+            let due = fixture
+                .pop_due(now)
                 .unwrap();
 
             // When
             let mut fx = crate::mux::MuxEffects::new();
             Panes::new(mux).handle_scrollbar_due(key, due, &mut fx);
-            crate::server::mux_effects::flush(core.server_borrow(), &mut fx);
+            fx.discard();
 
             // Then
             assert!(
@@ -1937,7 +1778,6 @@ mod tests {
 
     mod lifetime {
         use super::*;
-        use crate::command::test_support::completed_item;
 
         /// Given an exited pane, when a waiter or editor lacks its status, then destruction waits.
         #[test]
@@ -1947,7 +1787,9 @@ mod tests {
             pane.flags
                 .insert(PaneFlags::EXITED);
             let mut process = PaneProcess::default();
-            process.set_wait_item(Some(completed_item()));
+            process.set_wait_item(Some(crate::kernel::queue_item::QueueItemId::from_raw(
+                std::num::NonZeroU64::new(7).unwrap(),
+            )));
 
             // When / Then
             assert!(

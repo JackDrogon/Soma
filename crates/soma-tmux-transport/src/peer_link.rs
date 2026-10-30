@@ -1265,7 +1265,7 @@ mod tests {
 
     #[test]
     fn real_socketpair_tail_precedes_reset_runs_in_bwrap() {
-        crate::runtime::test_support::run_isolated_child(RESET_CHILD_ENV, RESET_CHILD_TEST);
+        soma_test_harness::run_isolated_child(RESET_CHILD_ENV, RESET_CHILD_TEST);
     }
 
     #[test]

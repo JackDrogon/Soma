@@ -1136,7 +1136,12 @@ mod tests {
             // When
             let (_, backing, marks) = {
                 let mut data = state.borrow_mut();
-                let options = CopyRenderOptions::new(&data, data.backing(), core.options(owner));
+                let options = CopyRenderOptions::new(
+                    &data,
+                    data.backing(),
+                    core.mux_fixture()
+                        .options(owner),
+                );
                 pane_render_inputs(&mut data, options)
             };
 
@@ -1174,9 +1179,16 @@ mod tests {
 
     #[test]
     fn copy_format_callbacks_do_not_resolve_a_missing_pane() {
-        let core = crate::app::core::test_support::test_core();
-        let mut tree =
-            FormatTree::new_no_jobs(core.format_borrow(), None, None, FormatTag::None, FormatFlags::empty());
+        let fixture = crate::ui::test_support::UiFixture::new();
+        let mut tree = FormatTree::new_no_jobs(
+            fixture
+                .borrow()
+                .formats(),
+            None,
+            None,
+            FormatTag::None,
+            FormatFlags::empty(),
+        );
         assert_eq!(window_copy_cursor_hyperlink_cb(&mut tree), None);
         assert_eq!(window_copy_cursor_word_cb(&mut tree), None);
         assert_eq!(window_copy_cursor_line_cb(&mut tree), None);

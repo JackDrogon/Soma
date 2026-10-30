@@ -325,17 +325,16 @@ pub fn window_customize_scope_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emulator::test_support::input::PaneFixture;
+    use crate::mux::test_support::{model_registry, window};
+    use crate::ui::test_support::{PaneFixture, UiFixture};
 
     #[test]
     fn global_stores_do_not_borrow_models_or_each_other() {
-        let core = crate::app::core::test_support::test_core();
-        let globals = core
-            .mux_borrow()
-            .globals();
-        let mux = core
-            .mux_borrow()
-            .mux();
+        let fixture = UiFixture::new();
+        let ui = fixture.borrow();
+        let mux_borrow = ui.mux();
+        let globals = mux_borrow.globals();
+        let mux = mux_borrow.mux();
         let _models = mux
             .registry()
             .borrow_mut();
@@ -353,7 +352,7 @@ mod tests {
                     .get_only(b"@value")
                     .unwrap()
                     .to_bytes(
-                        core.format_borrow()
+                        ui.formats()
                             .characters(),
                         None,
                         false,
@@ -384,13 +383,12 @@ mod tests {
     #[test]
     fn local_stores_and_inheritance_follow_the_current_pane_parent() {
         let fixture = PaneFixture::new(0);
-        let core = fixture.core();
-        let globals = core
-            .mux_borrow()
-            .globals();
-        let mux = core
-            .mux_borrow()
-            .mux();
+        let ui = fixture
+            .ui()
+            .borrow();
+        let mux_borrow = ui.mux();
+        let globals = mux_borrow.globals();
+        let mux = mux_borrow.mux();
         let pane = fixture.pane();
         let (session, window, other_window) = {
             let mut registry = mux
@@ -405,7 +403,8 @@ mod tests {
             let window = pane_state
                 .window_key()
                 .unwrap();
-            let other_window = registry.insert_window(crate::mux::test_support::window_empty());
+            let other_window =
+                model_registry::insert_window(&mut registry, crate::mux::test_support::window_empty());
             (session, window, other_window)
         };
         for (name, value) in [
@@ -422,7 +421,7 @@ mod tests {
                     .get_only(b"@value")
                     .unwrap()
                     .to_bytes(
-                        core.format_borrow()
+                        ui.formats()
                             .characters(),
                         None,
                         false,
@@ -485,11 +484,11 @@ mod tests {
 
     #[test]
     fn scope_text_uses_the_supplied_pane_base_and_preserves_other_scopes() {
-        use crate::command::target::{FindFlags, FindState};
-
         let fixture = PaneFixture::new(0);
-        let core = fixture.core();
-        let mux_borrow = core.mux_borrow();
+        let mux_borrow = fixture
+            .ui()
+            .borrow()
+            .mux();
         let mux = mux_borrow.mux();
         mux_borrow.with_registry_mut(|registry| {
             let pane = registry
@@ -498,19 +497,23 @@ mod tests {
             let window = pane
                 .window_key()
                 .unwrap();
-            registry
-                .window_mut(window)
-                .unwrap()
-                .set_active_key(Some(fixture.pane()));
+            window::set_active_key(
+                registry
+                    .window_mut(window)
+                    .unwrap(),
+                Some(fixture.pane()),
+            );
         });
         let session = mux_borrow.with_registry(|registry| {
             registry
                 .first_session_key()
                 .unwrap()
         });
-        let mut state = FindState::default();
-        mux_borrow.with_registry(|registry| state.fill_from_session(registry, session, FindFlags::empty()));
-        let target = state.snapshot();
+        let target = mux_borrow.with_registry(|registry| {
+            registry
+                .targets()
+                .session_target(session)
+        });
         assert_eq!(
             window_customize_scope_text(mux, CustomizeScope::Pane, &target, Some(7)),
             BString::from("pane 7")
@@ -549,13 +552,12 @@ mod tests {
         use std::panic::{AssertUnwindSafe, catch_unwind};
 
         let fixture = PaneFixture::new(0);
-        let core = fixture.core();
-        let globals = core
-            .mux_borrow()
-            .globals();
-        let mux = core
-            .mux_borrow()
+        let mux_borrow = fixture
+            .ui()
+            .borrow()
             .mux();
+        let globals = mux_borrow.globals();
+        let mux = mux_borrow.mux();
         let registry = mux
             .registry()
             .borrow();

@@ -464,8 +464,11 @@ impl<'a> TerminalInput<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::events::{Events, probe};
-    use crate::tty::test_support::Fixture;
+    use crate::events::Events;
+    use crate::server::test_support as S;
+    use crate::server::test_support::client_tty::Fixture;
+    use crate::server::test_support::probe;
+    use crate::tty::test_support::{tty, tty_native};
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -473,11 +476,18 @@ mod tests {
     #[test]
     fn key_expiry_wraps_clipboard_reply_and_input_drain() {
         let fixture = Fixture::new();
-        let core = fixture.core();
-        crate::command::test_support::initialize_options(core);
+        let server = fixture
+            .fixture()
+            .borrow();
+        crate::config::test_support::install_non_command_defaults(
+            server
+                .mux()
+                .globals(),
+        );
         let key = fixture.client_key();
-        let session = crate::client::test_support::session(core, b"clipboard-expiry");
-        core.client_borrow()
+        let session = S::session(server, b"clipboard-expiry");
+        server
+            .clients()
             .with_registry_and_clients_mut(|models, clients| {
                 clients
                     .client_mut(key)
@@ -492,7 +502,8 @@ mod tests {
         let calls = Rc::new(Cell::new(0));
         let observed = Rc::clone(&calls);
         let sink = Events::new(
-            core.events_borrow()
+            server
+                .events()
                 .dispatch(),
         )
         .add_sink(
@@ -507,10 +518,7 @@ mod tests {
                         .client(key)
                         .unwrap();
                     let tty = client.tty();
-                    assert!(
-                        tty.native()
-                            .key_expired()
-                    );
+                    assert!(tty_native::key_expired(tty.native()));
                     assert!(
                         tty.flags()
                             .contains(TtyFlags::OSC52_QUERY)
@@ -519,42 +527,87 @@ mod tests {
                         !tty.flags()
                             .contains(TtyFlags::KEY_TIMER)
                     );
-                    assert_eq!(tty.input(), wire);
+                    assert_eq!(tty::input(tty), wire);
                 });
             }),
         );
 
-        core.server_borrow()
-            .with_terminal_input(key, |input| input.set_key_expired(true));
-        while crate::app::test_support::terminal_input_next(core, key) {}
-        core.server_borrow()
-            .with_terminal_input(key, |input| input.set_key_expired(false));
+        server.with_terminal_input(key, |input| input.set_key_expired(true));
+        while S::terminal_input_next(server, key) {}
+        server.with_terminal_input(key, |input| input.set_key_expired(false));
 
         assert_eq!(calls.get(), 1);
         fixture.with_registered_tty(|tty| {
-            assert!(
-                !tty.native()
-                    .key_expired()
-            );
+            assert!(!tty_native::key_expired(tty.native()));
             assert!(
                 !tty.flags()
                     .contains(TtyFlags::OSC52_QUERY)
             );
-            assert!(
-                tty.input()
-                    .is_empty()
-            );
+            assert!(tty::input(tty).is_empty());
         });
-        let formats = core.format_borrow();
+        let formats = server.formats();
         let buffer = formats
             .buffers()
             .get_top()
             .unwrap();
         assert_eq!(buffer.data(), b"x");
         Events::new(
-            core.events_borrow()
+            server
+                .events()
                 .dispatch(),
         )
         .remove_sink(sink);
+    }
+
+    mod input_dispatch {
+        use crate::kernel::colour::Colour;
+        use crate::server::test_support::client_tty::Fixture;
+        use crate::tty::TtyFlags;
+        use crate::tty::keys::ReplyAction;
+
+        /// Given sequential colour replies, when committed, then flags and colours follow each complete snapshot.
+        #[test]
+        fn colour_replies_commit_foreground_background_and_wait_flags_together() {
+            // Given
+            let fixture = Fixture::new();
+            let server = fixture
+                .fixture()
+                .borrow();
+            let theme = crate::config::options::OPTIONS_TABLE
+                .iter()
+                .find(|entry| entry.name == "theme")
+                .unwrap();
+            let globals = server
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(theme, None);
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_number(b"theme", 1);
+            let foreground = Some(Colour::Rgb(0x12, 0x34, 0x56));
+            let background = Some(Colour::Rgb(0x65, 0x43, 0x21));
+            // When / Then
+            for (flags, fg, bg) in [
+                (TtyFlags::WAIT_BACKGROUND | TtyFlags::HAVE_DA, foreground, None),
+                (TtyFlags::HAVE_DA, foreground, background),
+                (TtyFlags::HAVE_DA | TtyFlags::HAVE_SYNC, None, background),
+            ] {
+                server.with_terminal_input(fixture.client_key(), |input| {
+                    input.reply(ReplyAction::Colours {
+                        flags,
+                        foreground: fg,
+                        background: bg,
+                    });
+                });
+                fixture.with_registered_tty(|tty| {
+                    assert_eq!(tty.flags(), flags, "reply flags {flags:?}");
+                    assert_eq!(tty.reported_colours(), (fg, bg), "reply colours {fg:?}, {bg:?}");
+                });
+            }
+        }
     }
 }

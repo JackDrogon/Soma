@@ -32,16 +32,13 @@ pub fn update_palette(palette: &mut ColourPalette, option: Option<&OptionEntry>)
 #[cfg(test)]
 mod tests {
     use super::{Colour, ColourPalette, PANE_COLOURS, update_palette};
-    use crate::config::options::OptionOwner;
+    use crate::config::config_globals::ConfigGlobals;
 
     /// Given an empty pane-colours option, when reloaded, then no option table is retained.
     #[test]
     fn empty_option_reload_discards_entries_but_keeps_application_overrides() {
         // Given
-        let core = crate::app::core::test_support::test_core();
-        let globals = core
-            .mux_borrow()
-            .globals();
+        let globals = ConfigGlobals::new();
         let mut palette = ColourPalette::default();
         palette.set(5, Some(Colour::Palette(50)));
         {
@@ -58,8 +55,13 @@ mod tests {
                 .array_set(b"6", b"colour101", false)
                 .expect("set option colour");
         }
-        core.options(OptionOwner::GlobalWindow)
-            .with_entry(PANE_COLOURS, |entry| update_palette(&mut palette, entry));
+        {
+            let options = globals
+                .global_window_options()
+                .borrow();
+            let entry = options.get_only(PANE_COLOURS);
+            update_palette(&mut palette, entry);
+        }
         assert_eq!(palette.get(Colour::Palette(6)), Some(Colour::Palette(101)));
         {
             let mut options = globals
@@ -72,8 +74,13 @@ mod tests {
         }
 
         // When
-        core.options(OptionOwner::GlobalWindow)
-            .with_entry(PANE_COLOURS, |entry| update_palette(&mut palette, entry));
+        {
+            let options = globals
+                .global_window_options()
+                .borrow();
+            let entry = options.get_only(PANE_COLOURS);
+            update_palette(&mut palette, entry);
+        }
 
         // Then
         assert_eq!(palette.get(Colour::Palette(5)), Some(Colour::Palette(50)));
@@ -82,10 +89,7 @@ mod tests {
 
     #[test]
     fn sparse_option_reload_keeps_defaults_overrides_and_the_256_slot_boundary() {
-        let core = crate::app::core::test_support::test_core();
-        let globals = core
-            .mux_borrow()
-            .globals();
+        let globals = ConfigGlobals::new();
         globals
             .global_window_options()
             .borrow_mut()
@@ -94,22 +98,30 @@ mod tests {
         palette.set_foreground(Colour::Palette(1));
         palette.set_background(Colour::Rgb(2, 3, 4));
         palette.set(5, Some(Colour::Palette(50)));
-        core.options(OptionOwner::GlobalWindow)
-            .with_entry_mut(b"pane-colours", |option| {
-                let option = option.unwrap();
-                for (index, colour) in [
-                    (b"5".as_slice(), b"colour100".as_slice()),
-                    (b"6", b"colour101"),
-                    (b"255", b"#010203"),
-                    (b"300", b"colour200"),
-                ] {
-                    option
-                        .array_set(index, colour, false)
-                        .unwrap();
-                }
-            });
-        core.options(OptionOwner::GlobalWindow)
-            .with_entry(PANE_COLOURS, |entry| update_palette(&mut palette, entry));
+        {
+            let mut options = globals
+                .global_window_options()
+                .borrow_mut();
+            let option = options.get_only_mut(b"pane-colours");
+            let option = option.unwrap();
+            for (index, colour) in [
+                (b"5".as_slice(), b"colour100".as_slice()),
+                (b"6", b"colour101"),
+                (b"255", b"#010203"),
+                (b"300", b"colour200"),
+            ] {
+                option
+                    .array_set(index, colour, false)
+                    .unwrap();
+            }
+        }
+        {
+            let options = globals
+                .global_window_options()
+                .borrow();
+            let entry = options.get_only(PANE_COLOURS);
+            update_palette(&mut palette, entry);
+        }
         assert_eq!(palette.foreground(), Colour::Palette(1));
         assert_eq!(palette.background(), Colour::Rgb(2, 3, 4));
         assert_eq!(palette.get(Colour::Palette(5)), Some(Colour::Palette(50)));

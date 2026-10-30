@@ -748,21 +748,16 @@ mod tests {
 
     mod history_bounds {
         use super::*;
+        use crate::emulator::test_support::EmulatorFixture;
 
         /// Given one history row and two visible rows, when moving down, then the last visible row is the bound.
         #[test]
         fn vertical_motion_counts_history_and_visible_rows() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = EmulatorFixture::new();
             let mut grid = standalone_grid(4, 2, 10);
             grid.view_set_cells(0, 0, &GRID_DEFAULT_CELL, b"old");
-            grid.view_scroll_region_up(
-                core.ui_borrow()
-                    .history_clock(),
-                0,
-                1,
-                Colour::Default,
-            );
+            grid.view_scroll_region_up(fixture.history_clock(), 0, 1, Colour::Default);
             let mut reader = GridReader::new(&grid, 0, 0);
 
             // When

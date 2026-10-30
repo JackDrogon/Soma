@@ -9,7 +9,7 @@
 | `mod.rs` | 模块装配与 re-export |
 | `event_registry.rs` | `EventRegistry`：sink 存储，`generation` 与 `dispatch_depth` 决定派发可见性；`EventSink` 存封闭的 `SinkKind`（`Control`、`HookEvent`、`HookMonitor(key)`、`WaitFor(QueueItemId)`，以及只在测试构建可构造的 `Probe`）；同步游标 `begin_dispatch`/`next_sink`/`finish_dispatch`；sink 身份 `EventSinkKey` 定义在 `src/kernel/model_key.rs`（queue 的 wait-for 只存这个值），generation 只由本 registry 签发和解释 |
 | `events_borrow.rs` | `EventsBorrow<'a>`：events 生产代码的唯一借用包（字段私有：一份 `MonitorBorrow` 加 dispatch、hook monitor 注册表；`formats()`、`clients()`、`mux()`、`queue()`、`turn_clock()` 沿主干投影），只在 `CoreState::events_borrow()` 装配；events 不点名根。只读模型的 payload 构造收更窄的 `MuxBorrow`，client-key 校验收 `&ClientState` |
-| `events.rs` | `Events` 视图（只持 `&EventDispatchState`，不能取回根）：注册（`add_sink(name, SinkKind)`，C `events_add_sink`）、移除与游标；派发执行在 `src/server/event_dispatch.rs::fire`（C `events_fire`），events 自身不派发；具体 registry 输入的 `register_hook` 是 hook 注册唯一规则，`Events::add_hook` 委托它；测试探针 `probe` 是一对互斥模块（同 `command/interaction/mode/dispatch.rs` 的 `selection`）：生产版 `Probe` 为空枚举、`run` 零分支，测试版持闭包与 `EventContext`（持派发者给的 `ServerBorrow` 与通知，`server()` 取包，不持根；生产版 `run` 对派发输入泛型，不点名 server），只提供 `sink(closure) -> SinkKind`（不给 `Events` 加测试方法） |
+| `events.rs` | `Events` 视图（只持 `&EventDispatchState`，不能取回根）：注册（`add_sink(name, SinkKind)`，C `events_add_sink`）、移除与游标；派发执行在 `src/server/event_dispatch.rs::fire`（C `events_fire`），events 自身不派发；具体 registry 输入的 `register_hook` 是 hook 注册唯一规则，`Events::add_hook` 委托它；测试探针 `probe` 是一对互斥模块（`cfg(any(test, feature = "test-support"))`）：生产版 `Probe` 为空枚举，测试版 `Probe` 只存类型擦除的观察者（`Probe::new`、`get::<T>()`），events 不点名 server；带 server 输入的 `EventContext`、构造 `sink(closure) -> SinkKind` 与运行入口在 `src/server/test_support.rs::probe`，由 server `fire` 执行（不给 `Events` 加测试方法） |
 | `payload/mod.rs` | 模块装配与 re-export |
 | `payload/notification.rs` | `Notification` typed 事件（client 事件的 target 由调用方经 client 求出后传给 `NotificationData::for_client`，events 不读 client；session-change 发布在 `src/server/client_session.rs`） |
 | `payload/notification_data.rs` | `NotificationData`：一次事件的值与目标、名字排序与 walk；私有 `PayloadItem`、`PayloadValue`（有名条目与其值，对象只存 key）与 `PayloadTarget`（session/window/pane key 与当场采样的 `window_index`）。载荷不 pin 对象：生产载荷都是构造后立即 `fire`、返回前 drop，派发期间没有 sink 同步销毁对象（`mux.md` §8 第 1 条） |
@@ -28,7 +28,8 @@
 | `monitor/monitor_targets.rs` | `MonitorTargets`、`MonitorTargetKey`、`MonitorTarget`：按 `(id, idx)` 排序的目标历史存储 |
 | `monitor/subscription.rs` | `MonitorSubscription`、`MonitorTargetKind` 与解析入口 `monitor_parse` |
 | `event_monitor_state.rs` | `EventMonitorState`：monitor set 的 owner 存储，按值放在 `SlotMap<MonitorKey, MonitorSet>`（`CoreState.monitors`，经 `with_monitors_mut` 借用） |
-| `monitor/test_support.rs` | events 上下文唯一共享 fixture（仅 `cfg(test)`） |
+| `test_support.rs` | 给本 crate 与别的 crate 测试用的夹具（`cfg(any(test, feature = "test-support"))`）：`EventsFixture`（`FormatFixture` 加 monitor set、sink registry、hook 监视三个仓库；`borrow()` 按根的方式装配 `EventsBorrow`，不派发）；只为测试转调 `pub(crate)` 项的函数按类型分组（`event_monitor_state`、`event_registry`、`monitor`、`notification_data`、`hooks`），定义在各项旁的 `test_hooks` |
+| `monitor/test_support.rs` | monitor 测试共用的 `key`、`walked_names`、`visited`（仅 `cfg(test)`） |
 
 ## 派发不变量
 
@@ -60,13 +61,13 @@
 
 ## 测试导航
 
-- 单元测试与实现相邻，位于各文件的 `#[cfg(test)]`
+- 单元测试在 soma-events 自己的 lib 测试目标里跑，只用本层夹具 `EventsFixture` 与下层；与实现相邻，位于各文件的 `#[cfg(test)]`
   模块：`event_registry.rs`、`events.rs`、`payload/notification.rs`、`payload/notification_data.rs`、
   `hooks/hooks.rs`、`hooks/hook_monitor_state.rs`、`monitor/monitor_set.rs`、
   `monitor/monitor_targets.rs`、`monitor/subscription.rs`、`monitor/monitor_ref.rs`。
-- 重入、延迟 drop 与派发顺序用例集中在 `event_registry.rs`，自移除与晚注册的派发顺序在 `events.rs`。
+- hook 事件注册与 sink 延迟 drop 在 `event_registry.rs`；经 server `fire` 的派发顺序、重入与自移除用例在
+  `src/server/event_dispatch.rs`，经命令队列执行 hook 命令的在 `src/command/queue/queues.rs`。
 - monitor 排序与 sweep 单测在 `monitor/monitor_set.rs`、`monitor/monitor_targets.rs`，parser 在
   `monitor/subscription.rs`；动态值/策略、callback 重入、generation 与 deadline 单测在
-  `monitor/monitor_ref.rs`。共享的 `key`、`walked_names` 只定义在 `monitor/test_support.rs`
-  （events 上下文唯一 `test_support`）。
+  `monitor/monitor_ref.rs`。monitor 测试共用的 `key`、`walked_names`、`visited` 只定义在 `monitor/test_support.rs`。
 - 改动根释放顺序时参照 `hooks/hook_monitor_state.rs` 中 monitor 晚释放与 shutdown 清理的用例。

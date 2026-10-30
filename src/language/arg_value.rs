@@ -95,16 +95,15 @@ impl<T: AsRef<[u8]> + ?Sized> From<&T> for ArgValue {
 #[cfg(test)]
 mod tests {
     use super::{ArgString, ArgValue, ArgumentParseKind, BStr, CmdList, Rc};
-    use crate::command::test_support::parse_command;
     use crate::kernel::error::Message;
+    use crate::language::test_support::{LanguageFixture, parse_command};
 
     /// Given a cached block and its clone, when the sole owner's list is appended, then text is refreshed.
     #[test]
     fn cache_refresh() {
-        let core = crate::app::core::test_support::test_core();
-        let mut value = ArgValue::from(
-            crate::command::parser::parse(core.command_borrow(), b"send-keys first", None).unwrap(),
-        );
+        let core = LanguageFixture::new();
+        let mut value =
+            ArgValue::from(core.command_list(&mut [ArgValue::from("send-keys"), ArgValue::from("first")]));
         assert_eq!(value.text(), b"send-keys first");
         let clone = value.clone();
         assert_eq!(
@@ -129,7 +128,7 @@ mod tests {
 
     #[test]
     fn numbered_errors_keep_blocks_shared() {
-        let _core = crate::app::core::test_support::test_core();
+        let _core = LanguageFixture::new();
         let string = ArgValue::String(ArgString::from(b"\xff"));
         assert_eq!(
             string
@@ -139,15 +138,7 @@ mod tests {
                 .map(|error| error.message()),
             Some(b"argument 2 must be { commands }".to_vec())
         );
-        let list = Rc::new(CmdList::new(
-            _core
-                .client_borrow()
-                .queue()
-                .list_groups(),
-            _core
-                .mux_borrow()
-                .widths(),
-        ));
+        let list = Rc::new(CmdList::new(_core.groups(), _core.widths()));
         let commands = ArgValue::from(Rc::clone(&list));
         assert_eq!(
             commands

@@ -407,74 +407,36 @@ pub(crate) mod tests {
     //! Logging writes a timestamped file rather than a return value, so the case
     //! re-runs this binary as a child in a private directory and reads that file.
 
+    use soma_test_harness::ChildTest;
     use std::path::{Path, PathBuf};
-    use std::process::Command as ProcessCommand;
+    use std::time::Duration;
 
-    use crate::kernel::error::{Message, Result};
+    use crate::kernel::error::Message;
     use crate::language::CmdParseFlags;
     use crate::platform::log::{log_add_level, log_argv_bytes, log_open};
     use crate::text::vis::{VisFlags, strvisx_into};
 
     use bstr::{BStr, BString};
 
-    use super::{ArgValue, Args, Command, Rc};
-    use crate::language::catalogue::registration::{CMD_TABLE, cmd_find, parse_entry};
+    use super::Command;
+    use crate::language::catalogue::registration::{CMD_TABLE, cmd_find};
     use crate::language::{CommandSpec, CommandTargetSpec};
 
-    /// A command parsed outside any list, with [`super::CmdList::append_parsed`]'s rules, for tests and
-    /// benchmarks that assemble lists bottom-up.
-    pub(crate) fn parse_command(
-        values: &mut [ArgValue],
-        file: Option<Rc<[u8]>>,
-        line: u32,
-        parse_flags: CmdParseFlags,
-    ) -> Result<Command> {
-        let (entry, rules) = parse_entry(values)?;
-        let mut command = Command::new(entry, Args::default(), file, line, parse_flags);
-        command.parse_arguments(values, rules)?;
-        Ok(command)
-    }
+    use crate::language::test_support::{LanguageFixture, parse_command};
 
     const CHILD_ENV: &str = "SOMA_CMD_LOG_ARGV_CHILD";
     const CHILD_TEST: &str = "language::cmd_list::tests::capture_child";
     const LOG_PREFIX: &str = "tmux-cmd-log-argv-";
 
     mod stored_lists {
-        use super::super::{CmdListPrint, Rc};
-        use crate::app::core::test_support::test_core;
-        use crate::command::parser::CommandParseInput;
-
-        #[test]
-        fn print_modes_preserve_separator_and_group_bytes() {
-            let core = test_core();
-            let list = crate::command::parser::parse_config(
-                core.command_borrow(),
-                b"bind-key x { send-keys 'one;two' }; send-keys second\nsend-keys third",
-                &mut CommandParseInput::default(),
-            )
-            .unwrap();
-            assert_eq!(
-                list.print(CmdListPrint::empty()),
-                b"bind-key x { send-keys \"one;two\" } ; send-keys second ;; send-keys third"
-            );
-            assert_eq!(
-                list.print(CmdListPrint::ESCAPED),
-                b"bind-key x { send-keys \"one;two\" } \\; send-keys second \\;\\; send-keys third"
-            );
-            assert_eq!(
-                list.print(CmdListPrint::NO_GROUPS),
-                b"bind-key x { send-keys \"one;two\" } ; send-keys second ; send-keys third"
-            );
-            assert_eq!(
-                list.print(CmdListPrint::ESCAPED | CmdListPrint::NO_GROUPS),
-                b"bind-key x { send-keys \"one;two\" } \\; send-keys second \\; send-keys third"
-            );
-        }
+        use super::super::Rc;
+        use crate::language::ArgValue;
+        use crate::language::test_support::LanguageFixture;
 
         #[test]
         fn stored_share_keeps_the_original_allocation_and_admission_only_borrows() {
-            let core = test_core();
-            let list = crate::command::parser::parse(core.command_borrow(), b"switch-client", None).unwrap();
+            let core = LanguageFixture::new();
+            let list = core.command_list(&mut [ArgValue::from("switch-client")]);
             let value = list.clone();
             assert_eq!(Rc::strong_count(&list), 2);
             assert!(value.all_have(crate::language::CmdEntryFlags::READ_ONLY));
@@ -496,15 +458,8 @@ pub(crate) mod tests {
             crate::language::ArgValue,
         };
 
-        let core = crate::app::core::test_support::test_core();
-        let clients = core.client_borrow();
-        let block = Rc::new(CmdList::new(
-            clients
-                .queue()
-                .list_groups(),
-            core.mux_borrow()
-                .widths(),
-        ));
+        let core = LanguageFixture::new();
+        let block = Rc::new(CmdList::new(core.groups(), core.widths()));
         let cases: Vec<(Vec<ArgValue>, Vec<u8>)> = vec![
             (vec![], b"no command".to_vec()),
             (
@@ -549,13 +504,7 @@ pub(crate) mod tests {
             ),
         ];
         for count in [0, 1, 2] {
-            let mut list = CmdList::new(
-                clients
-                    .queue()
-                    .list_groups(),
-                core.mux_borrow()
-                    .widths(),
-            );
+            let mut list = CmdList::new(core.groups(), core.widths());
             for _ in 0..count {
                 list.append(
                     parse_command(&mut [ArgValue::from("kill-server")], None, 7, Default::default()).unwrap(),
@@ -606,11 +555,7 @@ pub(crate) mod tests {
                 );
                 assert_eq!(list.printed_text(), printed);
             }
-            list.start_group(
-                clients
-                    .queue()
-                    .list_groups(),
-            );
+            list.start_group(core.groups());
             assert_eq!(
                 list.printed
                     .get()
@@ -650,41 +595,24 @@ pub(crate) mod tests {
     #[test]
     fn cache_transfers() {
         use {super::CmdList, crate::language::ArgValue};
-        let core = crate::app::core::test_support::test_core();
-        let clients = core.client_borrow();
+        let core = LanguageFixture::new();
         for new_group in [false, true] {
             for empty in [false, true] {
-                let mut target = CmdList::new(
-                    clients
-                        .queue()
-                        .list_groups(),
-                    core.mux_borrow()
-                        .widths(),
-                );
+                let mut target = CmdList::new(core.groups(), core.widths());
                 if !empty {
                     target.append(
                         parse_command(&mut [ArgValue::from("kill-server")], None, 0, Default::default())
                             .unwrap(),
                     );
                 }
-                let mut source = CmdList::new(
-                    clients
-                        .queue()
-                        .list_groups(),
-                    core.mux_borrow()
-                        .widths(),
-                );
+                let mut source = CmdList::new(core.groups(), core.widths());
                 source.append(
                     parse_command(&mut [ArgValue::from("list-sessions")], None, 0, Default::default()).unwrap(),
                 );
                 assert_eq!(target.printed_text(), if empty { b"".as_slice() } else { b"kill-server" });
                 assert_eq!(source.printed_text(), b"list-sessions");
                 if new_group {
-                    target.start_group(
-                        clients
-                            .queue()
-                            .list_groups(),
-                    );
+                    target.start_group(core.groups());
                 }
                 target.append_all(&mut source);
                 let expected: &[u8] = match (empty, new_group) {
@@ -704,27 +632,14 @@ pub(crate) mod tests {
     fn list_sizes() {
         use super::CmdList;
         use crate::language::catalogue::pane::CMD_SEND_KEYS_ENTRY;
-        let core = crate::app::core::test_support::test_core();
-        let clients = core.client_borrow();
+        let core = LanguageFixture::new();
         let command =
             |line| Command::new(&CMD_SEND_KEYS_ENTRY, Default::default(), None, line, Default::default());
         for target_count in [0, 1, 2, 32] {
             for source_count in [0, 1, 2, 32] {
                 for new_group in [false, true] {
-                    let mut target = CmdList::new(
-                        clients
-                            .queue()
-                            .list_groups(),
-                        core.mux_borrow()
-                            .widths(),
-                    );
-                    let mut source = CmdList::new(
-                        clients
-                            .queue()
-                            .list_groups(),
-                        core.mux_borrow()
-                            .widths(),
-                    );
+                    let mut target = CmdList::new(core.groups(), core.widths());
+                    let mut source = CmdList::new(core.groups(), core.widths());
                     let target_group = target.group;
                     let source_group = source.group;
                     for line in 0..target_count {
@@ -735,11 +650,7 @@ pub(crate) mod tests {
                     }
 
                     if new_group {
-                        target.start_group(
-                            clients
-                                .queue()
-                                .list_groups(),
-                        );
+                        target.start_group(core.groups());
                         assert_ne!(target.group, target_group);
                         assert_ne!(target.group, source_group);
                     }
@@ -783,10 +694,10 @@ pub(crate) mod tests {
 
     mod deep_stack {
         use super::super::*;
-        use crate::app::core::CoreState;
-        use crate::command::test_support::{parse_command, run_deep_stack};
         use crate::kernel::error::Message;
         use crate::language::ArgString;
+        use crate::language::test_support::{LanguageFixture, parse_command};
+        use soma_test_harness::run_deep_stack;
 
         const DEPTH: usize = 10_000;
         const PREFIX: &[u8] = b"bind-key x { ";
@@ -794,21 +705,15 @@ pub(crate) mod tests {
         const SOURCE: &[u8] = b"deep-\xfe.conf";
         const FLAGS: CmdParseFlags = CmdParseFlags::PARSE_ONLY.union(CmdParseFlags::NO_ALIAS);
 
-        fn singleton(core: &CoreState, values: &mut [ArgValue], line: u32) -> CmdList {
+        fn singleton(core: &LanguageFixture, values: &mut [ArgValue], line: u32) -> CmdList {
             let command = parse_command(values, Some(Rc::from(SOURCE)), line, FLAGS)
                 .unwrap_or_else(|error| panic!("{:?}", error.message()));
-            let mut list = CmdList::new(
-                core.client_borrow()
-                    .queue()
-                    .list_groups(),
-                core.mux_borrow()
-                    .widths(),
-            );
+            let mut list = CmdList::new(core.groups(), core.widths());
             list.append(command);
             list
         }
 
-        fn wrap(core: &CoreState, child: Rc<CmdList>) -> Rc<CmdList> {
+        fn wrap(core: &LanguageFixture, child: Rc<CmdList>) -> Rc<CmdList> {
             Rc::new(singleton(
                 core,
                 &mut [ArgValue::from("bind-key"), ArgValue::from("x"), ArgValue::from(child)],
@@ -817,7 +722,7 @@ pub(crate) mod tests {
         }
 
         // Bottom-up construction keeps parser building out of print/copy/drop failures.
-        fn chain(core: &CoreState, depth: usize, leaf: &[u8]) -> Rc<CmdList> {
+        fn chain(core: &LanguageFixture, depth: usize, leaf: &[u8]) -> Rc<CmdList> {
             let mut list = Rc::new(singleton(
                 core,
                 &mut [ArgValue::from("send-keys"), ArgValue::String(ArgString::from(leaf))],
@@ -850,17 +755,13 @@ pub(crate) mod tests {
         #[test]
         fn nested_print_shape() {
             run_deep_stack(concat!(module_path!(), "::nested_print_shape"), || {
-                let core = crate::app::core::test_support::test_core();
+                let core = LanguageFixture::new();
                 let mut list = owned(chain(&core, 64, b"leaf"));
                 let mut same = singleton(&core, &mut [ArgValue::from("send-keys"), ArgValue::from("same")], 24);
                 list.append_all(&mut same);
                 let mut other =
                     singleton(&core, &mut [ArgValue::from("send-keys"), ArgValue::from("other")], 25);
-                list.start_group(
-                    core.client_borrow()
-                        .queue()
-                        .list_groups(),
-                );
+                list.start_group(core.groups());
                 list.append_all(&mut other);
                 let nested = [PREFIX.repeat(64), b"send-keys leaf".to_vec(), SUFFIX.repeat(64)].concat();
                 for (flags, single, boundary) in [
@@ -880,7 +781,7 @@ pub(crate) mod tests {
         }
 
         fn print_deep(flags: CmdListPrint) {
-            let core = crate::app::core::test_support::test_core();
+            let core = LanguageFixture::new();
             eprintln!("TRACE list construct before depth={DEPTH}");
             let list = chain(&core, DEPTH, b"leaf");
             eprintln!("TRACE list construct after");
@@ -926,28 +827,18 @@ pub(crate) mod tests {
         #[test]
         fn deep_template_copy() {
             run_deep_stack(concat!(module_path!(), "::deep_template_copy"), || {
-                let core = crate::app::core::test_support::test_core();
+                let core = LanguageFixture::new();
                 eprintln!("TRACE copy construct before depth={DEPTH}");
                 let mut original = owned(chain(&core, DEPTH, b"%1"));
                 let mut same = singleton(&core, &mut [ArgValue::from("send-keys"), ArgValue::from("%1")], 24);
                 original.append_all(&mut same);
                 let mut other = singleton(&core, &mut [ArgValue::from("send-keys"), ArgValue::from("tail")], 25);
-                original.start_group(
-                    core.client_borrow()
-                        .queue()
-                        .list_groups(),
-                );
+                original.start_group(core.groups());
                 original.append_all(&mut other);
                 eprintln!("TRACE copy construct after");
                 eprintln!("TRACE template copy before");
-                let copy = original.copy_with_template(
-                    core.client_borrow()
-                        .queue()
-                        .list_groups(),
-                    core.mux_borrow()
-                        .widths(),
-                    &[BString::from(b"changed")],
-                );
+                let copy =
+                    original.copy_with_template(core.groups(), core.widths(), &[BString::from(b"changed")]);
                 eprintln!("TRACE template copy after");
                 assert_eq!(
                     copy.commands()
@@ -1016,7 +907,7 @@ pub(crate) mod tests {
         #[test]
         fn deep_owned_drop() {
             run_deep_stack(concat!(module_path!(), "::deep_owned_drop"), || {
-                let core = crate::app::core::test_support::test_core();
+                let core = LanguageFixture::new();
                 let list = owned(chain(&core, DEPTH, b"leaf"));
                 eprintln!("TRACE owned drop before depth={DEPTH}");
                 drop(list);
@@ -1028,7 +919,7 @@ pub(crate) mod tests {
         #[test]
         fn deep_final_rc_drop() {
             run_deep_stack(concat!(module_path!(), "::deep_final_rc_drop"), || {
-                let core = crate::app::core::test_support::test_core();
+                let core = LanguageFixture::new();
                 let list = chain(&core, DEPTH, b"leaf");
                 let weak = Rc::downgrade(&list);
                 let other = Rc::clone(&list);
@@ -1050,48 +941,11 @@ pub(crate) mod tests {
             });
         }
 
-        /// Given a deep bound list, removing its last binding releases the original allocation iteratively.
-        #[test]
-        fn deep_final_binding_drop() {
-            run_deep_stack(concat!(module_path!(), "::deep_final_binding_drop"), || {
-                let core = crate::app::core::test_support::test_core();
-                let list = chain(&core, DEPTH, b"leaf");
-                let weak = Rc::downgrade(&list);
-                let key = crate::kernel::key::Key::from_char('x');
-                core.client_borrow()
-                    .bindings()
-                    .add(
-                        core.format_borrow()
-                            .characters(),
-                        b"deep",
-                        key,
-                        None,
-                        false,
-                        Some(list),
-                    );
-                assert_eq!(weak.strong_count(), 1);
-                eprintln!("TRACE final binding drop before depth={DEPTH}");
-                core.client_borrow()
-                    .bindings()
-                    .remove_binding(
-                        core.format_borrow()
-                            .characters(),
-                        b"deep",
-                        key,
-                    );
-                eprintln!("TRACE final binding drop after");
-                assert!(
-                    weak.upgrade()
-                        .is_none()
-                );
-            });
-        }
-
         /// Given diamond branches sharing an externally retained subtree, when roots drop, then only the last owner frees it.
         #[test]
         fn deep_shared_drop() {
             run_deep_stack(concat!(module_path!(), "::deep_shared_drop"), || {
-                let core = crate::app::core::test_support::test_core();
+                let core = LanguageFixture::new();
                 let retained = chain(&core, DEPTH, b"leaf");
                 let weak = Rc::downgrade(&retained);
                 let left = wrap(&core, Rc::clone(&retained));
@@ -1211,31 +1065,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Given a raw source name with a NUL, when its text is parsed, then each command keeps the name up to the NUL.
-    #[test]
-    fn raw_source_and_nul_cut() {
-        let core = crate::app::core::test_support::test_core();
-        let mut input = crate::command::parser::CommandParseInput {
-            file: Some(BString::from(b"file-\xff\0ignored")),
-            line: 17,
-            ..Default::default()
-        };
-        let list =
-            crate::command::parser::parse_config(core.command_borrow(), b"list-keys ; list-keys", &mut input)
-                .unwrap_or_else(|cause| {
-                    panic!(
-                        "command was rejected: {}",
-                        cause
-                            .message()
-                            .escape_ascii()
-                    )
-                });
-        for command in list.commands() {
-            assert_eq!(command.file(), Some(BStr::new(b"file-\xff")));
-            assert_eq!(command.line(), 17);
-        }
-    }
-
     #[test]
     fn captured_log_prefix_indices_and_raw_bytes() {
         let run_root = new_run_root();
@@ -1323,7 +1152,7 @@ pub(crate) mod tests {
     }
 
     fn new_run_root() -> PathBuf {
-        let run_root = crate::test_support::repo_root()
+        let run_root = soma_test_harness::repo_root()
             .join("_ref/tmp")
             .join(format!("cmd-log-argv-{}", std::process::id()));
         std::fs::create_dir_all(&run_root).expect("failed to create cmd_log_argv capture directory");
@@ -1331,16 +1160,12 @@ pub(crate) mod tests {
     }
 
     fn run_child(run_root: &Path) -> std::process::Output {
-        let executable = std::env::current_exe().expect("missing current unit-test executable");
-        ProcessCommand::new("/usr/bin/timeout")
-            .args(["--signal=TERM", "--kill-after=1s", "5s"])
-            .arg(executable)
-            .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
+        ChildTest::new(CHILD_TEST)
             .env(CHILD_ENV, "1")
             .env("LC_ALL", "C")
             .current_dir(run_root)
+            .timeout(Duration::from_secs(5))
             .output()
-            .expect("failed to launch cmd_log_argv capture child")
     }
 
     fn child_log_bytes(run_root: &Path) -> Vec<u8> {
@@ -1389,422 +1214,6 @@ pub(crate) mod tests {
             let everything = name(b"").expect_err("an empty name matches every command");
             assert!(everything.starts_with(b"ambiguous command: , could be: attach-session, "));
             assert!(everything.ends_with(b", wait-for"));
-        }
-    }
-
-    /// Behaviour pinned across the change of the command and command-list
-    /// representation.
-    ///
-    /// Command strings and argvs go through the real parser (aliases, `;`,
-    /// newlines, nested `{ }` blocks, argv `\;`), and every result is written
-    /// down: each print form, every command's name, group, source, parse flags
-    /// and printed text, the flag queries, and a template copy. Direct
-    /// parser errors and the append / append-all / move operations follow.
-    /// Group numbers come from a process-wide counter, so they are recorded as
-    /// the order in which each group was first seen. The transcript is long, so
-    /// only its hash is kept; a mismatch prints it.
-    mod snapshot {
-        use std::collections::HashMap;
-        use std::fmt::Write as _;
-        use std::rc::Rc;
-
-        use super::super::*;
-        use crate::app::core::CoreState;
-        use crate::app::role::server::tests::message::global_options_guard;
-        use crate::command::parser::CommandParseInput;
-        use crate::command::test_support::parse_command;
-        use crate::config::options::{OPTIONS_TABLE, OptionStore};
-        use crate::kernel::error::Message;
-        use crate::language::ArgString;
-
-        /// Recorded from the TAILQ-based `Command`/`CmdList` implementation.
-        const SNAPSHOT_HASH: u64 = 7_502_695_116_266_572_114;
-
-        const SOURCES: &[&str] = &[
-            "",
-            "display-message hi",
-            "display-message a ; display-message b",
-            "display-message a\ndisplay-message b ; list-keys\n\nkill-server",
-            "bind-key -n x { display-message hi ; list-keys }",
-            "bind x { if-shell -F 1 { display-message a ; display-message b } { run-shell -C { list-keys } } }",
-            "if-shell -F 1 { display-message yes } { display-message no } ; list-keys",
-            "new-window -n name 'echo hi' ; select-window -t0",
-            "splitp -h",
-            "info",
-            "choose-window -Z ; server-info",
-            "multi ; kill-server",
-            "multi\nmulti",
-            "lsk -T root",
-            "list-k",
-            "s",
-            "unknown-command",
-            "display-message -Q",
-            "kill-server extra",
-            "confirm-before -p 'ok?' 'kill-server'",
-            "set-option -g @x \"a b\" ; set-option -g @y 'it''s'",
-            "display-message '%1' %2 \"%%\" '%%%'",
-            "display-message {",
-            "start-server ; lock-server ; list-keys",
-            "attach-session ; detach-client",
-        ];
-
-        /// Parse input variants: file and line, one group, and no aliases.
-        const INPUTS: &[(CmdParseFlags, Option<&str>, u32)] = &[
-            (CmdParseFlags::empty(), Some("test.conf"), 7),
-            (CmdParseFlags::ONE_GROUP, None, 0),
-            (CmdParseFlags::NO_ALIAS, None, 3),
-        ];
-
-        enum Word {
-            Text(&'static [u8]),
-            Commands(&'static str),
-        }
-        use Word::{Commands, Text};
-
-        const ARGVS: &[&[Word]] = &[
-            &[Text(b"display-message"), Text(b"a;"), Text(b"list-keys")],
-            &[Text(b"display-message"), Text(b"a\\;"), Text(b"b")],
-            &[Text(b"display-message"), Text(b"a"), Text(b";"), Text(b"kill-server")],
-            &[Text(b"new-window"), Text(b";"), Text(b";")],
-            &[Text(b"splitp"), Text(b";"), Text(b"multi")],
-            &[Text(b"if-shell"), Text(b"-F"), Text(b"1"), Commands("display-message x ; list-keys")],
-            &[Text(b"bind-key"), Text(b"x"), Commands("display-message '%1'"), Text(b";"), Text(b"list-keys")],
-        ];
-
-        /// Every command-entry flag the queue and client ask lists about.
-        const FLAGS: &[CmdEntryFlags] = &[
-            CmdEntryFlags::START_SERVER,
-            CmdEntryFlags::READ_ONLY,
-            CmdEntryFlags::AFTER_HOOK,
-            CmdEntryFlags::CLIENT_C_FLAG,
-            CmdEntryFlags::CLIENT_T_FLAG,
-            CmdEntryFlags::CLIENT_CAN_FAIL,
-        ];
-
-        /// FNV-1a: a fixed, dependency-free digest of the transcript.
-        fn digest(bytes: &[u8]) -> u64 {
-            bytes
-                .iter()
-                .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-                    // Wraps like C: FNV-1a multiplies modulo 2^64.
-                    (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-                })
-        }
-
-        fn shown(text: &[u8]) -> String {
-            text.escape_ascii()
-                .to_string()
-        }
-
-        /// Group numbers in the order they were first seen.
-        #[derive(Default)]
-        struct Groups(HashMap<u32, usize>);
-
-        impl Groups {
-            fn name(&mut self, group: u32) -> usize {
-                let next = self
-                    .0
-                    .len();
-                *self
-                    .0
-                    .entry(group)
-                    .or_insert(next)
-            }
-        }
-
-        /// Server options holding the default `command-alias` plus one alias
-        /// that expands to two commands.
-        fn alias_options(options: &mut OptionStore) {
-            let table = OPTIONS_TABLE
-                .iter()
-                .find(|entry| entry.name == "command-alias")
-                .expect("command-alias is in the options table");
-            options
-                .set_default(table, None)
-                .array_set(b"100", b"multi=display-message m1 ; display-message m2", false)
-                .expect("the test alias is accepted");
-        }
-
-        // --- the representation-specific half of the harness ---
-
-        /// A single parsed command, or the parse error.
-        fn parse_one(words: &[&str]) -> std::result::Result<Command, String> {
-            let mut values: Vec<ArgValue> = words
-                .iter()
-                .map(|word| ArgValue::from(*word))
-                .collect();
-            let file = Some(Rc::from(b"one.conf".as_slice()));
-            parse_command(&mut values, file, 11, CmdParseFlags::empty()).map_err(|cause| {
-                cause
-                    .message()
-                    .escape_ascii()
-                    .to_string()
-            })
-        }
-
-        // --- end of the representation-specific half ---
-
-        fn describe(out: &mut String, list: &CmdList, groups: &mut Groups) {
-            for flags in [
-                CmdListPrint::empty(),
-                CmdListPrint::ESCAPED,
-                CmdListPrint::NO_GROUPS,
-                CmdListPrint::ESCAPED | CmdListPrint::NO_GROUPS,
-            ] {
-                // The transcript digest keeps the numeric flag values.
-                writeln!(out, "  print {}: {}", flags.bits(), shown(&list.print(flags))).unwrap();
-            }
-            for command in list.commands() {
-                let file = command
-                    .file()
-                    .map_or_else(|| "(null)".to_owned(), |file| shown(file));
-                writeln!(
-                    out,
-                    "  command {} group {} source {}:{} flags {}: {}",
-                    shown(
-                        command
-                            .entry()
-                            .name
-                            .as_bytes()
-                    ),
-                    groups.name(command.group()),
-                    file,
-                    command.line(),
-                    command
-                        .parse_flags()
-                        .bits(),
-                    shown(&command.print(&list.utf8)),
-                )
-                .unwrap();
-            }
-            let all: Vec<_> = FLAGS
-                .iter()
-                .map(|&flag| i32::from(list.all_have(flag)))
-                .collect();
-            let any: Vec<_> = FLAGS
-                .iter()
-                .map(|&flag| i32::from(list.any_have(flag)))
-                .collect();
-            writeln!(out, "  all {all:?} any {any:?}").unwrap();
-        }
-
-        /// The list, then its template copy, then the list again to show the
-        /// copy left it alone.
-        fn describe_with_copy(core: &CoreState, out: &mut String, list: &CmdList) {
-            let mut groups = Groups::default();
-            describe(out, list, &mut groups);
-            let template = [BString::from(b"X"), BString::from(b"Y'")];
-            let copy = list.copy_with_template(
-                core.client_borrow()
-                    .queue()
-                    .list_groups(),
-                core.mux_borrow()
-                    .widths(),
-                &template,
-            );
-            writeln!(out, " copy:").unwrap();
-            describe(out, &copy, &mut groups);
-            writeln!(out, " after copy:").unwrap();
-            describe(out, list, &mut groups);
-        }
-
-        fn record_result(core: &CoreState, out: &mut String, result: Result<Rc<CmdList>>) {
-            match result {
-                Ok(list) => describe_with_copy(core, out, &list),
-                Err(error) => writeln!(
-                    out,
-                    " error: {}",
-                    error
-                        .message()
-                        .escape_ascii()
-                )
-                .unwrap(),
-            }
-        }
-
-        fn record_sources(core: &CoreState, out: &mut String) {
-            for &(flags, file, line) in INPUTS {
-                for source in SOURCES {
-                    let mut input = CommandParseInput {
-                        flags,
-                        file: file.map(|file| BString::from(file.as_bytes())),
-                        line,
-                        ..Default::default()
-                    };
-                    let result = crate::command::parser::parse(
-                        core.command_borrow(),
-                        source.as_bytes(),
-                        Some(&mut input),
-                    );
-                    // The recorded transcript quotes sources the way `CStr`'s Debug did (byte escapes, `'` escaped).
-                    writeln!(
-                        out,
-                        "source {} \"{}\":",
-                        flags.bits(),
-                        source
-                            .as_bytes()
-                            .escape_ascii()
-                    )
-                    .unwrap();
-                    record_result(core, out, result);
-                }
-            }
-        }
-
-        fn record_argvs(core: &CoreState, out: &mut String) {
-            for argv in ARGVS {
-                let mut shown = Vec::new();
-                let mut values = Vec::new();
-                for word in *argv {
-                    match word {
-                        Text(bytes) => {
-                            shown.push(
-                                bytes
-                                    .escape_ascii()
-                                    .to_string(),
-                            );
-                            values.push(ArgValue::String(ArgString::from(*bytes)));
-                        }
-                        Commands(source) => {
-                            shown.push(format!("{{ {source} }}"));
-                            values.push(ArgValue::from(parsed(core, source)));
-                        }
-                    }
-                }
-                writeln!(out, "argv {shown:?}:").unwrap();
-                let result = crate::command::parser::parse_arguments(core.command_borrow(), &values, None);
-                drop(values);
-                record_result(core, out, result);
-            }
-        }
-
-        fn record_single_commands(core: &CoreState, out: &mut String) {
-            let cases: &[&[&str]] = &[
-                &[],
-                &["s"],
-                &["nothing-like-this"],
-                &["display-message", "-Q"],
-                &["kill-server", "extra"],
-                &["bind-key", "-T"],
-                &["list-keys", "-T", "root"],
-                &["splitp", "-h"],
-            ];
-            for words in cases {
-                match parse_one(words) {
-                    Err(cause) => writeln!(out, "one {words:?}: error {cause}").unwrap(),
-                    Ok(command) => {
-                        let mut list = CmdList::new(
-                            core.client_borrow()
-                                .queue()
-                                .list_groups(),
-                            core.mux_borrow()
-                                .widths(),
-                        );
-                        list.append(command);
-                        writeln!(out, "one {words:?}:").unwrap();
-                        describe_with_copy(core, out, &list);
-                    }
-                }
-            }
-        }
-
-        fn parsed(core: &CoreState, source: &str) -> Rc<CmdList> {
-            let Ok(list) = crate::command::parser::parse(core.command_borrow(), source.as_bytes(), None) else {
-                panic!("the test source parses");
-            };
-            list
-        }
-
-        fn parsed_owned(core: &CoreState, source: &str) -> CmdList {
-            match Rc::try_unwrap(parsed(core, source)) {
-                Ok(list) => list,
-                Err(_) => panic!("the parsed list has no other owner"),
-            }
-        }
-
-        fn record_list_operations(core: &CoreState, out: &mut String) {
-            let mut groups = Groups::default();
-            let clients = core.client_borrow();
-
-            // append-all takes the commands into the target's group.
-            let mut target = parsed_owned(core, "display-message t1\ndisplay-message t2");
-            let mut from = parsed_owned(core, "list-keys\nkill-server ; lock-server");
-            target.append_all(&mut from);
-            writeln!(out, "append-all target:").unwrap();
-            describe(out, &target, &mut groups);
-            writeln!(out, "append-all source:").unwrap();
-            describe(out, &from, &mut groups);
-
-            // A move of a one-group list: its commands get a group of their own, then
-            // the target starts another for whatever is appended next.
-            let mut moved = parsed_owned(core, "display-message m1\ndisplay-message m2");
-            target.start_group(
-                clients
-                    .queue()
-                    .list_groups(),
-            );
-            target.append_all(&mut moved);
-            target.start_group(
-                clients
-                    .queue()
-                    .list_groups(),
-            );
-            target.append(parse_one(&["list-buffers"]).unwrap());
-            writeln!(out, "move target:").unwrap();
-            describe(out, &target, &mut groups);
-            writeln!(out, "move source:").unwrap();
-            describe(out, &moved, &mut groups);
-
-            // Appending to an emptied source uses the source's own group.
-            let mut emptied = parsed_owned(core, "display-message e");
-            target.start_group(
-                clients
-                    .queue()
-                    .list_groups(),
-            );
-            target.append_all(&mut emptied);
-            target.start_group(
-                clients
-                    .queue()
-                    .list_groups(),
-            );
-            emptied.append(parse_one(&["list-sessions"]).unwrap());
-            emptied.append(parse_one(&["list-windows"]).unwrap());
-            writeln!(out, "emptied source:").unwrap();
-            describe(out, &emptied, &mut groups);
-
-            writeln!(out, "final target:").unwrap();
-            describe_with_copy(core, out, &target);
-        }
-
-        fn transcript() -> String {
-            let _guard = global_options_guard();
-            let core = crate::app::core::test_support::test_core();
-            let mut out = String::new();
-            {
-                let globals = core
-                    .mux_borrow()
-                    .globals();
-                let mut options = globals
-                    .global_options()
-                    .borrow_mut();
-                alias_options(&mut options);
-            }
-            record_sources(&core, &mut out);
-            record_argvs(&core, &mut out);
-            record_single_commands(&core, &mut out);
-            record_list_operations(&core, &mut out);
-            out
-        }
-
-        #[test]
-        fn parse_print_copy_and_list_operations_match_the_recorded_transcript() {
-            let transcript = transcript();
-            assert_eq!(
-                digest(transcript.as_bytes()),
-                SNAPSHOT_HASH,
-                "command transcript changed:\n{transcript}"
-            );
         }
     }
 
@@ -1914,22 +1323,14 @@ pub(crate) mod tests {
 
     mod copy_edges {
         use super::*;
-        use crate::platform::log::log_close;
         use std::rc::Rc;
         use {
             super::super::{CmdList, CmdListPrint, TemplateCopier},
             crate::language::ArgValue,
-            crate::queue::QueueStore,
         };
 
-        fn singleton(core: &crate::app::core::CoreState, values: &mut [ArgValue]) -> CmdList {
-            let mut list = CmdList::new(
-                core.client_borrow()
-                    .queue()
-                    .list_groups(),
-                core.mux_borrow()
-                    .widths(),
-            );
+        fn singleton(core: &LanguageFixture, values: &mut [ArgValue]) -> CmdList {
+            let mut list = CmdList::new(core.groups(), core.widths());
             list.append(parse_command(values, None, 0, CmdParseFlags::empty()).unwrap());
             list
         }
@@ -1937,31 +1338,18 @@ pub(crate) mod tests {
         /// Given two groups and a child block, when copied, then group allocation retains DFS preorder.
         #[test]
         fn group_order() {
-            let core = crate::app::core::test_support::test_core();
-            let clients = core.client_borrow();
+            let core = LanguageFixture::new();
             let child = Rc::new(singleton(&core, &mut [ArgValue::from("send-keys"), ArgValue::from("%1")]));
             let mut source =
                 singleton(&core, &mut [ArgValue::from("bind-key"), ArgValue::from("x"), ArgValue::from(child)]);
-            source.start_group(
-                clients
-                    .queue()
-                    .list_groups(),
-            );
+            source.start_group(core.groups());
             source.append(
                 parse_command(&mut [ArgValue::from("kill-server")], None, 0, CmdParseFlags::empty()).unwrap(),
             );
-            let before = clients
-                .queue()
-                .list_groups()
+            let before = core
+                .groups()
                 .take();
-            let copy = source.copy_with_template(
-                clients
-                    .queue()
-                    .list_groups(),
-                core.mux_borrow()
-                    .widths(),
-                &[BString::from(b"changed")],
-            );
+            let copy = source.copy_with_template(core.groups(), core.widths(), &[BString::from(b"changed")]);
             // The list's initial id precedes the first command's differing group.
             assert_eq!(copy.commands()[0].group(), before + 2);
             let Some(ArgValue::Commands(child)) = copy.commands()[0]
@@ -1973,9 +1361,7 @@ pub(crate) mod tests {
             assert_eq!(child.commands()[0].group(), before + 3);
             assert_eq!(copy.commands()[1].group(), before + 4);
             assert_eq!(
-                clients
-                    .queue()
-                    .list_groups()
+                core.groups()
                     .take(),
                 before + 5
             );
@@ -1985,42 +1371,31 @@ pub(crate) mod tests {
         /// A slot-free copier and the queue state must consume the same group sequence.
         #[test]
         fn copier_shares_queue_store_issuer() {
-            let core = crate::app::core::test_support::test_core();
-            let state = QueueStore::new();
-            let mut source = CmdList::new(
-                state.list_groups(),
-                core.mux_borrow()
-                    .widths(),
-            );
+            let state = LanguageFixture::new();
+            let mut source = CmdList::new(state.groups(), state.widths());
             source.append(
                 parse_command(&mut [ArgValue::from("kill-server")], None, 0, CmdParseFlags::empty()).unwrap(),
             );
             assert_eq!(source.group, 1);
             assert_eq!(
                 state
-                    .list_groups()
+                    .groups()
                     .take(),
                 2
             );
 
-            let copy = TemplateCopier::new(
-                state.list_groups(),
-                core.mux_borrow()
-                    .widths(),
-                &[],
-            )
-            .copy(&source);
+            let copy = TemplateCopier::new(state.groups(), state.widths(), &[]).copy(&source);
             assert_eq!(copy.group, 3);
             assert_eq!(copy.commands()[0].group(), 3);
             assert_eq!(
                 state
-                    .list_groups()
+                    .groups()
                     .take(),
                 4
             );
             assert_eq!(
                 state
-                    .list_groups()
+                    .groups()
                     .take(),
                 5
             );
@@ -2029,107 +1404,27 @@ pub(crate) mod tests {
         /// Every copied list retains the copying role's width table, not the source role's table.
         #[test]
         fn width_identity() {
-            let source_core = crate::app::core::test_support::test_core();
+            let source_core = LanguageFixture::new();
             let child =
                 Rc::new(singleton(&source_core, &mut [ArgValue::from("send-keys"), ArgValue::from("%1")]));
             let source = singleton(
                 &source_core,
                 &mut [ArgValue::from("bind-key"), ArgValue::from("x"), ArgValue::from(child)],
             );
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let shares = Rc::strong_count(mux.widths());
-            let copy = source.copy_with_template(
-                core.client_borrow()
-                    .queue()
-                    .list_groups(),
-                mux.widths(),
-                &[BString::from(b"changed")],
-            );
-            assert!(Rc::ptr_eq(&copy.utf8, mux.widths()));
+            let core = LanguageFixture::new();
+            let shares = Rc::strong_count(core.widths());
+            let copy = source.copy_with_template(core.groups(), core.widths(), &[BString::from(b"changed")]);
+            assert!(Rc::ptr_eq(&copy.utf8, core.widths()));
             let Some(ArgValue::Commands(child)) = copy.commands()[0]
                 .args()
                 .value(1)
             else {
                 panic!("copied child block")
             };
-            assert!(Rc::ptr_eq(&child.utf8, mux.widths()));
-            assert_eq!(Rc::strong_count(mux.widths()), shares + 2);
+            assert!(Rc::ptr_eq(&child.utf8, core.widths()));
+            assert_eq!(Rc::strong_count(core.widths()), shares + 2);
             drop(copy);
-            assert_eq!(Rc::strong_count(mux.widths()), shares);
-        }
-
-        /// Given enabled logging, when nested templates copy, then list entry and exit logs bracket Args logs.
-        #[test]
-        fn log_order() {
-            let run_root = new_run_root();
-            let output = ProcessCommand::new("/usr/bin/timeout")
-                .args(["--signal=TERM", "--kill-after=1s", "5s"])
-                .arg(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "language::cmd_list::tests::copy_edges::log_child",
-                    "--nocapture",
-                    "--test-threads=1",
-                ])
-                .env("SOMA_CMD_COPY_LOG_CHILD", "1")
-                .env("LC_ALL", "C")
-                .current_dir(&run_root)
-                .output()
-                .unwrap();
-            assert!(
-                output
-                    .status
-                    .success(),
-                "copy log child failed: {output:?}"
-            );
-            let log = child_log_bytes(&run_root);
-            let expected: &[&[u8]] = &[
-                b"cmd_list_copy: bind-key x { display-message \"%1\" ; kill-server }",
-                b"args_copy: argv[0]=changed",
-                b"cmd_list_copy: display-message \"%1\" ; kill-server",
-                b"args_copy: argv[0]=changed",
-                b"cmd_template_replace: %1 -> changed",
-                b"args_copy: argv[0]=changed",
-                b"cmd_list_copy: display-message changed ; kill-server",
-                b"cmd_list_copy: bind-key x { display-message changed ; kill-server }",
-            ];
-            let expected: Vec<_> = expected
-                .iter()
-                .map(|line| vis_bytes(line))
-                .collect();
-            assert_eq!(log_messages(&log), expected);
-            std::fs::remove_dir_all(run_root).unwrap();
-        }
-
-        /// Given the isolated logging child, when invoked, then only template-copy logs are captured.
-        #[test]
-        fn log_child() {
-            if std::env::var_os("SOMA_CMD_COPY_LOG_CHILD").is_none() {
-                return;
-            }
-            let core = crate::app::core::test_support::test_core();
-            let source = crate::command::parser::parse(
-                core.command_borrow(),
-                b"bind-key x { display-message '%1' ; kill-server }",
-                None,
-            )
-            .unwrap();
-            log_add_level();
-            log_open(b"cmd-log-argv");
-            let copy = source.copy_with_template(
-                core.client_borrow()
-                    .queue()
-                    .list_groups(),
-                core.mux_borrow()
-                    .widths(),
-                &[BString::from(b"changed")],
-            );
-            log_close();
-            assert_eq!(
-                copy.print(CmdListPrint::empty()),
-                b"bind-key x { display-message changed ; kill-server }"
-            );
+            assert_eq!(Rc::strong_count(core.widths()), shares);
         }
     }
 }

@@ -733,27 +733,27 @@ fn new_session_size(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::app::core::test_support::test_core;
-    use crate::client::test_support::session;
-    use crate::kernel::error::Message;
+    use crate::command::test_support::root::clients::session;
+    use crate::command::test_support::test_core;
 
     pub(crate) mod session_grouping {
         use super::super::SessionGrouping;
-        use crate::app::core::test_support::test_core;
-        use crate::app::driver::{RoleDriver, run_role};
         use crate::client::ClientView;
-        use crate::client::test_support::session;
         use crate::command::queue::cmdq_next;
         use crate::command::session::new::new_session_size;
         use crate::command::table::CmdExec;
         use crate::command::target::{FindFlags, TargetKind};
         use crate::command::test_support::initialize_options;
-        use crate::control::test_support::queued_client;
+        use crate::command::test_support::root::clients::session;
+        use crate::command::test_support::root::control::queued_client;
+        use crate::command::test_support::root::split_window;
+        use crate::command::test_support::test_core;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::kernel::geometry::Size;
         use crate::kernel::queue_item::QueueFlow;
+        use crate::language::test_support::command_from_spec;
         use crate::language::{ArgString, ArgValue, Args, ArgumentParseSpec};
-        use crate::language::{CmdEntryFlags, CmdList, Command, CommandId, CommandSpec, CommandTargetSpec};
-        use crate::mux::layout::test_support::split_window;
+        use crate::language::{CmdEntryFlags, CmdList, CommandId, CommandSpec, CommandTargetSpec};
         use crate::mux::session::Sessions;
         use crate::queue::cmdq_get_command;
         use std::rc::Rc;
@@ -886,7 +886,7 @@ pub(crate) mod tests {
             run_role(|| async {
                 let owner = test_core();
                 let core = owner.shared_state();
-                initialize_options(&core);
+                initialize_options(core.mux_borrow());
                 let mux = core.mux_borrow();
                 let options = mux
                     .globals()
@@ -915,11 +915,11 @@ pub(crate) mod tests {
                         .list_groups(),
                     mux.widths(),
                 );
-                list.append(Command::new(&PHASE_ENTRY, arguments, None, 0, Default::default()));
+                list.append(command_from_spec(&PHASE_ENTRY, arguments, None, 0, Default::default()));
                 core.client_borrow()
                     .admission()
                     .append(Some(client), cmdq_get_command(Rc::new(list), None));
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
                 driver
                     .shutdown()
@@ -942,11 +942,11 @@ pub(crate) mod tests {
 
         /// Runs argv against a real queue and observes the public control error frame and message bytes.
         fn assert_failures(cases: &[(Vec<&[u8]>, &[u8])], flags: ClientFlags, populated: bool) {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
                 let owner = test_core();
                 let core = owner.shared_state();
-                crate::command::test_support::initialize_options(&core);
+                crate::command::test_support::initialize_options(core.mux_borrow());
                 let mux = core.mux_borrow();
                 let clients = core.client_borrow();
                 if !flags.contains(ClientFlags::CONTROL) {
@@ -957,11 +957,11 @@ pub(crate) mod tests {
                         .borrow_mut()
                         .set_number(b"display-time", 0);
                 }
-                let client = crate::control::test_support::queued_client(&core);
+                let client = crate::command::test_support::root::control::queued_client(&core);
                 let mut target = FindState::default();
                 if populated {
                     let session = session(&core, b"existing");
-                    let (window, _, _) = crate::mux::layout::test_support::split_window(&core, 80, 24);
+                    let (window, _, _) = crate::command::test_support::root::split_window(&core, 80, 24);
                     let link =
                         crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
                     mux.with_registry_mut(|registry| {
@@ -979,9 +979,9 @@ pub(crate) mod tests {
                         .unwrap()
                         .apply_flags(flags | ClientFlags::UTF8, ClientFlags::empty());
                 });
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 for (argv, expected) in cases {
-                    let before = crate::control::test_support::replies(&core, client).len();
+                    let before = crate::command::test_support::root::control::replies(&core, client).len();
                     let mut values: Vec<_> = argv
                         .iter()
                         .map(|word| ArgValue::String(ArgString::from(*word)))
@@ -1009,7 +1009,7 @@ pub(crate) mod tests {
                     );
 
                     // Then
-                    let replies = crate::control::test_support::replies(&core, client);
+                    let replies = crate::command::test_support::root::control::replies(&core, client);
                     let replies = &replies[before..];
                     if flags.contains(ClientFlags::CONTROL) {
                         assert!(
@@ -1128,84 +1128,6 @@ pub(crate) mod tests {
                 ClientFlags::empty(),
                 true,
             );
-        }
-    }
-
-    mod terminal_capture {
-        use super::*;
-        use crate::client::test_support::identify_terminal;
-        use crate::command::queue::cmdq_next;
-        use crate::config::test_support::finish_loading;
-        use crate::queue::cmdq_get_command;
-        use std::os::fd::AsRawFd;
-
-        /// Given a live PTY on a nonterminal client, when creating a session, then termios is read before open fails.
-        #[test]
-        fn a_live_pty_reaches_the_terminal_open_error_without_creating_a_session() {
-            crate::app::driver::run_role(|| async {
-                // Given
-                let core = test_core();
-                let root = core.shared_state();
-                crate::command::test_support::initialize_options(&root);
-                let client = crate::control::test_support::queued_client(&root);
-                let (_master, slave) = crate::platform::pty::open_pty(None, None)
-                    .unwrap()
-                    .into_parts();
-                let fd = slave.as_raw_fd();
-                let mut driver = crate::app::driver::RoleDriver::start(core).unwrap();
-                finish_loading(&root, &mut driver.io_context());
-                identify_terminal(&root, &mut driver, client, slave);
-                let clients = root.client_borrow();
-                clients.with_clients_mut(|clients| {
-                    let client = clients
-                        .client_mut(client)
-                        .unwrap();
-                    assert_eq!(client.fd(), Some(fd), "identify did not register the PTY");
-                    assert!(
-                        client
-                            .tty()
-                            .native()
-                            .resource()
-                            .is_some(),
-                        "identify left no TTY resource"
-                    );
-                    client.apply_flags(ClientFlags::empty(), ClientFlags::TERMINAL);
-                });
-                let commands = crate::command::parser::parse(
-                    root.command_borrow(),
-                    b"new-session -s termios-capture -X",
-                    None,
-                )
-                .unwrap_or_else(|error| panic!("new-session fixture: {:?}", error.message()));
-                clients
-                    .admission()
-                    .append(Some(client), cmdq_get_command(commands, None));
-                // When
-                let completed = cmdq_next(root.command_borrow(), Some(client), &mut driver.io_context());
-                // Then
-                assert_eq!(completed, 1, "new-session did not finish its open failure");
-                assert_eq!(Sessions::new(root.mux_borrow()).find(b"termios-capture"), None);
-                clients.with_clients(|clients| {
-                    assert!(
-                        matches!(
-                            clients
-                                .client(client)
-                                .unwrap()
-                                .exit_reply(),
-                            crate::client::ExitReply::Exit {
-                                status: 1,
-                                ..
-                            }
-                        ),
-                        "open failure did not set exit status"
-                    );
-                });
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
         }
     }
 

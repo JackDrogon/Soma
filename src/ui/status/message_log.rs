@@ -120,9 +120,8 @@ fn trim(entries: &mut VecDeque<MessageEntry>, next: u32, limit: u32) {
 mod tests {
     //! What the message log stores, in what order it is read back, and what `message-limit` drops.
     //!
-    //! Each case builds a fresh root (empty log, counter at 0) through the shared fixture, which holds
-    //! the guard for the process-global options it touches.
-    use crate::app::role::server::tests::message::MessageFixture;
+    //! Each case builds a fresh fixture (empty log, counter at 0) with its own options.
+    use crate::ui::test_support::MessageFixture;
 
     fn owned(text: &[u8], number: u32) -> (Vec<u8>, u32) {
         (text.to_vec(), number)
@@ -132,8 +131,8 @@ mod tests {
     /// billions of messages, so the serial and wrap tests set the counter on their own root.
     fn count_from(log: &MessageFixture, first: u32) {
         let message_log = log
-            .core()
-            .ui_borrow()
+            .ui()
+            .borrow()
             .message_log();
         message_log
             .next
@@ -145,14 +144,19 @@ mod tests {
     fn builders_can_reenter_before_the_outer_message_commits() {
         // Given
         let log = MessageFixture::new(3);
-        let core = log.core();
+        let fixture = log.ui();
+        let ui = fixture.borrow();
         // When
-        core.ui_borrow()
-            .message_log()
-            .add(core.option_views(), |message| {
-                log.add(b"inner-\xff");
-                message.bytes(b"outer");
-            });
+        ui.message_log()
+            .add(
+                fixture
+                    .mux_fixture()
+                    .option_views(),
+                |message| {
+                    log.add(b"inner-\xff");
+                    message.bytes(b"outer");
+                },
+            );
         // Then
         assert_eq!(log.newest_first(), vec![owned(b"outer", 1), owned(b"inner-\xff", 0)]);
     }
@@ -302,8 +306,8 @@ mod tests {
         log.add(b"timed");
 
         let message_log = log
-            .core()
-            .ui_borrow()
+            .ui()
+            .borrow()
             .message_log();
         let recorded = message_log.newest_first()[0].time;
         assert!(

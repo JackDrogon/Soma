@@ -227,7 +227,7 @@ impl PromptContinuation {
 }
 
 /// Production cannot construct an arbitrary prompt callback.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 pub mod probe {
     /// No production prompt can construct an arbitrary input observer.
     pub enum PromptProbe {}
@@ -238,46 +238,35 @@ pub mod probe {
     }
 }
 
-/// Input-stack observers use the production continuation representation.
-#[cfg(test)]
-pub(crate) mod probe {
-    use super::super::{PromptKeyResult, PromptResult};
-    use crate::command::CommandBorrow;
-    use crate::kernel::model_key::ClientKey;
+/// Input-stack observers use the production continuation representation. The input observer is type-erased: command
+/// delivers prompt input and owns the observer's type (`command::test_support::prompt_probe`), so ui does not name the
+/// context above it.
+#[cfg(any(test, feature = "test-support"))]
+pub mod probe {
+    use std::any::Any;
 
-    type InputObserver =
-        dyn FnMut(CommandBorrow<'_>, Option<ClientKey>, Option<&[u8]>, PromptKeyResult) -> PromptResult;
-
-    pub(crate) struct PromptProbe {
-        input: Box<InputObserver>,
+    /// A type-erased input observer and an optional one-shot release observer.
+    pub struct PromptProbe {
+        input: Box<dyn Any>,
         on_free: Option<Box<dyn FnOnce()>>,
     }
 
     impl PromptProbe {
         /// Owns the input observer and its optional one-shot release observer.
-        pub fn new(input: Box<InputObserver>, on_free: Option<Box<dyn FnOnce()>>) -> Self {
+        pub fn new(input: impl Any, on_free: Option<Box<dyn FnOnce()>>) -> Self {
             Self {
-                input,
+                input: Box::new(input),
                 on_free,
             }
         }
 
-        /// Mutably borrows the input observer for synchronous delivery.
-        pub fn input_mut(&mut self) -> &mut Box<InputObserver> {
-            &mut self.input
+        /// Mutably borrows the input observer for synchronous delivery by the layer that knows its type.
+        pub fn input_mut(&mut self) -> &mut dyn Any {
+            &mut *self.input
         }
     }
 
-    pub(crate) fn input(
-        callback: impl FnMut(CommandBorrow<'_>, Option<ClientKey>, Option<&[u8]>, PromptKeyResult) -> PromptResult
-        + 'static,
-    ) -> super::PromptContinuation {
-        super::PromptContinuation::Probe(PromptProbe {
-            input: Box::new(callback),
-            on_free: None,
-        })
-    }
-
+    /// Runs the release observer once; the input observer is dropped after it.
     pub(super) fn release(mut probe: PromptProbe) {
         if let Some(on_free) = probe
             .on_free

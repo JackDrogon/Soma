@@ -1,5 +1,4 @@
 use smallvec::SmallVec;
-use std::ops::Range;
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -7,21 +6,20 @@ use tokio::time::Instant;
 use crate::deadline::{DeadlineKind, DeadlineOwner};
 use crate::emulator::drawing_context::{ClientRoute, DrawingContext, DrawingTarget, RedrawRoute};
 use crate::emulator::pane_screens::ScreenFlags;
-use crate::emulator::screen::ScreenMode;
 use crate::emulator::screen_output::{
     ClientSelection, DrawingFlags, DrawingRanges, Redraw, ScreenOutput, ScreenOutputCommand,
 };
 use crate::emulator::screen_write::WriterScreen;
 use crate::emulator::writer_dispatch_state::WriterDispatchState;
 use crate::format::pane_styles::PaneStyles;
-use crate::kernel::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
+use crate::kernel::cell::{Cell, CellFlags};
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::geometry::{Point, Rect, Size};
 use crate::kernel::model_key::{ClientKey, PaneKey, WindowKey};
 use crate::kernel::pane_id::PaneId;
 use crate::mux::window::Panes;
 use crate::mux::window::visible::window_visible_ranges;
-use crate::tty::dispatch::{position_is_visible, project_ranges};
+use crate::tty::dispatch::project_ranges;
 use crate::tty::{PreparedTtyDispatch, client_ready};
 use crate::ui::UiBorrow;
 use crate::ui::pane::PaneUi;
@@ -45,142 +43,114 @@ struct PaneClientPlacement {
 }
 
 impl ScreenOutput for ScreenDispatch<'_> {
-    /// Moves specified screen axes, preserving the pending-wrap column at exactly the screen width.
-    /// Port of `screen_write_set_cursor()`; pane writers release the screen before arming a single
-    /// coalesced 10 ms window-offset deadline. Unspecified axes and an already matching cursor stay unchanged.
-    fn set_cursor(
-        &self,
-        state: &WriterDispatchState,
-        screen: &mut WriterScreen<'_>,
-        x: Option<u32>,
-        y: Option<u32>,
-    ) {
-        if x == Some(screen.cursor_x()) && y == Some(screen.cursor_y()) {
-            return;
-        }
-        if let Some(x) = x {
-            let width = screen
-                .grid()
-                .width();
-            let x = if x > width {
-                width
-                    .checked_sub(1)
-                    .unwrap_or(u32::MAX)
-            } else {
-                x
-            };
-            screen.set_cursor_x(x);
-        }
-        if let Some(y) = y {
-            let height = screen
-                .grid()
-                .height();
-            screen.set_cursor_y(if height != 0 && y >= height { height - 1 } else { y });
-        }
-        let Some(pane) = state.pane_key() else { return };
-        screen.released(|| {
-            let (key, order) = self
-                .ui
-                .mux()
-                .with_registry(|registry| {
-                    let pane = registry
-                        .pane(pane)
-                        .expect("writer pane is not registered");
-                    let key = pane
-                        .window_key()
-                        .expect("registered pane has no window key");
-                    let window = registry
-                        .window_storage(key)
-                        .expect("writer window is not registered");
-                    (key, window.offset_deadline_order())
-                });
-            let owner = DeadlineOwner::Window(key);
-            let deadlines = self
-                .ui
-                .mux()
-                .deadlines();
-            if !deadlines.is_armed(owner, DeadlineKind::WindowOffset) {
-                let order = order.expect("registered window has no offset deadline order");
-                deadlines.arm(
-                    owner,
-                    DeadlineKind::WindowOffset,
-                    order,
-                    Instant::now() + Duration::from_millis(10),
-                );
-            }
+    /// Installs pane style and output routes with the source screen already released.
+    /// Style expansion may re-enter the pane; no palette borrow survives that expansion.
+    fn install_pane_target(&self, context: &mut DrawingContext, pane: PaneKey) {
+        let (defaults, dim) = PaneStyles::new(
+            self.ui
+                .formats(),
+            pane,
+        )
+        .colours();
+        *context.defaults_mut() = defaults;
+        context.set_dim(dim);
+        // Style formats may re-enter the pane; read its palette only after expansion has ended.
+        let screens = self
+            .ui
+            .mux()
+            .screens();
+        screens
+            .with_pane(pane, |pane| {
+                context.set_palette(pane.colour_palette());
+            })
+            .expect("writer pane screens are registered");
+        context.set_client_route(Some(ClientRoute::PaneClients));
+        context.set_target(DrawingTarget::Pane {
+            pane,
         });
     }
-    /// Copies the registered pane's signed window origin, or zero for a non-pane writer.
-    fn pane_offset(&self, state: &WriterDispatchState) -> Point<i32> {
-        let Some(key) = state.pane_key() else {
-            return Point::default();
-        };
+
+    /// Queries UI synchronization policy with the pane writer's screen already released.
+    fn pane_needs_sync(&self, pane: PaneKey) -> bool {
+        pane_needs_sync(self.ui, pane)
+    }
+
+    /// Arms one coalesced 10 ms window-offset deadline after a pane writer moves its cursor.
+    fn cursor_moved(&self, pane: PaneKey) {
+        let (key, order) = self
+            .ui
+            .mux()
+            .with_registry(|registry| {
+                let pane = registry
+                    .pane(pane)
+                    .expect("writer pane is not registered");
+                let key = pane
+                    .window_key()
+                    .expect("registered pane has no window key");
+                let window = registry
+                    .window_storage(key)
+                    .expect("writer window is not registered");
+                (key, window.offset_deadline_order())
+            });
+        let owner = DeadlineOwner::Window(key);
+        let deadlines = self
+            .ui
+            .mux()
+            .deadlines();
+        if !deadlines.is_armed(owner, DeadlineKind::WindowOffset) {
+            let order = order.expect("registered window has no offset deadline order");
+            deadlines.arm(owner, DeadlineKind::WindowOffset, order, Instant::now() + Duration::from_millis(10));
+        }
+    }
+
+    /// Copies the registered pane's signed window origin.
+    fn pane_offset(&self, pane: PaneKey) -> Point<i32> {
         self.ui
             .mux()
             .with_registry(|registry| {
                 let pane = registry
-                    .pane(key)
+                    .pane(pane)
                     .expect("writer pane is not registered");
                 pane.position()
             })
     }
 
     /// Computes window-coordinate spans not covered by higher panes, releasing the writer screen first.
-    /// Non-pane targets use the visibility helper's untargeted span policy.
     fn uncovered_ranges(
         &self,
-        state: &WriterDispatchState,
+        pane: PaneKey,
         screen: &mut WriterScreen<'_>,
         x: i32,
         y: i32,
         width: u32,
     ) -> DrawingRanges {
         screen.released(|| {
-            let target = state
-                .pane_key()
-                .map(|key| {
-                    (
-                        self.ui
-                            .mux(),
-                        key,
-                    )
+            let target = Some((
+                self.ui
+                    .mux(),
+                pane,
+            ));
+            let window = self
+                .ui
+                .mux()
+                .with_registry(|registry| {
+                    registry
+                        .pane(pane)
+                        .expect("writer pane is registered")
+                        .window_key()
+                        .expect("writer pane has a window")
                 });
-            let menu_area = state
-                .pane_key()
-                .and_then(|key| {
-                    let window = self
-                        .ui
-                        .mux()
-                        .with_registry(|registry| {
-                            registry
-                                .pane(key)
-                                .expect("writer pane is registered")
-                                .window_key()
-                                .expect("writer pane has a window")
-                        });
-                    self.ui
-                        .with_window_ui(window, |ui| ui.menu_area())
-                        .flatten()
-                });
+            let menu_area = self
+                .ui
+                .with_window_ui(window, |ui| ui.menu_area())
+                .flatten();
             project_ranges(window_visible_ranges(target, menu_area, x, y, width))
         })
     }
 
-    /// Delegates membership to the mux visibility rule using non-owning, stack-local spans.
-    fn position_is_visible(&self, ranges: &[Range<u32>], x: u32) -> bool {
-        position_is_visible(ranges, x)
-    }
-
-    /// Lazily caches whether a menu, window edge or higher floating pane obscures this pane.
-    /// Port of `screen_write_pane_is_obscured()`; non-pane writers are not obscured. The cache
-    /// belongs to this dispatch instance rather than tracking later layout changes.
-    fn pane_is_obscured(&self, state: &mut WriterDispatchState) -> bool {
-        // Step 1: dispatch-local cache fixes this decision for the lifetime of the prepared write.
-        let Some(key) = state.pane_key() else { return false };
-        if let Some(obscured) = state.cached_obscuration() {
-            return obscured;
-        }
-        state.begin_obscuration_check();
+    /// Queries whether a menu, window edge or higher floating pane obscures this pane.
+    /// Port of `screen_write_pane_is_obscured()`; caching belongs to the writer.
+    fn pane_is_obscured(&self, key: PaneKey) -> bool {
         let (window_key, position, pane_size, size, above, active) = self
             .ui
             .mux()
@@ -222,7 +192,6 @@ impl ScreenOutput for ScreenDispatch<'_> {
                     && (origin.y + size.height) as i32 > position.y
             })
         {
-            state.cache_obscuration(true);
             return true;
         }
         // Signed edges preserve the obscuration of negative floating-pane origins.
@@ -231,7 +200,6 @@ impl ScreenOutput for ScreenDispatch<'_> {
             || position.x + pane_size.width as i32 > size.width as i32
             || position.y + pane_size.height as i32 > size.height as i32
         {
-            state.cache_obscuration(true);
             return true;
         }
         // Step 3: visit higher panes in stacking order, reading inherited border options outside model borrows.
@@ -246,81 +214,10 @@ impl ScreenOutput for ScreenDispatch<'_> {
                             .hides
                     })
             });
-        let obscured = above
+        above
             .into_iter()
             .rev()
-            .any(|above_key| self.higher_pane_overlaps(key, above_key, window_key, active_hides));
-        state.cache_obscuration(obscured);
-        obscured
-    }
-
-    /// Decides whether incremental rows can be emitted now, without retaining the screen borrow.
-    /// Port of `screen_write_should_draw_lines()`; redraw/drop suppress output, while synchronized
-    /// panes record the clamped dirty rows and return false. Detached synchronized screens emit nothing.
-    fn should_draw_lines(
-        &self,
-        state: &WriterDispatchState,
-        screen: &mut WriterScreen<'_>,
-        y: u32,
-        count: u32,
-    ) -> bool {
-        let syncing = screen
-            .mode()
-            .contains(ScreenMode::SYNC);
-        let rows = screen
-            .grid()
-            .height();
-        screen.released(|| {
-            if let Some(key) = state.pane_key() {
-                let redrawn = self
-                    .ui
-                    .mux()
-                    .screens()
-                    .drawing_suppressed(key);
-                if redrawn {
-                    return false;
-                }
-            }
-            if !syncing {
-                return true;
-            }
-            let Some(key) = state.pane_key() else { return false };
-            if y >= rows || count == 0 {
-                return false;
-            }
-            let screens = self
-                .ui
-                .mux()
-                .screens();
-            screens
-                .with_pane_mut(key, |pane| {
-                    pane.sync_output_mut()
-                        .mark(rows, y, count.min(rows - y));
-                })
-                .expect("writer pane screens are registered");
-            false
-        })
-    }
-
-    /// Resets and captures pre-update drawing facts, then initializes style/target outside the screen borrow.
-    /// Port of `screen_write_initctx()`; sends at most one synchronization-start command per dispatch
-    /// instance before recording that synchronization setup has been attempted.
-    fn initialize(
-        &self,
-        state: &mut WriterDispatchState,
-        screen: &mut WriterScreen<'_>,
-        context: &mut DrawingContext,
-        is_sync: bool,
-        check_obscured: bool,
-    ) {
-        *context = DrawingContext::default();
-        context.capture_drawing_state(screen);
-        let start_sync = screen.released(|| self.initialize_target(state, context, is_sync, check_obscured));
-        if !start_sync {
-            return;
-        }
-        self.send(state, screen, ScreenOutputCommand::SyncStart, context);
-        state.mark_sync_started();
+            .any(|above_key| self.higher_pane_overlaps(key, above_key, window_key, active_hides))
     }
 
     /// Captures required post-update rows, releases the source screen, then fans out synchronous output.
@@ -385,7 +282,7 @@ impl ScreenOutput for ScreenDispatch<'_> {
                     (position.x, position.y)
                 })
         });
-        let ranges = self.uncovered_ranges(state, screen, pane_x, pane_y + y as i32, columns);
+        let ranges = self.uncovered_ranges(key, screen, pane_x, pane_y + y as i32, columns);
         for range in ranges
             .iter()
             .filter(|range| !range.is_empty())
@@ -454,22 +351,21 @@ impl ScreenOutput for ScreenDispatch<'_> {
         command: ScreenOutputCommand<'_>,
         redraw: Redraw,
     ) {
+        let key = state
+            .pane_key()
+            .expect("dispatch has no pane key");
         if !context
             .flags()
             .contains(DrawingFlags::PANE_OBSCURED)
-            || !state
-                .pane_key()
-                .is_some_and(|key| {
-                    screen.released(|| {
-                        self.ui
-                            .mux()
-                            .with_registry(|registry| {
-                                registry
-                                    .pane(key)
-                                    .is_some()
-                            })
+            || !screen.released(|| {
+                self.ui
+                    .mux()
+                    .with_registry(|registry| {
+                        registry
+                            .pane(key)
+                            .is_some()
                     })
-                })
+            })
         {
             self.send(state, screen, command, context);
             return;
@@ -591,76 +487,6 @@ impl<'a> ScreenDispatch<'a> {
             })
     }
 
-    /// Installs target style and output routes, then determines initial synchronization flags.
-    /// The screen must already be released: style expansion and custom initialization may re-enter
-    /// the pane. Returns false only when this dispatch has already sent synchronization setup.
-    fn initialize_target(
-        &self,
-        state: &mut WriterDispatchState,
-        context: &mut DrawingContext,
-        is_sync: bool,
-        check_obscured: bool,
-    ) -> bool {
-        let pane = state.pane_key();
-        if check_obscured && self.pane_is_obscured(state) {
-            context
-                .flags_mut()
-                .insert(DrawingFlags::PANE_OBSCURED);
-        }
-        *context.defaults_mut() = GRID_DEFAULT_CELL;
-        if let Some(initialize) = state.initializer() {
-            initialize(
-                state
-                    .target()
-                    .clone(),
-                context,
-            );
-            context.apply_palette_defaults();
-        } else {
-            context.set_redraw_route(Some(RedrawRoute::Pane));
-            if let Some(key) = pane {
-                let (defaults, dim) = PaneStyles::new(
-                    self.ui
-                        .formats(),
-                    key,
-                )
-                .colours();
-                *context.defaults_mut() = defaults;
-                context.set_dim(dim);
-                // Style formats may re-enter the pane; read its palette only after expansion has ended.
-                let screens = self
-                    .ui
-                    .mux()
-                    .screens();
-                screens
-                    .with_pane(key, |pane| {
-                        context.set_palette(pane.colour_palette());
-                    })
-                    .expect("writer pane screens are registered");
-                context.set_client_route(Some(ClientRoute::PaneClients));
-                context.set_target(DrawingTarget::Pane {
-                    pane: key,
-                });
-            }
-        }
-        if state.sync_started() {
-            return false;
-        }
-        if let Some(key) = pane {
-            let needs_sync = pane_needs_sync(self.ui, key) || is_sync;
-            if needs_sync {
-                context
-                    .flags_mut()
-                    .insert(DrawingFlags::SYNC);
-            }
-        } else if is_sync {
-            context
-                .flags_mut()
-                .insert(DrawingFlags::SYNC);
-        }
-        true
-    }
-
     /// Resolves the client policy without duplicating pane selection or placement rules.
     pub(crate) fn select_client(&self, context: &mut DrawingContext, client: ClientKey) -> ClientSelection {
         match context
@@ -671,7 +497,7 @@ impl<'a> ScreenDispatch<'a> {
         }
     }
 
-    /// Damages the given rows of a live pane target; non-pane or removed targets are ignored.
+    /// Damages the given rows of a live pane target; removed targets are ignored.
     /// Port of `screen_write_redraw_cb()`; invoked outside the output projection's registry borrow.
     fn redraw_callback(&self, context: &DrawingContext, row: u32, count: u32) {
         // Step 1: only a live pane target can contribute window damage.
@@ -679,7 +505,7 @@ impl<'a> ScreenDispatch<'a> {
             pane,
         } = context.target()
         else {
-            return;
+            unreachable!("detached writers never reach the output port")
         };
         self.ui
             .mux()
@@ -722,7 +548,7 @@ impl<'a> ScreenDispatch<'a> {
             pane,
         } = context.target()
         else {
-            return;
+            unreachable!("detached writers never reach the output port")
         };
         let screens = self
             .ui
@@ -895,19 +721,1283 @@ fn pane_needs_sync(ui: UiBorrow<'_>, key: PaneKey) -> bool {
         })
 }
 
+/// Test hooks for other crates' tests: the dispatcher type is private to ui.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{ScreenDispatch, ScreenOutput, UiBorrow};
+
+    /// The output dispatcher a pane writer gets over `ui`, as `UiBorrow::with_writer` builds it.
+    pub fn screen_dispatch(ui: UiBorrow<'_>) -> impl ScreenOutput + '_ {
+        ScreenDispatch::new(ui)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreState;
+    use crate::emulator::screen_output::position_is_visible;
+    use crate::emulator::test_support::screen_write::scroll_dirty_rows;
+    use crate::emulator::test_support::{pane_screens, screen_output};
+    use crate::kernel::cell::GRID_DEFAULT_CELL;
     use crate::kernel::colour::Colour;
     use crate::mux::window::VisibleRange;
+    use crate::ui::test_support::{PaneFixture, UiFixture};
+
+    mod tty_output_effects {
+        use crate::deadline::DeadlineKind;
+        use crate::emulator::drawing_context::{DrawingContext, DrawingTarget, RedrawRoute};
+        use crate::emulator::screen_output::{DrawingFlags, ScreenOutput, ScreenOutputCommand};
+        use crate::kernel::client_flags::ClientFlags;
+        use crate::kernel::geometry::{Point, Rect, Size};
+        use crate::tty::test_support::term_caps;
+        use crate::tty::{TtyFlags, TtyOutputCommand};
+        use crate::ui::screen_dispatch::ScreenDispatch;
+        use crate::ui::test_support::{PaneFixture, UiFixture};
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        fn redraw_precedes_block_deadline() {
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = UiFixture::new();
+            let key = fixture.terminal_client(b"tty-deadline-test");
+            let clients = fixture
+                .borrow()
+                .clients();
+            let owner = fixture
+                .clients()
+                .with_tty(key, |tty| {
+                    tty.set_size(
+                        Size {
+                            width: 1,
+                            height: 1,
+                        },
+                        Size::default(),
+                    );
+                    tty.insert_flags(TtyFlags::BLOCK);
+                    tty.native()
+                        .deadline_owner()
+                        .unwrap()
+                });
+            clients
+                .output()
+                .send(key, TtyOutputCommand::Bytes(b"discarded"));
+
+            // Step 1: stop at the real deadline commit, after the client redraw has been committed.
+            let mux = fixture
+                .borrow()
+                .mux();
+            let deadlines = mux
+                .deadlines()
+                .records()
+                .borrow();
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                clients
+                    .output()
+                    .send(key, TtyOutputCommand::BlockExpired)
+            }));
+            assert!(result.is_err(), "the held deadline borrow must stop the commit");
+            clients.with_clients(|clients| {
+                let client = clients
+                    .client(key)
+                    .unwrap();
+                assert!(
+                    client
+                        .flags()
+                        .contains(ClientFlags::ALL_REDRAW)
+                );
+                assert_eq!(client.discarded(), 9);
+            });
+            assert!(!deadlines.is_armed(owner, DeadlineKind::TtyBlock));
+            drop(deadlines);
+
+            // Step 2: without the borrow conflict, the deadline is armed before the call returns.
+            clients
+                .output()
+                .send(key, TtyOutputCommand::Bytes(b"x"));
+            assert_eq!(
+                clients
+                    .output()
+                    .send(key, TtyOutputCommand::BlockExpired),
+                0
+            );
+            let deadlines = mux
+                .deadlines()
+                .records()
+                .borrow();
+            assert!(deadlines.is_armed(owner, DeadlineKind::TtyBlock));
+        }
+
+        fn pane_damage_precedes_return() {
+            let fixture = PaneFixture::new(1);
+            let ui = fixture
+                .ui()
+                .borrow();
+            let mux = ui.mux();
+            let client = ui
+                .clients()
+                .with_clients(|clients| clients.client_keys()[0]);
+            let mut context = DrawingContext::default();
+            mux.screens()
+                .with_pane(fixture.pane(), |screens| {
+                    context.capture_drawing_state(screens.base());
+                });
+            context
+                .flags_mut()
+                .insert(DrawingFlags::WINDOW_BIGGER);
+            context.set_redraw_route(Some(RedrawRoute::Pane));
+            context.set_target(DrawingTarget::Pane {
+                pane: fixture.pane(),
+            });
+            let window = mux.with_registry(|registry| {
+                let pane = registry
+                    .pane(fixture.pane())
+                    .unwrap();
+                pane.window_key()
+                    .unwrap()
+            });
+            mux.with_registry(|registry| {
+                assert!(
+                    registry
+                        .window(window)
+                        .unwrap()
+                        .damage()
+                        .is_empty()
+                )
+            });
+
+            // Drawing commands request target damage, not the block-timer effects tested above.
+            let (result, target_redraw) = ui
+                .clients()
+                .output()
+                .send_drawing(client, ScreenOutputCommand::AlignmentTest, &context);
+            if let Some((row, count)) = target_redraw {
+                ScreenDispatch::new(ui).redraw(&context, row, count);
+            }
+            assert_eq!(result, 0);
+            mux.with_registry(|registry| {
+                assert_eq!(
+                    registry
+                        .window(window)
+                        .unwrap()
+                        .damage(),
+                    &[Rect {
+                        origin: Point::default(),
+                        size: Size {
+                            width: 20,
+                            height: 5
+                        }
+                    }]
+                );
+            });
+            assert!(
+                fixture
+                    .tty_bytes(0)
+                    .is_empty()
+            );
+        }
+
+        fn request_and_block_results() {
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = UiFixture::new();
+            let key = fixture.terminal_client(b"tty-deadline-test");
+            let clients = fixture
+                .borrow()
+                .clients();
+            let mut term = Box::new(term_caps::unregistered(b"results"));
+            term.apply(b"Ms=M%p1%s;%p2%s;", false);
+            fixture
+                .clients()
+                .with_tty(key, |tty| {
+                    tty.install_term(term);
+                    tty.set_size(
+                        Size {
+                            width: 1,
+                            height: 1,
+                        },
+                        Size::default(),
+                    );
+                });
+            for command in [TtyOutputCommand::RepeatRequests(31, true), TtyOutputCommand::ClipboardQuery] {
+                assert_eq!(
+                    clients
+                        .output()
+                        .send(key, command),
+                    0
+                );
+            }
+            fixture
+                .clients()
+                .with_tty(key, |tty| tty.insert_flags(TtyFlags::STARTED));
+            for (command, expected) in [
+                (TtyOutputCommand::RepeatRequests(31, false), 1),
+                (TtyOutputCommand::RepeatRequests(61, false), 0),
+                (TtyOutputCommand::RepeatRequests(61, true), 1),
+                (TtyOutputCommand::ClipboardQuery, 1),
+                (TtyOutputCommand::ClipboardQuery, 0),
+            ] {
+                assert_eq!(
+                    clients
+                        .output()
+                        .send(key, command),
+                    expected
+                );
+            }
+            assert_eq!(
+                fixture
+                    .clients()
+                    .bytes(key),
+                b"M;?;"
+            );
+            assert_eq!(
+                clients
+                    .output()
+                    .send(key, TtyOutputCommand::Block),
+                0
+            );
+            clients
+                .output()
+                .send(key, TtyOutputCommand::Bytes(b"123456789"));
+            assert_eq!(
+                clients
+                    .output()
+                    .send(key, TtyOutputCommand::Block),
+                1
+            );
+            assert_eq!(
+                clients
+                    .output()
+                    .send(key, TtyOutputCommand::Block),
+                0
+            );
+            fixture
+                .clients()
+                .with_tty(key, |tty| {
+                    assert!(
+                        tty.flags()
+                            .contains(TtyFlags::BLOCK)
+                    )
+                });
+        }
+
+        #[test]
+        fn client_output_commits_effects_in_order_and_preserves_results() {
+            redraw_precedes_block_deadline();
+            pane_damage_precedes_return();
+            request_and_block_results();
+        }
+    }
+
+    fn send_drawing(
+        ui: UiBorrow<'_>,
+        client: crate::kernel::model_key::ClientKey,
+        command: ScreenOutputCommand<'_>,
+        context: &DrawingContext,
+    ) {
+        let (_, target_redraw) = ui
+            .clients()
+            .output()
+            .send_drawing(client, command, context);
+        if let Some((row, count)) = target_redraw {
+            ScreenDispatch::new(ui).redraw(context, row, count);
+        }
+    }
+
+    mod command_output {
+        use super::*;
+        use crate::emulator::screen::Screen;
+        use crate::emulator::test_support::pane_screens::sync_dirty_rows;
+        use crate::emulator::test_support::screen_output::clear_with;
+        use crate::tty::test_support::{term_caps, tty};
+        use crate::tty::{TtyFlags, TtyOutputCommand, TtyOutputContext, TtyOutputOptions};
+
+        /// A live terminal with deterministic capability strings and a three-row drawing target.
+        fn fixture() -> (UiFixture, ClientKey, DrawingContext) {
+            let fixture = UiFixture::new();
+            let key = fixture.terminal_client(b"tty-deadline-test");
+            let extended_keys = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
+            let globals = fixture
+                .borrow()
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(extended_keys, None);
+            let mut term = Box::new(term_caps::unregistered(b"test"));
+            for capability in [b"el=end".as_slice(), b"el1=start", b"Sync=S%p1%d;", b"Ms=%p1%s::%p2%s;"] {
+                term.apply(capability, false);
+            }
+            fixture
+                .clients()
+                .with_tty(key, |tty| {
+                    tty.install_term(term);
+                    tty::set_cursor_x(tty, Some(0));
+                    tty::set_cursor_row(tty, Some(0));
+                });
+            let mut screen = Screen::default();
+            screen.init(
+                fixture
+                    .borrow()
+                    .screen_resources(),
+                80,
+                3,
+                0,
+            );
+            let mut context = DrawingContext::default();
+            context.capture_drawing_state(&screen);
+            *context.defaults_mut() = GRID_DEFAULT_CELL;
+            clear_with(&mut context, Colour::Default);
+            context
+                .visible_rect_mut()
+                .size = Size {
+                width: 80,
+                height: 3,
+            };
+            (fixture, key, context)
+        }
+
+        fn execute(
+            fixture: &UiFixture,
+            key: ClientKey,
+            context: &DrawingContext,
+            command: ScreenOutputCommand<'_>,
+        ) {
+            send_drawing(fixture.borrow(), key, command, context);
+        }
+
+        fn bytes(fixture: &UiFixture, key: ClientKey) -> Vec<u8> {
+            fixture
+                .clients()
+                .bytes(key)
+        }
+
+        /// Given synchronized output, when start and end repeat, then only one pair reaches the terminal.
+        #[test]
+        fn synchronized_updates_emit_one_start_and_end() {
+            // Given
+            let (fixture, key, _) = fixture();
+            let clients = fixture
+                .borrow()
+                .clients();
+            // When
+            for command in [
+                TtyOutputCommand::SyncStart,
+                TtyOutputCommand::SyncStart,
+                TtyOutputCommand::SyncEnd,
+                TtyOutputCommand::SyncEnd,
+            ] {
+                clients
+                    .output()
+                    .send(key, command);
+            }
+            // Then
+            assert_eq!(bytes(&fixture, key), b"S1;S2;", "repeated synchronized updates changed output");
+            fixture
+                .clients()
+                .with_tty(key, |tty| {
+                    assert!(
+                        !tty.flags()
+                            .contains(TtyFlags::SYNCING)
+                    )
+                });
+        }
+
+        /// Given a clipboard capability, when unopened and started terminals receive data, then only started output is encoded.
+        #[test]
+        fn selection_requires_start_and_preserves_base64_bytes() {
+            // Given
+            let (fixture, key, context) = fixture();
+            let command = ScreenOutputCommand::SetSelection {
+                clip: b"c\0",
+                data: b"x\xff",
+            };
+            // When
+            execute(&fixture, key, &context, command);
+            assert!(bytes(&fixture, key).is_empty(), "unstarted terminal sent selection");
+            fixture
+                .clients()
+                .with_tty(key, |tty| tty.insert_flags(TtyFlags::STARTED));
+            execute(&fixture, key, &context, command);
+            // Then
+            assert_eq!(bytes(&fixture, key), b"c:eP8=;", "clipboard encoding changed");
+            assert!(
+                fixture
+                    .clients()
+                    .with_tty(key, |tty| tty
+                        .flags()
+                        .contains(TtyFlags::NO_BLOCK)),
+                "selection lost no-block flag"
+            );
+        }
+
+        /// Given synchronized output, when starts repeat or output is blocked, then each transition is emitted once.
+        #[test]
+        fn sync_transitions_ignore_duplicates_and_blocked_output() {
+            // Given
+            let (fixture, key, _) = fixture();
+            let clients = fixture
+                .borrow()
+                .clients();
+            // When
+            clients
+                .output()
+                .send(key, TtyOutputCommand::SyncStart);
+            clients
+                .output()
+                .send(key, TtyOutputCommand::SyncStart);
+            fixture
+                .clients()
+                .with_tty(key, |tty| tty.insert_flags(TtyFlags::BLOCK));
+            clients
+                .output()
+                .send(key, TtyOutputCommand::SyncEnd);
+            assert!(
+                fixture
+                    .clients()
+                    .with_tty(key, |tty| tty
+                        .flags()
+                        .contains(TtyFlags::SYNCING)),
+                "blocked end closed sync"
+            );
+            fixture
+                .clients()
+                .with_tty(key, |tty| tty.remove_flags(TtyFlags::BLOCK));
+            clients
+                .output()
+                .send(key, TtyOutputCommand::SyncEnd);
+            clients
+                .output()
+                .send(key, TtyOutputCommand::SyncEnd);
+            // Then
+            assert_eq!(bytes(&fixture, key), b"S1;S2;", "sync sequence changed");
+            assert!(
+                fixture
+                    .clients()
+                    .with_tty(key, |tty| !tty
+                        .flags()
+                        .contains(TtyFlags::SYNCING)),
+                "sync stayed open"
+            );
+        }
+
+        /// Given a target requiring full redraw, alignment produces one full-range fallback and no bytes.
+        #[test]
+        fn full_redraw_is_requested_once_without_terminal_output() {
+            // Given
+            use crate::emulator::drawing_context::{DrawingTarget, RedrawRoute};
+            let fixture = PaneFixture::new(1);
+            let ui = fixture
+                .ui()
+                .borrow();
+            let clients = ui.clients();
+            let client = clients.with_clients(|clients| clients.client_keys()[0]);
+            let mut context = DrawingContext::default();
+            ui.mux()
+                .with_registry_and_screens(|_, screens| {
+                    context.capture_drawing_state(
+                        screens
+                            .get(fixture.pane())
+                            .unwrap()
+                            .base(),
+                    )
+                });
+            context
+                .flags_mut()
+                .insert(DrawingFlags::WINDOW_BIGGER);
+            context.set_redraw_route(Some(RedrawRoute::SyncPane));
+            context.set_target(DrawingTarget::Pane {
+                pane: fixture.pane(),
+            });
+            let effects = clients.with_clients_mut(|registry| {
+                let client = registry
+                    .client_mut(client)
+                    .unwrap();
+                let mut written = 0;
+                let mut discarded = 0;
+                let colours = [Colour::Default; crate::kernel::colour::ThemeColour::COUNT];
+                let mut output = TtyOutputContext::new(
+                    clients.tty(),
+                    b"redraw",
+                    ClientFlags::empty(),
+                    crate::kernel::theme::ClientTheme::THEME_UNKNOWN,
+                    &colours,
+                    (&mut written, &mut discarded),
+                    TtyOutputOptions::resolve(false),
+                );
+                client
+                    .tty_mut()
+                    .execute_output(
+                        &mut output,
+                        TtyOutputCommand::Command(ScreenOutputCommand::AlignmentTest, &context),
+                    );
+                output.effects()
+            });
+            assert_eq!(effects.target_redraw, Some((0, 5)), "redraw request count or range changed");
+            // When
+            send_drawing(ui, client, ScreenOutputCommand::AlignmentTest, &context);
+            // Then
+            ui.mux()
+                .with_registry_and_screens_mut(|_, screens| {
+                    let pane = screens
+                        .get_mut(fixture.pane())
+                        .unwrap();
+                    assert_eq!(sync_dirty_rows(pane), &[true; 5], "redraw fallback lost target rows");
+                });
+            assert!(
+                fixture
+                    .tty_bytes(0)
+                    .is_empty(),
+                "redraw fallback sent bytes"
+            );
+        }
+
+        /// Given a blank full-width line, when drawn, then erase bytes are used and cursor suppression is restored.
+        #[test]
+        fn blank_line_uses_erase_and_restores_cursor_flag() {
+            // Given
+            let (fixture, key, _) = fixture();
+            let clients = fixture
+                .borrow()
+                .clients();
+            fixture
+                .clients()
+                .with_tty(key, |tty| {
+                    let mut size = tty.size();
+                    size.width = 12;
+                    tty.set_size(size, tty.cell_pixels());
+                });
+            let mut screen = Screen::default();
+            screen.init(
+                fixture
+                    .borrow()
+                    .screen_resources(),
+                12,
+                1,
+                0,
+            );
+            // When
+            clients
+                .output()
+                .send(
+                    key,
+                    TtyOutputCommand::DrawLine {
+                        screen: &screen,
+                        source: Point::default(),
+                        count: 12,
+                        destination: Point::default(),
+                        style: None,
+                    },
+                );
+            // Then
+            assert_eq!(bytes(&fixture, key), b"end", "blank line output changed");
+            assert!(
+                fixture
+                    .clients()
+                    .with_tty(key, |tty| !tty
+                        .flags()
+                        .contains(TtyFlags::NO_CURSOR)),
+                "drawing leaked cursor suppression"
+            );
+        }
+    }
+
+    fn display_menu(fixture: &PaneFixture) {
+        use crate::kernel::border::BoxLines;
+        use crate::kernel::geometry::Point;
+        use crate::ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags, install_menu, prepare_window_menu};
+
+        let ui = fixture
+            .ui()
+            .borrow();
+        let client = ui
+            .clients()
+            .with_clients(|clients| clients.client_keys()[0]);
+        let window = ui
+            .clients()
+            .with_registry_and_clients(|models, clients| {
+                clients
+                    .client_current_window(models, client)
+                    .and_then(|window| window.key())
+            })
+            .unwrap();
+        let menu = prepare_window_menu(
+            ui,
+            Menu::new(
+                ui.mux()
+                    .widths(),
+                b"menu",
+            ),
+            window,
+            MenuDisplayOptions {
+                flags: MenuFlags::empty(),
+                starting_choice: -1,
+                event: None,
+                position: Point {
+                    x: 6,
+                    y: 1,
+                },
+                lines: BoxLines::BOX_LINES_SINGLE,
+                styles: [None; 3],
+                target: None,
+                callback: None,
+            },
+        );
+        install_menu(ui, window, menu).unwrap();
+        crate::mux::layout::layout_invalidate_scene(ui.mux(), window);
+    }
+
+    #[test]
+    fn visible_ranges_exclude_menu_columns_only_on_covered_rows() {
+        let fixture = PaneFixture::new(1);
+        let ui = fixture
+            .ui()
+            .borrow();
+        display_menu(&fixture);
+        let input = ui.mux();
+        let window = input.with_registry(|registry| {
+            registry
+                .pane(fixture.pane())
+                .unwrap()
+                .window_key()
+                .unwrap()
+        });
+        let menu_area = ui
+            .with_window_ui(window, |ui| ui.menu_area())
+            .flatten();
+
+        for row in 0..5 {
+            let ranges = window_visible_ranges(Some((input, fixture.pane())), menu_area, 0, row, 20);
+            let spans: Vec<_> = ranges
+                .iter()
+                .map(|range| (range.px, range.nx))
+                .collect();
+            if (1..3).contains(&row) {
+                assert_eq!(spans, [(0, 6), (14, 6)]);
+            } else {
+                assert_eq!(spans, [(0, 20)]);
+            }
+        }
+    }
+
+    mod screen_writer {
+        mod collect_buffer {
+            //! Collected commands are pinned through their written terminal bytes and final grid.
+
+            use crate::emulator::drawing_context::DrawingContext;
+            use crate::emulator::screen::Screen;
+            use crate::emulator::screen_output::{DrawingRanges, Redraw, ScreenOutput, ScreenOutputCommand};
+            use crate::emulator::screen_write::WriterScreen;
+            use crate::emulator::screen_write::{ScreenWriter, WriterTarget};
+            use crate::emulator::test_support::screen_write::{
+                clear_line, clear_start_of_line, delete_character, insert_character, scroll_up,
+            };
+            use crate::emulator::writer_dispatch_state::WriterDispatchState;
+            use crate::kernel::cell::Cell;
+            use crate::kernel::cell::GRID_DEFAULT_CELL;
+            use crate::kernel::colour::{AnsiColour, Colour};
+            use crate::kernel::geometry::Point;
+            use crate::kernel::model_key::PaneKey;
+            use crate::text::utf8::Utf8Char;
+            use crate::tty::test_support::term_caps;
+            use crate::ui::UiBorrow;
+            use crate::ui::test_support::PaneFixture;
+            use std::io::Write;
+
+            fn record_cell(out: &mut Vec<u8>, cell: &Cell) -> std::io::Result<()> {
+                out.extend_from_slice(
+                    cell.character
+                        .as_bytes(),
+                );
+                write!(
+                    out,
+                    "/{:x}/{:x}/{:?}/{:?}",
+                    cell.attributes
+                        .bits(),
+                    cell.flags
+                        .bits(),
+                    cell.foreground,
+                    cell.background
+                )
+            }
+
+            /// Observes reply ordering at the actual flush initializer, forwarding all emission unchanged.
+            struct ReplyOrderedOutput<'a> {
+                ui: UiBorrow<'a>,
+                dispatch: crate::ui::screen_dispatch::ScreenDispatch<'a>,
+                initializations: std::cell::Cell<usize>,
+            }
+
+            impl ScreenOutput for ReplyOrderedOutput<'_> {
+                fn install_pane_target(&self, context: &mut DrawingContext, pane: PaneKey) {
+                    self.ui
+                        .mux()
+                        .with_registry_and_pane_process(|registry, processes| {
+                            let pane = registry
+                                .pane_keys()
+                                .next()
+                                .expect("reply pane is registered");
+                            let record = processes
+                                .get(pane)
+                                .unwrap();
+                            let endpoint = record
+                                .io()
+                                .endpoint()
+                                .unwrap();
+                            assert_eq!(
+                                endpoint.pending_write_bytes(),
+                                b"\x1b[1;2R".len(),
+                                "reply was overtaken"
+                            );
+                        });
+                    self.initializations
+                        .set(
+                            self.initializations
+                                .get()
+                                + 1,
+                        );
+                    ScreenOutput::install_pane_target(&self.dispatch, context, pane);
+                }
+                fn pane_needs_sync(&self, pane: PaneKey) -> bool {
+                    ScreenOutput::pane_needs_sync(&self.dispatch, pane)
+                }
+                fn send(
+                    &self,
+                    state: &mut WriterDispatchState,
+                    screen: &mut WriterScreen<'_>,
+                    command: ScreenOutputCommand<'_>,
+                    context: &mut DrawingContext,
+                ) {
+                    ScreenOutput::send(&self.dispatch, state, screen, command, context);
+                }
+                fn redraw_line(
+                    &self,
+                    state: &mut WriterDispatchState,
+                    screen: &mut WriterScreen<'_>,
+                    context: &mut DrawingContext,
+                    y: u32,
+                ) {
+                    ScreenOutput::redraw_line(&self.dispatch, state, screen, context, y);
+                }
+                fn redraw_pane(
+                    &self,
+                    state: &mut WriterDispatchState,
+                    screen: &mut WriterScreen<'_>,
+                    context: &mut DrawingContext,
+                ) {
+                    ScreenOutput::redraw_pane(&self.dispatch, state, screen, context);
+                }
+                fn dispatch_or_redraw(
+                    &self,
+                    state: &mut WriterDispatchState,
+                    screen: &mut WriterScreen<'_>,
+                    context: &mut DrawingContext,
+                    command: ScreenOutputCommand<'_>,
+                    redraw: Redraw,
+                ) {
+                    ScreenOutput::dispatch_or_redraw(&self.dispatch, state, screen, context, command, redraw);
+                }
+                fn redraw(&self, context: &DrawingContext, row: u32, count: u32) {
+                    ScreenOutput::redraw(&self.dispatch, context, row, count);
+                }
+                fn pane_is_obscured(&self, pane: PaneKey) -> bool {
+                    ScreenOutput::pane_is_obscured(&self.dispatch, pane)
+                }
+                fn uncovered_ranges(
+                    &self,
+                    pane: PaneKey,
+                    screen: &mut WriterScreen<'_>,
+                    x: i32,
+                    y: i32,
+                    width: u32,
+                ) -> DrawingRanges {
+                    ScreenOutput::uncovered_ranges(&self.dispatch, pane, screen, x, y, width)
+                }
+                fn pane_offset(&self, pane: PaneKey) -> Point<i32> {
+                    ScreenOutput::pane_offset(&self.dispatch, pane)
+                }
+                fn cursor_moved(&self, pane: PaneKey) {
+                    ScreenOutput::cursor_moved(&self.dispatch, pane);
+                }
+                fn send_sync_scroll(
+                    &self,
+                    state: &mut WriterDispatchState,
+                    screen: &mut WriterScreen<'_>,
+                    context: &mut DrawingContext,
+                    count: u32,
+                ) {
+                    ScreenOutput::send_sync_scroll(&self.dispatch, state, screen, context, count);
+                }
+            }
+
+            /// Exercises overlapping runs, wraps, wide cells, edits, region scrolls,
+            /// oversized scroll counts and text still pending at finish.
+            fn drive(writer: &mut ScreenWriter<'_>) {
+                let plain = GRID_DEFAULT_CELL;
+                let mut red = plain;
+                red.foreground = Colour::Basic(AnsiColour::Red);
+                let blue = Colour::Basic(AnsiColour::Blue);
+                type_ascii(writer, b"hello world", &plain);
+                crate::emulator::test_support::screen_write::collect_end(writer);
+                writer.cursor_move(Some(2), Some(0), false);
+                type_ascii(writer, b"XY", &red);
+                crate::emulator::test_support::screen_write::collect_end(writer);
+                writer.cursor_move(Some(0), Some(0), false);
+                type_ascii(writer, b"ab", &plain);
+                crate::emulator::test_support::screen_write::collect_end(writer);
+                writer.cursor_move(Some(9), Some(0), false);
+                type_ascii(writer, b"Z", &red);
+                crate::emulator::test_support::screen_write::collect_end(writer);
+                writer.cursor_move(Some(7), Some(0), false);
+                writer.clear_end_of_line(blue);
+                writer.cursor_move(Some(1), Some(0), false);
+                clear_start_of_line(writer, Colour::Default);
+
+                writer.cursor_move(Some(6), Some(1), false);
+                type_ascii(writer, b"wrapping-run", &plain);
+                crate::emulator::test_support::screen_write::collect_end(writer);
+                writer.nputs(-1, &plain, |out| out.bytes("\u{4e16}a".as_bytes()));
+
+                writer.cursor_move(Some(0), Some(3), false);
+                type_ascii(writer, b"line3", &plain);
+                crate::emulator::test_support::screen_write::collect_end(writer);
+                writer.insert_line(1, Colour::Default);
+                writer.cursor_move(Some(4), Some(3), false);
+                type_ascii(writer, b"mid", &red);
+                crate::emulator::test_support::screen_write::collect_end(writer);
+                insert_character(writer, 2, blue);
+                delete_character(writer, 1, Colour::Default);
+                writer.clear_character(2, blue);
+                writer.delete_line(1, Colour::Default);
+
+                writer.scroll_region(1, 4);
+                writer.cursor_move(Some(0), Some(4), false);
+                for text in [&b"one"[..], b"two", b"three"] {
+                    type_ascii(writer, text, &plain);
+                    crate::emulator::test_support::screen_write::collect_end(writer);
+                    writer.carriage_return();
+                    writer.linefeed(false, Colour::Default);
+                }
+                scroll_up(writer, 2, blue);
+                type_ascii(writer, b"after", &red);
+                crate::emulator::test_support::screen_write::collect_end(writer);
+                writer.linefeed(false, blue);
+                scroll_up(writer, 9, Colour::Default);
+                type_ascii(writer, b"kept", &plain);
+                crate::emulator::test_support::screen_write::collect_end(writer);
+
+                writer.scroll_region(0, 5);
+                writer.cursor_move(Some(3), Some(5), false);
+                type_ascii(writer, b"tail", &red);
+                crate::emulator::test_support::screen_write::collect_end(writer);
+                clear_line(writer, blue);
+                writer.cursor_move(Some(2), Some(2), false);
+                type_ascii(writer, b"pending", &plain);
+            }
+
+            fn type_ascii(writer: &mut ScreenWriter<'_>, text: &[u8], template: &Cell) {
+                for &byte in text {
+                    let mut cell = *template;
+                    cell.character = Utf8Char::from_byte(byte);
+                    crate::emulator::test_support::screen_write::collect_add(writer, &cell);
+                }
+            }
+
+            fn fnv1a(bytes: &[u8]) -> u64 {
+                bytes
+                    .iter()
+                    .fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+                        // Wraps like C: FNV-1a multiplies modulo 2^64.
+                        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+                    })
+            }
+
+            /// Given collected edits, wraps and scrolls, when dispatched, then the terminal and final grid stay pinned.
+            #[test]
+            fn collected_bytes_and_grid_keep_order_and_clipping() {
+                use crate::kernel::geometry::Size;
+
+                // Given
+                let runtime = crate::runtime::build_current_thread().unwrap();
+                let _entered = runtime.enter();
+                let fixture = PaneFixture::new(1);
+                let ui = fixture
+                    .ui()
+                    .borrow();
+                let mux = ui.mux();
+                let client = ui
+                    .clients()
+                    .with_clients(|clients| clients.client_keys()[0]);
+                mux.with_registry_mut(|registry| {
+                    let pane = registry
+                        .pane(fixture.pane())
+                        .unwrap();
+                    let window = pane
+                        .window_key()
+                        .unwrap();
+                    crate::mux::test_support::window::set_size(
+                        registry
+                            .window_mut(window)
+                            .unwrap(),
+                        Size {
+                            width: 12,
+                            height: 6,
+                        },
+                    );
+                });
+                fixture
+                    .ui()
+                    .resize_pane(
+                        fixture.pane(),
+                        Size {
+                            width: 12,
+                            height: 6,
+                        },
+                    );
+                mux.with_registry_mut(|registry| {
+                    registry
+                        .pane_mut(fixture.pane())
+                        .unwrap()
+                        .id();
+                    mux.screens()
+                        .remove_flags(fixture.pane(), crate::emulator::pane_screens::ScreenFlags::REDRAW);
+                });
+                let mut term = Box::new(term_caps::unregistered(b"test"));
+                for capability in [
+                    b"cup=C%i%p1%d;%p2%d;".as_slice(),
+                    b"sgr0=Z",
+                    b"setaf=F%p1%d;",
+                    b"setab=B%p1%d;",
+                    b"colors=8",
+                    b"bce=1",
+                    b"el=E",
+                    b"el1=L",
+                    b"ech=X%p1%d;",
+                    b"ich=I%p1%d;",
+                    b"dch=D%p1%d;",
+                    b"il=A%p1%d;",
+                    b"il1=A",
+                    b"dl=Q%p1%d;",
+                    b"dl1=Q",
+                    b"csr=R%p1%d;%p2%d;",
+                    b"indn=N%p1%d;",
+                    b"ri=U",
+                    b"clear=K",
+                ] {
+                    term.apply(capability, false);
+                }
+                ui.clients()
+                    .with_clients_mut(|clients| {
+                        let client = clients
+                            .client_mut(client)
+                            .unwrap();
+                        client.mark_utf8();
+                        let tty = client.tty_mut();
+                        tty.install_term(term);
+                        tty.set_size(
+                            Size {
+                                width: 12,
+                                height: 6,
+                            },
+                            Size::default(),
+                        );
+                    });
+                let mut screen = Screen::default();
+                screen.init(ui.screen_resources(), 12, 6, 0);
+
+                // When
+                ui.with_pane_writer(fixture.pane(), |borrow| {
+                    let mut writer = ScreenWriter::start_pane(borrow, fixture.pane(), &mut screen);
+                    drive(&mut writer);
+                    writer.finish();
+                });
+
+                // Then
+                let output = fixture
+                    .ui()
+                    .clients()
+                    .bytes(client);
+                let mut grid = Vec::new();
+                let cursor = screen.cursor();
+                let (upper, lower) = screen.scroll_region();
+                writeln!(grid, "cursor {},{} region {}-{}", cursor.x, cursor.y, upper, lower).unwrap();
+                for y in 0..6 {
+                    for x in 0..12 {
+                        let cell = screen
+                            .grid()
+                            .view_cell(x, y);
+                        record_cell(&mut grid, &cell).unwrap();
+                        grid.push(b' ');
+                    }
+                    grid.push(b'\n');
+                }
+                assert_eq!(
+                    output,
+                    b"C3;7;Z\xe4\xb8\x96aC1;2;LC1;3;F1;XYZo wB4;EC2;7;Zwrapping-run\r\nline3R0;5;C4;6;A1;C4;5;F1;midZB4;I2;ZD1;B4;X2;ZQ1;C1;1;R1;4;C1;1;N3;B4;N3;ZN4;\r\nE\r\nE\r\nEC5;5;LC5;6;keptEC3;3;pendingB4;C6;1;E",
+                    "collected output order or clipping changed",
+                );
+                assert_eq!(fnv1a(&grid), 14_634_537_783_506_196_108, "grid: {}", String::from_utf8_lossy(&grid));
+            }
+
+            /// Given collected text around a query, when parsed, then the reply precedes all TTY commands.
+            #[test]
+            fn reply_precedes_collected_output() {
+                use crate::emulator::input::{InputOwner, InputParserHandle, input_parse_screen};
+                use crate::runtime::NativeEndpoint;
+
+                // Given
+                let runtime = crate::runtime::build_current_thread().unwrap();
+                let _entered = runtime.enter();
+                let fixture = PaneFixture::new(1);
+                let ui = fixture
+                    .ui()
+                    .borrow();
+                let (stream, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+                let endpoint = NativeEndpoint::create(stream.into(), true, true);
+                ui.mux()
+                    .with_pane_process_mut(fixture.pane(), |record| {
+                        record
+                            .io_mut()
+                            .install_endpoint(endpoint)
+                    })
+                    .unwrap();
+                let parser = ui.with_paneless_input(|input| {
+                    InputParserHandle::new(input, InputOwner::Pane(fixture.pane()))
+                });
+                let mut screen = Screen::default();
+                screen.init(ui.screen_resources(), 80, 24, 0);
+                let client = ui
+                    .clients()
+                    .with_clients(|clients| clients.client_keys()[0]);
+                ui.clients()
+                    .with_clients_mut(|clients| {
+                        let client = clients
+                            .client_mut(client)
+                            .unwrap();
+                        let tty = client.tty_mut();
+                        let mut term = Box::new(term_caps::unregistered(b"test"));
+                        term.apply(b"cup=C%i%p1%d;%p2%d;", false);
+                        term.apply(b"sgr0=Z", false);
+                        tty.install_term(term);
+                    });
+                // When
+                ui.emulator()
+                    .with_input_parser(parser.owner(), |parser| {
+                        ui.with_pane_writer(fixture.pane(), |borrow| {
+                            let mut writer = ScreenWriter::start_pane(borrow, fixture.pane(), &mut screen);
+                            ui.with_paneless_input(|input| {
+                                crate::emulator::test_support::input::PendingInput::parse_collecting(
+                                    parser,
+                                    input,
+                                    &mut writer,
+                                    b"A\x1b[6nB",
+                                )
+                            });
+                            crate::emulator::test_support::screen_write::collect_end(&mut writer);
+                            assert!(
+                                fixture
+                                    .ui()
+                                    .clients()
+                                    .bytes(client)
+                                    .is_empty(),
+                                "text escaped before the observed flush"
+                            );
+                            let output = ReplyOrderedOutput {
+                                ui,
+                                dispatch: crate::ui::screen_dispatch::ScreenDispatch::new(ui),
+                                initializations: std::cell::Cell::new(0),
+                            };
+                            for row in 0..24 {
+                                ui.with_pane_writer(fixture.pane(), |borrow| {
+                                    writer.flush_collected_row(
+                                        crate::emulator::writer_borrow::WriterBorrow::new(
+                                            borrow.screens(),
+                                            borrow.emulator(),
+                                            borrow.deadlines(),
+                                            &output,
+                                            borrow.history(),
+                                            borrow.pane(),
+                                        ),
+                                        row,
+                                    );
+                                });
+                            }
+                            assert!(
+                                output
+                                    .initializations
+                                    .get()
+                                    > 0,
+                                "initialization boundary was not exercised"
+                            );
+                            writer.finish();
+                        });
+                    })
+                    .unwrap();
+                // Then
+                let output = fixture
+                    .ui()
+                    .clients()
+                    .bytes(client);
+                assert_eq!(output, b"C1;1;ZAB", "collected bytes changed");
+                // The byte oracle uses the production capture constructor, not a reply recorder on the live parser.
+                let captured = crate::ui::test_support::reply_parser(fixture.ui(), InputOwner::default());
+                screen.set_cursor(Point::default());
+                ui.emulator()
+                    .with_input_parser(captured.owner(), |parser| {
+                        ui.with_paneless_input(|input| {
+                            input_parse_screen(
+                                input,
+                                parser,
+                                &mut screen,
+                                None,
+                                WriterTarget::Detached,
+                                b"A\x1b[6nB",
+                            )
+                        });
+                        assert_eq!(
+                            crate::emulator::test_support::input::ReplyCapture::take_replies(parser),
+                            b"\x1b[1;2R",
+                            "reply bytes changed"
+                        );
+                    })
+                    .unwrap();
+                ui.with_paneless_input(|input| captured.release(input));
+                ui.with_paneless_input(|input| parser.release(input));
+                assert_eq!(
+                    crate::emulator::test_support::input::parser_count(
+                        fixture
+                            .ui()
+                            .emulator()
+                            .emulator()
+                    ),
+                    1
+                );
+            }
+        }
+
+        mod screen_access {
+            use crate::emulator::screen_write::ScreenWriter;
+            use crate::kernel::cell::GRID_DEFAULT_CELL;
+            use crate::ui::test_support::PaneFixture;
+
+            /// Given a moved pane screen, when changed through the writer, then finish restores those changes.
+            #[test]
+            fn moved_screen_changes_return_to_the_pane() {
+                // Given
+                let runtime = crate::runtime::build_current_thread().unwrap();
+                let _entered = runtime.enter();
+                let fixture = PaneFixture::new(1);
+                let ui = fixture
+                    .ui()
+                    .borrow();
+                ui.with_pane_writer(fixture.pane(), |borrow| {
+                    let mut writer = ScreenWriter::start_moved(borrow, fixture.pane());
+
+                    // When
+                    writer
+                        .screen_mut()
+                        .set_cursor_x(2);
+                    writer.put_char(&GRID_DEFAULT_CELL, b'M');
+                    assert_eq!(
+                        writer
+                            .screen()
+                            .cursor_x(),
+                        3,
+                        "moved writer did not use the changed cursor"
+                    );
+                    writer.finish();
+                });
+
+                // Then
+                ui.mux()
+                    .with_registry_and_screens(|_, screens| {
+                        let pane = screens
+                            .get(fixture.pane())
+                            .unwrap();
+                        let screen = pane.base();
+                        assert_eq!(screen.cursor_x(), 3, "restored screen lost the cursor change");
+                        let cell = screen
+                            .grid()
+                            .view_cell(2, 0);
+                        assert_eq!(
+                            cell.character
+                                .as_bytes(),
+                            b"M",
+                            "pane lost the write"
+                        );
+                    });
+            }
+        }
+
+        mod pane_boundaries {
+            use crate::emulator::screen_write::ScreenWriter;
+            use crate::kernel::cell::GRID_DEFAULT_CELL;
+            use crate::text::utf8::Utf8Char;
+            use crate::ui::test_support::PaneFixture;
+
+            /// A redraw raised during writing must suppress that batch's later collected output.
+            #[test]
+            fn redraw_is_visible_before_the_same_writer_finishes() {
+                let runtime = crate::runtime::build_current_thread().unwrap();
+                let _entered = runtime.enter();
+                let fixture = PaneFixture::new(1);
+                let ui = fixture
+                    .ui()
+                    .borrow();
+                let mux = ui.mux();
+                let key = fixture.pane();
+                ui.with_pane_writer(key, |borrow| {
+                    let mut writer = ScreenWriter::start_moved(borrow, key);
+                    let mut cell = GRID_DEFAULT_CELL;
+                    cell.character = Utf8Char::from_byte(b'A');
+                    crate::emulator::test_support::screen_write::collect_add(&mut writer, &cell);
+                    writer.released(|| {
+                        assert!(
+                            !mux.screens()
+                                .drawing_suppressed(key)
+                        );
+                        mux.screens()
+                            .mark_redraw(key);
+                        assert!(
+                            mux.screens()
+                                .drawing_suppressed(key)
+                        );
+                        assert!(
+                            mux.screens()
+                                .pane_redraw_pending(key)
+                        );
+                    });
+                    writer.finish();
+                });
+                assert!(
+                    fixture
+                        .tty_bytes(0)
+                        .is_empty()
+                );
+                mux.screens()
+                    .with_pane(key, |screens| {
+                        assert_eq!(
+                            screens
+                                .base()
+                                .grid()
+                                .view_cell(0, 0)
+                                .character
+                                .as_bytes(),
+                            b"A"
+                        );
+                    })
+                    .unwrap();
+            }
+        }
+    }
 
     mod prepared_tty_dispatch {
         use super::*;
+        use crate::client::test_support::client_registry;
+        use crate::config::options::OptionDef;
         use crate::emulator::screen::Screen;
-        use crate::emulator::test_support::input::PaneFixture;
         use crate::kernel::model_key::SessionKey;
-        use crate::tty::test_support;
+        use crate::tty::test_support::term_caps;
         use std::ptr;
 
         /// Readiness precedes selection, and Stop prevents selecting the next client.
@@ -921,9 +2011,11 @@ mod tests {
             ];
             for (outcome, expected) in outcomes {
                 let fixture = PaneFixture::new(2);
-                let core = fixture.core();
-                let mux = core.mux_borrow();
-                let client_input = core.client_borrow();
+                let ui = fixture
+                    .ui()
+                    .borrow();
+                let mux = ui.mux();
+                let client_input = ui.clients();
                 let clients = client_input.with_clients(|clients| {
                     clients
                         .active_client_keys()
@@ -934,9 +2026,9 @@ mod tests {
                         .mark_redraw(fixture.pane());
                 } else if outcome == "skip" {
                     // Keep the first client ready, but attach it to a session not showing the pane.
-                    let other = crate::server::session_lifecycle::create_session(
-                        core.server_borrow(),
-                        crate::mux::session::SessionInit {
+                    let other = fixture
+                        .ui()
+                        .create_session(crate::mux::session::SessionInit {
                             prefix: None,
                             name: Some(b"other"),
                             cwd: None,
@@ -945,8 +2037,7 @@ mod tests {
                                 crate::config::options::OptionScope::SESSION,
                             ))),
                             termios: None,
-                        },
-                    );
+                        });
                     client_input.with_registry_and_clients_mut(|registry, clients| {
                         let first = clients.client_keys()[0];
                         clients
@@ -977,7 +2068,7 @@ mod tests {
                         )
                     })
                     .unwrap();
-                let output = ScreenDispatch::new(core.ui_borrow());
+                let output = ScreenDispatch::new(ui);
                 let mut selected = Vec::new();
                 output.send_prepared(prepared, |context, client| {
                     selected.push(client);
@@ -994,20 +2085,17 @@ mod tests {
             }
         }
 
-        fn ready_client(core: &CoreState, session: SessionKey, name: &[u8]) -> ClientKey {
-            let key = crate::client::test_support::register_test_client_with_flags_and_session(
-                core,
-                name,
-                ClientFlags::TERMINAL,
-                Some(session),
-            );
-            core.client_borrow()
+        fn ready_client(fixture: &UiFixture, session: SessionKey, name: &[u8]) -> ClientKey {
+            let key = fixture.client_with(name, ClientFlags::TERMINAL, Some(session));
+            fixture
+                .borrow()
+                .clients()
                 .with_clients_mut(|clients| {
                     clients
                         .client_mut(key)
                         .unwrap()
                         .tty_mut()
-                        .install_term(Box::new(crate::tty::term::TermCaps::new(b"snapshot", None)));
+                        .install_term(Box::new(term_caps::unregistered(b"snapshot")));
                 });
             key
         }
@@ -1015,9 +2103,11 @@ mod tests {
         #[test]
         fn each_send_snapshots_accept_order_and_rechecks_retained_storage() {
             let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            let client_input = core.client_borrow();
+            let ui = fixture
+                .ui()
+                .borrow();
+            let mux = ui.mux();
+            let client_input = ui.clients();
             let first = client_input.with_clients(|clients| clients.active_client_keys()[0]);
             let session = client_input.with_clients(|clients| {
                 let client = clients
@@ -1027,8 +2117,8 @@ mod tests {
                     .session_key()
                     .unwrap()
             });
-            let retained = ready_client(core, session, b"retained");
-            let removed = ready_client(core, session, b"removed");
+            let retained = ready_client(fixture.ui(), session, b"retained");
+            let removed = ready_client(fixture.ui(), session, b"removed");
             let mut context = DrawingContext::default();
             context.set_client_route(Some(ClientRoute::PaneClients));
             context.set_target(DrawingTarget::Pane {
@@ -1037,7 +2127,7 @@ mod tests {
             let mut added = None;
             let mut removed_owner = None;
             let mut selected = Vec::new();
-            let output = ScreenDispatch::new(core.ui_borrow());
+            let output = ScreenDispatch::new(ui);
 
             // Step 1: mutate membership after the snapshot, before the next readiness check.
             let prepared = mux
@@ -1053,11 +2143,11 @@ mod tests {
             output.send_prepared(prepared, |context, client| {
                 selected.push(client);
                 if client == first {
-                    added = Some(ready_client(core, session, b"added"));
+                    added = Some(ready_client(fixture.ui(), session, b"added"));
                     removed_owner = client_input.with_clients_mut(|clients| {
                         assert!(clients.detach_client(retained));
                         assert!(clients.detach_client(removed));
-                        assert_eq!(clients.unpin_client(removed), Ok(0));
+                        assert_eq!(client_registry::unpin_client(clients, removed), Ok(0));
                         clients.remove_client(removed)
                     });
                 }
@@ -1067,8 +2157,20 @@ mod tests {
             // Readiness deliberately resolves client(), not active_client(): retained storage still receives output.
             assert_eq!(selected, [first, retained]);
             assert_eq!(fixture.tty_bytes(0), b"first");
-            assert_eq!(test_support::tty_bytes(core, retained), b"first");
-            assert_eq!(test_support::tty_bytes(core, added), b"");
+            assert_eq!(
+                fixture
+                    .ui()
+                    .clients()
+                    .bytes(retained),
+                b"first"
+            );
+            assert_eq!(
+                fixture
+                    .ui()
+                    .clients()
+                    .bytes(added),
+                b""
+            );
             let removed_tty = removed_owner
                 .as_ref()
                 .unwrap()
@@ -1093,16 +2195,37 @@ mod tests {
             });
             assert_eq!(selected, [first, added]);
             assert_eq!(fixture.tty_bytes(0), b"firstsecond");
-            assert_eq!(test_support::tty_bytes(core, added), b"second");
-            assert_eq!(test_support::tty_bytes(core, retained), b"");
+            assert_eq!(
+                fixture
+                    .ui()
+                    .clients()
+                    .bytes(added),
+                b"second"
+            );
+            assert_eq!(
+                fixture
+                    .ui()
+                    .clients()
+                    .bytes(retained),
+                b""
+            );
         }
 
         #[test]
         fn prepared_dispatch_borrows_payloads_but_not_the_screen() {
-            let core = test_support::drawing_core();
+            let fixture = UiFixture::new();
+            let globals = fixture
+                .borrow()
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(OptionDef::find(b"extended-keys").expect("extended-keys is a known option"), None);
             let mut screen = Screen::default();
             screen.init(
-                core.ui_borrow()
+                fixture
+                    .borrow()
                     .screen_resources(),
                 12,
                 6,
@@ -1130,7 +2253,7 @@ mod tests {
             };
             assert!(ptr::eq(borrowed_cell, &cell));
             assert!(ptr::eq(borrowed_bytes.as_ptr(), bytes.as_ptr()));
-            let output = ScreenDispatch::new(core.ui_borrow());
+            let output = ScreenDispatch::new(fixture.borrow());
             output.send_prepared(prepared, |context, client| output.select_client(context, client));
             assert_eq!(screen.cursor_x(), 7);
         }
@@ -1138,7 +2261,7 @@ mod tests {
 
     #[test]
     fn range_projection_preserves_inline_spans_and_reuses_spilled_storage() {
-        use crate::emulator::screen_output::visible_width;
+        use crate::emulator::test_support::screen_output::visible_width;
 
         for count in [0, 1, 2, 3, 8] {
             let ranges: SmallVec<[VisibleRange; 2]> = (0..count)
@@ -1206,17 +2329,17 @@ mod tests {
 
     #[test]
     fn sync_redraw_callback_marks_only_the_given_rows() {
-        let fixture = crate::emulator::test_support::input::PaneFixture::new(0);
-        let core = fixture.core();
-        let mux = core.mux_borrow();
+        let fixture = PaneFixture::new(0);
+        let ui = fixture
+            .ui()
+            .borrow();
+        let mux = ui.mux();
         mux.with_registry_and_screens_mut(|_, screens| {
             let pane = screens
                 .get_mut(fixture.pane())
                 .unwrap();
-            pane.sync_output_mut()
-                .scroll(5, 1, 4, 1, Colour::Default);
-            pane.sync_dirty_rows_mut()
-                .fill(false);
+            scroll_dirty_rows(pane.sync_output_mut(), 5, 1, 4, 1, Colour::Default);
+            pane_screens::sync_dirty_rows(pane).fill(false);
         });
         let mut context = DrawingContext::default();
         context.set_target(DrawingTarget::Pane {
@@ -1231,13 +2354,14 @@ mod tests {
             )
         });
         context.set_redraw_route(Some(RedrawRoute::SyncPane));
-        ScreenDispatch::new(core.ui_borrow()).redraw(&context, 2, 1);
+        ScreenDispatch::new(ui).redraw(&context, 2, 1);
         mux.with_registry_and_screens_mut(|_, screens| {
             assert_eq!(
-                screens
-                    .get_mut(fixture.pane())
-                    .unwrap()
-                    .sync_dirty_rows_mut(),
+                pane_screens::sync_dirty_rows(
+                    screens
+                        .get_mut(fixture.pane())
+                        .unwrap()
+                ),
                 &[false, false, true, false, false]
             );
         });
@@ -1245,22 +2369,23 @@ mod tests {
 
     #[test]
     fn redraw_callback_damages_only_requested_rows_without_pane_redraw() {
-        let fixture = crate::emulator::test_support::input::PaneFixture::new(0);
-        let core = fixture.core();
+        let fixture = PaneFixture::new(0);
+        let ui = fixture
+            .ui()
+            .borrow();
         let mut context = DrawingContext::default();
         context.set_target(DrawingTarget::Pane {
             pane: fixture.pane(),
         });
         context.set_redraw_route(Some(RedrawRoute::Pane));
-        ScreenDispatch::new(core.ui_borrow()).redraw(&context, 2, 1);
-        core.mux_borrow()
+        ScreenDispatch::new(ui).redraw(&context, 2, 1);
+        ui.mux()
             .with_registry(|registry| {
                 let pane = registry
                     .pane(fixture.pane())
                     .unwrap();
                 assert!(
-                    !core
-                        .mux_borrow()
+                    !ui.mux()
                         .screens()
                         .pane_redraw_pending(pane.model_key())
                 );
@@ -1288,17 +2413,17 @@ mod tests {
 
     #[test]
     fn enclosing_floating_pane_obscures_the_tiled_pane() {
-        use crate::emulator::test_support::input::PaneFixture;
         use crate::kernel::geometry::Size;
         use crate::mux::spawn::SpawnFlags;
-        use crate::server::layout_fix::resize_pane;
 
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let fixture = PaneFixture::new(0);
-        let core = fixture.core();
-        let window = core
-            .mux_borrow()
+        let ui = fixture
+            .ui()
+            .borrow();
+        let window = ui
+            .mux()
             .with_registry(|registry| {
                 registry
                     .pane(fixture.pane())
@@ -1306,15 +2431,16 @@ mod tests {
                     .window_key()
                     .unwrap()
             });
-        let floating =
-            crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, SpawnFlags::FLOATING);
-        core.mux_borrow()
+        let floating = fixture
+            .ui()
+            .add_pane(window, None, SpawnFlags::FLOATING);
+        ui.mux()
             .with_registry_mut(|registry| {
-                let cell = registry
+                let tree = registry
                     .window_mut(window)
                     .unwrap()
-                    .layout_mut()
-                    .create(None);
+                    .layout_mut();
+                let cell = crate::mux::test_support::layout_tree::create(tree, None);
                 registry
                     .window_mut(window)
                     .unwrap()
@@ -1336,108 +2462,33 @@ mod tests {
                     y: 1,
                 });
             });
-        resize_pane(
-            core.server_borrow(),
-            floating,
-            Size {
-                width: 18,
-                height: 5,
-            },
-        );
-        resize_pane(
-            core.server_borrow(),
-            fixture.pane(),
-            Size {
-                width: 8,
-                height: 3,
-            },
-        );
-
-        let output = ScreenDispatch::new(core.ui_borrow());
-        assert!(WriterDispatchState::for_pane(fixture.pane()).pane_is_obscured(&output));
-        assert!(!WriterDispatchState::for_pane(floating).pane_is_obscured(&output));
-    }
-
-    #[test]
-    fn menu_overlap_obscures_but_touching_edges_do_not() {
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::kernel::border::BoxLines;
-        use crate::kernel::geometry::Size;
-        use crate::server::layout_fix::resize_pane;
-        use crate::server::window_menu::display_menu as menu_display;
-        use crate::ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
-
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let fixture = PaneFixture::new(1);
-        let core = fixture.core();
-        let mux = core.mux_borrow();
-        let client = core
-            .client_borrow()
-            .with_clients(|clients| clients.client_keys()[0]);
-        menu_display(
-            core.server_borrow(),
-            Menu::new(mux.widths(), b"menu"),
-            client,
-            MenuDisplayOptions {
-                flags: MenuFlags::empty(),
-                starting_choice: -1,
-                event: None,
-                position: Point {
-                    x: 6,
-                    y: 1,
+        fixture
+            .ui()
+            .resize_pane(
+                floating,
+                Size {
+                    width: 18,
+                    height: 5,
                 },
-                lines: BoxLines::BOX_LINES_SINGLE,
-                styles: [None; 3],
-                target: None,
-                callback: None,
-            },
-        )
-        .unwrap();
+            );
+        fixture
+            .ui()
+            .resize_pane(
+                fixture.pane(),
+                Size {
+                    width: 8,
+                    height: 3,
+                },
+            );
 
-        let output = ScreenDispatch::new(core.ui_borrow());
-        assert!(WriterDispatchState::for_pane(fixture.pane()).pane_is_obscured(&output));
-        mux.with_registry_mut(|registry| {
-            registry
-                .pane_mut(fixture.pane())
-                .unwrap()
-                .set_position(Point {
-                    x: 14,
-                    y: 1,
-                })
-        });
-        // Keep the pane inside the window so only menu intersection is tested.
-        resize_pane(
-            core.server_borrow(),
-            fixture.pane(),
-            Size {
-                width: 6,
-                height: 3,
-            },
-        );
-        assert!(!WriterDispatchState::for_pane(fixture.pane()).pane_is_obscured(&output));
-        mux.with_registry_mut(|registry| {
-            registry
-                .pane_mut(fixture.pane())
-                .unwrap()
-                .set_position(Point {
-                    x: 0,
-                    y: 3,
-                })
-        });
-        resize_pane(
-            core.server_borrow(),
-            fixture.pane(),
-            Size {
-                width: 20,
-                height: 2,
-            },
-        );
-        assert!(!WriterDispatchState::for_pane(fixture.pane()).pane_is_obscured(&output));
+        let output = ScreenDispatch::new(ui);
+        assert!(screen_output::pane_is_obscured(&mut screen_output::dispatch_for_pane(fixture.pane()), &output));
+        assert!(!screen_output::pane_is_obscured(&mut screen_output::dispatch_for_pane(floating), &output));
     }
 
     #[test]
     fn initializer_palette_defaults_follow_the_pure_initializer() {
+        use crate::config::options::OptionDef;
         use crate::emulator::screen::Screen;
         use crate::emulator::screen_write::WriterTarget;
         use crate::kernel::colour::{AnsiColour, ColourPalette};
@@ -1454,19 +2505,35 @@ mod tests {
                 .foreground = Colour::Basic(AnsiColour::Red);
         }
 
-        let core = crate::tty::test_support::drawing_core();
+        let fixture = UiFixture::new();
+        let globals = fixture
+            .borrow()
+            .mux()
+            .globals();
+        globals
+            .global_options()
+            .borrow_mut()
+            .set_default(OptionDef::find(b"extended-keys").expect("extended-keys is a known option"), None);
         let mut screen = Screen::default();
         screen.init(
-            core.ui_borrow()
+            fixture
+                .borrow()
                 .screen_resources(),
             12,
             6,
             0,
         );
         let mut screen = WriterScreen::from(&mut screen);
-        let mut state = WriterDispatchState::for_callback(Some(initialize), WriterTarget::Detached);
+        let mut state = screen_output::dispatch_for_callback(Some(initialize), WriterTarget::Detached);
         let mut context = DrawingContext::default();
-        state.initialize(&ScreenDispatch::new(core.ui_borrow()), &mut screen, &mut context, false, false);
+        screen_output::initialize(
+            &mut state,
+            &ScreenDispatch::new(fixture.borrow()),
+            &mut screen,
+            &mut context,
+            false,
+            false,
+        );
         assert_eq!(
             context
                 .defaults()
@@ -1486,45 +2553,41 @@ mod tests {
     #[test]
     fn sync_scroll_restores_each_previous_redraw_route_after_fanout() {
         use crate::emulator::screen::Screen;
-        use crate::emulator::test_support::input::PaneFixture;
 
         let fixture = PaneFixture::new(1);
-        let core = fixture.core();
+        let ui = fixture
+            .ui()
+            .borrow();
         let mut screen = Screen::default();
-        screen.init(
-            core.ui_borrow()
-                .screen_resources(),
-            20,
-            5,
-            0,
-        );
+        screen.init(ui.screen_resources(), 20, 5, 0);
         let mut screen = WriterScreen::from(&mut screen);
-        let mut state = WriterDispatchState::for_pane(fixture.pane());
+        let mut state = screen_output::dispatch_for_pane(fixture.pane());
         let mut context = DrawingContext::default();
-        let output = ScreenDispatch::new(core.ui_borrow());
-        state.initialize(&output, &mut screen, &mut context, false, false);
+        let output = ScreenDispatch::new(ui);
+        screen_output::initialize(&mut state, &output, &mut screen, &mut context, false, false);
         for previous in [None, Some(RedrawRoute::Pane), Some(RedrawRoute::SyncPane)] {
             context.set_redraw_route(previous);
-            state.send_sync_scroll(&output, &mut screen, &mut context, 1);
+            screen_output::send_sync_scroll(&mut state, &output, &mut screen, &mut context, 1);
             assert_eq!(context.redraw_route(), previous);
         }
     }
 
     mod client_selection {
         use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
 
         /// C screen-write.c:159–175: Skip/Stop leave placement untouched; client redraw also defers pane redraw.
         #[test]
         fn rejected_clients_do_not_publish_viewport_or_status_placement() {
             for reason in ["other-window", "no-layout", "pane-redraw", "pane-drop", "client-redraw"] {
                 let fixture = PaneFixture::new(1);
-                let core = fixture.core();
-                let mux = core.mux_borrow();
-                let client = core
-                    .client_borrow()
+                let ui = fixture
+                    .ui()
+                    .borrow();
+                let mux = ui.mux();
+                let client = ui
+                    .clients()
                     .with_clients(|clients| clients.client_keys()[0]);
-                core.client_borrow()
+                ui.clients()
                     .with_registry_and_clients_mut(|models, clients| {
                         let client = clients
                             .client_mut(client)
@@ -1581,7 +2644,7 @@ mod tests {
                     .flags_mut()
                     .insert(DrawingFlags::WINDOW_BIGGER);
 
-                let selected = ScreenDispatch::new(core.ui_borrow()).set_client(&mut context, client);
+                let selected = ScreenDispatch::new(ui).set_client(&mut context, client);
 
                 let expected = if matches!(reason, "other-window" | "no-layout") {
                     ClientSelection::Skip
@@ -1591,7 +2654,7 @@ mod tests {
                 assert_eq!(selected, expected, "{reason}");
                 assert_eq!(context.visible_rect(), visible, "{reason}");
                 assert_eq!(
-                    context.window_offset(),
+                    screen_output::window_offset(&context),
                     Point {
                         x: 11,
                         y: 12
@@ -1626,9 +2689,11 @@ mod tests {
         #[test]
         fn invisible_fanout_uses_live_links_and_bypasses_normal_placement() {
             let fixture = PaneFixture::new(2);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            let client_input = core.client_borrow();
+            let ui = fixture
+                .ui()
+                .borrow();
+            let mux = ui.mux();
+            let client_input = ui.clients();
             let clients = client_input.with_clients(|clients| clients.client_keys());
             let linked_session = client_input.with_clients(|registry| {
                 registry
@@ -1637,11 +2702,18 @@ mod tests {
                     .session_key()
                     .unwrap()
             });
-            let other_session = crate::client::test_support::session(core, b"unlinked");
-            let other_window = crate::server::window_lifecycle::create_window(core.server_borrow(), 20, 5, 0, 0);
-            let other_link =
-                crate::server::session_links::attach(core.server_borrow(), linked_session, other_window, 1)
-                    .unwrap();
+            let other_session = fixture
+                .ui()
+                .session(b"unlinked");
+            let other_window = fixture
+                .ui()
+                .window(Size {
+                    width: 20,
+                    height: 5,
+                });
+            let other_link = crate::mux::session::Sessions::new(mux)
+                .link_window(linked_session, other_window, 1)
+                .unwrap();
             client_input.with_registry_and_clients_mut(|models, registry| {
                 models
                     .session_mut(linked_session)
@@ -1695,7 +2767,7 @@ mod tests {
                     )
                 })
                 .unwrap();
-            let output = ScreenDispatch::new(core.ui_borrow());
+            let output = ScreenDispatch::new(ui);
             output.send_prepared(prepared, |context, client| {
                 let result = output.select_client(context, client);
                 assert_eq!(
@@ -1726,10 +2798,12 @@ mod tests {
         #[test]
         fn scroll_fallback_damages_the_target_before_the_next_client_is_selected() {
             let fixture = PaneFixture::new(2);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            let clients = core
-                .client_borrow()
+            let ui = fixture
+                .ui()
+                .borrow();
+            let mux = ui.mux();
+            let clients = ui
+                .clients()
                 .with_clients(|clients| clients.client_keys());
             let window = mux.with_registry(|models| {
                 models
@@ -1771,7 +2845,7 @@ mod tests {
                     PreparedTtyDispatch::prepare(ScreenOutputCommand::ScrollUp(1), &mut context, screens.base())
                 })
                 .unwrap();
-            let output = ScreenDispatch::new(core.ui_borrow());
+            let output = ScreenDispatch::new(ui);
             output.send_prepared(prepared, |context, client| {
                 let before = mux.with_registry(|models| {
                     models
@@ -1808,13 +2882,15 @@ mod tests {
         fn redraw_stops_pane_output_but_invisible_output_still_selects_linked_clients() {
             // Given
             let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let client = core
-                .client_borrow()
+            let ui = fixture
+                .ui()
+                .borrow();
+            let client = ui
+                .clients()
                 .with_clients(|clients| clients.client_keys()[0]);
             let mut context = DrawingContext::default();
             // When / Then
-            let output = ScreenDispatch::new(core.ui_borrow());
+            let output = ScreenDispatch::new(ui);
             assert_eq!(output.set_client(&mut context, client), ClientSelection::Skip);
             context.set_target(DrawingTarget::Pane {
                 pane: fixture.pane(),
@@ -1833,7 +2909,7 @@ mod tests {
                 ),
                 (20, 5)
             );
-            core.mux_borrow()
+            ui.mux()
                 .screens()
                 .mark_redraw(fixture.pane());
             assert_eq!(output.set_client(&mut context, client), ClientSelection::Stop);

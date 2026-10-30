@@ -118,3 +118,197 @@ pub fn push_zoom_for_split(
         push_zoom(server, window, true, zoom_requested);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    mod zoom_effects {
+        use crate::events::Events;
+        use crate::mux::window::{PaneFlags, WindowFlags};
+        use crate::server::test_support as S;
+        use crate::server::test_support::probe;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        /// Zoom commits precede notifications; invalidation follows them, even for a floating target.
+        #[test]
+        fn zoom_restores_floating_stacking_and_publishes_committed_state_in_order() {
+            for floating_target in [false, true] {
+                for overlay_active in [false, true] {
+                    let fixture = S::ServerFixture::new();
+                    let server = fixture.borrow();
+                    let mux = server.mux();
+                    crate::config::test_support::install_non_command_defaults(mux.globals());
+                    let (window, left, right) = S::split_window(server, 81, 24);
+                    let target = if floating_target {
+                        S::add_float(server, window, right)
+                    } else {
+                        right
+                    };
+                    let overlay = S::add_float(server, window, target);
+                    mux.with_registry_mut(|registry| {
+                        crate::mux::test_support::window::set_active_key(
+                            registry
+                                .window_mut(window)
+                                .unwrap(),
+                            Some(if overlay_active { overlay } else { left }),
+                        );
+                    });
+                    let events = Rc::new(RefCell::new(Vec::new()));
+                    for name in [
+                        b"window-pane-changed".as_slice(),
+                        b"window-zoomed",
+                        b"window-unzoomed",
+                        b"window-layout-changed",
+                    ] {
+                        let events = Rc::clone(&events);
+                        Events::new(
+                            server
+                                .events()
+                                .dispatch(),
+                        )
+                        .add_sink(
+                            name,
+                            probe::sink(move |event| {
+                                let mux = event
+                                    .server()
+                                    .mux();
+                                let state = mux.with_registry(|registry| {
+                                    let owner = registry
+                                        .window(window)
+                                        .unwrap();
+                                    (
+                                        owner
+                                            .flags()
+                                            .contains(WindowFlags::ZOOMED),
+                                        owner.redraw_scene_generation(),
+                                    )
+                                });
+                                events
+                                    .borrow_mut()
+                                    .push((name, state));
+                            }),
+                        );
+                    }
+                    assert!(crate::server::window_zoom::zoom(server, target));
+                    assert!(!crate::server::window_zoom::zoom(server, target));
+                    let expected = if overlay_active {
+                        vec![b"window-zoomed".as_slice(), b"window-layout-changed"]
+                    } else {
+                        vec![b"window-pane-changed".as_slice(), b"window-zoomed", b"window-layout-changed"]
+                    };
+                    assert_eq!(
+                        events
+                            .borrow()
+                            .iter()
+                            .map(|entry| entry.0)
+                            .collect::<Vec<_>>(),
+                        expected
+                    );
+                    let zoom_generation = events
+                        .borrow()
+                        .last()
+                        .unwrap()
+                        .1
+                        .1;
+                    mux.with_registry(|registry| {
+                        let owner = registry
+                            .window(window)
+                            .unwrap();
+                        assert_eq!(owner.active_key(), Some(if overlay_active { overlay } else { target }));
+                        assert_eq!(owner.redraw_scene_generation(), zoom_generation + 1);
+                        assert!(
+                            registry
+                                .pane(overlay)
+                                .unwrap()
+                                .layout_cell()
+                                .is_some()
+                        );
+                        if floating_target {
+                            assert_eq!(
+                                owner
+                                    .z_order_keys()
+                                    .last(),
+                                Some(target)
+                            );
+                        }
+                    });
+                    events
+                        .borrow_mut()
+                        .clear();
+                    assert!(crate::server::window_zoom::unzoom(server, window, true));
+                    assert!(!crate::server::window_zoom::unzoom(server, window, true));
+                    let restored = events.borrow();
+                    assert_eq!(
+                        restored
+                            .iter()
+                            .map(|entry| entry.0)
+                            .collect::<Vec<_>>(),
+                        [b"window-unzoomed".as_slice(), b"window-layout-changed"]
+                    );
+                    assert!(
+                        restored
+                            .iter()
+                            .all(|entry| !entry
+                                .1
+                                .0)
+                    );
+                    let generation = restored
+                        .last()
+                        .unwrap()
+                        .1
+                        .1;
+                    drop(restored);
+                    mux.with_registry(|registry| {
+                        let owner = registry
+                            .window(window)
+                            .unwrap();
+                        assert_eq!(owner.redraw_scene_generation(), generation + 1);
+                        assert!(
+                            owner
+                                .saved_layout_root()
+                                .is_none()
+                        );
+                        for pane in owner.pane_keys() {
+                            let pane = registry
+                                .pane(pane)
+                                .unwrap();
+                            assert!(
+                                pane.saved_layout_cell()
+                                    .is_none()
+                            );
+                            assert!(
+                                !pane
+                                    .flags()
+                                    .contains(PaneFlags::ZOOMED)
+                            );
+                        }
+                        if floating_target {
+                            let floats: Vec<_> = owner
+                                .z_order_keys()
+                                .take(2)
+                                .collect();
+                            assert_eq!(
+                                floats,
+                                if overlay_active {
+                                    vec![overlay, target]
+                                } else {
+                                    vec![target, overlay]
+                                }
+                            );
+                        }
+                    });
+                    assert!(crate::server::window_zoom::zoom(server, target));
+                    events
+                        .borrow_mut()
+                        .clear();
+                    assert!(crate::server::window_zoom::unzoom(server, window, false));
+                    assert!(
+                        events
+                            .borrow()
+                            .is_empty()
+                    );
+                }
+            }
+        }
+    }
+}

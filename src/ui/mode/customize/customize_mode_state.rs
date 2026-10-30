@@ -1882,9 +1882,29 @@ impl TreeMode for CustomizeModeState {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{CustomizeItem, CustomizeKeyPart, CustomizeModeState, Key, ResolvedTarget, key_tag};
+
+    /// Creates a blank customize row carrying the mode's weak callback identity.
+    pub fn new_item(mode: &CustomizeModeState) -> Box<CustomizeItem> {
+        mode.new_item()
+    }
+
+    /// The target the mode saved at entry, before any liveness fallback.
+    pub fn saved_target(mode: &CustomizeModeState) -> &ResolvedTarget {
+        &mode.fs
+    }
+
+    /// The tree tag of a key table's group row (`key: None`) or of one binding row in it.
+    pub fn binding_tag(table: &[u8], key: Option<Key>) -> u64 {
+        key_tag(table, key, CustomizeKeyPart::Binding)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::app::core::CoreState;
+    use crate::ui::test_support::UiFixture;
     mod customize_environment {
         use super::super::{
             CustomizeChange, CustomizeEnvironment, CustomizeModeState, CustomizeOwner, CustomizeOwnerName,
@@ -1898,17 +1918,19 @@ mod tests {
             use super::*;
             use crate::ui::mode::list::test_support;
             use crate::ui::mode::list::test_support::row_names;
+            use crate::ui::test_support::UiFixture;
 
             /// Given ordered environment entries including a cleared value, when filtered, then row order and removal labels survive.
             #[test]
             fn filtering_keeps_byte_order_and_cleared_entry_labels() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
+                let fixture = UiFixture::new();
+                let ui = fixture.borrow();
                 let owner = CustomizeOwner::new(CustomizeOwnerName::GlobalEnvironment);
                 owner.with_environment_mut(
-                    core.mux_borrow()
+                    ui.mux()
                         .globals(),
-                    core.mux_borrow()
+                    ui.mux()
                         .mux(),
                     |environment| {
                         environment.set(b"Z", b"last", false);
@@ -1930,9 +1952,9 @@ mod tests {
                     change: CustomizeChange::Unset,
                 };
                 let mut format =
-                    FormatTree::new(core.format_borrow(), None, None, FormatTag::None, FormatFlags::empty());
+                    FormatTree::new(ui.formats(), None, None, FormatTag::None, FormatFlags::empty());
                 // When
-                CustomizeEnvironment::new(core.ui_borrow(), &mode).build_environment(
+                CustomizeEnvironment::new(ui, &mode).build_environment(
                     b"Environment",
                     1,
                     (CustomizeScope::GlobalEnvironment, owner),
@@ -1984,260 +2006,14 @@ mod tests {
 
     mod preview_goldens {
         use super::*;
-        use crate::command::target::{FindFlags, FindState};
         use crate::emulator::grid::GridStringFlags;
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::language::Args;
-        use crate::ui::mode::Modes;
-
-        fn preview_mode(fixture: &PaneFixture) -> CustomizeModeState {
-            let core = fixture.core();
-            let pane = fixture.pane();
-            core.mux_borrow()
-                .with_registry_mut(|registry| {
-                    let window = registry
-                        .pane(pane)
-                        .unwrap()
-                        .window_key()
-                        .unwrap();
-                    registry
-                        .window_mut(window)
-                        .unwrap()
-                        .set_active_key(Some(pane));
-                });
-            let mut target = FindState::default();
-            assert!(
-                core.mux_borrow()
-                    .with_registry(|registry| target.fill_from_pane(registry, pane, FindFlags::empty()))
-            );
-            let mut args = Args::default();
-            assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
-                pane,
-                None,
-                &super::super::super::lifecycle::WINDOW_CUSTOMIZE_MODE,
-                None,
-                Some(&target.snapshot()),
-                Some(&mut args),
-            ));
-            let id = core
-                .ui_borrow()
-                .with_pane_ui(pane, |ui| {
-                    ui.current_mode_id()
-                        .unwrap()
-                })
-                .unwrap();
-            Modes::new(core.ui_borrow())
-                .with_mode(id, |context| {
-                    context
-                        .state::<CustomizeModeState>()
-                        .borrow()
-                        .callback_snapshot()
-                })
-                .unwrap()
-        }
-
-        fn preview_rows(core: &CoreState, tree: &ModeTree, tag: ObjectTag) -> Vec<BString> {
-            tree.resize(core.ui_borrow(), 100, 40);
-            assert!(tree.set_current(tag));
-            tree.draw(core.ui_borrow());
-            tree.with_screen(|screen| {
-                (29..39)
-                    .map(|y| {
-                        let row = screen
-                            .grid()
-                            .string_cells(2, y, 96, None, GridStringFlags::empty(), None);
-                        BString::from(row.trim_ascii_end())
-                    })
-                    .collect()
-            })
-        }
-
-        #[test]
-        fn option_preview_golden_preserves_expansion_and_inherited_values() {
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            let mode = preview_mode(&fixture);
-            let owner = window_customize_owner(CustomizeScope::Pane, &mode.fs);
-            let window = owner
-                .parent(mux.mux())
-                .unwrap();
-            let global = window
-                .parent(mux.mux())
-                .unwrap();
-            for (owner, value) in [(owner, b"#{pane_id}".as_slice()), (window, b"window"), (global, b"global")] {
-                owner.with_options_mut(mux.globals(), mux.mux(), |options| {
-                    options.set_string(b"@preview", value, false);
-                });
-            }
-            mode.tree
-                .rebuild(core.ui_borrow());
-            mode.tree
-                .expand(
-                    core.ui_borrow(),
-                    ObjectTag::Value((3u64 << 62) | ((OPTIONS_TABLE_WINDOW << 1) as u64) | 1),
-                );
-            let option =
-                window_customize_snapshot_option(core.ui_borrow(), owner, b"@preview", None, false).unwrap();
-            assert_eq!(
-                preview_rows(core, &mode.tree, ObjectTag::Value(option.tag)),
-                [
-                    "This option doesn't have a description.",
-                    "",
-                    "This is a user option.",
-                    "",
-                    "Option value: #{pane_id}",
-                    "This expands to: %0",
-                    "",
-                    "Window value (from window 0): window",
-                    "Global value: global",
-                    "",
-                ]
-                .map(BString::from)
-            );
-        }
-
-        #[test]
-        fn environment_preview_golden_preserves_hidden_empty_removed_and_global_values() {
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            let mode = preview_mode(&fixture);
-            let owner = window_customize_owner(CustomizeScope::SessionEnvironment, &mode.fs);
-            let global = CustomizeOwner::new(CustomizeOwnerName::GlobalEnvironment);
-            global.with_environment_mut(mux.globals(), mux.mux(), |environment| {
-                environment.set(b"PREVIEW", b"global", false);
-            });
-            for (value, removed, expected) in [
-                (b"local".as_slice(), false, "Variable value: local"),
-                (b"".as_slice(), false, "Variable value:"),
-                (b"ignored".as_slice(), true, "Variable is removed."),
-            ] {
-                owner.with_environment_mut(mux.globals(), mux.mux(), |environment| {
-                    environment.set(b"PREVIEW", value, true);
-                    if removed {
-                        environment.clear(b"PREVIEW");
-                    }
-                });
-                mode.tree
-                    .rebuild(core.ui_borrow());
-                mode.tree
-                    .expand(core.ui_borrow(), ObjectTag::Value((3u64 << 62) | (2u64 << 8) | 3));
-                let node = {
-                    let model = mode
-                        .tree
-                        .model()
-                        .borrow();
-                    let nodes = model
-                        .items()
-                        .snapshot_nodes();
-                    nodes
-                        .into_iter()
-                        .find(|id| {
-                            match model
-                                .item(*id)
-                                .itemdata()
-                            {
-                                TreeItem::Customize(item) => {
-                                    item.name() == b"PREVIEW".as_slice()
-                                        && item.scope() == CustomizeScope::SessionEnvironment
-                                }
-                                _ => false,
-                            }
-                        })
-                        .unwrap()
-                };
-                let tag = mode
-                    .tree
-                    .model()
-                    .reveal_search_result(node);
-                assert_eq!(
-                    preview_rows(core, &mode.tree, tag),
-                    [
-                        "This is a session environment variable.",
-                        "This variable is hidden.",
-                        "",
-                        expected,
-                        "Global value: global",
-                        "",
-                        "",
-                        "",
-                        "",
-                        "",
-                    ]
-                    .map(BString::from)
-                );
-            }
-        }
-
-        #[test]
-        fn key_preview_golden_preserves_notes_repeat_commands_and_defaults() {
-            use crate::command::parser::parse;
-            use crate::config::key_bindings::save_binding_defaults;
-
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let mode = preview_mode(&fixture);
-            let key = Key::from_char('x');
-            let bindings = core
-                .client_borrow()
-                .bindings();
-            let characters = core
-                .format_borrow()
-                .characters();
-            let default = parse(core.command_borrow(), b"display-message default", None).unwrap();
-            let changed = parse(core.command_borrow(), b"display-message changed", None).unwrap();
-            bindings.add(characters, b"preview", key, None, false, Some(default.clone()));
-            save_binding_defaults(bindings);
-            for (note, repeat, commands, expected_note, expected_default) in [
-                (
-                    Some(b"Updated note".as_slice()),
-                    true,
-                    &changed,
-                    "Updated note.",
-                    "The default is: display-message default",
-                ),
-                (None, false, &default, "There is no note for this key.", ""),
-                (Some(b"".as_slice()), false, &changed, "", "The default is: display-message default"),
-                (Some(b"Ends.".as_slice()), false, &default, "Ends.", ""),
-            ] {
-                bindings.add(characters, b"preview", key, note, repeat, Some(commands.clone()));
-                mode.tree
-                    .rebuild(core.ui_borrow());
-                let group = key_tag(b"preview", None, CustomizeKeyPart::Binding);
-                mode.tree
-                    .expand(core.ui_borrow(), ObjectTag::Value(group));
-                let tag = key_tag(b"preview", Some(key), CustomizeKeyPart::Binding);
-                let command = if expected_default.is_empty() {
-                    "Command: display-message default"
-                } else {
-                    "Command: display-message changed"
-                };
-                assert_eq!(
-                    preview_rows(core, &mode.tree, ObjectTag::Value(tag)),
-                    [
-                        expected_note,
-                        "",
-                        "This key is in the preview table.",
-                        if repeat { "Repeat: on" } else { "Repeat: off" },
-                        "",
-                        command,
-                        expected_default,
-                        "",
-                        "",
-                        "",
-                    ]
-                    .map(BString::from)
-                );
-            }
-        }
 
         #[test]
         fn waiting_screen_golden_preserves_centered_box_and_noop_guards() {
             use crate::ui::mode::list::test_support;
 
-            let core = crate::app::core::test_support::test_core();
-            let ui = core.ui_borrow();
+            let fixture = UiFixture::new();
+            let ui = fixture.borrow();
             let tree = test_support::tree();
             for (width, height, pid, expected) in [
                 (
@@ -2289,21 +2065,17 @@ mod tests {
 
     mod target_snapshots {
         use super::*;
-        use crate::command::target::{FindFlags, FindState};
-        use crate::emulator::test_support::input::PaneFixture;
+        use crate::mux::SessionChoice;
         use crate::ui::mode::list::test_support;
-
-        #[test]
-        fn zeroed_target_matches_the_default_command_snapshot() {
-            assert_eq!(ResolvedTarget::ZEROED, FindState::default().snapshot());
-        }
+        use crate::ui::test_support::PaneFixture;
 
         #[test]
         fn revalidation_preserves_saved_targets_and_fallback_owner_checks() {
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            let ui = core.ui_borrow();
+            let ui = fixture
+                .ui()
+                .borrow();
+            let mux = ui.mux();
             let pane = fixture.pane();
             let mode_pane = mux.with_registry_mut(|registry| {
                 let pane_state = registry
@@ -2313,15 +2085,21 @@ mod tests {
                 let window = pane_state
                     .window_key()
                     .unwrap();
-                registry
-                    .window_mut(window)
-                    .unwrap()
-                    .set_active_key(Some(pane));
+                crate::mux::test_support::window::set_active_key(
+                    registry
+                        .window_mut(window)
+                        .unwrap(),
+                    Some(pane),
+                );
                 mode_pane
             });
-            let mut legacy = FindState::default();
-            assert!(mux.with_registry(|registry| legacy.fill_from_pane(registry, pane, FindFlags::empty())));
-            let resolved = legacy.snapshot();
+            let resolved = mux.with_registry(|registry| {
+                registry
+                    .targets()
+                    .pane_target(pane, SessionChoice::MostRecent)
+            });
+            assert!(resolved.is_some());
+            let resolved = resolved.unwrap_or(ResolvedTarget::EMPTY);
             let saved = ResolvedTarget {
                 index: Some(-7),
                 ..resolved
@@ -2358,9 +2136,15 @@ mod tests {
             assert_eq!(ui.with_mode(|input| mode.check_item(input, &item, Some(&mut target))), 0);
             assert_eq!(target, resolved, "a rejected owner still receives the resolved snapshot");
 
-            let window = crate::server::window_lifecycle::create_window(core.server_borrow(), 20, 5, 0, 0);
-            let unlinked_pane =
-                crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
+            let window = fixture
+                .ui()
+                .window(Size {
+                    width: 20,
+                    height: 5,
+                });
+            let unlinked_pane = fixture
+                .ui()
+                .add_pane(window, None, crate::mux::spawn::SpawnFlags::empty());
             mode.pane = mux.with_registry(|registry| {
                 ModePane::new(
                     registry
@@ -2368,15 +2152,20 @@ mod tests {
                         .unwrap(),
                 )
             });
-            assert!(!mux.with_registry(|registry| legacy.fill_from_pane(
-                registry,
-                unlinked_pane,
-                FindFlags::empty()
-            )));
+            let legacy = mux.with_registry(|registry| {
+                registry
+                    .targets()
+                    .pane_target(unlinked_pane, SessionChoice::MostRecent)
+            });
+            assert!(legacy.is_none());
             item.set_scope(CustomizeScope::Server);
             item.set_owner(CustomizeOwner::new(CustomizeOwnerName::Server));
             assert_eq!(ui.with_mode(|input| mode.check_item(input, &item, Some(&mut target))), 1);
-            assert_eq!(target, legacy.snapshot(), "a failed lookup retains the cleared command snapshot");
+            assert_eq!(
+                target,
+                legacy.unwrap_or(ResolvedTarget::EMPTY),
+                "a failed lookup retains the cleared command snapshot"
+            );
             assert_eq!(target.index, None);
         }
     }

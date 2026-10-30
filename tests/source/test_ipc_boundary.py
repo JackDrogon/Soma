@@ -150,9 +150,19 @@ class HandleFlowTests(unittest.TestCase):
         self.assertFalse(boundary.is_transport_path("", "Other", types))
 
     def test_every_configuration_is_built_and_shares_targets_only_across_cfg_test(self):
-        configurations = boundary.configurations()
-        self.assertEqual(len({configuration.label for configuration in configurations}), 8)
+        configurations = boundary.configurations(["soma-a", "soma-b"], ["soma-b"])
+        # soma-reach in all four builds; each crate's tests in the two plain-feature builds, the usdt ones only for
+        # the crate that declares the feature.
+        self.assertEqual(len({configuration.label for configuration in configurations}), 4 + 2 * 2 + 2)
         self.assertEqual(len({configuration.target for configuration in configurations}), 4)
+        self.assertEqual({c.package for c in configurations if c.usdt and c.test}, {"soma-b"})
+        self.assertEqual({c.package for c in configurations if not c.test}, {"soma-reach"})
+
+    def test_context_packages_skip_standalone_and_whole_tree_members(self):
+        packages = [{"name": name, "features": features} for name, features in (
+            ("soma-app", {"usdt-probes": []}), ("soma-format", {}), ("soma-runtime", {"usdt-probes": []}),
+            ("soma-reach", {"usdt-probes": []}), ("soma", {}))]
+        self.assertEqual(boundary.context_packages(packages), (["soma-app", "soma-format"], ["soma-app"]))
 
 
 class UseTreeTests(unittest.TestCase):
@@ -238,7 +248,8 @@ class MainTests(unittest.TestCase):
             (source / "known").mkdir(parents=True)
             for rule in boundary.RULES:
                 (source / f"known/{rule}.txt").write_text("# fixture\n", encoding="utf-8")
-            built = [(configuration, UNIT_HIR.splitlines()) for configuration in boundary.configurations()]
+            built = [(configuration, UNIT_HIR.splitlines())
+                     for configuration in boundary.configurations(["soma-format"], [])]
             with mock.patch.object(boundary.check, "SOURCE", source):
                 code, printed = self.run_main(root, lambda _root, _run: (built, PROTOCOL_HIR.splitlines()))
             self.assertEqual(code, 1)

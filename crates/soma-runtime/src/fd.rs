@@ -203,7 +203,7 @@ mod tests {
             .expect("test module has no crate prefix")
             .1;
         for case in ["regular", "pipe-socket", "pty", "memory-devices"] {
-            let status = Command::new("/usr/bin/prlimit")
+            let output = Command::new("/usr/bin/prlimit")
                 .args([
                     "--core=0",
                     "--",
@@ -224,13 +224,22 @@ exec "${SANDBOX_BWRAP[@]}" --setenv SOMA_FD_CLASS_CASE "$3" \
 "#,
                     "fd-contract",
                 ])
-                .arg(crate::test_support::repo_root())
+                .arg(soma_test_harness::repo_root())
                 .arg(&executable)
                 .arg(case)
                 .arg(child_name)
-                .status()
+                .output()
                 .expect("failed to start private descriptor test");
-            assert!(status.success(), "descriptor case {case} failed: {status}");
+            eprintln!("{}", String::from_utf8_lossy(&output.stdout));
+            eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+            soma_test_harness::assert_one_test_ran(child_name, &output.stdout, &output.stderr);
+            assert!(
+                output
+                    .status
+                    .success(),
+                "descriptor case {case} failed: {}",
+                output.status
+            );
         }
     }
 

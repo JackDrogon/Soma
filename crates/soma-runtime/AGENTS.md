@@ -27,7 +27,7 @@
 | 资源生命周期 witness（`Descriptor`、`DescriptorWitness`、`JoinDebt`、`Lifetime`、`Payload`、`Ledger`） | `witness/{descriptor,descriptor_witness,join_debt,lifetime,payload,ledger}.rs` |
 | census（`ResourceCensus::new(required)`、`NativeResourceSnapshot`；`OwnerFamily(&'static str)` 是开放标签，runtime 只定义自己的六个家族，上层家族常量挂在各 owner 类型上，必需家族表 `OWNER_FAMILIES` 在 `src/app/driver.rs`）；探针记录器在 `src/resource_probe/` | `census/resource_census.rs`、`census/native_resource_snapshot.rs` |
 | 可选 USDT probe，仅在 `cfg(feature = "usdt-probes")` 下编译；provider 只在此定义（usdt 0.6 的探针宏是 crate 局部的），别的 crate 调泛型包装函数 `runtime_start`、`spawn_parent`、`pane_output_consumed` 等（闭包参数，在调用方 crate 单态化，探针未启用时不求值） | `trace.rs`                                 |
-| 测试 fixture `test_support`（`cfg(any(test, feature = "test-support"))`）：伪造资源身份、任务准入、PTY、`repo_root`，以及只复刻角色 driver endpoint 路径的 `EndpointHarness`/`run_local`；`soma-unit` 只在 `[dev-dependencies]` 打开 `test-support`，普通构建不编译它 | `test_support.rs`                          |
+| 测试 fixture `test_support`（`cfg(any(test, feature = "test-support"))`）：伪造资源身份、任务准入、PTY，以及只复刻角色 driver endpoint 路径的 `EndpointHarness`/`run_local`（仓库根与子进程测试工具在 `crates/soma-test-harness/`）；使用方只在 `[dev-dependencies]` 打开 `test-support`，普通构建不编译它 | `test_support.rs`                          |
 | 原生契约与 owner 测试（本 crate 的测试在自己的 libtest 二进制里；要 TTY/process/角色 driver 的组合测试在对应上下文） | [`tests/README.md`](../../tests/README.md) |
 
 ## 局部约束

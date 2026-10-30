@@ -18,8 +18,20 @@ mod input;
 mod key_event;
 mod lifecycle;
 pub mod queue_admission;
-#[cfg(test)]
-pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    pub use super::client::test_hooks::{
+        acknowledge_redraw, empty, flags_mut, has_stdout, identify_name, input_last_activity_time,
+        input_set_click_deadline_order, input_set_repeat_deadline_order, mark_dead, pause_age_mut, peer_sender,
+        replace_stdin, replace_stdout, session_mut, set_fd, set_peer, set_registry_identity, set_theme,
+        set_theme_colour, set_theme_colours, take_peer, teardown_started, term_features, theme_colours,
+        touch_activity,
+    };
+    pub use super::client_registry::test_hooks::{insert_client, pin_client, unpin_client};
+}
 
 pub use crate::kernel::key_event::KeyEvent;
 pub use client::Client;

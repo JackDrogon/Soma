@@ -491,6 +491,61 @@ mod tests {
         }
     }
 
+    mod pipe_output {
+        use super::super::PaneIo;
+        use crate::runtime::NativeEndpoint;
+        use std::os::unix::net::UnixStream;
+
+        /// Given partially consumed binary output, forwarding preserves PTY ingress and queues only new bytes.
+        #[test]
+        fn forwarding_keeps_ingress_and_advances_the_pipe_offset_once() {
+            // Given: output already read from the PTY is the endpoint's ingress; how it was read is not under test.
+            let mut pane = PaneIo::default();
+            let (pty, _pty_peer) = UnixStream::pair().expect("PTY socket");
+            let (pipe, _pipe_peer) = UnixStream::pair().expect("pipe socket");
+            pane.install_endpoint(NativeEndpoint::create(pty.into(), true, true));
+            let output = b"old\0\xffnew";
+            pane.set_base_offset(7);
+            pane.endpoint_mut()
+                .expect("PTY endpoint")
+                .restore_ingress(output[..3].to_vec());
+            pane.output_offset_mut()
+                .advance(10, 10);
+            pane.start_pipe(NativeEndpoint::create(pipe.into(), true, true));
+            let endpoint = pane
+                .endpoint_mut()
+                .expect("PTY endpoint");
+            let mut ingress = endpoint.take_ingress();
+            ingress.extend_from_slice(&output[3..]);
+            endpoint.restore_ingress(ingress);
+
+            // When
+            pane.forward_output_to_pipe(0);
+
+            // Then
+            assert_eq!(
+                pane.endpoint()
+                    .expect("PTY endpoint")
+                    .ingress(),
+                output
+            );
+            assert_eq!(pane.pipe_queue(), output.len() - 3);
+            assert_eq!(
+                pane.pipe_offset()
+                    .used(),
+                pane.base_offset() + output.len()
+            );
+            pane.forward_output_to_pipe(0);
+            assert_eq!(pane.pipe_queue(), output.len() - 3, "already forwarded bytes must not be queued again");
+            assert_eq!(
+                pane.endpoint()
+                    .expect("PTY endpoint")
+                    .ingress(),
+                output
+            );
+        }
+    }
+
     use super::PaneIo;
     use crate::kernel::PaneBufferOffset;
     use crate::process::PaneResize;

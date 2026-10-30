@@ -5,6 +5,7 @@ use crate::emulator::writer_dispatch_state::WriterDispatchState;
 use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
 use crate::kernel::colour::{Colour, ColourPalette};
 use crate::kernel::geometry::Point;
+use crate::kernel::model_key::PaneKey;
 use smallvec::SmallVec;
 use std::ops::Range;
 
@@ -25,20 +26,41 @@ pub(crate) fn visible_width(ranges: &[Range<u32>]) -> u32 {
         .sum()
 }
 
-/// Terminal emission service; state, route data and borrowed payloads remain emulator-owned.
-/// Implementations must preserve the writer's screen-release and callback boundaries.
+/// Whether window column `x` belongs to one of the uncovered half-open ranges.
+pub fn position_is_visible(ranges: &[Range<u32>], x: u32) -> bool {
+    ranges
+        .iter()
+        .any(|range| range.contains(&x))
+}
+
+/// Port of the C `window_visible_ranges` prologue, clipping negative rows and left columns.
+pub fn clip_window_span(mut x: i32, y: i32, mut width: u32) -> Option<(u32, u32)> {
+    if y < 0 || width == 0 {
+        return None;
+    }
+    if x < 0 {
+        // A negative pane offset clips the visible range from the left.
+        let clipped_width = (-x) as u32;
+        if clipped_width >= width {
+            return None;
+        }
+        width -= clipped_width;
+        x = 0;
+    }
+    Some((x as u32, width))
+}
+
+/// Terminal emission service consulted only for pane targets; detached writers stay in the emulator.
+/// State, route data and borrowed payloads remain emulator-owned. Implementations must preserve
+/// the writer's screen-release and reentrant callback boundaries.
 pub trait ScreenOutput {
-    /// Prepares placement/style and optional sync/obscuration state before one emission.
-    /// Release the source screen through `WriterScreen` around model reads or reentrant callbacks.
-    fn initialize(
-        &self,
-        state: &mut WriterDispatchState,
-        screen: &mut WriterScreen<'_>,
-        context: &mut DrawingContext,
-        is_sync: bool,
-        check_obscured: bool,
-    );
+    /// Installs pane style defaults, dim, palette, client route and target; called only for a pane target.
+    /// The caller releases the source screen before model reads or reentrant style expansion.
+    fn install_pane_target(&self, context: &mut DrawingContext, pane: PaneKey);
+    /// Queries UI synchronization policy; called only for a pane target with its source screen released.
+    fn pane_needs_sync(&self, pane: PaneKey) -> bool;
     /// Captures required post-update rows, then synchronously fans out the borrowed command payload.
+    /// Called only for a pane target.
     /// Payloads must not borrow the source screen; callbacks may read it while the writer is released.
     fn send(
         &self,
@@ -48,6 +70,7 @@ pub trait ScreenOutput {
         context: &mut DrawingContext,
     );
     /// Redraws visible screen row `y` through the target's existing route, respecting screen release.
+    /// Called only for a pane target.
     fn redraw_line(
         &self,
         state: &mut WriterDispatchState,
@@ -56,6 +79,7 @@ pub trait ScreenOutput {
         y: u32,
     );
     /// Requests a whole-target redraw instead of emitting an unsafe incremental update.
+    /// Called only for a pane target, preserving source-screen release for callbacks.
     fn redraw_pane(
         &self,
         state: &mut WriterDispatchState,
@@ -63,6 +87,7 @@ pub trait ScreenOutput {
         context: &mut DrawingContext,
     );
     /// Emits the command when unobscured, otherwise applies its line/pane redraw fallback.
+    /// Called only for a pane target.
     /// Retain synchronous ordering and release the writer before calling external routes.
     fn dispatch_or_redraw(
         &self,
@@ -73,41 +98,26 @@ pub trait ScreenOutput {
         redraw: Redraw,
     );
     /// Executes the context's redraw route after the caller releases its screen/output borrow.
+    /// Called only for a pane target.
     fn redraw(&self, context: &DrawingContext, row: u32, count: u32);
-    /// Checks whether another pane covers this writer target, caching the answer for this writer.
-    fn pane_is_obscured(&self, state: &mut WriterDispatchState) -> bool;
+    /// Queries pane overlap without caching; called only for a pane target with its source screen released.
+    fn pane_is_obscured(&self, pane: PaneKey) -> bool;
     /// Computes uncovered half-open window-column ranges for the requested signed window row/span.
-    /// Any model access must occur with the writer's source screen released.
+    /// Called only for a pane target; model access must occur with its source screen released.
     fn uncovered_ranges(
         &self,
-        state: &WriterDispatchState,
+        pane: PaneKey,
         screen: &mut WriterScreen<'_>,
         x: i32,
         y: i32,
         width: u32,
     ) -> DrawingRanges;
-    /// Whether window column `x` belongs to one of the uncovered half-open ranges.
-    fn position_is_visible(&self, ranges: &[Range<u32>], x: u32) -> bool;
-    /// Signed cell origin in the window, or the detached target's zero origin.
-    fn pane_offset(&self, state: &WriterDispatchState) -> Point<i32>;
-    /// Decides whether `count` visible rows from `y` may draw now, recording dirty rows during sync.
-    /// The requested range must lie within the initialized screen; model access uses screen release.
-    fn should_draw_lines(
-        &self,
-        state: &WriterDispatchState,
-        screen: &mut WriterScreen<'_>,
-        y: u32,
-        count: u32,
-    ) -> bool;
-    /// Updates writer cursor axes for emission; `None` preserves the corresponding screen coordinate.
-    fn set_cursor(
-        &self,
-        state: &WriterDispatchState,
-        screen: &mut WriterScreen<'_>,
-        x: Option<u32>,
-        y: Option<u32>,
-    );
+    /// Copies the signed window-cell origin; called only for a pane target without retaining a model borrow.
+    fn pane_offset(&self, pane: PaneKey) -> Point<i32>;
+    /// Arms the window-offset deadline; called only for a pane target with its source screen released.
+    fn cursor_moved(&self, pane: PaneKey);
     /// Emits deferred upward scrolling with the sync redraw route temporarily installed.
+    /// Called only for a pane target.
     /// Restore the original route before returning and preserve all writer-release boundaries.
     fn send_sync_scroll(
         &self,
@@ -287,6 +297,94 @@ impl ScreenOutputCommand<'_> {
             | Self::ScrollUp(_)
             | Self::ScrollDown(_) => Some(scroll_region),
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_capture_only_the_rows_their_handlers_can_read() {
+        let fixture = crate::emulator::test_support::EmulatorFixture::new();
+        let mut screen = Screen::default();
+        screen.init(fixture.screen_resources(), 12, 6, 0);
+        screen.set_cursor(Point {
+            x: 3,
+            y: 4,
+        });
+        screen.set_scroll_region(1, 5);
+        let mut context = DrawingContext::default();
+        context.capture_drawing_state(&screen);
+        let cell = GRID_DEFAULT_CELL;
+        let mut wide = cell;
+        wide.character
+            .set_width(2);
+
+        for command in [
+            ScreenOutputCommand::RedrawLine(2),
+            ScreenOutputCommand::InsertCharacters(2),
+            ScreenOutputCommand::DeleteCharacters(2),
+            ScreenOutputCommand::Cells {
+                cell: &cell,
+                bytes: b"ab",
+            },
+            ScreenOutputCommand::Cell(&wide),
+        ] {
+            assert_eq!(
+                command.capture_rows(
+                    context
+                        .cursor()
+                        .y,
+                    (context.scroll_upper(), context.scroll_lower())
+                ),
+                Some((4, 4)),
+                "{command:?}"
+            );
+        }
+        for command in [
+            ScreenOutputCommand::InsertLines(2),
+            ScreenOutputCommand::DeleteLines(2),
+            ScreenOutputCommand::ReverseIndex,
+            ScreenOutputCommand::ScrollUp(2),
+            ScreenOutputCommand::ScrollDown(2),
+        ] {
+            assert_eq!(
+                command.capture_rows(
+                    context
+                        .cursor()
+                        .y,
+                    (context.scroll_upper(), context.scroll_lower())
+                ),
+                Some((1, 5)),
+                "{command:?}"
+            );
+        }
+        for command in [
+            ScreenOutputCommand::Cell(&cell),
+            ScreenOutputCommand::ClearCharacters(2),
+            ScreenOutputCommand::ClearEndOfScreen,
+            ScreenOutputCommand::ClearStartOfScreen,
+            ScreenOutputCommand::ClearScreen,
+            ScreenOutputCommand::AlignmentTest,
+            ScreenOutputCommand::SetSelection {
+                clip: b"c\0",
+                data: b"data",
+            },
+            ScreenOutputCommand::RawString(b"raw"),
+            ScreenOutputCommand::SyncStart,
+        ] {
+            assert_eq!(
+                command.capture_rows(
+                    context
+                        .cursor()
+                        .y,
+                    (context.scroll_upper(), context.scroll_lower())
+                ),
+                None,
+                "{command:?}"
+            );
         }
     }
 }

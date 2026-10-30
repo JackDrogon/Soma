@@ -1090,16 +1090,16 @@ fn transfer_pane_order(
 #[cfg(test)]
 mod tests {
     use crate::events::Events;
-    use crate::events::probe;
+    use crate::server::test_support::probe;
     /// Given linked panes, ordinary move, swap, break, float/tile and empty split retain queue-visible state.
     #[test]
     fn pane_command_roundtrip_preserves_membership_and_split_event_order() {
-        crate::app::driver::run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
+        crate::command::test_support::run_role(|| async {
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
             let mux = core.mux_borrow();
-            crate::command::test_support::initialize_options(&core);
-            let (window, left, right) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            crate::command::test_support::initialize_options(core.mux_borrow());
+            let (window, left, right) = crate::command::test_support::root::split_window(&core, 81, 24);
             // Layout fixtures do not spawn processes; break-pane's default naming still requires a shell.
             for pane in [left, right] {
                 mux.with_pane_process_mut(pane, |record| {
@@ -1109,7 +1109,7 @@ mod tests {
                 })
                 .unwrap();
             }
-            let session = crate::client::test_support::session(&core, b"roundtrip");
+            let session = crate::command::test_support::root::clients::session(&core, b"roundtrip");
             let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
             mux.with_registry_mut(|registry| {
                 registry
@@ -1133,8 +1133,8 @@ mod tests {
                     }),
                 );
             }
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            crate::config::test_support::finish_loading(&core, &mut driver.io_context());
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+            crate::command::test_support::finish_loading(core.command_borrow(), &mut driver.io_context());
             for command in [
                 "swap-pane -d -s roundtrip:0.0 -t roundtrip:0.1",
                 "break-pane -d -s roundtrip:0.0 -t roundtrip:1",
@@ -1215,16 +1215,16 @@ mod tests {
 
     #[test]
     fn z_order_moves_skip_hidden_floats_without_unzooming() {
-        crate::app::driver::run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
+        crate::command::test_support::run_role(|| async {
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
             let mux = core.mux_borrow();
-            crate::command::test_support::initialize_options(&core);
-            let (window, base, other) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            crate::command::test_support::initialize_options(core.mux_borrow());
+            let (window, base, other) = crate::command::test_support::root::split_window(&core, 81, 24);
 let back = crate::server::pane_create::add_pane(core.server_borrow(), window, Some(other), 0, Default::default());
 let hidden = crate::server::pane_create::add_pane(core.server_borrow(), window, Some(back), 0, Default::default());
 let front = crate::server::pane_create::add_pane(core.server_borrow(), window, Some(hidden), 0, Default::default());
-            let session = crate::client::test_support::session(&core, b"ordering");
+            let session = crate::command::test_support::root::clients::session(&core, b"ordering");
 let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
             mux.with_registry_mut(|registry| registry.session_mut(session).unwrap().set_current_key(Some(link)));
             let layout = br#"{"V":2,"L":{"t":"h","w":81,"h":24,"x":0,"y":0,"c":[{"t":"p","w":40,"h":24,"x":0,"y":0,"a":true,"i":0},{"t":"p","w":40,"h":24,"x":41,"y":0,"i":1},{"t":"p","w":20,"h":6,"x":2,"y":3,"i":2,"z":2},{"t":"p","w":20,"h":6,"x":4,"y":5,"i":3,"z":1},{"t":"p","w":20,"h":6,"x":6,"y":7,"i":4,"z":0}]}}"#;
@@ -1238,8 +1238,8 @@ assert!(crate::server::window_zoom::zoom(core.server_borrow(), base));
             let unzooms = std::rc::Rc::new(std::cell::Cell::new(0));
             let observed = std::rc::Rc::clone(&unzooms);
             Events::new(core.events_borrow().dispatch()).add_sink(b"window-unzoomed", probe::sink(move |_| observed.set(observed.get() + 1)));
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                crate::config::test_support::finish_loading(&core, &mut driver.io_context());
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                crate::command::test_support::finish_loading(core.command_borrow(), &mut driver.io_context());
             for (arguments, expected) in [
                 ("-P backward", [back, front]),
                 ("-P forward", [front, back]),
@@ -1277,15 +1277,15 @@ assert!(crate::server::window_zoom::unzoom(core.server_borrow(), window, false))
 
     #[test]
     fn same_window_joins_preserve_the_modal_return_target_with_or_without_detaching() {
-        crate::app::driver::run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
+        crate::command::test_support::run_role(|| async {
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
             let mux = core.mux_borrow();
-            crate::command::test_support::initialize_options(&core);
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            crate::config::test_support::finish_loading(&core, &mut driver.io_context());
+            crate::command::test_support::initialize_options(core.mux_borrow());
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+            crate::command::test_support::finish_loading(core.command_borrow(), &mut driver.io_context());
             for detached in ["", "-d"] {
-                let (window, left, right) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+                let (window, left, right) = crate::command::test_support::root::split_window(&core, 81, 24);
                 let modal = crate::server::pane_create::add_pane(
                     core.server_borrow(),
                     window,
@@ -1314,7 +1314,7 @@ assert!(crate::server::window_zoom::unzoom(core.server_borrow(), window, false))
                 });
                 crate::server::layout_fix::assign_pane(core.server_borrow(), window, cell, modal, false);
                 let name = format!("modal{}", detached.len());
-                let session = crate::client::test_support::session(&core, name.as_bytes());
+                let session = crate::command::test_support::root::clients::session(&core, name.as_bytes());
                 let link =
                     crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
                 mux.with_registry_mut(|registry| {
@@ -1355,12 +1355,12 @@ assert!(crate::server::window_zoom::unzoom(core.server_borrow(), window, false))
     }
 
     mod command_errors {
-        use crate::app::core::CoreState;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support;
         use crate::command::queue::cmdq_next;
+        use crate::command::test_support::CommandFixture;
+        use crate::command::test_support::finish_loading;
         use crate::command::test_support::parse_command;
-        use crate::config::test_support::finish_loading;
+        use crate::command::test_support::root::clients as test_support;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::kernel::geometry::Size;
         use crate::kernel::model_key::{PaneKey, WindowKey};
         use crate::language::ArgValue;
@@ -1372,14 +1372,14 @@ assert!(crate::server::window_zoom::unzoom(core.server_borrow(), window, false))
         type Report<'a> = (&'a [&'a [u8]], Option<&'a [u8]>);
 
         /// A linked single-pane window; argv keeps invalid UTF-8 intact through the real command queue.
-        fn check_reports(cases: &[Report<'_>], prepare: impl FnOnce(&CoreState, WindowKey, PaneKey)) {
+        fn check_reports(cases: &[Report<'_>], prepare: impl FnOnce(&CommandFixture, WindowKey, PaneKey)) {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).unwrap();
-                finish_loading(&core, &mut driver.io_context());
+                let mut driver = IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 let window = crate::command::test_support::window(
-                    &core,
+                    core.server_borrow(),
                     Size {
                         width: 80,
                         height: 24,

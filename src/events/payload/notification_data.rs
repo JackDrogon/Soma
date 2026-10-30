@@ -809,6 +809,30 @@ impl NotificationData {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::NotificationData;
+    use crate::kernel::model_key::HookMonitorKey;
+    use crate::kernel::queue_item::QueueItemId;
+    use crate::kernel::target::ResolvedTarget;
+    use crate::mux::MuxBorrow;
+
+    /// `NotificationData::get_target`.
+    pub fn get_target(data: &NotificationData, core: MuxBorrow<'_>, state: &mut ResolvedTarget) -> bool {
+        data.get_target(core, state)
+    }
+
+    /// `NotificationData::set_hook_monitor`.
+    pub fn set_hook_monitor(data: &mut NotificationData, key: HookMonitorKey) {
+        data.set_hook_monitor(key);
+    }
+
+    /// `NotificationData::queue_item`.
+    pub fn queue_item(data: &NotificationData) -> Option<QueueItemId> {
+        data.queue_item()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! What a payload keeps and what it replaces.
@@ -818,401 +842,25 @@ mod tests {
     //! changes them.
 
     use super::super::Notification;
-    use crate::client::test_support::register_test_client;
-    use crate::command::test_support::completed_item;
+    use crate::client::test_support::client_registry;
+    use crate::events::EventsBorrow;
     use crate::events::monitor::test_support::visited;
+    use crate::events::test_support::EventsFixture;
     use crate::format::{FormatFlags, FormatTag};
-    use crate::mux::session::fixtures::register_session;
+    use crate::kernel::geometry::Size;
+    use crate::mux::test_support::{model_registry, register_session};
 
     use super::{ClientKey, FormatTree, NotificationData, PaneKey, PayloadValue, ResolvedTarget, SessionKey};
-    use crate::app::core::CoreState;
     use bstr::{BString, ByteSlice};
 
-    mod target_recovery {
-        use super::{NotificationData, ResolvedTarget};
-
-        /// C restores a valid saved target, then pane/link, then session/window, session and default, rejecting a rebound index (events-payload.c:206-268).
-        #[test]
-        fn target_recovery_prefers_pane_then_saved_link_and_rejects_a_rebound_index() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            crate::command::test_support::initialize_options(&core);
-            let saved = mux.with_registry_mut(|registry| {
-                crate::command::test_support::insert_session(registry, b"saved", 0, 1)
-            });
-            let recent = mux.with_registry_mut(|registry| {
-                crate::command::test_support::insert_session(registry, b"recent", 0, 2)
-            });
-            let saved_link = crate::command::test_support::link_window(&core, saved, 3, b"saved-window");
-            let other_link = crate::command::test_support::link_window(&core, saved, 7, b"other-window");
-            let recent_link = crate::command::test_support::link_window(&core, recent, 0, b"recent-window");
-            let (full, other, fallback) = mux.with_registry(|registry| {
-                (
-                    registry
-                        .targets()
-                        .winlink_target(saved_link),
-                    registry
-                        .targets()
-                        .winlink_target(other_link),
-                    registry
-                        .targets()
-                        .winlink_target(recent_link),
-                )
-            });
-            for (stored, expected_link, expected_pane) in [
-                (full, saved_link, full.pane),
-                (
-                    ResolvedTarget {
-                        pane: fallback.pane,
-                        ..full
-                    },
-                    recent_link,
-                    fallback.pane,
-                ),
-                (
-                    ResolvedTarget {
-                        pane: None,
-                        ..full
-                    },
-                    saved_link,
-                    full.pane,
-                ),
-                (
-                    ResolvedTarget {
-                        winlink: None,
-                        pane: None,
-                        window: other.window,
-                        ..full
-                    },
-                    other_link,
-                    other.pane,
-                ),
-                (
-                    ResolvedTarget {
-                        session: Some(saved),
-                        ..ResolvedTarget::EMPTY
-                    },
-                    saved_link,
-                    full.pane,
-                ),
-                (ResolvedTarget::EMPTY, recent_link, fallback.pane),
-            ] {
-                let mut payload = NotificationData::new();
-                payload.set_target_keys(mux, stored);
-                let mut restored = ResolvedTarget::ZEROED;
-                assert!(payload.get_target(mux, &mut restored));
-                assert_eq!((restored.winlink, restored.pane), (Some(expected_link), expected_pane));
-            }
-
-            let mut payload = NotificationData::new();
-            payload.set_target_keys(mux, full);
-            crate::server::window_lifecycle::set_link_window(
-                core.server_borrow(),
-                saved_link,
-                other
-                    .window
-                    .unwrap(),
-            );
-            let mut restored = ResolvedTarget::ZEROED;
-            assert!(payload.get_target(mux, &mut restored));
-            assert_eq!(restored.window, other.window);
-            assert_ne!(restored.window, full.window, "a reused index must not restore its old window identity");
-            assert_eq!(restored.pane, other.pane);
-        }
-    }
-
-    /// Production payloads are built and fired at once, and `fire` drops them before returning.
-    /// These pin what that gives every reader: the named objects outlive dispatch on their own,
-    /// and dispatch leaves no reference count different from before.
-    mod dispatch_witnesses {
-        use super::{ClientKey, CoreState, Notification, NotificationData, PaneKey, ResolvedTarget, SessionKey};
-        use crate::events::{Events, probe};
-        use crate::kernel::model_key::{WinLinkKey, WindowKey};
-        use std::cell::{Cell, RefCell};
-        use std::rc::Rc;
-
-        /// A session holding two linked three-pane windows and an attached client.
-        struct Model {
-            session: SessionKey,
-            links: [WinLinkKey; 2],
-            windows: [WindowKey; 2],
-            panes: Vec<PaneKey>,
-            client: ClientKey,
-        }
-
-        fn model(core: &CoreState) -> Model {
-            crate::command::test_support::initialize_options(core);
-            let session = crate::server::session_lifecycle::create_session(
-                core.server_borrow(),
-                crate::mux::test_support::session_init(),
-            );
-            let links = [
-                crate::command::test_support::link_window(core, session, 0, b"first"),
-                crate::command::test_support::link_window(core, session, 1, b"second"),
-            ];
-            let windows = links.map(|link| {
-                core.mux_borrow()
-                    .with_registry(|registry| {
-                        registry
-                            .winlink(link)
-                            .and_then(|link| link.window_key())
-                            .unwrap()
-                    })
-            });
-            let panes = core
-                .mux_borrow()
-                .with_registry(|registry| {
-                    windows
-                        .iter()
-                        .flat_map(|&window| {
-                            registry
-                                .window(window)
-                                .unwrap()
-                                .panes()
-                                .to_vec()
-                        })
-                        .collect()
-                });
-            let client =
-                crate::client::test_support::register_test_client_with_session(core, b"client", session);
-            Model {
-                session,
-                links,
-                windows,
-                panes,
-                client,
-            }
-        }
-
-        /// Session pins, window `(links, pins)`, pane pins and client pins.
-        type Counts = (Option<usize>, Vec<(usize, usize)>, Vec<usize>, usize);
-
-        /// Every reference count a payload over this model could touch.
-        fn counts(core: &CoreState, model: &Model) -> Counts {
-            core.mux_borrow()
-                .with_registry(|registry| {
-                    let windows = model
-                        .windows
-                        .iter()
-                        .map(|&window| {
-                            let usage = registry
-                                .window_usage(window)
-                                .unwrap();
-                            (usage.links, usage.pins)
-                        })
-                        .collect();
-                    let panes = model
-                        .panes
-                        .iter()
-                        .map(|&pane| {
-                            registry
-                                .pane_pins(pane)
-                                .unwrap()
-                        })
-                        .collect();
-                    let client = core
-                        .client_borrow()
-                        .with_clients(|clients| clients.client_pins(model.client))
-                        .unwrap();
-                    (registry.session_pins(model.session), windows, panes, client)
-                })
-        }
-
-        type Build = fn(&CoreState, &Model) -> Box<NotificationData>;
-
-        /// The payload shapes production builds: client, session, window, pane and winlink events.
-        /// Each is built only when fired, as production does.
-        const PRODUCTION_PAYLOADS: [Build; 5] = [
-            |core, model| {
-                let target =
-                    crate::client::ClientView::new(core.client_borrow(), model.client).notification_target();
-                NotificationData::for_client(core.events_borrow(), model.client, target)
-            },
-            |core, model| NotificationData::for_session(core.mux_borrow(), model.session),
-            |core, model| NotificationData::for_window(core.mux_borrow(), model.windows[1]),
-            |core, model| NotificationData::for_pane_key(core.mux_borrow(), model.panes[4]),
-            |core, model| NotificationData::for_winlink_key(core.mux_borrow(), model.links[0]),
-        ];
-
-        /// Asserts that every object the payload names, by item or by target, is registered and readable.
-        fn assert_named_objects_registered(server: crate::server::ServerBorrow<'_>, data: &NotificationData) {
-            let clients = server.clients();
-            let mux = server.mux();
-            if let Some(client) = data.client_key(b"client") {
-                assert!(clients.with_clients(|clients| {
-                    clients
-                        .client(client)
-                        .is_some()
-                }));
-            }
-            let mut target = ResolvedTarget::ZEROED;
-            assert!(data.get_target(mux, &mut target));
-            mux.with_registry(|registry| {
-                let session = data
-                    .session_key(b"session")
-                    .or(target.session);
-                if let Some(session) = session {
-                    assert!(
-                        registry
-                            .session(session)
-                            .is_some()
-                    );
-                }
-                for window in [data.window_key(b"window"), target.window]
-                    .into_iter()
-                    .flatten()
-                {
-                    let storage = registry
-                        .window_storage(window)
-                        .unwrap();
-                    assert!(!storage.destroyed());
-                }
-                for pane in [data.pane_key(b"pane"), target.pane]
-                    .into_iter()
-                    .flatten()
-                {
-                    assert!(
-                        registry
-                            .pane(pane)
-                            .is_some()
-                    );
-                }
-            });
-            // Every reader of object values resolves through the registry without panicking.
-            let _ = data.log_bytes(
-                server
-                    .control()
-                    .events(),
-            );
-            for field in data.public_fields() {
-                let _ = field.render(
-                    server
-                        .control()
-                        .events(),
-                );
-            }
-        }
-
-        /// C fires sinks before `event_payload_free`, and no sink destroys a model object (events.c:104-113).
-        #[test]
-        fn dispatch_sees_every_named_object_registered() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let model = model(&core);
-            let seen = Rc::new(Cell::new(0));
-            let observed = Rc::clone(&seen);
-            Events::new(
-                core.events_borrow()
-                    .dispatch(),
-            )
-            .add_sink(
-                b"witness",
-                probe::sink(move |context| {
-                    assert_named_objects_registered(context.server(), context.data());
-                    observed.set(observed.get() + 1);
-                }),
-            );
-
-            for build in PRODUCTION_PAYLOADS {
-                crate::server::event_dispatch::fire(
-                    core.server_borrow(),
-                    Notification::custom(b"witness", build(&core, &model)),
-                );
-            }
-
-            assert_eq!(seen.get(), 5);
-        }
-
-        /// A fired payload is never the last owner: every count returns to its pre-fire value.
-        #[test]
-        fn fire_returns_every_reference_count_to_its_pre_fire_value() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let model = model(&core);
-            Events::new(
-                core.events_borrow()
-                    .dispatch(),
-            )
-            .add_sink(b"witness", probe::sink(|_| {}));
-            let before = counts(&core, &model);
-
-            for build in PRODUCTION_PAYLOADS {
-                crate::server::event_dispatch::fire(
-                    core.server_borrow(),
-                    Notification::custom(b"witness", build(&core, &model)),
-                );
-                assert_eq!(counts(&core, &model), before);
-            }
-        }
-
-        /// Killing a once-linked window announces the unlink, then the close, then destroys it
-        /// (server-fn.c::server_kill_window; window.c::window_remove_ref).
-        #[test]
-        fn kill_window_unlinks_then_closes_then_destroys() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let model = model(&core);
-            let killed = model.windows[1];
-            let trace = Rc::new(RefCell::new(Vec::new()));
-            for name in [b"window-unlinked".as_slice(), b"window-closed"] {
-                let trace = Rc::clone(&trace);
-                Events::new(
-                    core.events_borrow()
-                        .dispatch(),
-                )
-                .add_sink(
-                    name,
-                    probe::sink(move |context| {
-                        let mux = context
-                            .server()
-                            .mux();
-                        assert_eq!(
-                            context
-                                .data()
-                                .window_key(b"window"),
-                            Some(killed)
-                        );
-                        let destroyed = mux.with_registry(|registry| {
-                            registry
-                                .window_storage(killed)
-                                .unwrap()
-                                .destroyed()
-                        });
-                        trace
-                            .borrow_mut()
-                            .push((name, destroyed));
-                    }),
-                );
-            }
-
-            crate::server::ServerActions::new(core.server_borrow()).kill_window(killed, false);
-
-            let expected: [(&[u8], bool); 2] = [(b"window-unlinked", false), (b"window-closed", false)];
-            assert_eq!(*trace.borrow(), expected);
-            let destroyed = core
-                .mux_borrow()
-                .with_registry(|registry| {
-                    registry
-                        .window_storage(killed)
-                        .is_none_or(|window| window.destroyed())
-                });
-            assert!(destroyed);
-        }
-    }
-
     mod find_state_indices {
-        use super::{NotificationData, ResolvedTarget, int};
+        use super::{EventsFixture, NotificationData, ResolvedTarget, int};
 
         /// Given no linked window, when publishing a target, then default zero and explicit indices remain visible.
         #[test]
         fn index_fallback_distinguishes_default_zero_explicit_and_unset() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = EventsFixture::new();
             let default = ResolvedTarget::ZEROED;
             let explicit = ResolvedTarget {
                 index: Some(7),
@@ -1227,7 +875,12 @@ mod tests {
                 let mut payload = NotificationData::new();
 
                 // When
-                payload.add_target_items(core.mux_borrow(), state);
+                payload.add_target_items(
+                    fixture
+                        .borrow()
+                        .mux(),
+                    state,
+                );
 
                 // Then
                 assert_eq!(int(&payload, b"window_index"), expected, "payload changed the index fallback");
@@ -1236,14 +889,14 @@ mod tests {
     }
 
     mod byte_rendering {
-        use super::{BString, FormatFlags, FormatTag, FormatTree, NotificationData};
+        use super::{BString, EventsFixture, FormatFlags, FormatTag, FormatTree, NotificationData};
 
         /// Given raw and scalar values, when logged, visited and published as formats,
         /// then each consumer gets the same bytes while public views omit internal items.
         #[test]
         fn public_views_and_logging_share_value_bytes() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = EventsFixture::new();
             let mut payload = NotificationData::new();
             payload.set(b"_private", b"hidden");
             payload.set(b"empty", b"");
@@ -1251,8 +904,15 @@ mod tests {
             payload.set(b"raw", b"\xff\0ignored");
             payload.set_time(b"time", -9);
             payload.set_uint(b"unsigned", 11);
-            let mut tree =
-                FormatTree::new_no_jobs(core.format_borrow(), None, None, FormatTag::None, FormatFlags::empty());
+            let mut tree = FormatTree::new_no_jobs(
+                fixture
+                    .borrow()
+                    .formats(),
+                None,
+                None,
+                FormatTag::None,
+                FormatFlags::empty(),
+            );
             let mut values = Vec::new();
 
             // When
@@ -1262,11 +922,11 @@ mod tests {
                         .name()
                         .to_owned(),
                     field
-                        .render(core.events_borrow())
+                        .render(fixture.borrow())
                         .into_owned(),
                 ));
             }
-            payload.add_formats(core.events_borrow(), &mut tree, b"event_");
+            payload.add_formats(fixture.borrow(), &mut tree, b"event_");
             let expanded = tree.expand(
                 b"#{event_empty}|#{event_integer}|#{event_raw}|#{event_time}|#{event_unsigned}|#{event__private}",
             );
@@ -1274,7 +934,7 @@ mod tests {
             // Then
             assert_eq!(expanded, b"|-7|\xff|-9|11|");
             assert_eq!(
-                payload.log_bytes(core.events_borrow()),
+                payload.log_bytes(fixture.borrow()),
                 b"_private=hidden, empty=, integer=-7, raw=\xff, time=-9, unsigned=11"
             );
             assert_eq!(
@@ -1291,10 +951,10 @@ mod tests {
     }
 
     /// Typed readers for looking inside a payload; consumers walk it instead.
-    fn printed(payload: &NotificationData, core: &CoreState, name: &[u8]) -> Option<Vec<u8>> {
+    fn printed(payload: &NotificationData, events: EventsBorrow<'_>, name: &[u8]) -> Option<Vec<u8>> {
         payload
             .value(name)
-            .map(|value| value.to_bytes(core.events_borrow()))
+            .map(|value| value.to_bytes(events))
     }
 
     fn time(payload: &NotificationData, name: &[u8]) -> Option<i64> {
@@ -1318,73 +978,79 @@ mod tests {
         }
     }
 
-    fn pane_reference_count(core: &CoreState, pane: PaneKey) -> usize {
-        core.mux_borrow()
-            .with_registry(|registry| registry.pane_pins(pane))
+    fn pane_reference_count(events: EventsBorrow<'_>, pane: PaneKey) -> usize {
+        events
+            .mux()
+            .with_registry(|registry| model_registry::pane_pins(registry, pane))
             .expect("test pane disappeared")
     }
 
-    fn session_reference_count(core: &CoreState, session: SessionKey) -> usize {
-        core.mux_borrow()
-            .with_registry(|registry| registry.session_pins(session))
+    fn session_reference_count(events: EventsBorrow<'_>, session: SessionKey) -> usize {
+        events
+            .mux()
+            .with_registry(|registry| model_registry::session_pins(registry, session))
             .expect("test session disappeared")
     }
 
-    fn client_reference_count(core: &CoreState, client: ClientKey) -> usize {
-        core.client_borrow()
+    fn client_reference_count(events: EventsBorrow<'_>, client: ClientKey) -> usize {
+        events
+            .clients()
             .with_clients(|clients| clients.client_pins(client))
             .expect("test client disappeared")
     }
 
     /// A production-constructed pane holding only its lifetime reference.
-    fn test_pane(core: &CoreState, id: u32) -> PaneKey {
-        crate::config::test_support::install_non_command_defaults(core);
-        let window = crate::server::window_lifecycle::create_window(core.server_borrow(), 1, 1, 0, 0);
+    fn test_pane(fixture: &EventsFixture, id: u32) -> PaneKey {
+        let mux = fixture
+            .borrow()
+            .mux();
+        crate::config::test_support::install_non_command_defaults(mux.globals());
+        let models = fixture
+            .formats()
+            .mux_fixture();
+        let window = models.window(Size {
+            width: 1,
+            height: 1,
+        });
         let mut previous = None;
         let key = loop {
-            let key = crate::server::pane_create::add_pane(
-                core.server_borrow(),
-                window,
-                previous,
-                0,
-                Default::default(),
-            );
-            let actual = core
-                .mux_borrow()
-                .with_registry(|registry| {
-                    registry
-                        .pane(key)
-                        .unwrap()
-                        .id()
-                        .get()
-                });
+            let key = models.add_pane(window, previous, crate::mux::spawn::SpawnFlags::empty());
+            let actual = mux.with_registry(|registry| {
+                registry
+                    .pane(key)
+                    .unwrap()
+                    .id()
+                    .get()
+            });
             assert!(actual <= id, "pane identity {id} was already allocated: {actual}");
             if actual == id {
                 break key;
             }
             previous = Some(key);
         };
-        core.mux_borrow()
-            .with_registry(|registry| {
-                debug_assert_eq!(
-                    registry
-                        .pane(key)
-                        .expect("new test pane disappeared")
-                        .key(),
-                    Some(key)
-                );
-                key
-            })
+        mux.with_registry(|registry| {
+            debug_assert_eq!(
+                registry
+                    .pane(key)
+                    .expect("new test pane disappeared")
+                    .key(),
+                Some(key)
+            );
+            key
+        })
     }
 
-    fn test_client(core: &CoreState, name: &[u8], references: usize) -> ClientKey {
-        let key = register_test_client(core, name);
-        core.client_borrow()
+    fn test_client(fixture: &EventsFixture, name: &[u8], references: usize) -> ClientKey {
+        let key = fixture
+            .formats()
+            .clients()
+            .client(name);
+        fixture
+            .borrow()
+            .clients()
             .with_clients_mut(|clients| {
                 for _ in 1..references {
-                    clients
-                        .pin_client(key)
-                        .expect("failed to pin test client");
+                    client_registry::pin_client(clients, key).expect("failed to pin test client");
                 }
             });
         key
@@ -1392,22 +1058,24 @@ mod tests {
 
     /// What a named item prints as. The payload hands the value over, so it is
     /// released by going out of scope here rather than by a free the caller owes.
-    fn printed_bytes(core: &CoreState, payload: &NotificationData, name: &[u8]) -> Vec<u8> {
-        printed(payload, core, name).expect("the payload has an item under this name")
+    fn printed_bytes(events: EventsBorrow<'_>, payload: &NotificationData, name: &[u8]) -> Vec<u8> {
+        printed(payload, events, name).expect("the payload has an item under this name")
     }
 
     mod constructors {
         use super::{
-            BString, FormatFlags, FormatTag, FormatTree, Notification, NotificationData, ResolvedTarget,
-            printed_bytes, register_session, session_reference_count, test_client, test_pane, visited,
+            BString, EventsFixture, FormatFlags, FormatTag, FormatTree, Notification, NotificationData,
+            ResolvedTarget, printed_bytes, register_session, session_reference_count, test_client, test_pane,
+            visited,
         };
         use crate::kernel::geometry::Size;
+        use crate::mux::test_support::{model_registry, window, window_registry_mut};
 
         /// Given growing raw-byte items, when a string is replaced, then sorted names and C-string truncation survive.
         #[test]
         fn growing_items_keep_names_and_replaced_string_bytes() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = EventsFixture::new();
             let mut data = NotificationData::new();
             for index in (0..128).rev() {
                 let mut name = format!("item-{index:03}").into_bytes();
@@ -1431,7 +1099,7 @@ mod tests {
                     .unwrap(),
                 b"new-\xff"
             );
-            let values = visited(&core, &data);
+            let values = visited(fixture.borrow(), &data);
             assert_eq!(values.len(), 128);
             assert_eq!(values[0].0, b"item-000\xff");
             assert_eq!(values[127].0, b"item-127\xff");
@@ -1441,24 +1109,36 @@ mod tests {
         #[test]
         fn object_formats_keep_ids_and_raw_session_window_names() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let session = register_session(&core, 43, b"session-\xff", 3);
-            let mut window = crate::mux::window::test_support::window(&core, Size::default());
+            let fixture = EventsFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let session = register_session(mux, 43, b"session-\xff", 3);
+            let mut window = window(mux, Size::default());
             window.rename(BString::from(b"window-\xfe"));
             let window = mux.with_registry_mut(|registry| {
-                crate::mux::window::WindowRegistryMut::new(registry).create_window(window)
+                window_registry_mut::create_window(
+                    &mut crate::mux::window::WindowRegistryMut::new(registry),
+                    window,
+                )
             });
-            let pane = test_pane(&core, 17);
+            let pane = test_pane(&fixture, 17);
             let mut data = NotificationData::new();
             data.set_session_key(mux, b"session", session);
             data.set_window_key(mux, b"window", window);
             data.set_pane_key(mux, b"pane", pane);
-            let mut tree =
-                FormatTree::new_no_jobs(core.format_borrow(), None, None, FormatTag::None, FormatFlags::empty());
+            let mut tree = FormatTree::new_no_jobs(
+                fixture
+                    .borrow()
+                    .formats(),
+                None,
+                None,
+                FormatTag::None,
+                FormatFlags::empty(),
+            );
 
             // When
-            data.add_formats(core.events_borrow(), &mut tree, b"hook_");
+            data.add_formats(fixture.borrow(), &mut tree, b"hook_");
             let result = tree
                 .expand(b"#{hook_session}|#{hook_session_name}|#{hook_window}|#{hook_window_name}|#{hook_pane}");
 
@@ -1470,17 +1150,25 @@ mod tests {
         #[test]
         fn client_payload_preserves_raw_name() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = test_client(&core, b"client\xff", 3);
+            let fixture = EventsFixture::new();
+            let client = test_client(&fixture, b"client\xff", 3);
 
             // When
-            let target = crate::client::ClientView::new(core.client_borrow(), client).notification_target();
-            let data = NotificationData::for_client(core.events_borrow(), client, target);
+            let target = crate::client::ClientView::new(
+                fixture
+                    .borrow()
+                    .clients(),
+                client,
+            )
+            .notification_target();
+            let data = NotificationData::for_client(fixture.borrow(), client, target);
 
             // Then
-            assert_eq!(printed_bytes(&core, &data, b"client"), b"client\xff");
+            assert_eq!(printed_bytes(fixture.borrow(), &data, b"client"), b"client\xff");
             assert_eq!(
-                core.client_borrow()
+                fixture
+                    .borrow()
+                    .clients()
                     .with_clients(|clients| clients.client_pins(client)),
                 Some(3)
             );
@@ -1490,9 +1178,11 @@ mod tests {
         #[test]
         fn clearing_the_target_keeps_public_items() {
             // Given
-            let core = crate::app::core::test_support::shared_core();
-            let mux = core.mux_borrow();
-            let key = register_session(&core, 43, b"retained-\xff", 3);
+            let fixture = EventsFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let key = register_session(mux, 43, b"retained-\xff", 3);
             let target = mux.with_registry(|registry| ResolvedTarget {
                 session: registry
                     .session(key)
@@ -1507,8 +1197,8 @@ mod tests {
             payload.set_target_keys(mux, super::super::ResolvedTarget::ZEROED);
 
             // Then
-            assert_eq!(printed_bytes(&core, &payload, b"session"), b"$43");
-            assert_eq!(mux.with_registry(|registry| registry.session_pins(key)), Some(3));
+            assert_eq!(printed_bytes(fixture.borrow(), &payload, b"session"), b"$43");
+            assert_eq!(mux.with_registry(|registry| model_registry::session_pins(registry, key)), Some(3));
         }
 
         /// Given an unindexed retained session, when its close payload is built,
@@ -1516,23 +1206,35 @@ mod tests {
         #[test]
         fn closed_session_payload_keeps_the_id() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = register_session(&core, 42, b"closed-\xff", 3);
+            let fixture = EventsFixture::new();
+            let session = register_session(
+                fixture
+                    .borrow()
+                    .mux(),
+                42,
+                b"closed-\xff",
+                3,
+            );
 
             // When
-            let data = NotificationData::for_session(core.mux_borrow(), session);
+            let data = NotificationData::for_session(
+                fixture
+                    .borrow()
+                    .mux(),
+                session,
+            );
             let mut notification = Notification::SessionClosed(data);
             notification.prepare();
 
             // Then
             assert_eq!(
-                visited(&core, notification.data()),
+                visited(fixture.borrow(), notification.data()),
                 [
                     (BString::from(b"event"), b"session-closed".to_vec()),
                     (BString::from(b"session"), b"$42".to_vec()),
                 ]
             );
-            assert_eq!(session_reference_count(&core, session), 3);
+            assert_eq!(session_reference_count(fixture.borrow(), session), 3);
         }
     }
 
@@ -1575,15 +1277,15 @@ mod tests {
 
     #[test]
     fn queue_item_logging_uses_the_supplied_root_without_an_installed_role() {
-        let core = CoreState::new();
+        let fixture = EventsFixture::new();
         let mut payload = NotificationData::new();
-        payload.set_queue_item(completed_item());
-        assert_eq!(payload.log_bytes(core.events_borrow()), b"_cmdq_item=(nil)");
+        payload.set_queue_item(crate::queue::test_support::item_ids::<1>()[0]);
+        assert_eq!(payload.log_bytes(fixture.borrow()), b"_cmdq_item=(nil)");
     }
 
     #[test]
     fn payload_printing_preserves_raw_empty_scalar_and_key_order_bytes() {
-        let core = CoreState::new();
+        let fixture = EventsFixture::new();
         let mut ep = NotificationData::new();
         let raw = [0xff_u8, b'=', 0];
         let payload = &mut *ep;
@@ -1600,40 +1302,40 @@ mod tests {
         assert_eq!(time(payload, b"middle"), Some(i64::MIN));
         assert_eq!(int(payload, b"a"), Some(i32::MIN));
         assert_eq!(uint(payload, b"z"), Some(u32::MAX));
-        assert_eq!(printed_bytes(&core, payload, b"raw"), &raw[..2]);
+        assert_eq!(printed_bytes(fixture.borrow(), payload, b"raw"), &raw[..2]);
         assert_eq!(
-            printed(payload, &core, b"raw")
+            printed(payload, fixture.borrow(), b"raw")
                 .as_ref()
                 .map(|value| value
                     .as_slice()
                     .as_bstr()),
             Some(raw[..2].as_bstr())
         );
-        assert_eq!(printed_bytes(&core, payload, b"empty"), b"");
+        assert_eq!(printed_bytes(fixture.borrow(), payload, b"empty"), b"");
         assert!(
-            printed(payload, &core, b"absent").is_none(),
+            printed(payload, fixture.borrow(), b"absent").is_none(),
             "a missing item must stay distinguishable from one that prints as nothing"
         );
         assert_eq!(
-            printed_bytes(&core, payload, b"middle"),
+            printed_bytes(fixture.borrow(), payload, b"middle"),
             i64::MIN
                 .to_string()
                 .as_bytes()
         );
         assert_eq!(
-            printed_bytes(&core, payload, b"a"),
+            printed_bytes(fixture.borrow(), payload, b"a"),
             i32::MIN
                 .to_string()
                 .as_bytes()
         );
         assert_eq!(
-            printed_bytes(&core, payload, b"z"),
+            printed_bytes(fixture.borrow(), payload, b"z"),
             u32::MAX
                 .to_string()
                 .as_bytes()
         );
 
-        let names: Vec<BString> = visited(&core, payload)
+        let names: Vec<BString> = visited(fixture.borrow(), payload)
             .into_iter()
             .map(|(name, _)| name)
             .collect();
@@ -1682,7 +1384,7 @@ mod tests {
                 .to_string()
                 .as_bytes(),
         );
-        assert_eq!(ep.log_bytes(core.events_borrow()), expected_log);
+        assert_eq!(ep.log_bytes(fixture.borrow()), expected_log);
 
         drop(ep);
     }
@@ -1692,7 +1394,7 @@ mod tests {
     /// not by a prefix.
     #[test]
     fn payload_orders_and_finds_names_by_raw_unsigned_bytes() {
-        let core = CoreState::new();
+        let fixture = EventsFixture::new();
         let mut ep = NotificationData::new();
         let payload = &mut *ep;
 
@@ -1700,7 +1402,7 @@ mod tests {
             payload.set_int(name, index);
         }
 
-        let names: Vec<BString> = visited(&core, payload)
+        let names: Vec<BString> = visited(fixture.borrow(), payload)
             .into_iter()
             .map(|(name, _)| name)
             .collect();
@@ -1727,16 +1429,16 @@ mod tests {
     /// ended. Everything that reads it back sees the same cut.
     #[test]
     fn payload_string_values_end_at_their_first_nul() {
-        let core = CoreState::new();
+        let fixture = EventsFixture::new();
         let mut ep = NotificationData::new();
         let payload = &mut *ep;
         payload.set(b"text\0ignored", b"kept\0dropped");
 
         assert_eq!(payload.get(b"text"), Some(b"kept".as_bstr()));
         assert_eq!(payload.get(b"text\0another"), Some(b"kept".as_bstr()));
-        assert_eq!(printed_bytes(&core, payload, b"text"), b"kept");
-        assert_eq!(payload.log_bytes(core.events_borrow()), b"text=kept");
-        assert_eq!(visited(&core, payload), [(BString::from(b"text"), b"kept".to_vec())]);
+        assert_eq!(printed_bytes(fixture.borrow(), payload, b"text"), b"kept");
+        assert_eq!(payload.log_bytes(fixture.borrow()), b"text=kept");
+        assert_eq!(visited(fixture.borrow(), payload), [(BString::from(b"text"), b"kept".to_vec())]);
 
         drop(ep);
     }
@@ -1745,14 +1447,14 @@ mod tests {
     /// walking the payload never sees them -- but naming one still finds it.
     #[test]
     fn payload_hides_internal_items_from_a_walk_but_not_from_a_lookup() {
-        let core = CoreState::new();
+        let fixture = EventsFixture::new();
         let mut ep = NotificationData::new();
         let payload = &mut *ep;
 
         payload.set_int(b"_internal", 3);
         payload.set_int(b"shown", 7);
 
-        assert_eq!(visited(&core, payload), [(BString::from(b"shown"), b"7".to_vec())]);
+        assert_eq!(visited(fixture.borrow(), payload), [(BString::from(b"shown"), b"7".to_vec())]);
         assert_eq!(int(payload, b"_internal"), Some(3));
 
         drop(ep);
@@ -1762,21 +1464,25 @@ mod tests {
     #[test]
     fn payload_replacement_keeps_one_value_without_object_references() {
         // Given
-        let core = crate::app::core::test_support::shared_core();
-        let mux = core.mux_borrow();
+        let fixture = EventsFixture::new();
+        let mux = fixture
+            .borrow()
+            .mux();
         let mut payload = NotificationData::new();
-        let old_session = register_session(&core, 1, b"old-session", 5);
-        let new_session = register_session(&core, 2, b"new-session", 5);
-        let old_pane = test_pane(&core, 3);
-        let new_pane = test_pane(&core, 4);
-        let old_client = test_client(&core, b"old-client", 5);
-        let new_client = test_client(&core, b"new-client", 5);
+        let old_session = register_session(mux, 1, b"old-session", 5);
+        let new_session = register_session(mux, 2, b"new-session", 5);
+        let old_pane = test_pane(&fixture, 3);
+        let new_pane = test_pane(&fixture, 4);
+        let old_client = test_client(&fixture, b"old-client", 5);
+        let new_client = test_client(&fixture, b"new-client", 5);
 
         payload.set(b"value", b"first");
         payload.set_session_key(mux, b"session", old_session);
         payload.set_pane_key(mux, b"pane", old_pane);
         payload.set_client_key(
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .clients(),
             b"client",
             old_client,
@@ -1787,7 +1493,9 @@ mod tests {
         payload.set_session_key(mux, b"session", new_session);
         payload.set_pane_key(mux, b"pane", new_pane);
         payload.set_client_key(
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .clients(),
             b"client",
             new_client,
@@ -1803,14 +1511,14 @@ mod tests {
         // Naming an object, or displacing it, never changes its reference count.
         for (session, pane, client) in [(old_session, old_pane, old_client), (new_session, new_pane, new_client)]
         {
-            assert_eq!(session_reference_count(&core, session), 5);
+            assert_eq!(session_reference_count(fixture.borrow(), session), 5);
             // Panes hold only their lifetime reference; nothing else pins them.
-            assert_eq!(pane_reference_count(&core, pane), 1);
-            assert_eq!(client_reference_count(&core, client), 5);
+            assert_eq!(pane_reference_count(fixture.borrow(), pane), 1);
+            assert_eq!(client_reference_count(fixture.borrow(), client), 5);
         }
 
         assert_eq!(
-            visited(&core, &payload),
+            visited(fixture.borrow(), &payload),
             [
                 (BString::from(b"client"), b"new-client".to_vec()),
                 (BString::from(b"pane"), b"%4".to_vec()),

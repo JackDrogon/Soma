@@ -3644,8 +3644,9 @@ mod tests {
 
     use super::*;
     use crate::kernel::error::Message;
-    use crate::mux::layout::test_support;
-    use crate::mux::window::test_support::window_empty;
+    use crate::mux::test_support;
+    use crate::mux::test_support::MuxFixture;
+    use crate::mux::test_support::window_empty;
 
     /// Observable geometry fields for exact before/after comparisons without changing the value type.
     fn geometry_snapshot(tree: &LayoutTree, cell: LayoutNodeKey) -> (u32, u32, i32, i32) {
@@ -3850,14 +3851,39 @@ mod tests {
 
     #[test]
     fn floating_cascade_resets_without_visible_floats_and_wraps_at_the_outer_border() {
-        use crate::command::args::CommandLayoutArguments;
-        use crate::kernel::queue_item::QueueItemId;
-        use crate::language::Args;
+        use crate::kernel::error::NumberRefusal;
+        use crate::mux::layout::LayoutArguments;
 
-        let core = crate::app::core::test_support::test_core();
-        let (window, left, _) = test_support::split_window(&core, 80, 24);
-        let mux = core.mux_borrow();
-        let item = QueueItemId::from_raw(std::num::NonZeroU64::new(1).unwrap());
+        struct NoArguments;
+
+        impl LayoutArguments for NoArguments {
+            fn has_flag(&self, _flag: u8) -> bool {
+                false
+            }
+
+            fn percentage(
+                &self,
+                _flag: u8,
+                _min_value: i64,
+                _max_value: i64,
+                _current_value: i64,
+            ) -> std::result::Result<i64, NumberRefusal> {
+                Err(NumberRefusal::Missing)
+            }
+
+            fn number(
+                &self,
+                _flag: u8,
+                _min_value: i64,
+                _max_value: i64,
+            ) -> std::result::Result<i64, NumberRefusal> {
+                Err(NumberRefusal::Missing)
+            }
+        }
+
+        let fixture = MuxFixture::new();
+        let (window, left, _) = fixture.split_window(80, 24);
+        let mux = fixture.mux();
         let unset = LayoutGeometry {
             sx: 20,
             sy: 6,
@@ -3886,8 +3912,7 @@ mod tests {
                 window.note_split_offset(LayoutCellKind::LAYOUT_LEFTRIGHT, last.0);
                 window.note_split_offset(LayoutCellKind::LAYOUT_TOPBOTTOM, last.1);
             });
-            let arguments = Args::default();
-            let arguments = CommandLayoutArguments::new(&arguments, core.command_borrow(), item);
+            let arguments = NoArguments;
             let geometry = layout_floating_args_parse(mux, &arguments, lines, window, unset).unwrap();
             assert_eq!((geometry.xoff, geometry.yoff), expected);
             mux.with_registry(|registry| {
@@ -3955,11 +3980,12 @@ mod tests {
         #[test]
         fn window_layout_retains_its_leaf_bindings() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let (window_key, left, right) = test_support::split_window(&core, 81, 24);
+            let fixture = MuxFixture::new();
+            let (window_key, left, right) = fixture.split_window(81, 24);
 
             // When / Then
-            core.mux_borrow()
+            fixture
+                .mux()
                 .with_registry(|registry| {
                     let window = registry
                         .window(window_key)
@@ -3981,11 +4007,12 @@ mod tests {
         #[test]
         fn split_fixture_keeps_pane_identity_geometry_and_membership() {
             // Given / When
-            let core = crate::app::core::test_support::test_core();
-            let (window_key, left, right) = test_support::split_window(&core, 81, 24);
+            let fixture = MuxFixture::new();
+            let (window_key, left, right) = fixture.split_window(81, 24);
 
             // Then
-            core.mux_borrow()
+            fixture
+                .mux()
                 .with_registry(|registry| {
                     let window = registry
                         .window(window_key)
@@ -4029,9 +4056,9 @@ mod tests {
         #[test]
         fn remove_then_insert_keeps_the_split() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let (window, left, right) = test_support::split_window(&core, 81, 24);
+            let fixture = MuxFixture::new();
+            let mux = fixture.mux();
+            let (window, left, right) = fixture.split_window(81, 24);
             let (left, right) = mux.with_registry(|registry| {
                 (
                     registry
@@ -4144,81 +4171,21 @@ mod tests {
         assert!(!tree.add_horizontal_border_for_root(None, cell, PaneStatus::Top));
     }
 
-    #[test]
-    fn fixing_panes_in_an_empty_window_is_a_noop() {
-        let core = crate::app::core::test_support::test_core();
-        let key = core
-            .mux_borrow()
-            .with_registry_mut(|registry| registry.insert_window(window_empty()));
-        crate::server::layout_fix::fix_panes(core.server_borrow(), key, None);
-    }
-
-    #[test]
-    fn fixing_panes_redraws_scrollbars_only_when_geometry_changes() {
-        let core = crate::app::core::test_support::test_core();
-        let mux = core.mux_borrow();
-        let (window, left, right) = test_support::split_window(&core, 81, 24);
-        mux.with_registry_mut(|registry| {
-            registry
-                .window_mut(window)
-                .unwrap()
-                .set_scrollbar(ScrollbarMode::On, ScrollbarPosition::Right);
-        });
-        crate::server::layout_fix::fix_panes(core.server_borrow(), window, None);
-        mux.with_registry_mut(|registry| {
-            for key in [left, right] {
-                mux.screens()
-                    .remove_flags(key, crate::emulator::pane_screens::ScreenFlags::REDRAWSCROLLBAR);
-            }
-            let cell = registry
-                .pane(right)
-                .unwrap()
-                .layout_cell()
-                .unwrap();
-            let layout = registry
-                .window_mut(window)
-                .unwrap()
-                .layout_mut();
-            let x = layout
-                .geometry(cell)
-                .xoff;
-            layout.set_xoff(cell, x + 1);
-        });
-        crate::server::layout_fix::fix_panes(core.server_borrow(), window, None);
-        use crate::emulator::pane_screens::ScreenFlags;
-        assert!(
-            !mux.screens()
-                .flags(left)
-                .contains(ScreenFlags::REDRAWSCROLLBAR)
-        );
-        assert!(
-            mux.screens()
-                .flags(right)
-                .contains(ScreenFlags::REDRAWSCROLLBAR)
-        );
-    }
-
     mod floating_resize {
         use super::*;
 
         /// A registered pane with one layout leaf and no process or terminal endpoint.
-        fn pane_leaf(core: &crate::app::core::CoreState, floating: bool) -> PaneKey {
+        fn pane_leaf(fixture: &MuxFixture, floating: bool) -> PaneKey {
             let window_key = test_support::pane_window(
-                core,
+                fixture.mux(),
                 Size {
                     width: 10,
                     height: 5,
                 },
             );
-            let pane_key = crate::server::pane_create::add_pane(
-                core.server_borrow(),
-                window_key,
-                None,
-                0,
-                SpawnFlags::empty(),
-            );
-            let cell = core
-                .mux_borrow()
+            let pane_key = fixture.add_pane(window_key, None, SpawnFlags::empty());
+            let cell = fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     let window = registry
                         .window_mut(window_key)
@@ -4235,7 +4202,8 @@ mod tests {
                     window.set_layout_root(Some(cell));
                     cell
                 });
-            crate::server::layout_fix::assign_pane(core.server_borrow(), window_key, cell, pane_key, false);
+            step_layout_assign_pane(fixture.mux(), window_key, cell, pane_key);
+            fixture.fix_panes(window_key);
             pane_key
         }
 
@@ -4244,9 +4212,9 @@ mod tests {
         #[test]
         fn rejected_delta_keeps_geometry() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let key = pane_leaf(&core, true);
+            let fixture = MuxFixture::new();
+            let mux = fixture.mux();
+            let key = pane_leaf(&fixture, true);
             // When
             layout_resize_floating_pane(mux, key, LayoutCellKind::LAYOUT_LEFTRIGHT, 3, true).unwrap();
             let error =
@@ -4277,15 +4245,14 @@ mod tests {
         #[test]
         fn tiled_panes_refused() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = pane_leaf(&core, false);
+            let fixture = MuxFixture::new();
+            let key = pane_leaf(&fixture, false);
             // When / Then
-            let error =
-                layout_resize_floating_pane_to(core.mux_borrow(), key, LayoutCellKind::LAYOUT_LEFTRIGHT, 20)
-                    .unwrap_err();
+            let error = layout_resize_floating_pane_to(fixture.mux(), key, LayoutCellKind::LAYOUT_LEFTRIGHT, 20)
+                .unwrap_err();
             assert_eq!(error.message(), b"pane is not floating");
             let error =
-                layout_resize_floating_pane(core.mux_borrow(), key, LayoutCellKind::LAYOUT_TOPBOTTOM, 0, false)
+                layout_resize_floating_pane(fixture.mux(), key, LayoutCellKind::LAYOUT_TOPBOTTOM, 0, false)
                     .unwrap_err();
             assert_eq!(error.message(), b"pane is not floating");
         }

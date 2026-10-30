@@ -1,7 +1,6 @@
 use super::monitor_set::MonitorItems;
 use super::monitor_targets::MonitorTargetKey;
-use crate::app::core::test_support::test_core;
-use crate::app::{CoreOwner, core::CoreState};
+use crate::events::EventsBorrow;
 use crate::events::payload::NotificationData;
 use bstr::BString;
 
@@ -24,25 +23,7 @@ pub(super) fn key(id: u32, idx: u32) -> MonitorTargetKey {
     }
 }
 
-pub(crate) struct RegistryTurn {
-    _core: CoreOwner,
-}
-
-impl RegistryTurn {
-    /// Borrows the role root kept alive for this event test.
-    pub(crate) fn _core(&self) -> &CoreOwner {
-        &self._core
-    }
-}
-
-/// Installs an empty role root for one event test.
-pub(crate) fn registry_turn() -> RegistryTurn {
-    RegistryTurn {
-        _core: test_core(),
-    }
-}
-
-pub(crate) fn visited(core: &CoreState, payload: &NotificationData) -> Vec<(BString, Vec<u8>)> {
+pub(crate) fn visited(events: EventsBorrow<'_>, payload: &NotificationData) -> Vec<(BString, Vec<u8>)> {
     let mut items = Vec::new();
     for field in payload.public_fields() {
         items.push((
@@ -50,7 +31,7 @@ pub(crate) fn visited(core: &CoreState, payload: &NotificationData) -> Vec<(BStr
                 .name()
                 .to_owned(),
             field
-                .render(core.events_borrow())
+                .render(events)
                 .into_owned(),
         ));
     }

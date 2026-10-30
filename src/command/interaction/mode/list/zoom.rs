@@ -49,12 +49,12 @@ pub(crate) fn zoom_pane(command: CommandBorrow<'_>, pane: PaneKey, window: Windo
 #[cfg(test)]
 mod tests {
     use super::zoom_tree;
-    use crate::emulator::test_support::input::PaneFixture;
+    use crate::command::test_support::root::PaneFixture;
     use crate::language::Args;
     use crate::mux::window::WindowFlags;
     use crate::ui::mode::customize::CustomizeModeState;
     use crate::ui::mode::id::ModeId;
-    use crate::ui::mode::list::ModeTree;
+    use crate::ui::test_support as U;
 
     /// The mode zoom use case marks the displayed window for a full redraw after changing its layout.
     #[test]
@@ -128,13 +128,9 @@ mod tests {
             if already_zoomed {
                 assert!(crate::server::window_zoom::zoom(core.server_borrow(), pane));
             }
-            let mode = ModeId::new(
-                pane,
-                core.ui_borrow()
-                    .new_mode_instance(),
-            );
+            let mode = ModeId::new(pane, U::ui_borrow::new_mode_instance(core.ui_borrow()));
             let tree = mux.with_registry(|registry| {
-                ModeTree::new::<CustomizeModeState>(
+                U::mode_tree::new::<CustomizeModeState>(
                     core.ui_borrow(),
                     mode,
                     registry
@@ -160,10 +156,7 @@ mod tests {
                 }),
                 requested || already_zoomed
             );
-            if let Some(request) = tree
-                .close(core.ui_borrow())
-                .unzoom
-            {
+            if let Some(request) = U::mode_tree::close(&tree, core.ui_borrow()).unzoom {
                 crate::server::ServerActions::new(core.server_borrow()).unzoom_window(request.window);
             }
             // Then

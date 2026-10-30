@@ -529,7 +529,6 @@ mod tests {
 
         use std::io::Write as _;
 
-        use crate::app::role::server::tests::message::{global_options_guard, try_global_options_guard};
         use crate::config::options::{OptionDef, OptionFlags, OptionScope, OptionStore};
         use crate::config::test_support::empty_option;
         use crate::kernel::error::Message;
@@ -546,7 +545,6 @@ mod tests {
         }
 
         fn with_string_array(body: impl FnOnce(&mut OptionEntry)) {
-            let _guard = global_options_guard();
             let mut options = OptionStore::new(None);
             let definition = leaked_definition(OptionDef {
                 name: "test-array",
@@ -556,54 +554,10 @@ mod tests {
             body(empty_option(&mut options, definition));
         }
 
-        #[test]
-        fn array_fixtures_hold_the_canonical_global_options_guard() {
-            with_string_array(|_| {
-                assert!(
-                    try_global_options_guard().is_none(),
-                    "array fixture did not hold the shared global-options guard"
-                );
-            });
-        }
-
         fn set_at(option: &mut OptionEntry, key: &[u8], value: &[u8]) {
             if let Err(error) = option.array_set(key, value, false) {
                 panic!("options_array_set {key:?} failed: {:?}", error.message());
             }
-        }
-
-        #[test]
-        fn compiled_command_admission_rejects_before_replacing_array_items() {
-            let core = crate::app::core::test_support::test_core();
-            let mut options = OptionStore::new(None);
-            let definition = OptionDef::find(b"after-bind-key").unwrap();
-            let entry = options.set_default(definition, None);
-            let command =
-                crate::command::parser::parse(core.command_borrow(), b"display-message original", None).unwrap();
-            entry
-                .array_set_command(b"0", command)
-                .unwrap();
-            let before = entry.to_bytes(
-                core.format_borrow()
-                    .characters(),
-                Some(b"0"),
-                false,
-            );
-
-            assert!(
-                crate::command::parser::parse(core.command_borrow(), b"if -x {", None)
-                    .and_then(|command| entry.array_set_command(b"0", command))
-                    .is_err()
-            );
-            assert_eq!(
-                entry.to_bytes(
-                    core.format_borrow()
-                        .characters(),
-                    Some(b"0"),
-                    false
-                ),
-                before
-            );
         }
 
         /// Given sparse indexes and named keys, when assigned, then gaps fill first and iteration keeps key order.
@@ -705,7 +659,6 @@ mod tests {
 
         #[test]
         fn non_array_entry_returns_null() {
-            let _guard = global_options_guard();
             let mut options = OptionStore::new(None);
             let definition = leaked_definition(OptionDef {
                 name: "not-array",
@@ -747,8 +700,7 @@ mod tests {
 
         #[test]
         fn array_updates_keep_the_inherited_schema_scope() {
-            let _guard = global_options_guard();
-            let _core = crate::app::core::test_support::test_core();
+            let characters = LoggedCharacterTable::default();
             let mut options = OptionStore::new(Some(OptionScope::WINDOW));
             let definition = leaked_definition(OptionDef {
                 name: "test-array",
@@ -764,13 +716,7 @@ mod tests {
                 options
                     .get_only(b"pane-base-index")
                     .expect("window schema entry was created")
-                    .to_bytes(
-                        _core
-                            .format_borrow()
-                            .characters(),
-                        None,
-                        true
-                    ),
+                    .to_bytes(&characters, None, true),
                 b"7"
             );
         }
@@ -779,7 +725,6 @@ mod tests {
         /// are payloads on an existing item, not sentinels for absence.
         #[test]
         fn accessors_keep_missing_null_string_and_number_zero_distinct() {
-            let _guard = global_options_guard();
             let mut options = OptionStore::new(None);
             let definition = leaked_definition(OptionDef {
                 name: "test-array",

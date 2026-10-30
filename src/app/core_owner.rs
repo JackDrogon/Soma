@@ -44,3 +44,43 @@ impl Drop for CoreOwner {
             .release_event_cleanups();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    mod retirement {
+        use crate::app::core::test_support::test_core;
+        use crate::app::test_support::clients::register_test_client;
+        use crate::server::test_support::client_terminal::create_term;
+        use bstr::BString;
+        use std::sync::Arc;
+
+        #[test]
+        fn terminal_owner_does_not_keep_the_root_alive_after_bare_root_drop() {
+            let owner = test_core();
+            let root = owner.shared_state();
+            drop(owner);
+            let client = register_test_client(&root, b"external");
+            let root_weak = Arc::downgrade(&root);
+            let term = create_term(
+                root.server_borrow(),
+                client,
+                b"external",
+                &[BString::from(b"clear=clear"), BString::from(b"cup=cursor")],
+            )
+            .expect("usable external terminal");
+            assert_eq!(root_weak.strong_count(), 1, "terminal must not keep the root alive");
+            assert!(
+                root_weak
+                    .upgrade()
+                    .is_some()
+            );
+            drop(root);
+            assert!(
+                root_weak
+                    .upgrade()
+                    .is_none()
+            );
+            drop(term);
+        }
+    }
+}

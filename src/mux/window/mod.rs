@@ -59,16 +59,30 @@ pub const WINDOW_PANE_VIEW_MODE: i32 = 2;
 pub const MIN_PANE_SIZE: u32 = 1;
 pub const MAX_PANE_SIZE: u32 = 10000;
 
-#[cfg(test)]
-pub(crate) mod test_support {
-    pub(crate) use super::window::tests::{
-        mode_init_installs_state_before_reentrant_format_query,
-        pane_screen_uses_only_initialized_modes_in_stack_order,
-        pending_pane_keeps_destroyed_window_storage_but_not_identity,
-        self_removing_mode_keeps_nested_dispatch_and_teardown_order,
-    };
-    pub(super) use crate::mux::test_support::test_mode_free;
-    pub(crate) use crate::mux::test_support::{
-        TEST_MODE_DESCRIPTOR, TestMode, install_mode_screen, pane, window, window_empty,
-    };
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    pub mod pane {
+        pub use super::super::pane::test_hooks::{
+            action, advance_lifecycle, enqueue_lifecycle, pending_lifecycle, pending_lifecycle_mut,
+            queue_resize, restore_close, take_close, take_queued,
+        };
+    }
+    pub mod pane_close_set {
+        pub use super::super::pane_close_set::test_hooks::{failure_reported, pane, started};
+    }
+    pub mod pane_records_mut {
+        pub use super::super::pane_records_mut::test_hooks::insert_pane_order;
+    }
+    pub mod window {
+        pub use super::super::window::test_hooks::{
+            pending_lifecycle, pending_lifecycle_mut, start_pending_lifecycle,
+        };
+    }
+    pub mod window_pending_lifecycle {
+        pub use super::super::window_pending_lifecycle::WindowQueuedAction;
+        pub use super::super::window_pending_lifecycle::test_hooks::{enqueue, has_respawn, new, next_action};
+    }
+    pub mod window_registry {
+        pub use super::super::window_registry::test_hooks::window_references;
+    }
 }

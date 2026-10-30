@@ -186,18 +186,53 @@ impl EventSink {
     }
 }
 
+/// Reads of the registry's private dispatch state for tests of the dispatcher above events.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::EventRegistry;
+    use crate::kernel::model_key::EventSinkKey;
+
+    /// Every registered sink, deferred removals included.
+    pub fn sink_count(registry: &EventRegistry) -> usize {
+        registry
+            .sinks
+            .len()
+    }
+
+    /// Sinks registered under exactly `name`, deferred removals included.
+    pub fn named_sink_count(registry: &EventRegistry, name: &[u8]) -> usize {
+        registry
+            .sinks
+            .iter()
+            .filter(|sink| {
+                sink.name
+                    .as_slice()
+                    == name
+            })
+            .count()
+    }
+
+    /// How many fires are on the stack.
+    pub fn dispatch_depth(registry: &EventRegistry) -> u32 {
+        registry.dispatch_depth
+    }
+
+    /// Whether the sink `key` names is marked removed; `None` once the registry dropped it.
+    pub fn is_dead(registry: &EventRegistry, key: EventSinkKey) -> Option<bool> {
+        registry
+            .sinks
+            .iter()
+            .find(|sink| sink.generation == key.generation())
+            .map(|sink| sink.dead)
+    }
+}
+
 /// What one fire owes its sinks, now that a sink is an ordinary Rust callback.
 #[cfg(test)]
 mod tests {
-    use crate::app::core::CoreState;
-    use crate::events::monitor::test_support::registry_turn;
-    use crate::events::{Events, Notification, NotificationData, probe};
-    use crate::kernel::model_key::EventSinkKey;
-    use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
-
-    use crate::app::core::test_support::test_core;
-    const EVENT: &str = "events-dispatch-test";
+    use crate::events::probe::Probe;
+    use crate::events::test_support::EventsFixture;
+    use crate::events::{Events, EventsBorrow, SinkKind};
 
     #[test]
     fn concrete_hook_registration_preserves_byte_names_and_existing_sinks() {
@@ -223,90 +258,6 @@ mod tests {
         );
     }
 
-    /// Given a sink that removes itself and appends another, when two fires run,
-    /// then dispatch keeps registration order and calls the late sink only on the second fire.
-    #[test]
-    fn self_removal_and_late_registration_keep_dispatch_order() {
-        // Given
-        let core = test_core();
-        let events = Events::new(
-            core.events_borrow()
-                .dispatch(),
-        );
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let own_key = Rc::new(Cell::new(None));
-        let late_key = Rc::new(Cell::new(None));
-        let driver = events.add_sink(
-            b"keyed-event\0ignored",
-            probe::sink({
-                let log = Rc::clone(&log);
-                let own_key = Rc::clone(&own_key);
-                let late_key = Rc::clone(&late_key);
-                move |context| {
-                    log.borrow_mut()
-                        .push("driver");
-                    let server = context.server();
-                    let events = Events::new(
-                        server
-                            .events()
-                            .dispatch(),
-                    );
-                    events.remove_sink(
-                        own_key
-                            .get()
-                            .unwrap(),
-                    );
-                    let log = Rc::clone(&log);
-                    late_key.set(Some(events.add_sink(
-                        b"keyed-event",
-                        probe::sink(move |_| {
-                            log.borrow_mut()
-                                .push("late")
-                        }),
-                    )));
-                }
-            }),
-        );
-        own_key.set(Some(driver));
-        let last = events.add_sink(
-            b"keyed-event",
-            probe::sink({
-                let log = Rc::clone(&log);
-                move |_| {
-                    log.borrow_mut()
-                        .push("last")
-                }
-            }),
-        );
-
-        // When / Then
-        crate::server::event_dispatch::fire(
-            core.server_borrow(),
-            Notification::custom(b"keyed-event", NotificationData::new()),
-        );
-        assert_eq!(*log.borrow(), ["driver", "last"]);
-        crate::server::event_dispatch::fire(
-            core.server_borrow(),
-            Notification::custom(b"keyed-event", NotificationData::new()),
-        );
-        assert_eq!(*log.borrow(), ["driver", "last", "last", "late"]);
-        events.remove_sink(driver);
-        events.remove_sink(last);
-        events.remove_sink(
-            late_key
-                .get()
-                .unwrap(),
-        );
-        assert_eq!(
-            core.events_borrow()
-                .dispatch()
-                .with_registry_mut(|registry| registry
-                    .sinks
-                    .len()),
-            0
-        );
-    }
-
     fn events_sink_count(
         dispatch: &crate::events::event_dispatch_state::EventDispatchState,
         name: &str,
@@ -325,632 +276,10 @@ mod tests {
             .count()
     }
 
-    fn events_generation(core: &CoreState) -> u32 {
-        core.events_borrow()
+    fn events_generation(events: EventsBorrow<'_>) -> u32 {
+        events
             .dispatch()
             .with_registry_mut(|registry| registry.generation)
-    }
-
-    fn fire(server: crate::server::ServerBorrow<'_>, name: &[u8]) {
-        crate::server::event_dispatch::fire(server, Notification::custom(name, NotificationData::new()));
-    }
-
-    /// A sink sharing the test's dispatch log, without lending stack storage to a callback.
-    fn add_tagged(
-        events: crate::events::Events<'_>,
-        name: &[u8],
-        tag: &'static str,
-        log: &Rc<RefCell<Vec<&'static str>>>,
-    ) -> EventSinkKey {
-        let log = Rc::clone(log);
-        events.add_sink(
-            name,
-            probe::sink(move |_| {
-                log.borrow_mut()
-                    .push(tag)
-            }),
-        )
-    }
-
-    mod registry_growth {
-        use super::{Cell, Events, Notification, NotificationData, Rc, probe, test_core};
-
-        /// Given many sinks, when storage grows and an old key is removed, then remaining callbacks stay ordered.
-        #[test]
-        fn sink_keys_survive_growth_and_removal() {
-            // Given
-            let core = test_core();
-            let events = Events::new(
-                core.events_borrow()
-                    .dispatch(),
-            );
-            let next = Rc::new(Cell::new(0));
-            let first =
-                events.add_sink(b"growth-\xff\0ignored", probe::sink(|_| panic!("removed sink was called")));
-            for index in 0..128 {
-                let next = Rc::clone(&next);
-                events.add_sink(
-                    b"growth-\xff",
-                    probe::sink(move |_| {
-                        assert_eq!(next.get(), index, "registration order changed");
-                        next.set(index + 1);
-                    }),
-                );
-            }
-
-            // When
-            events.remove_sink(first);
-            crate::server::event_dispatch::fire(
-                core.server_borrow(),
-                Notification::custom(b"growth-\xff", NotificationData::new()),
-            );
-
-            // Then
-            assert_eq!(next.get(), 128, "growth lost a registered callback");
-        }
-    }
-
-    #[test]
-    fn a_fire_calls_the_sinks_of_its_own_name_in_registration_order() {
-        const OTHER: &str = "events-order-test-other";
-        let event: &str = "events-order-test";
-
-        let turn = registry_turn();
-        let expected_core = turn
-            ._core()
-            .handle();
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let events = Events::new(
-            turn._core()
-                .events_borrow()
-                .dispatch(),
-        );
-
-        // Registered out of alphabetical order so the result cannot be
-        // read as a sorted one.
-        let second_sink = add_tagged(events, event.as_bytes(), "second", &log);
-        let first_sink = add_tagged(events, event.as_bytes(), "first", &log);
-        let other_sink = add_tagged(events, OTHER.as_bytes(), "elsewhere", &log);
-        let root_sink = events.add_sink(
-            event.as_bytes(),
-            probe::sink(move |context| {
-                let clients = context
-                    .server()
-                    .clients();
-                assert_eq!(clients.root(), expected_core);
-            }),
-        );
-
-        fire(
-            turn._core()
-                .server_borrow(),
-            event.as_bytes(),
-        );
-        assert_eq!(*log.borrow(), ["second", "first"]);
-
-        // An event nobody registered for reaches nobody, and neither does
-        // one whose name only shares a prefix.
-        log.borrow_mut()
-            .clear();
-        fire(
-            turn._core()
-                .server_borrow(),
-            b"events-order-test-unregistered",
-        );
-        fire(
-            turn._core()
-                .server_borrow(),
-            b"events-order-tes",
-        );
-        assert_eq!(*log.borrow(), [] as [&str; 0]);
-
-        events.remove_sink(second_sink);
-        events.remove_sink(first_sink);
-        events.remove_sink(other_sink);
-        events.remove_sink(root_sink);
-    }
-
-    /// A sink name is bytes up to its first NUL, not text, so it keeps whatever
-    /// the caller registered: no name, or one that is not UTF-8.
-    #[test]
-    fn a_sink_is_matched_by_the_exact_bytes_of_its_name() {
-        const EMPTY: &str = "";
-        const HIGH_BYTE: &[u8] = b"events-name-test-\xff";
-        const OTHER_BYTE: &[u8] = b"events-name-test-\xfe";
-
-        let _turn = registry_turn();
-        let events = Events::new(
-            _turn
-                ._core()
-                .events_borrow()
-                .dispatch(),
-        );
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let high_sink = add_tagged(events, HIGH_BYTE, "high", &log);
-        let empty_sink = add_tagged(events, EMPTY.as_bytes(), "empty", &log);
-
-        fire(
-            _turn
-                ._core()
-                .server_borrow(),
-            HIGH_BYTE,
-        );
-        fire(
-            _turn
-                ._core()
-                .server_borrow(),
-            EMPTY.as_bytes(),
-        );
-        assert_eq!(*log.borrow(), ["high", "empty"]);
-
-        // The same name with a different final byte is a different event.
-        log.borrow_mut()
-            .clear();
-        fire(
-            _turn
-                ._core()
-                .server_borrow(),
-            OTHER_BYTE,
-        );
-        assert_eq!(*log.borrow(), [] as [&str; 0]);
-
-        events.remove_sink(high_sink);
-        events.remove_sink(empty_sink);
-    }
-
-    /// An event fired from inside a sink is a fire of its own: it takes its own
-    /// snapshot, so it does call the sinks registered since the outer fire
-    /// started.
-    #[test]
-    fn a_nested_fire_calls_the_sinks_registered_since_the_outer_one_started() {
-        const OUTER: &str = "events-nested-test-outer";
-        const INNER: &str = "events-nested-test-inner";
-
-        let _turn = registry_turn();
-        let events = Events::new(
-            _turn
-                ._core()
-                .events_borrow()
-                .dispatch(),
-        );
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let late = Rc::new(Cell::new(None));
-        let early_sink = add_tagged(events, INNER.as_bytes(), "early", &log);
-        let outer_sink = events.add_sink(
-            OUTER.as_bytes(),
-            probe::sink({
-                let log = Rc::clone(&log);
-                let late = Rc::clone(&late);
-                move |context| {
-                    log.borrow_mut()
-                        .push("outer");
-                    let server = context.server();
-                    late.set(Some(add_tagged(
-                        crate::events::Events::new(
-                            server
-                                .events()
-                                .dispatch(),
-                        ),
-                        INNER.as_bytes(),
-                        "late",
-                        &log,
-                    )));
-                    fire(server, INNER.as_bytes());
-                }
-            }),
-        );
-
-        fire(
-            _turn
-                ._core()
-                .server_borrow(),
-            OUTER.as_bytes(),
-        );
-        assert_eq!(*log.borrow(), ["outer", "early", "late"]);
-
-        events.remove_sink(
-            late.get()
-                .expect("nested sink registered"),
-        );
-        events.remove_sink(early_sink);
-        events.remove_sink(outer_sink);
-    }
-
-    /// C events.c:82,94 gives nested fires a fresh generation but frees dead sinks only at outermost return.
-    #[test]
-    fn nested_same_name_fire_retains_dead_sinks_until_the_outermost_return() {
-        let core = test_core();
-        let events = Events::new(
-            core.events_borrow()
-                .dispatch(),
-        );
-        let calls = Rc::new(RefCell::new(Vec::new()));
-        let nested = Rc::new(Cell::new(false));
-        let victim_key = Rc::new(Cell::new(None));
-        let owner = Rc::new(());
-        let retained = Rc::downgrade(&owner);
-        events.add_sink(
-            EVENT.as_bytes(),
-            probe::sink({
-                let calls = Rc::clone(&calls);
-                let nested = Rc::clone(&nested);
-                let victim_key = Rc::clone(&victim_key);
-                let retained = retained.clone();
-                move |context| {
-                    let server = context.server();
-                    let events = crate::events::Events::new(
-                        server
-                            .events()
-                            .dispatch(),
-                    );
-                    let registry = server
-                        .events()
-                        .dispatch()
-                        .registry();
-                    if nested.replace(true) {
-                        calls
-                            .borrow_mut()
-                            .push("inner");
-                        let victim = victim_key
-                            .get()
-                            .unwrap();
-                        events.remove_sink(victim);
-                        events.remove_sink(victim);
-                        assert_eq!(
-                            registry
-                                .borrow_mut()
-                                .dispatch_depth,
-                            2
-                        );
-                        return;
-                    }
-                    calls
-                        .borrow_mut()
-                        .push("outer");
-                    add_tagged(events, EVENT.as_bytes(), "late", &calls);
-                    fire(server, EVENT.as_bytes());
-                    assert_eq!(
-                        registry
-                            .borrow_mut()
-                            .dispatch_depth,
-                        1
-                    );
-                    assert!(
-                        retained
-                            .upgrade()
-                            .is_some(),
-                        "inner return reclaimed an outer sink"
-                    );
-                    {
-                        let registry = registry.borrow_mut();
-                        let victim = victim_key
-                            .get()
-                            .unwrap();
-                        let sink = registry
-                            .sinks
-                            .iter()
-                            .find(|sink| sink.generation == victim.generation())
-                            .unwrap();
-                        assert!(sink.dead);
-                    }
-                    calls
-                        .borrow_mut()
-                        .push("outer resumed");
-                }
-            }),
-        );
-        victim_key.set(Some(events.add_sink(
-            EVENT.as_bytes(),
-            probe::sink(move |_| {
-                let _keep_owner = &owner;
-                panic!("dead sink was called");
-            }),
-        )));
-        events.add_sink(
-            EVENT.as_bytes(),
-            probe::sink({
-                let calls = Rc::clone(&calls);
-                move |context| {
-                    let server = context.server();
-                    let registry = server
-                        .events()
-                        .dispatch()
-                        .registry();
-                    let depth = registry
-                        .borrow_mut()
-                        .dispatch_depth;
-                    calls
-                        .borrow_mut()
-                        .push(if depth == 2 { "inner tail" } else { "outer tail" });
-                }
-            }),
-        );
-
-        fire(core.server_borrow(), EVENT.as_bytes());
-
-        assert_eq!(*calls.borrow(), ["outer", "inner", "inner tail", "late", "outer resumed", "outer tail"]);
-        assert!(
-            retained
-                .upgrade()
-                .is_none(),
-            "outermost return retained the dead callback"
-        );
-        assert_eq!(
-            events_sink_count(
-                core.events_borrow()
-                    .dispatch(),
-                EVENT
-            ),
-            3
-        );
-        assert_eq!(
-            core.events_borrow()
-                .dispatch()
-                .with_registry_mut(|registry| registry.dispatch_depth),
-            0
-        );
-    }
-
-    /// What the sinks of one test event did. Every sink is registered with a
-    /// pointer to the same record, so a whole fire can be checked at once.
-    #[derive(Default)]
-    struct Dispatch {
-        /// The sink `driver_cb` removes from inside the fire it is called in,
-        /// cleared once `checker_cb` has looked at it.
-        victim: Option<EventSinkKey>,
-        /// Whether the removed sink was still readable and marked dead later
-        /// in the same fire, which is what defers the drop.
-        victim_dead_mid_fire: bool,
-        /// Whether the registry still owned the removed sink's `Box` at that
-        /// point, which is what makes reading it sound.
-        victim_held_mid_fire: bool,
-        /// How many sinks the registry still held for the event at that point.
-        /// A removal mid-fire must not have reclaimed one yet.
-        sinks_mid_fire: usize,
-        /// The sink `driver_cb` adds from inside a fire, which must not see
-        /// the event already in flight.
-        late: Option<EventSinkKey>,
-        driver_calls: u32,
-        victim_calls: u32,
-        late_calls: u32,
-    }
-
-    #[test]
-    fn a_fire_skips_sinks_removed_or_added_during_it_and_defers_the_removed_drop() {
-        let _turn = registry_turn();
-        let state = Rc::new(RefCell::new(Dispatch::default()));
-        let events = Events::new(
-            _turn
-                ._core()
-                .events_borrow()
-                .dispatch(),
-        );
-        let driver_owner = Rc::new(());
-        let driver_released = Rc::downgrade(&driver_owner);
-        let victim_owner = Rc::new(());
-        let victim_released = Rc::downgrade(&victim_owner);
-
-        // Sinks are called in the order they were added, so the driver
-        // runs before the sink it removes and before the checker that
-        // observes the removal.
-        let driver = events.add_sink(
-            EVENT.as_bytes(),
-            probe::sink({
-                let state = Rc::clone(&state);
-                move |context| {
-                    let _keep_owner = &driver_owner;
-                    let victim = {
-                        let mut state = state.borrow_mut();
-                        state.driver_calls += 1;
-                        if state
-                            .late
-                            .is_some()
-                        {
-                            return;
-                        }
-                        state
-                            .victim
-                            .expect("victim registered")
-                    };
-                    let server = context.server();
-                    let events = crate::events::Events::new(
-                        server
-                            .events()
-                            .dispatch(),
-                    );
-                    events.remove_sink(victim);
-                    // Removing an already-dead sink is a no-op, not a second drop.
-                    events.remove_sink(victim);
-                    let late = events.add_sink(
-                        EVENT.as_bytes(),
-                        probe::sink({
-                            let state = Rc::clone(&state);
-                            move |_| {
-                                state
-                                    .borrow_mut()
-                                    .late_calls += 1
-                            }
-                        }),
-                    );
-                    state
-                        .borrow_mut()
-                        .late = Some(late);
-                }
-            }),
-        );
-        let checker = events.add_sink(
-            EVENT.as_bytes(),
-            probe::sink({
-                let state = Rc::clone(&state);
-                let victim_released = victim_released.clone();
-                move |context| {
-                    let Some(victim) = state
-                        .borrow_mut()
-                        .victim
-                        .take()
-                    else {
-                        return;
-                    };
-                    let server = context.server();
-                    let records = server
-                        .events()
-                        .dispatch()
-                        .registry();
-                    let dead = {
-                        let registry = records.borrow_mut();
-                        registry
-                            .sinks
-                            .iter()
-                            .find(|sink| sink.generation == victim.generation())
-                            .expect("deferred sink")
-                            .dead
-                    };
-                    let count = events_sink_count(
-                        server
-                            .events()
-                            .dispatch(),
-                        EVENT,
-                    );
-                    let mut state = state.borrow_mut();
-                    state.victim_dead_mid_fire = dead;
-                    state.victim_held_mid_fire = victim_released
-                        .upgrade()
-                        .is_some();
-                    state.sinks_mid_fire = count;
-                }
-            }),
-        );
-        let victim = events.add_sink(
-            EVENT.as_bytes(),
-            probe::sink({
-                let state = Rc::clone(&state);
-                move |_| {
-                    let _keep_owner = &victim_owner;
-                    state
-                        .borrow_mut()
-                        .victim_calls += 1
-                }
-            }),
-        );
-        state
-            .borrow_mut()
-            .victim = Some(victim);
-
-        fire(
-            _turn
-                ._core()
-                .server_borrow(),
-            EVENT.as_bytes(),
-        );
-
-        assert_eq!(
-            state
-                .borrow()
-                .driver_calls,
-            1
-        );
-        assert_eq!(
-            state
-                .borrow()
-                .victim_calls,
-            0,
-            "a removed sink was still called"
-        );
-        assert_eq!(
-            state
-                .borrow()
-                .late_calls,
-            0,
-            "a sink added mid-fire saw that fire"
-        );
-        assert!(
-            state
-                .borrow()
-                .victim_dead_mid_fire,
-            "the removed sink was dropped before the fire finished",
-        );
-        assert!(
-            state
-                .borrow()
-                .victim_held_mid_fire,
-            "the registry dropped a sink the fire was still walking",
-        );
-        assert_eq!(
-            state
-                .borrow()
-                .sinks_mid_fire,
-            4,
-            "a removal mid-fire reclaimed a sink the fire was still walking",
-        );
-        assert!(
-            victim_released
-                .upgrade()
-                .is_none(),
-            "the removed callback survived the fire"
-        );
-        assert_eq!(
-            events_sink_count(
-                _turn
-                    ._core()
-                    .events_borrow()
-                    .dispatch(),
-                EVENT
-            ),
-            3,
-            "the sink removed mid-fire was not reclaimed when the fire ended",
-        );
-
-        fire(
-            _turn
-                ._core()
-                .server_borrow(),
-            EVENT.as_bytes(),
-        );
-
-        assert_eq!(
-            state
-                .borrow()
-                .driver_calls,
-            2
-        );
-        assert_eq!(
-            state
-                .borrow()
-                .late_calls,
-            1,
-            "a sink added mid-fire missed the next"
-        );
-        assert_eq!(
-            state
-                .borrow()
-                .victim_calls,
-            0
-        );
-
-        let late = state
-            .borrow()
-            .late
-            .expect("late sink registered");
-        events.remove_sink(late);
-        events.remove_sink(checker);
-        events.remove_sink(driver);
-        assert!(
-            driver_released
-                .upgrade()
-                .is_none(),
-            "a removed callback survived its handle"
-        );
-        assert_eq!(
-            events_sink_count(
-                _turn
-                    ._core()
-                    .events_borrow()
-                    .dispatch(),
-                EVENT
-            ),
-            0,
-            "a sink outlived the removal of its handle",
-        );
     }
 
     mod hooks_event {
@@ -964,28 +293,21 @@ mod tests {
         //! a hook registered while its own event is firing waits for the next fire the
         //! way any other late sink does.
 
-        use super::{CoreState, Events, events_generation, events_sink_count, fire, probe, registry_turn};
+        use super::{
+            Events, EventsBorrow, EventsFixture, Probe, SinkKind, events_generation, events_sink_count,
+        };
 
-        use std::cell::Cell;
         use std::rc::Rc;
         /// A hook name from the options table, so `hooks_build_events` is checked
         /// against a name it really registers.
         const TABLE_HOOK: &str = "alert-bell";
 
         /// Membership, count and generation in the isolated registry.
-        fn hook_state(core: &CoreState, name: &str) -> (bool, usize, u32) {
+        fn hook_state(events: EventsBorrow<'_>, name: &str) -> (bool, usize, u32) {
             (
-                Events::new(
-                    core.events_borrow()
-                        .dispatch(),
-                )
-                .is_hook_event(name.as_bytes()),
-                events_sink_count(
-                    core.events_borrow()
-                        .dispatch(),
-                    name,
-                ),
-                events_generation(core),
+                Events::new(events.dispatch()).is_hook_event(name.as_bytes()),
+                events_sink_count(events.dispatch(), name),
+                events_generation(events),
             )
         }
 
@@ -996,21 +318,20 @@ mod tests {
         fn registering_a_hook_event_again_changes_nothing() {
             const NAME: &str = "hooks-event-test-twice";
 
-            let _registry = registry_turn();
+            let fixture = EventsFixture::new();
             let events = Events::new(
-                _registry
-                    ._core()
-                    .events_borrow()
+                fixture
+                    .borrow()
                     .dispatch(),
             );
             events.add_hook(NAME.as_bytes());
-            let after_first = hook_state(_registry._core(), NAME);
+            let after_first = hook_state(fixture.borrow(), NAME);
             assert!(after_first.0, "a registered hook is not an event");
             assert_eq!(after_first.1, 1, "one registration left more than one sink");
 
             events.add_hook(NAME.as_bytes());
             assert_eq!(
-                hook_state(_registry._core(), NAME),
+                hook_state(fixture.borrow(), NAME),
                 after_first,
                 "registering a known hook event allocated or renumbered something",
             );
@@ -1025,11 +346,10 @@ mod tests {
             const PREFIX: &str = "hooks-event-test-byte";
             const LONGER: &str = "hooks-event-test-bytes-more";
 
-            let _registry = registry_turn();
+            let fixture = EventsFixture::new();
             let events = Events::new(
-                _registry
-                    ._core()
-                    .events_borrow()
+                fixture
+                    .borrow()
                     .dispatch(),
             );
             assert!(!events.is_hook_event(NAME.as_bytes()));
@@ -1037,62 +357,6 @@ mod tests {
             assert!(events.is_hook_event(NAME.as_bytes()));
             assert!(!events.is_hook_event(PREFIX.as_bytes()));
             assert!(!events.is_hook_event(LONGER.as_bytes()));
-        }
-
-        /// Somebody subscribing to a name says nothing about the name. The subscriber
-        /// must not make it a hook event, must not stop it becoming one, and must keep
-        /// the data it lent the registry when it goes away.
-        #[test]
-        fn an_ordinary_sink_neither_makes_nor_blocks_a_hook_event() {
-            const NAME: &str = "hooks-event-test-ordinary";
-
-            let _registry = registry_turn();
-            let calls = Rc::new(Cell::new(0));
-            let events = Events::new(
-                _registry
-                    ._core()
-                    .events_borrow()
-                    .dispatch(),
-            );
-            let ordinary = events.add_sink(
-                NAME.as_bytes(),
-                probe::sink({
-                    let calls = Rc::clone(&calls);
-                    move |_| calls.set(calls.get() + 1)
-                }),
-            );
-            assert!(
-                !events.is_hook_event(NAME.as_bytes()),
-                "a subscriber to a name was read as the name being a hook",
-            );
-
-            // Fired before the name is a hook event, because the hook sink is the
-            // real one and would go looking for the options of a running server.
-            fire(
-                _registry
-                    ._core()
-                    .server_borrow(),
-                NAME.as_bytes(),
-            );
-
-            events.add_hook(NAME.as_bytes());
-            assert!(events.is_hook_event(NAME.as_bytes()));
-            assert_eq!(
-                events_sink_count(
-                    _registry
-                        ._core()
-                        .events_borrow()
-                        .dispatch(),
-                    NAME
-                ),
-                2,
-                "the subscriber and the hook event did not both stay registered",
-            );
-
-            events.remove_sink(ordinary);
-            assert!(events.is_hook_event(NAME.as_bytes()), "removing a subscriber unmade the hook event");
-            // The registry only borrowed this, so it is still the test's to read.
-            assert_eq!(calls.get(), 1, "the subscriber's own data did not survive");
         }
 
         /// Every hook sink is appended like any other, so one registered while its own
@@ -1133,21 +397,20 @@ mod tests {
         /// A repeated startup registration must not add sinks a second time.
         #[test]
         fn building_the_table_hooks_again_adds_nothing() {
-            let _registry = registry_turn();
+            let fixture = EventsFixture::new();
             let events = Events::new(
-                _registry
-                    ._core()
-                    .events_borrow()
+                fixture
+                    .borrow()
                     .dispatch(),
             );
             events.build_hooks();
-            let after_first = hook_state(_registry._core(), TABLE_HOOK);
+            let after_first = hook_state(fixture.borrow(), TABLE_HOOK);
             assert!(after_first.0, "a table hook is not a hook event");
             assert_eq!(after_first.1, 1, "a table hook was registered twice");
 
             events.build_hooks();
             assert_eq!(
-                hook_state(_registry._core(), TABLE_HOOK),
+                hook_state(fixture.borrow(), TABLE_HOOK),
                 after_first,
                 "rebuilding the table hooks registered them again",
             );
@@ -1155,27 +418,16 @@ mod tests {
 
         #[test]
         fn a_removed_box_outlives_its_registry_until_the_actual_owner_drops() {
-            let registry = registry_turn();
+            let fixture = EventsFixture::new();
             let held_owner = Rc::new(());
             let held_released = Rc::downgrade(&held_owner);
             let registry_owner = Rc::new(());
             let registry_released = Rc::downgrade(&registry_owner);
             let held = {
-                let input = registry
-                    ._core()
-                    .events_borrow();
-                Events::new(input.dispatch()).add_sink(
-                    b"held-hook",
-                    probe::sink(move |_| {
-                        let _keep_owner = &held_owner;
-                    }),
-                );
-                Events::new(input.dispatch()).add_sink(
-                    b"owned-hook",
-                    probe::sink(move |_| {
-                        let _keep_owner = &registry_owner;
-                    }),
-                );
+                let input = fixture.borrow();
+                Events::new(input.dispatch()).add_sink(b"held-hook", SinkKind::Probe(Probe::new(held_owner)));
+                Events::new(input.dispatch())
+                    .add_sink(b"owned-hook", SinkKind::Probe(Probe::new(registry_owner)));
                 input
                     .dispatch()
                     .with_registry_mut(|registry| {
@@ -1189,7 +441,7 @@ mod tests {
                     .upgrade()
                     .is_some()
             );
-            drop(registry);
+            drop(fixture);
             assert!(
                 registry_released
                     .upgrade()

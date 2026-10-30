@@ -57,14 +57,10 @@ mod tests {
 
     #[test]
     fn update_copies_matching_client_variables_and_clears_unmatched_patterns() {
-        use crate::app::role::server::tests::message::global_options_guard;
-        use crate::config::options::{OPTIONS_TABLE, OptionOwner};
+        use crate::config::config_globals::ConfigGlobals;
+        use crate::config::options::OPTIONS_TABLE;
 
-        let _guard = global_options_guard();
-        let core = crate::app::core::test_support::test_core();
-        let globals = core
-            .mux_borrow()
-            .globals();
+        let globals = ConfigGlobals::new();
         let table = OPTIONS_TABLE
             .iter()
             .find(|entry| entry.name == "update-environment")
@@ -96,10 +92,13 @@ mod tests {
         session.set(b"DISPLAY", b"old", true);
         session.set(b"MISSING", b"stale", true);
 
-        core.options(OptionOwner::GlobalSession)
-            .with_entry(UPDATE_ENVIRONMENT, |entry| {
-                update_environment(&mut session, entry, &client);
-            });
+        {
+            let options = globals
+                .global_session_options()
+                .borrow();
+            let entry = options.get_only(UPDATE_ENVIRONMENT);
+            update_environment(&mut session, entry, &client);
+        }
 
         assert_eq!(
             listed(&session),

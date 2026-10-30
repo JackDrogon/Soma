@@ -146,6 +146,18 @@ mod tests {
     use crate::kernel::cell::CellFlags;
     use crate::kernel::colour::Colour;
 
+    #[test]
+    fn unknown_styles_leave_the_border_cell_unchanged() {
+        let template = Cell {
+            character: Utf8Char::from_byte(b'!'),
+            attributes: CellAttributes::BRIGHT | CellAttributes::CHARSET,
+            ..GRID_DEFAULT_CELL
+        };
+        let mut cell = template;
+        BorderCellType::DownRight.set_box_cell(BoxLines::from_option(99), &mut cell);
+        assert_eq!(cell, template);
+    }
+
     mod box_cells {
         use super::*;
 

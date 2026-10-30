@@ -2533,49 +2533,252 @@ pub(crate) fn key_bindings_dispatch(
     )
 }
 
-#[cfg(not(test))]
+/// Outside command's test build no menu observer exists: only `server::test_support::menu_probe` builds one. The probe
+/// itself may still be inhabited (ui's test support can be on in the same build), so it is not destructured.
+#[cfg(not(any(test, feature = "test-support")))]
 mod menu_probe {
     use super::*;
 
-    /// Eliminates the unreachable production observer.
-    pub(super) fn run(_: CommandBorrow<'_>, probe: crate::ui::overlay::probe::MenuProbe, _: u32, _: Key) {
-        match probe {}
-    }
+    /// Never reached: nothing outside the test build can build a menu observer.
+    pub(super) fn run(_: CommandBorrow<'_>, _: crate::ui::overlay::probe::MenuProbe, _: u32, _: Key) {}
 }
 
-#[cfg(test)]
+/// Test builds run a selected menu's observer with this dispatch's server inputs.
+#[cfg(any(test, feature = "test-support"))]
 mod menu_probe {
     use super::*;
 
+    /// Runs the observer `server::test_support::menu_probe::completion` built.
     pub(super) fn run(
         command: CommandBorrow<'_>,
         probe: crate::ui::overlay::probe::MenuProbe,
         index: u32,
         key: Key,
     ) {
-        (probe.into_inner())(Some(command.server()), index, key);
+        crate::server::test_support::menu_probe::run(command.server(), probe, index, key);
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use crate::app::core::CoreState;
+    use crate::command::test_support::CommandFixture;
+    use crate::ui::test_support as U;
+
+    mod key_activity {
+        use crate::client::test_support::client::{input_last_activity_time, touch_activity};
+        use crate::client::{ClientView, KeyEvent};
+        use crate::command::interaction::key_dispatch::server_client_handle_key;
+        use crate::command::queue::cmdq_next;
+        use crate::command::test_support::root::clients as test_support;
+        use crate::kernel::client_flags::ClientFlags;
+        use crate::kernel::key::Key;
+        use jiff::Timestamp;
+
+        /// Given an attached read-only client, when a mouse key drains, then activity advances before rejection.
+        #[test]
+        fn read_only_mouse_updates_activity_and_preserves_the_previous_time() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let owner = crate::command::test_support::test_core();
+            let core = owner.shared_state();
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+            let session = test_support::session(&core, b"activity");
+            let key = test_support::register_test_client_with_flags_and_session(
+                &core,
+                b"activity",
+                ClientFlags::READ_ONLY,
+                Some(session),
+            );
+            let previous = Timestamp::new(123, 456_000).unwrap();
+            ClientView::new(core.client_borrow(), key).update(|client| touch_activity(client, previous));
+            let event = KeyEvent {
+                key: Key::MOUSE,
+                ..KeyEvent::default()
+            };
+            server_client_handle_key(core.command_borrow(), key, event, None).unwrap();
+
+            // When
+            assert_eq!(cmdq_next(core.command_borrow(), Some(key), &mut driver.io_context()), 1);
+
+            // Then
+            ClientView::new(core.client_borrow(), key).read(|client| {
+                assert_eq!(
+                    input_last_activity_time(client).as_second(),
+                    previous.as_second(),
+                    "previous seconds changed"
+                );
+                assert_eq!(
+                    input_last_activity_time(client).subsec_microsecond(),
+                    previous.subsec_microsecond(),
+                    "previous microseconds changed"
+                );
+                assert!(
+                    client
+                        .activity_time()
+                        .as_second()
+                        > previous.as_second(),
+                    "activity did not advance"
+                );
+                assert!(
+                    (0..1_000_000).contains(
+                        &client
+                            .activity_time()
+                            .subsec_microsecond()
+                    ),
+                    "activity is not in microseconds"
+                );
+            });
+        }
+    }
+
     mod mouse {
-        use super::super::{
-            Client, ClientFlags, ClientView, Key, KeyEvent, KeyType, MouseLocation, Point, classify_mouse_event,
-            mouse_button, mouse_pane_location,
-        };
+        use super::*;
         use crate::kernel::mouse::MouseEvent;
 
         mod drag_lifecycle {
             use super::*;
             use crate::tty::DragAction;
 
+            #[test]
+            fn a_press_releases_the_live_drag_before_clearing_it() {
+                with_mouse_target(|core, window, _, client| {
+                    let pane = dispatch_witnesses::floating_target(core, window);
+                    let pane_id = core
+                        .mux_borrow()
+                        .with_registry(|models| {
+                            models
+                                .pane(pane)
+                                .unwrap()
+                                .id()
+                        });
+                    let view = ClientView::new(core.client_borrow(), client);
+                    let session = view
+                        .read(Client::session_key)
+                        .unwrap();
+                    view.update(|client| {
+                        let tty = client.tty_mut();
+                        tty.note_drag(
+                            mouse_button::LEFT,
+                            Point {
+                                x: 5,
+                                y: 2,
+                            },
+                        );
+                        tty.set_last_mouse_pane(pane_id.get());
+                        tty.set_drag_update(Some(DragAction::CopyUpdate));
+                        tty.set_drag_release(Some(DragAction::SplitResize));
+                    });
+                    let mut event = mouse_event(6, 2, mouse_button::LEFT);
+
+                    assert_eq!(
+                        server_client_check_mouse(core.command_borrow(), client, &mut event),
+                        Key::MOUSEDRAGEND1_PANE
+                    );
+                    assert_mouse_target(core, &event.m, session, Some(window), Some(pane));
+                    assert_eq!(
+                        core.mux_borrow()
+                            .with_registry(|models| models
+                                .pane(pane)
+                                .unwrap()
+                                .size()),
+                        Size {
+                            width: 1,
+                            height: 1
+                        },
+                        "release must resize using the live drag origin before end_drag forgets it"
+                    );
+                    view.read(|client| {
+                        let tty = client.tty();
+                        assert!(!tty.is_dragging());
+                        assert_eq!(
+                            (tty.drag_update(), tty.drag_release(), tty.last_mouse_pane()),
+                            (None, None, None)
+                        );
+                        assert!(!tty.is_slider_scrolling());
+                        assert_eq!(tty.slider_grab(), -1);
+                    });
+                });
+            }
+
+            #[test]
+            fn slider_drag_grabs_the_relative_row_plus_only_top_status_lines() {
+                for top in [false, true] {
+                    with_mouse_target(|core, window, pane, client| {
+                        let x = scrollbar_target(core, window, pane);
+                        let view = ClientView::new(core.client_borrow(), client);
+                        let session = view
+                            .read(Client::session_key)
+                            .unwrap();
+                        core.mux_borrow()
+                            .with_registry_mut(|models| {
+                                models
+                                    .session_mut(session)
+                                    .unwrap()
+                                    .set_status_geometry(2, i32::from(!top));
+                            });
+                        crate::server::terminal_viewport::update_client(core.server_borrow(), client);
+                        let y = if top { 4 } else { 2 };
+                        let mut event = mouse_event(x + 1, y, mouse_button::DRAG | mouse_button::LEFT);
+                        event
+                            .m
+                            .last_x = x;
+                        event
+                            .m
+                            .last_y = y;
+                        event
+                            .m
+                            .last_button = mouse_button::LEFT;
+
+                        assert_eq!(
+                            server_client_check_mouse(core.command_borrow(), client, &mut event),
+                            Key::MOUSEDRAG1_SCROLLBAR_SLIDER
+                        );
+                        assert_mouse_target(core, &event.m, session, Some(window), Some(pane));
+                        assert_eq!(
+                            (
+                                event
+                                    .m
+                                    .status_at,
+                                event
+                                    .m
+                                    .status_lines
+                            ),
+                            (Some(if top { 0 } else { 3 }), 2)
+                        );
+                        let pane_id = core
+                            .mux_borrow()
+                            .with_registry(|models| {
+                                models
+                                    .pane(pane)
+                                    .unwrap()
+                                    .id()
+                                    .get()
+                            });
+                        view.read(|client| {
+                            let tty = client.tty();
+                            assert!(tty.is_dragging());
+                            assert!(tty.is_slider_scrolling());
+                            assert_eq!(tty.slider_grab(), if top { 3 } else { 1 });
+                            assert_eq!(tty.last_mouse_pane(), Some(pane_id));
+                            assert_eq!(
+                                tty.drag_origin(),
+                                Point {
+                                    x,
+                                    y: 2
+                                }
+                            );
+                            assert!(!tty.drag_started_on_status());
+                        });
+                    });
+                }
+            }
+
             /// Given a drag with handlers and a slider grab, when ended, then all routing state is forgotten.
             #[test]
             fn ending_a_drag_clears_handlers_and_scrollbar_state() {
                 // Given
-                let mut client = Client::empty();
+                let mut client = client::empty();
                 let tty = client.tty_mut();
                 tty.note_drag(
                     mouse_button::MIDDLE,
@@ -2617,10 +2820,125 @@ pub(crate) mod tests {
             use super::*;
             use crate::config::options::OptionDef;
 
+            /// Given an overlay on either side, its track and slider take precedence over the pane body.
+            #[test]
+            fn overlay_scrollbar_hit_precedes_pane_body_on_both_sides() {
+                for scrollbar_position in [ScrollbarPosition::Left, ScrollbarPosition::Right] {
+                    // Given
+                    let facts = MousePaneFacts {
+                        pane_status: PaneStatus::Off,
+                        pane_lines: PaneBorderLines::PANE_LINES_NONE,
+                        area: Rect {
+                            origin: Point {
+                                x: 5,
+                                y: 2,
+                            },
+                            size: Size {
+                                width: 10,
+                                height: 5,
+                            },
+                        },
+                        slider_top: 3,
+                        slider_bottom: 4,
+                        pane_floating: false,
+                        scrollbar_position,
+                        scrollbar_overlay: true,
+                        scrollbar: (2, 1),
+                    };
+                    let x = if scrollbar_position == ScrollbarPosition::Left {
+                        5
+                    } else {
+                        14
+                    };
+
+                    // When / Then
+                    for (y, expected) in [
+                        (2, (MouseLocation::ScrollbarUp, 0)),
+                        (3, (MouseLocation::ScrollbarSlider, 0)),
+                        (4, (MouseLocation::ScrollbarSlider, 1)),
+                        (5, (MouseLocation::ScrollbarDown, 0)),
+                    ] {
+                        assert_eq!(server_client_check_mouse_in_pane(&facts, x, y), expected);
+                    }
+                    assert_eq!(server_client_check_mouse_in_pane(&facts, 8, 4), (MouseLocation::Pane, 0));
+                }
+            }
+
+            fn scrollbar_hit(y: u32, expected: Key) {
+                with_mouse_target(|core, window, pane, client| {
+                    let x = scrollbar_target(core, window, pane);
+                    let session = ClientView::new(core.client_borrow(), client)
+                        .read(Client::session_key)
+                        .unwrap();
+                    let mut event = mouse_event(x, y, mouse_button::WHEEL_UP);
+
+                    assert_eq!(server_client_check_mouse(core.command_borrow(), client, &mut event), expected);
+                    assert_mouse_target(core, &event.m, session, Some(window), Some(pane));
+                    assert_eq!(
+                        (
+                            event
+                                .m
+                                .offset_x,
+                            event
+                                .m
+                                .offset_y
+                        ),
+                        (0, 0)
+                    );
+                    assert!(!ClientView::new(core.client_borrow(), client).read(|client| {
+                        client
+                            .tty()
+                            .is_slider_scrolling()
+                    }));
+                });
+            }
+
+            #[test]
+            fn scrollbar_slider_hit_keeps_the_pane_target() {
+                scrollbar_hit(2, Key::WHEELUP_SCROLLBAR_SLIDER);
+            }
+
+            #[test]
+            fn scrollbar_track_above_the_slider_routes_up() {
+                scrollbar_hit(0, Key::WHEELUP_SCROLLBAR_UP);
+            }
+
+            #[test]
+            fn scrollbar_track_below_the_slider_routes_down() {
+                scrollbar_hit(3, Key::WHEELUP_SCROLLBAR_DOWN);
+            }
+
+            #[test]
+            fn split_border_routes_through_the_full_mouse_classifier() {
+                let core = crate::command::test_support::test_core();
+                let (window, left, client) = status_drags::status_target(&core, 1, false);
+                let session = ClientView::new(core.client_borrow(), client)
+                    .read(Client::session_key)
+                    .unwrap();
+                let mut event = mouse_event(29, 5, mouse_button::WHEEL_UP);
+
+                assert_eq!(
+                    server_client_check_mouse(core.command_borrow(), client, &mut event),
+                    Key::WHEELUP_BORDER
+                );
+                assert_mouse_target(&core, &event.m, session, Some(window), Some(left));
+                assert_eq!(
+                    (
+                        event
+                            .m
+                            .offset_x,
+                        event
+                            .m
+                            .offset_y
+                    ),
+                    (0, 0)
+                );
+            }
+
             /// Border status control ranges retain their control index through the real mouse classifier.
             #[test]
             fn border_status_range_routes_to_the_same_control_location() {
-                use crate::emulator::test_support::input::PaneFixture;
+                use crate::command::test_support::root::PaneFixture;
                 use crate::ui::redraw::WindowBorder;
 
                 let fixture = PaneFixture::new(1);
@@ -2647,7 +2965,13 @@ pub(crate) mod tests {
                         .unwrap()
                 });
                 crate::server::layout_fix::fix_panes(core.server_borrow(), window, None);
-                assert!(WindowBorder::new(core.ui_borrow()).make_pane_status(pane, client, 18, &[]));
+                assert!(U::window_border::make_pane_status(
+                    &WindowBorder::new(core.ui_borrow()),
+                    pane,
+                    client,
+                    18,
+                    &[]
+                ));
                 assert_eq!(mouse_pane_location(core.command_borrow(), pane, 3, 0), (MouseLocation::Border, 0));
                 let mut event = KeyEvent {
                     key: Key::MOUSE,
@@ -2677,8 +3001,8 @@ pub(crate) mod tests {
             #[test]
             fn split_body_border_and_outside() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let (_, left, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+                let core = crate::command::test_support::test_core();
+                let (_, left, _) = crate::command::test_support::root::split_window(&core, 81, 24);
                 let global_window_options = core
                     .mux_borrow()
                     .globals()
@@ -2703,8 +3027,8 @@ pub(crate) mod tests {
             #[test]
             fn timeout_double_click_is_not_forwarded() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut client = Client::empty();
+                let core = crate::command::test_support::test_core();
+                let mut client = client::empty();
                 let event = KeyEvent {
                     key: Key::DOUBLECLICK,
                     m: MouseEvent {
@@ -2742,10 +3066,10 @@ pub(crate) mod tests {
             #[test]
             fn consecutive_presses_advance_then_restart_the_click_sequence() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
+                let core = crate::command::test_support::test_core();
                 let client_key = core
                     .client_borrow()
-                    .with_clients_mut(|clients| clients.insert_client(Client::empty()));
+                    .with_clients_mut(|clients| client_registry::insert_client(clients, client::empty()));
                 let event = KeyEvent {
                     key: Key::MOUSE,
                     m: MouseEvent {
@@ -2755,7 +3079,7 @@ pub(crate) mod tests {
                     ..KeyEvent::default()
                 };
                 let view = ClientView::new(core.client_borrow(), client_key);
-                view.update(|client| client.set_registry_identity(core.handle(), client_key));
+                view.update(|client| client::set_registry_identity(client, core.handle(), client_key));
                 for (event_type, click_flags) in [
                     (KeyType::MouseDown, ClientFlags::DOUBLE_CLICK),
                     (KeyType::SecondClick, ClientFlags::TRIPLE_CLICK),
@@ -2783,8 +3107,8 @@ pub(crate) mod tests {
             #[test]
             fn wheel_reports_preserve_the_active_drag() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut client = Client::empty();
+                let core = crate::command::test_support::test_core();
+                let mut client = client::empty();
                 client
                     .tty_mut()
                     .note_drag(mouse_button::MIDDLE, Point::default());
@@ -2826,8 +3150,8 @@ pub(crate) mod tests {
             #[test]
             fn drag_start_uses_the_previous_report() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut client = Client::empty();
+                let core = crate::command::test_support::test_core();
+                let mut client = client::empty();
                 client
                     .tty_mut()
                     .set_drag_started_on_status(true);
@@ -2869,8 +3193,8 @@ pub(crate) mod tests {
 
             #[test]
             fn status_drag_updates_classify_at_the_saved_screen_origin() {
-                let core = crate::app::core::test_support::test_core();
-                let mut client = Client::empty();
+                let core = crate::command::test_support::test_core();
+                let mut client = client::empty();
                 let origin = Point {
                     x: 10,
                     y: 23,
@@ -2919,8 +3243,8 @@ pub(crate) mod tests {
             #[test]
             fn stationary_drag_has_no_event() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut client = Client::empty();
+                let core = crate::command::test_support::test_core();
+                let mut client = client::empty();
                 client
                     .tty_mut()
                     .note_drag(mouse_button::LEFT, Point::default());
@@ -2945,8 +3269,8 @@ pub(crate) mod tests {
             #[test]
             fn sgr_release_preserves_its_button_and_modifiers() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut client = Client::empty();
+                let core = crate::command::test_support::test_core();
+                let mut client = client::empty();
                 let event = KeyEvent {
                     key: Key::MOUSE,
                     m: MouseEvent {
@@ -2968,34 +3292,292 @@ pub(crate) mod tests {
                 assert_eq!(classified.button, mouse_button::MIDDLE | mouse_button::CTRL);
             }
         }
+
+        mod resolved_keys {
+            use super::*;
+
+            #[test]
+            fn pane_motion_follows_focus_only_when_enabled() {
+                for enabled in [false, true] {
+                    let core = crate::command::test_support::test_core();
+                    dispatch_witnesses::default_options(&core);
+                    let (window, left, client) = status_drags::status_target(&core, 1, false);
+                    let mux = core.mux_borrow();
+                    let right = mux.with_registry(|models| {
+                        models
+                            .window(window)
+                            .unwrap()
+                            .pane_keys()
+                            .find(|key| *key != left)
+                            .unwrap()
+                    });
+                    mux.globals()
+                        .global_session_options()
+                        .borrow_mut()
+                        .set_number(b"focus-follows-mouse", i64::from(enabled));
+                    mux.globals()
+                        .global_options()
+                        .borrow_mut()
+                        .set_number(b"focus-events", 0);
+                    let session = ClientView::new(core.client_borrow(), client)
+                        .read(Client::session_key)
+                        .unwrap();
+                    let selected = mux.with_registry(|models| {
+                        models
+                            .session(session)
+                            .unwrap()
+                            .current_key()
+                    });
+                    let mut event = mouse_event(40, 5, mouse_button::DRAG | 3);
+                    event
+                        .m
+                        .sgr_type = Some(b'M');
+                    event
+                        .m
+                        .sgr_button = mouse_button::DRAG | 3;
+
+                    assert_eq!(
+                        server_client_check_mouse(core.command_borrow(), client, &mut event),
+                        Key::MOUSEMOVE_PANE
+                    );
+                    assert_mouse_target(&core, &event.m, session, Some(window), Some(right));
+                    assert_eq!(
+                        mux.with_registry(|models| models
+                            .window(window)
+                            .unwrap()
+                            .active_key()),
+                        Some(if enabled { right } else { left })
+                    );
+                    assert_eq!(
+                        mux.with_registry(|models| models
+                            .session(session)
+                            .unwrap()
+                            .current_key()),
+                        selected
+                    );
+                    assert!(
+                        !event
+                            .m
+                            .ignore
+                    );
+                }
+            }
+
+            #[test]
+            fn raw_modifier_bits_are_preserved_in_the_resolved_key() {
+                with_mouse_target(|core, window, pane, client| {
+                    let session = ClientView::new(core.client_borrow(), client)
+                        .read(Client::session_key)
+                        .unwrap();
+                    for (raw, modifiers) in [
+                        (0, KeyModifiers::empty()),
+                        (mouse_button::META, KeyModifiers::META),
+                        (mouse_button::CTRL, KeyModifiers::CTRL),
+                        (mouse_button::SHIFT, KeyModifiers::SHIFT),
+                        (
+                            mouse_button::META | mouse_button::CTRL | mouse_button::SHIFT,
+                            KeyModifiers::META | KeyModifiers::CTRL | KeyModifiers::SHIFT,
+                        ),
+                    ] {
+                        let mut event = mouse_event(2, 1, 3);
+                        event
+                            .m
+                            .sgr_type = Some(b'm');
+                        event
+                            .m
+                            .sgr_button = mouse_button::MIDDLE | raw;
+
+                        let key = server_client_check_mouse(core.command_borrow(), client, &mut event);
+                        assert_eq!(key, Key::MOUSEUP2_PANE | modifiers);
+                        assert_mouse_target(core, &event.m, session, Some(window), Some(pane));
+                    }
+                });
+            }
+
+            #[test]
+            fn double_click_keeps_its_button_location_and_ignore_flag() {
+                with_mouse_target(|core, window, pane, client| {
+                    let session = ClientView::new(core.client_borrow(), client)
+                        .read(Client::session_key)
+                        .unwrap();
+                    let mut event = mouse_event(2, 1, mouse_button::MIDDLE);
+                    assert_eq!(
+                        server_client_check_mouse(core.command_borrow(), client, &mut event),
+                        Key::MOUSEDOWN2_PANE
+                    );
+                    assert_eq!(
+                        server_client_check_mouse(core.command_borrow(), client, &mut event),
+                        Key::SECONDCLICK2_PANE
+                    );
+                    event.key = Key::DOUBLECLICK;
+
+                    assert_eq!(
+                        server_client_check_mouse(core.command_borrow(), client, &mut event),
+                        Key::DOUBLECLICK2_PANE
+                    );
+                    assert_mouse_target(core, &event.m, session, Some(window), Some(pane));
+                    assert!(
+                        event
+                            .m
+                            .ignore
+                    );
+                });
+            }
+
+            #[test]
+            fn third_matching_press_returns_a_triple_click_key() {
+                with_mouse_target(|core, window, pane, client| {
+                    let view = ClientView::new(core.client_borrow(), client);
+                    let session = view
+                        .read(Client::session_key)
+                        .unwrap();
+                    let mut event = mouse_event(2, 1, mouse_button::MIDDLE);
+                    for expected in [Key::MOUSEDOWN2_PANE, Key::SECONDCLICK2_PANE, Key::TRIPLECLICK2_PANE] {
+                        assert_eq!(
+                            server_client_check_mouse(core.command_borrow(), client, &mut event),
+                            expected
+                        );
+                        assert_mouse_target(core, &event.m, session, Some(window), Some(pane));
+                        assert!(
+                            !event
+                                .m
+                                .ignore
+                        );
+                    }
+                    assert_eq!(
+                        view.read(
+                            |client| client.flags() & (ClientFlags::DOUBLE_CLICK | ClientFlags::TRIPLE_CLICK)
+                        ),
+                        ClientFlags::empty()
+                    );
+                });
+            }
+        }
     }
 
     use super::*;
-    use crate::client::test_support;
+    use crate::client::test_support::{client, client_registry};
+    use crate::command::test_support::root::clients as test_support;
     use bstr::BStr;
     use bstr::BString;
+
+    fn mouse_event(x: u32, y: u32, button: u32) -> KeyEvent {
+        KeyEvent {
+            key: Key::MOUSE,
+            m: crate::kernel::mouse::MouseEvent {
+                x,
+                y,
+                button,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn assert_mouse_target(
+        core: &CommandFixture,
+        mouse: &crate::kernel::mouse::MouseEvent,
+        session: SessionKey,
+        window: Option<WindowKey>,
+        pane: Option<PaneKey>,
+    ) {
+        core.mux_borrow()
+            .with_registry(|models| {
+                assert_eq!(
+                    mouse.session_id,
+                    Some(
+                        models
+                            .session(session)
+                            .unwrap()
+                            .id()
+                    )
+                );
+                assert_eq!(
+                    mouse.window_id,
+                    window.map(|key| models
+                        .window(key)
+                        .unwrap()
+                        .id())
+                );
+                assert_eq!(
+                    mouse.pane_id,
+                    pane.map(|key| models
+                        .pane(key)
+                        .unwrap()
+                        .id())
+                );
+            });
+    }
+
+    fn with_mouse_target(test: impl FnOnce(&CommandFixture, WindowKey, PaneKey, ClientKey)) {
+        let runtime = crate::runtime::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let core = crate::command::test_support::test_core();
+        let (window, pane, client) = dispatch_witnesses::attached_target(&core);
+        let order = core
+            .mux_borrow()
+            .deadlines()
+            .new_deadline_order();
+        ClientView::new(core.client_borrow(), client).update(|client| {
+            client::input_set_click_deadline_order(client, order);
+        });
+        test(&core, window, pane, client);
+    }
+
+    /// Uses the drawn slider cache and reserved scrollbar columns, just as a real hit does.
+    fn scrollbar_target(core: &CommandFixture, window: WindowKey, pane: PaneKey) -> u32 {
+        use crate::mux::window::ScrollbarMode;
+        core.mux_borrow()
+            .with_registry_mut(|models| {
+                models
+                    .window_mut(window)
+                    .unwrap()
+                    .set_scrollbar(ScrollbarMode::On, ScrollbarPosition::Right);
+            });
+        crate::server::layout_fix::fix_panes(core.server_borrow(), window, None);
+        core.ui_borrow()
+            .with_pane_ui_mut(pane, |ui| U::pane_ui::set_scrollbar_slider(ui, 1, 2))
+            .unwrap();
+        core.mux_borrow()
+            .with_registry(|models| {
+                let pane = models
+                    .pane(pane)
+                    .unwrap();
+                pane.position()
+                    .x as u32
+                    + pane
+                        .size()
+                        .width
+                    + pane
+                        .scrollbar_style()
+                        .scrollbar_pad() as u32
+            })
+    }
 
     pub(crate) mod dispatch_witnesses {
         use super::*;
         use crate::command::prompt::command::set_pane_prompt;
         use crate::command::queue::cmdq_next;
         use crate::command::table::CmdExec;
+        use crate::command::test_support::prompt_probe;
         use crate::command::test_support::{queue_trace, record_trace, synthetic_command, tracing_command};
         use crate::config::options::{OPTIONS_TABLE, OptionScope};
-        use crate::events::{Events, probe};
+        use crate::emulator::test_support::grid::view_set_cells;
+        use crate::events::Events;
         use crate::kernel::border::BoxLines;
         use crate::kernel::model_key::WindowKey;
         use crate::language::{ArgumentParseSpec, CommandSpec};
         use crate::queue::QueueState;
         use crate::runtime::NativeEndpoint;
         use crate::server::terminal_viewport;
+        use crate::server::test_support::probe;
         use crate::server::window_menu::display_menu as menu_display;
         use crate::tty::DragAction;
-        use crate::tty::term::TermCaps;
+        use crate::tty::test_support::term_caps;
         use crate::ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags, MenuItemSpec};
         use crate::ui::pane::prompt::PanePromptSpec;
         use crate::ui::prompt::options::PromptOptions;
-        use crate::ui::prompt::{Prompt, PromptFlags, PromptResult, continuation::probe as prompt_probe};
+        use crate::ui::prompt::{Prompt, PromptFlags, PromptResult};
         use std::cell::RefCell;
         use std::os::unix::net::UnixStream;
         use std::rc::Rc;
@@ -3038,10 +3620,11 @@ pub(crate) mod tests {
             Ok(QueueFlow::Normal)
         })];
 
-        /// Creates an attached input target with real geometry and the non-command option defaults.
-        fn attached_target(core: &CoreState) -> (WindowKey, PaneKey, ClientKey) {
-            let mux = core.mux_borrow();
-            let globals = mux.globals();
+        /// Installs the non-command defaults needed by dispatch and its focus/redraw effects.
+        pub(super) fn default_options(core: &CommandFixture) {
+            let globals = core
+                .mux_borrow()
+                .globals();
             for definition in OPTIONS_TABLE {
                 if definition
                     .kind
@@ -3066,15 +3649,23 @@ pub(crate) mod tests {
                     .borrow_mut()
                     .set_default(definition, None);
             }
+        }
+
+        /// Creates an attached input target with real geometry and the non-command option defaults.
+        pub(super) fn attached_target(core: &CommandFixture) -> (WindowKey, PaneKey, ClientKey) {
+            default_options(core);
+            let mux = core.mux_borrow();
             let window = crate::server::window_lifecycle::create_window(core.server_borrow(), 20, 5, 0, 0);
             let pane =
                 crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
             crate::server::layout_fix::init(core.server_borrow(), window, pane);
             mux.with_registry_mut(|models| {
-                models
-                    .window_mut(window)
-                    .unwrap()
-                    .set_active_key(Some(pane))
+                crate::mux::test_support::window::set_active_key(
+                    models
+                        .window_mut(window)
+                        .unwrap(),
+                    Some(pane),
+                )
             });
             let session = test_support::session(core, b"dispatch");
             let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
@@ -3100,7 +3691,7 @@ pub(crate) mod tests {
                         },
                         Size::default(),
                     );
-                let mut term = Box::new(TermCaps::new(b"test", None));
+                let mut term = Box::new(term_caps::unregistered(b"test"));
                 term.apply(b"Sync=S%p1%d;", false);
                 term.apply(b"cup=C%i%p1%d;%p2%d;", false);
                 client
@@ -3113,7 +3704,7 @@ pub(crate) mod tests {
         }
 
         /// Retains a real application sink so capture and queued forwarding have observable byte counts.
-        fn application_sink(core: &CoreState, pane: PaneKey) -> UnixStream {
+        fn application_sink(core: &CommandFixture, pane: PaneKey) -> UnixStream {
             let (writer, reader) = UnixStream::pair().unwrap();
             core.mux_borrow()
                 .with_pane_process_mut(pane, |record| {
@@ -3124,65 +3715,708 @@ pub(crate) mod tests {
             reader
         }
 
-        /// Click expiry dispatches synchronously through the driver before clearing even reentrant click state.
-        #[test]
-        fn click_deadline_dispatches_before_clearing_pending_click_flags() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            let (_, _, client) = attached_target(&core);
-            let delivered = Rc::new(std::cell::Cell::new(false));
-            let callback_delivered = Rc::clone(&delivered);
-            let callback_core = core.clone();
-            let prompt = Prompt::new(
-                core.ui_borrow()
-                    .prompt(),
-                PromptOptions {
-                    flags: PromptFlags::KEY | PromptFlags::NO_FORMAT,
-                    continuation: Some(prompt_probe::input(move |_, _, _, _| {
-                        ClientView::new(callback_core.client_borrow(), client).update(|client| {
-                            assert!(
+        mod key_tables {
+            use super::*;
+            use crate::command::test_support::IoFixture;
+            use crate::emulator::screen::ScreenMode;
+            use crate::kernel::mouse::MouseEvent;
+
+            struct DispatchFixture {
+                core: std::rc::Rc<CommandFixture>,
+                driver: IoFixture,
+                pane: PaneKey,
+                client: ClientKey,
+                _application: UnixStream,
+            }
+
+            /// Reuses the attached target and keeps its endpoint alive without servicing away pending bytes.
+            fn with_dispatch(test: impl FnOnce(&mut DispatchFixture)) {
+                let runtime = crate::runtime::build_current_thread().unwrap();
+                let _entered = runtime.enter();
+                let owner = crate::command::test_support::test_core();
+                let core = owner.shared_state();
+                let driver = IoFixture::start(owner).unwrap();
+                let (_, pane, client) = attached_target(&core);
+                let application = application_sink(&core, pane);
+                let deadlines = core
+                    .mux_borrow()
+                    .deadlines();
+                let order = deadlines.new_deadline_order();
+                ClientView::new(core.client_borrow(), client).update(|client| {
+                    client::input_set_repeat_deadline_order(client, order);
+                });
+                let globals = core
+                    .mux_borrow()
+                    .globals();
+                let options = globals.global_session_options();
+                options
+                    .borrow_mut()
+                    .set_number(b"assume-paste-time", 0);
+                options
+                    .borrow_mut()
+                    .set_number(b"repeat-time", 500);
+                options
+                    .borrow_mut()
+                    .set_number(b"initial-repeat-time", 0);
+                options
+                    .borrow_mut()
+                    .set_string(b"@hit", b"none", false);
+                let server_options = globals.global_options();
+                server_options
+                    .borrow_mut()
+                    .set_number(b"prefix-timeout", 0);
+                test(&mut DispatchFixture {
+                    core,
+                    driver,
+                    pane,
+                    client,
+                    _application: application,
+                });
+            }
+
+            impl DispatchFixture {
+                fn view(&self) -> ClientView<'_> {
+                    ClientView::new(
+                        self.core
+                            .client_borrow(),
+                        self.client,
+                    )
+                }
+
+                fn session_number(&self, name: &[u8], value: i64) {
+                    let globals = self
+                        .core
+                        .mux_borrow()
+                        .globals();
+                    let options = globals.global_session_options();
+                    options
+                        .borrow_mut()
+                        .set_number(name, value);
+                }
+
+                fn bind(&self, table: &[u8], key: Key, repeat: bool, hit: &str) {
+                    let command = format!("set-option -g @hit {hit}");
+                    let list = crate::command::parser::parse(
+                        self.core
+                            .command_borrow(),
+                        command.as_bytes(),
+                        None,
+                    )
+                    .unwrap();
+                    let bindings = self
+                        .core
+                        .client_borrow()
+                        .bindings();
+                    bindings.add(
+                        self.core
+                            .format_borrow()
+                            .characters(),
+                        table,
+                        key,
+                        None,
+                        repeat,
+                        Some(list),
+                    );
+                }
+
+                fn expire_prefix(&self) {
+                    let globals = self
+                        .core
+                        .mux_borrow()
+                        .globals();
+                    let options = globals.global_options();
+                    options
+                        .borrow_mut()
+                        .set_number(b"prefix-timeout", 1);
+                    self.view()
+                        .set_key_table(Some(b"prefix"));
+                    self.view()
+                        .read(|client| {
+                            let table = client
+                                .key_table()
+                                .unwrap()
+                                .table();
+                            table.set_activity_time(Timestamp::UNIX_EPOCH);
+                        });
+                }
+
+                fn dispatch(&self, key: Key) {
+                    self.dispatch_event(KeyEvent {
+                        key,
+                        ..Default::default()
+                    });
+                }
+
+                fn dispatch_event(&self, mut event: KeyEvent) {
+                    let admission = self
+                        .core
+                        .client_borrow()
+                        .admission();
+                    let item = admission.append(
+                        Some(self.client),
+                        crate::command::test_support::empty_command(
+                            self.core
+                                .client_borrow(),
+                        ),
+                    );
+                    event.client = Some(self.client);
+                    assert_eq!(
+                        server_client_key_callback(
+                            self.core
+                                .command_borrow(),
+                            item,
+                            event
+                        )
+                        .unwrap(),
+                        QueueFlow::Normal
+                    );
+                }
+
+                fn assert_outcome(
+                    &mut self,
+                    table: &[u8],
+                    repeating: bool,
+                    hit: &[u8],
+                    bytes: usize,
+                    queued: u32,
+                ) {
+                    self.view()
+                        .read(|client| {
+                            let selected = client
+                                .key_table()
+                                .unwrap()
+                                .table();
+                            assert_eq!(selected.name(), table);
+                            assert_eq!(
                                 client
                                     .flags()
-                                    .contains(ClientFlags::TRIPLE_CLICK)
+                                    .contains(ClientFlags::REPEAT),
+                                repeating
                             );
-                            client.set_click_pending(ClientFlags::DOUBLE_CLICK);
                         });
-                        callback_delivered.set(true);
-                        PromptResult::PROMPT_CLOSE
-                    })),
-                    ..PromptOptions::default()
-                },
-            );
-            core.ui_borrow()
-                .with_client_and_view_mut(client, |client, view| {
-                    client.set_click_pending(ClientFlags::TRIPLE_CLICK);
-                    view.install_prompt(prompt);
-                })
-                .unwrap();
-            let deadlines = core
-                .mux_borrow()
-                .deadlines();
-            deadlines.arm(
-                DeadlineOwner::Client(client),
-                DeadlineKind::ClientClick,
-                deadlines.new_deadline_order(),
-                Instant::now(),
-            );
+                    assert_eq!(
+                        self.core
+                            .mux_borrow()
+                            .with_pane_process(self.pane, |record| {
+                                let endpoint = record
+                                    .io()
+                                    .endpoint()
+                                    .unwrap();
+                                endpoint.pending_write_bytes()
+                            }),
+                        Some(bytes),
+                        "unexpected bytes forwarded to the application"
+                    );
+                    assert_eq!(
+                        self.core
+                            .options(OptionOwner::GlobalSession)
+                            .string(b"@hit"),
+                        b"none",
+                        "binding commands must be queued, not run inline"
+                    );
+                    assert_eq!(
+                        cmdq_next(
+                            self.core
+                                .command_borrow(),
+                            Some(self.client),
+                            &mut self
+                                .driver
+                                .io_context()
+                        ),
+                        1 + queued,
+                        "expected the anchor plus the selected binding only"
+                    );
+                    assert_eq!(
+                        self.core
+                            .options(OptionOwner::GlobalSession)
+                            .string(b"@hit"),
+                        hit
+                    );
+                }
+            }
 
-            driver.dispatch_client_deadlines();
+            #[test]
+            fn prefix_in_root_switches_tables_without_running_a_binding() {
+                with_dispatch(|fixture| {
+                    // Given a root binding shadowed by the configured prefix.
+                    let key = Key::from_char('p');
+                    fixture.session_number(b"prefix", u64::from(key) as i64);
+                    fixture.bind(b"root", key, false, "root");
 
-            assert!(delivered.get());
-            ClientView::new(core.client_borrow(), client).read(|client| {
-                assert!(
-                    !client
-                        .flags()
-                        .intersects(ClientFlags::DOUBLE_CLICK | ClientFlags::TRIPLE_CLICK)
-                );
-            });
-            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
+                    // When
+                    fixture.dispatch(key);
+
+                    // Then
+                    fixture.assert_outcome(b"prefix", false, b"none", 0, 0);
+                });
+            }
+
+            #[test]
+            fn prefix2_in_root_switches_tables_without_running_a_binding() {
+                with_dispatch(|fixture| {
+                    // Given
+                    let key = Key::from_char('q');
+                    fixture.session_number(b"prefix2", u64::from(key) as i64);
+                    fixture.bind(b"root", key, false, "root");
+
+                    // When
+                    fixture.dispatch(key);
+
+                    // Then
+                    fixture.assert_outcome(b"prefix", false, b"none", 0, 0);
+                });
+            }
+
+            #[test]
+            fn expired_prefix_retries_the_key_in_the_default_table() {
+                with_dispatch(|fixture| {
+                    // Given conflicting bindings and an expired prefix table.
+                    let key = Key::from_char('x');
+                    fixture.bind(b"prefix", key, false, "prefix");
+                    fixture.bind(b"root", key, false, "root");
+                    fixture.expire_prefix();
+
+                    // When
+                    fixture.dispatch(key);
+
+                    // Then
+                    fixture.assert_outcome(b"root", false, b"root", 0, 1);
+                });
+            }
+
+            #[test]
+            fn repeating_binding_ignores_the_expired_prefix_timeout() {
+                with_dispatch(|fixture| {
+                    // Given
+                    let key = Key::from_char('x');
+                    fixture.bind(b"prefix", key, true, "prefix");
+                    fixture.bind(b"root", key, false, "root");
+                    fixture.expire_prefix();
+                    fixture
+                        .view()
+                        .update(|client| client.set_repeating(true));
+
+                    // When
+                    fixture.dispatch(key);
+
+                    // Then
+                    fixture.assert_outcome(b"prefix", true, b"prefix", 0, 1);
+                });
+            }
+
+            #[test]
+            fn repeatable_binding_keeps_the_table_and_arms_the_repeat_deadline() {
+                with_dispatch(|fixture| {
+                    // Given
+                    let key = Key::from_char('x');
+                    fixture.bind(b"prefix", key, true, "repeat");
+                    fixture
+                        .view()
+                        .set_key_table(Some(b"prefix"));
+                    let deadlines = fixture
+                        .core
+                        .mux_borrow()
+                        .deadlines();
+                    assert!(
+                        !deadlines
+                            .is_armed(DeadlineOwner::Client(fixture.client), DeadlineKind::ClientKeyRepeat)
+                    );
+
+                    // When
+                    fixture.dispatch(key);
+
+                    // Then
+                    assert!(
+                        deadlines.is_armed(DeadlineOwner::Client(fixture.client), DeadlineKind::ClientKeyRepeat)
+                    );
+                    fixture.assert_outcome(b"prefix", true, b"repeat", 0, 1);
+                });
+            }
+
+            #[test]
+            fn nonrepeatable_binding_returns_to_the_default_table() {
+                with_dispatch(|fixture| {
+                    // Given
+                    let key = Key::from_char('x');
+                    fixture.bind(b"prefix", key, false, "once");
+                    fixture
+                        .view()
+                        .set_key_table(Some(b"prefix"));
+
+                    // When
+                    fixture.dispatch(key);
+
+                    // Then
+                    let deadlines = fixture
+                        .core
+                        .mux_borrow()
+                        .deadlines();
+                    assert!(
+                        !deadlines
+                            .is_armed(DeadlineOwner::Client(fixture.client), DeadlineKind::ClientKeyRepeat)
+                    );
+                    fixture.assert_outcome(b"root", false, b"once", 0, 1);
+                });
+            }
+
+            #[test]
+            fn zero_repeat_time_disables_a_repeatable_binding() {
+                with_dispatch(|fixture| {
+                    // Given
+                    let key = Key::from_char('x');
+                    fixture.bind(b"prefix", key, true, "once");
+                    fixture.session_number(b"repeat-time", 0);
+                    fixture
+                        .view()
+                        .set_key_table(Some(b"prefix"));
+                    fixture
+                        .view()
+                        .update(|client| client.set_repeating(true));
+
+                    // When
+                    fixture.dispatch(key);
+
+                    // Then
+                    let deadlines = fixture
+                        .core
+                        .mux_borrow()
+                        .deadlines();
+                    assert!(
+                        !deadlines
+                            .is_armed(DeadlineOwner::Client(fixture.client), DeadlineKind::ClientKeyRepeat)
+                    );
+                    fixture.assert_outcome(b"root", false, b"once", 0, 1);
+                });
+            }
+
+            #[test]
+            fn nonrepeatable_match_while_repeating_retries_the_default_binding() {
+                with_dispatch(|fixture| {
+                    // Given
+                    let key = Key::from_char('x');
+                    fixture.bind(b"prefix", key, false, "prefix");
+                    fixture.bind(b"root", key, false, "root");
+                    fixture
+                        .view()
+                        .set_key_table(Some(b"prefix"));
+                    fixture
+                        .view()
+                        .update(|client| client.set_repeating(true));
+
+                    // When
+                    fixture.dispatch(key);
+
+                    // Then
+                    fixture.assert_outcome(b"root", false, b"root", 0, 1);
+                });
+            }
+
+            #[test]
+            fn any_binding_runs_when_the_exact_key_is_missing() {
+                with_dispatch(|fixture| {
+                    // Given an Any binding that must win before retrying root.
+                    let key = Key::from_char('x');
+                    fixture.bind(b"prefix", Key::ANY, false, "any");
+                    fixture.bind(b"root", key, false, "root");
+                    fixture
+                        .view()
+                        .set_key_table(Some(b"prefix"));
+
+                    // When
+                    fixture.dispatch(key);
+
+                    // Then
+                    fixture.assert_outcome(b"root", false, b"any", 0, 1);
+                });
+            }
+
+            #[test]
+            fn missing_nondefault_binding_retries_the_default_table() {
+                with_dispatch(|fixture| {
+                    // Given
+                    let key = Key::from_char('x');
+                    fixture.bind(b"root", key, false, "root");
+                    fixture
+                        .view()
+                        .set_key_table(Some(b"prefix"));
+
+                    // When
+                    fixture.dispatch(key);
+
+                    // Then
+                    fixture.assert_outcome(b"root", false, b"root", 0, 1);
+                });
+            }
+
+            #[test]
+            fn missing_binding_in_both_tables_consumes_a_nonrepeating_key() {
+                with_dispatch(|fixture| {
+                    // Given
+                    fixture
+                        .view()
+                        .set_key_table(Some(b"prefix"));
+
+                    // When
+                    fixture.dispatch(Key::from_char('x'));
+
+                    // Then: falling out of a non-default table does not type into the pane.
+                    fixture.assert_outcome(b"root", false, b"none", 0, 0);
+                });
+            }
+
+            #[test]
+            fn missing_default_binding_forwards_the_key_to_the_pane() {
+                with_dispatch(|fixture| {
+                    // Given an empty root table and a writable application endpoint.
+                    // When
+                    fixture.dispatch(Key::from_char('x'));
+
+                    // Then
+                    fixture.assert_outcome(b"root", false, b"none", 1, 0);
+                });
+            }
+
+            #[test]
+            fn missing_binding_while_repeating_clears_repeat_and_forwards_after_retry() {
+                with_dispatch(|fixture| {
+                    for (index, table) in [b"root".as_slice(), b"prefix"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        // Given no matching binding, whether already in root or still in prefix.
+                        fixture
+                            .view()
+                            .set_key_table(Some(table));
+                        fixture
+                            .view()
+                            .update(|client| client.set_repeating(true));
+
+                        // When
+                        fixture.dispatch(Key::from_char('x'));
+
+                        // Then: repeat resets the first-table marker so this key reaches the application.
+                        fixture.assert_outcome(b"root", false, b"none", index + 1, 0);
+                    }
+                });
+            }
+
+            #[test]
+            fn unbound_mouse_moves_forward_without_leaving_the_current_table() {
+                with_dispatch(|fixture| {
+                    for (index, key) in [
+                        Key::MOUSEMOVE_PANE,
+                        Key::MOUSEMOVE_STATUS,
+                        Key::MOUSEMOVE_STATUS_LEFT,
+                        Key::MOUSEMOVE_STATUS_RIGHT,
+                        Key::MOUSEMOVE_STATUS_DEFAULT,
+                        Key::MOUSEMOVE_BORDER,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        // Given application mouse tracking and a root binding that must not be retried.
+                        fixture.session_number(b"mouse", 1);
+                        fixture.bind(b"root", key, false, "root");
+                        fixture
+                            .view()
+                            .set_key_table(Some(b"prefix"));
+                        fixture
+                            .view()
+                            .update(|client| client.set_repeating(true));
+                        let mux = fixture
+                            .core
+                            .mux_borrow();
+                        mux.screens()
+                            .with_pane_mut(fixture.pane, |screens| {
+                                screens
+                                    .base_mut()
+                                    .insert_mode(ScreenMode::MOUSE_ALL);
+                            })
+                            .unwrap();
+                        let pane_id = mux.with_registry(|models| {
+                            models
+                                .pane(fixture.pane)
+                                .unwrap()
+                                .id()
+                        });
+
+                        // When a preclassified movement key has no binding in the current table.
+                        fixture.dispatch_event(KeyEvent {
+                            key,
+                            m: MouseEvent {
+                                pane_id: Some(pane_id),
+                                button: mouse_button::DRAG | 3,
+                                last_button: 3,
+                                x: 2,
+                                y: 1,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
+
+                        // Then
+                        fixture.assert_outcome(b"prefix", true, b"none", 6 * (index + 1), 0);
+                    }
+                });
+            }
+
+            #[test]
+            fn capture_all_keys_bypasses_a_matching_key_binding() {
+                with_dispatch(|fixture| {
+                    // Given a live, modeless pane capturing keyboard input.
+                    let key = Key::from_char('x');
+                    fixture.bind(b"prefix", key, false, "bound");
+                    fixture
+                        .view()
+                        .set_key_table(Some(b"prefix"));
+                    fixture
+                        .core
+                        .mux_borrow()
+                        .with_registry_mut(|models| {
+                            models
+                                .pane_mut(fixture.pane)
+                                .unwrap()
+                                .insert_flags(PaneFlags::CAPTUREALLKEYS);
+                        });
+
+                    // When
+                    fixture.dispatch(key);
+
+                    // Then
+                    fixture.assert_outcome(b"prefix", false, b"none", 1, 0);
+                });
+            }
+
+            #[test]
+            fn focus_events_bypass_matching_key_bindings() {
+                with_dispatch(|fixture| {
+                    for key in [Key::FOCUS_IN, Key::FOCUS_OUT] {
+                        // Given exact and Any bindings, neither of which may consume focus events.
+                        fixture.bind(b"prefix", key, false, "focus");
+                        fixture.bind(b"prefix", Key::ANY, false, "any");
+                        fixture
+                            .view()
+                            .set_key_table(Some(b"prefix"));
+
+                        // When
+                        fixture.dispatch(key);
+
+                        // Then: focus keys are ignored by the application key encoder, not bound commands.
+                        fixture.assert_outcome(b"prefix", false, b"none", 0, 0);
+                    }
+                });
+            }
+
+            #[test]
+            fn bracket_paste_sends_event_bytes_instead_of_dispatching_the_key() {
+                with_dispatch(|fixture| {
+                    // Given bracket paste active over a bound key.
+                    let key = Key::from_char('x');
+                    fixture.bind(b"prefix", key, false, "bound");
+                    fixture
+                        .view()
+                        .set_key_table(Some(b"prefix"));
+                    assert!(
+                        !fixture
+                            .view()
+                            .update(|client| {
+                                client.is_bracket_paste(
+                                    fixture
+                                        .core
+                                        .client_borrow(),
+                                    Key::PASTE_START,
+                                )
+                            })
+                    );
+
+                    // When
+                    fixture.dispatch_event(KeyEvent {
+                        key,
+                        bytes: Rc::from(b"pasted".as_slice()),
+                        ..Default::default()
+                    });
+
+                    // Then
+                    fixture.assert_outcome(b"prefix", false, b"none", 6, 0);
+                });
+            }
+
+            #[test]
+            fn assumed_paste_sends_event_bytes_instead_of_dispatching_the_key() {
+                with_dispatch(|fixture| {
+                    // Given inferred paste already active and a preceding key within the one-second threshold.
+                    let key = Key::from_char('x');
+                    fixture.bind(b"prefix", key, false, "bound");
+                    fixture
+                        .view()
+                        .set_key_table(Some(b"prefix"));
+                    fixture.session_number(b"assume-paste-time", 1000);
+                    fixture
+                        .view()
+                        .update(|client| {
+                            client.apply_flags(ClientFlags::ASSUME_PASTING, ClientFlags::empty());
+                            client::touch_activity(client, Timestamp::now());
+                        });
+
+                    // When
+                    fixture.dispatch_event(KeyEvent {
+                        key,
+                        bytes: Rc::from(b"inferred".as_slice()),
+                        ..Default::default()
+                    });
+
+                    // Then
+                    fixture.assert_outcome(b"prefix", false, b"none", 8, 0);
+                });
+            }
+
+            #[test]
+            fn read_only_client_drops_an_unbound_key_before_pane_forwarding() {
+                with_dispatch(|fixture| {
+                    // Given
+                    fixture
+                        .view()
+                        .update(|client| {
+                            client.apply_flags(ClientFlags::READ_ONLY, ClientFlags::empty());
+                        });
+
+                    // When
+                    fixture.dispatch(Key::from_char('x'));
+
+                    // Then
+                    fixture.assert_outcome(b"root", false, b"none", 0, 0);
+                });
+            }
+
+            #[test]
+            fn read_only_client_drops_paste_bytes_before_pane_forwarding() {
+                with_dispatch(|fixture| {
+                    // Given
+                    fixture
+                        .view()
+                        .update(|client| {
+                            client.apply_flags(ClientFlags::READ_ONLY, ClientFlags::empty());
+                            assert!(
+                                !client.is_bracket_paste(
+                                    fixture
+                                        .core
+                                        .client_borrow(),
+                                    Key::PASTE_START
+                                )
+                            );
+                        });
+
+                    // When
+                    fixture.dispatch_event(KeyEvent {
+                        key: Key::from_char('x'),
+                        bytes: Rc::from(b"dropped".as_slice()),
+                        ..Default::default()
+                    });
+
+                    // Then
+                    fixture.assert_outcome(b"root", false, b"none", 0, 0);
+                });
+            }
         }
 
         /// C server-client.c:1688–1705: capture-all wins over menu, and menu wins over the status prompt.
@@ -3190,7 +4424,7 @@ pub(crate) mod tests {
         fn capture_all_then_menu_then_prompt_handle_the_same_key() {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let ui = core.ui_borrow();
             let mux = core.mux_borrow();
             let (window, pane, client) = attached_target(&core);
@@ -3211,7 +4445,7 @@ pub(crate) mod tests {
                 },
             );
             core.ui_borrow()
-                .with_client_view_mut(client, |view| view.install_prompt(prompt))
+                .with_client_view_mut(client, |view| U::client_view::install_prompt(view, prompt))
                 .unwrap();
             let mut menu = Menu::new(mux.widths(), b"");
             menu.add_item(
@@ -3239,12 +4473,14 @@ pub(crate) mod tests {
                         lines: BoxLines::BOX_LINES_NONE,
                         styles: [None; 3],
                         target: None,
-                        callback: Some(crate::ui::overlay::probe::completion(move |_, row, key| {
-                            assert_eq!((row, key), (0, Key::from_char('x')));
-                            menu_trace
-                                .borrow_mut()
-                                .push("menu");
-                        })),
+                        callback: Some(crate::server::test_support::menu_probe::completion(
+                            move |_, row, key| {
+                                assert_eq!((row, key), (0, Key::from_char('x')));
+                                menu_trace
+                                    .borrow_mut()
+                                    .push("menu");
+                            }
+                        )),
                     }
                 ),
                 Some(())
@@ -3309,19 +4545,68 @@ pub(crate) mod tests {
             );
         }
 
+        /// Given a dismissible message, prompt input observes it cleared before its callback runs.
+        #[test]
+        fn message_is_cleared_before_status_prompt_input() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let core = crate::command::test_support::test_core();
+            let (_, _, client) = attached_target(&core);
+            let called = Rc::new(std::cell::Cell::new(false));
+            let callback_called = Rc::clone(&called);
+            let prompt = Prompt::new(
+                core.ui_borrow()
+                    .prompt(),
+                PromptOptions {
+                    flags: PromptFlags::KEY | PromptFlags::NO_FORMAT,
+                    continuation: Some(prompt_probe::input(move |command, _, _, _| {
+                        assert_eq!(
+                            command
+                                .ui()
+                                .with_client_view(client, |view| view
+                                    .message_string()
+                                    .is_none()),
+                            Some(true)
+                        );
+                        callback_called.set(true);
+                        PromptResult::PROMPT_CLOSE
+                    })),
+                    ..Default::default()
+                },
+            );
+            core.ui_borrow()
+                .with_client_view_mut(client, |view| {
+                    U::client_view::install_prompt(view, prompt);
+                    U::client_view::show_message(view, BString::from(b"dismiss"), Some(false), false);
+                })
+                .unwrap();
+            let event = KeyEvent {
+                key: Key::from_char('x'),
+                ..Default::default()
+            };
+
+            // When
+            let queued = server_client_handle_key(core.command_borrow(), client, event, None);
+
+            // Then
+            assert_eq!(queued, None);
+            assert!(called.get());
+        }
+
         /// C menu.c:553–562 appends a selected command row before server-client.c closes the menu;
         /// the dispatcher queues the returned submission, then closes, and nothing runs inline.
         #[test]
         fn a_selected_command_row_is_queued_before_the_menu_closes() {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
             let ui = core.ui_borrow();
             let buffers = core
                 .format_borrow()
                 .buffers();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
             let (window, _, client) = attached_target(&core);
             let mut menu = Menu::new(
                 core.mux_borrow()
@@ -3410,7 +4695,7 @@ pub(crate) mod tests {
         /// Enter and Escape each release the pane prompt and synchronously publish exactly one closed notice.
         #[test]
         fn enter_and_escape_close_a_pane_prompt_once() {
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let (_, pane, client) = attached_target(&core);
             for key in [Key::from_char('\r'), Key::from_char('\u{1b}')] {
                 let closed = Rc::new(std::cell::Cell::new(0));
@@ -3463,10 +4748,10 @@ pub(crate) mod tests {
         fn assert_prompt_window_switch(handled: bool) {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
             let mux = core.mux_borrow();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
             let (_, old_pane, client) = attached_target(&core);
             let (session, old_link) = mux.with_registry(|models| {
                 let session = models
@@ -3486,10 +4771,12 @@ pub(crate) mod tests {
                 crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
             crate::server::layout_fix::init(core.server_borrow(), window, pane);
             mux.with_registry_mut(|models| {
-                models
-                    .window_mut(window)
-                    .unwrap()
-                    .set_active_key(Some(pane))
+                crate::mux::test_support::window::set_active_key(
+                    models
+                        .window_mut(window)
+                        .unwrap(),
+                    Some(pane),
+                )
             });
             let link = crate::server::session_links::attach(core.server_borrow(), session, window, 1).unwrap();
             let _sink = application_sink(&core, pane);
@@ -3556,18 +4843,18 @@ pub(crate) mod tests {
                 },
             );
             core.ui_borrow()
-                .with_client_view_mut(client, |view| view.install_prompt(prompt))
+                .with_client_view_mut(client, |view| U::client_view::install_prompt(view, prompt))
                 .unwrap();
             let anchor = core
                 .client_borrow()
                 .admission()
-                .append(Some(client), tracing_command(&core, Rc::clone(&trace), "anchor"));
+                .append(Some(client), tracing_command(core.client_borrow(), Rc::clone(&trace), "anchor"));
             core.client_borrow()
                 .admission()
                 .append(
                     Some(client),
                     synthetic_command(
-                        &core,
+                        core.client_borrow(),
                         &TAIL,
                         &[if handled { b"handled" } else { b"unhandled" }],
                         Some(Rc::clone(&trace)),
@@ -3623,15 +4910,16 @@ pub(crate) mod tests {
         fn rejected_mouse_geometry_updates_both_activity_owners() {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
             let (_, _, client) = attached_target(&core);
             let session = ClientView::new(core.client_borrow(), client)
                 .read(Client::session_key)
                 .unwrap();
             let previous = Timestamp::new(123, 456_000).unwrap();
-            ClientView::new(core.client_borrow(), client).update(|client| client.touch_activity(previous));
+            ClientView::new(core.client_borrow(), client)
+                .update(|client| client::touch_activity(client, previous));
             Sessions::new(core.mux_borrow()).update_activity(session, Some(previous));
             let event = KeyEvent {
                 key: Key::MOUSE,
@@ -3665,7 +4953,7 @@ pub(crate) mod tests {
         }
 
         /// Installs a floating pane with known content so drag effects and later damage have distinct observations.
-        fn floating_target(core: &CoreState, window: WindowKey) -> PaneKey {
+        pub(super) fn floating_target(core: &CommandFixture, window: WindowKey) -> PaneKey {
             let pane = crate::server::pane_create::add_pane(
                 core.server_borrow(),
                 window,
@@ -3678,18 +4966,14 @@ pub(crate) mod tests {
                     let window = models
                         .window_mut(window)
                         .unwrap();
-                    let cell = window
-                        .layout_mut()
-                        .create(None);
+                    let cell = crate::mux::test_support::layout_tree::create(window.layout_mut(), None);
                     window
                         .layout_mut()
                         .set_size(cell, 5, 1, 5, 2);
                     window
                         .layout_mut()
                         .set_floating(cell, true);
-                    window
-                        .layout_mut()
-                        .make_leaf(cell, pane);
+                    crate::mux::test_support::layout_tree::make_leaf(window.layout_mut(), cell, pane);
                     window.move_pane_in_z_order(pane, 0);
                     models
                         .pane_mut(pane)
@@ -3702,10 +4986,15 @@ pub(crate) mod tests {
                 .screens();
             screens
                 .with_pane_mut(pane, |screens| {
-                    screens
-                        .base_mut()
-                        .grid_mut()
-                        .view_set_cells(0, 0, &crate::kernel::cell::GRID_DEFAULT_CELL, b"FLOAT");
+                    view_set_cells(
+                        screens
+                            .base_mut()
+                            .grid_mut(),
+                        0,
+                        0,
+                        &crate::kernel::cell::GRID_DEFAULT_CELL,
+                        b"FLOAT",
+                    );
                 })
                 .unwrap();
             pane
@@ -3716,7 +5005,7 @@ pub(crate) mod tests {
         fn drag_update_starts_sync_before_movement_and_damage_redraw() {
             use crate::ui::redraw::ScreenRedraw;
             let runtime = crate::runtime::build_current_thread().unwrap();
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
             let mux = core.mux_borrow();
             let clients = core.client_borrow();
@@ -3748,10 +5037,10 @@ pub(crate) mod tests {
             clients
                 .output()
                 .send(client, TtyOutputCommand::SyncEnd);
-            let _ = crate::tty::test_support::tty_bytes(&core, client);
+            let _ = crate::command::test_support::root::client_tty::tty_bytes(&core, client);
             let mut driver = {
                 let _entered = runtime.enter();
-                crate::app::driver::RoleDriver::start(owner).unwrap()
+                crate::command::test_support::IoFixture::start(owner).unwrap()
             };
             let event = KeyEvent {
                 key: Key::MOUSE,
@@ -3788,7 +5077,7 @@ pub(crate) mod tests {
                     .damage()
                     .is_empty()
             }));
-            let direct = crate::tty::test_support::tty_bytes(&core, client);
+            let direct = crate::command::test_support::root::client_tty::tty_bytes(&core, client);
             assert!(direct.starts_with(b"S1;"), "sync did not precede drag output: {direct:?}");
             assert!(
                 !direct
@@ -3797,7 +5086,7 @@ pub(crate) mod tests {
             );
 
             ScreenRedraw::new(core.ui_borrow()).damage(client);
-            let damage = crate::tty::test_support::tty_bytes(&core, client);
+            let damage = crate::command::test_support::root::client_tty::tty_bytes(&core, client);
             assert!(
                 damage
                     .windows(5)
@@ -3812,7 +5101,7 @@ pub(crate) mod tests {
             clients
                 .output()
                 .send(client, TtyOutputCommand::SyncEnd);
-            assert_eq!(crate::tty::test_support::tty_bytes(&core, client), b"S2;");
+            assert_eq!(crate::command::test_support::root::client_tty::tty_bytes(&core, client), b"S2;");
         }
 
         /// C server-client.c:1049–1064: wheels retain drag handlers; release runs with live drag data before end.
@@ -3820,7 +5109,7 @@ pub(crate) mod tests {
         fn wheel_keeps_the_drag_until_release_uses_its_origin_then_ends_it() {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let mux = core.mux_borrow();
             let (window, _, client) = attached_target(&core);
             let pane = floating_target(&core, window);
@@ -3920,58 +5209,267 @@ pub(crate) mod tests {
         use crate::kernel::mouse::MouseEvent;
         use crate::server::terminal_viewport;
 
+        pub(super) fn status_target(
+            core: &CommandFixture,
+            lines: u32,
+            top: bool,
+        ) -> (WindowKey, PaneKey, ClientKey) {
+            let mux = core.mux_borrow();
+            let (window, left, _) = crate::command::test_support::root::split_window(core, 60, 20 - lines);
+            let session = test_support::session(core, b"mouse");
+            let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
+            mux.with_registry_mut(|registry| {
+                let session = registry
+                    .session_mut(session)
+                    .unwrap();
+                session.set_current_key(Some(link));
+                session.set_status_geometry(lines, i32::from(!top));
+            });
+            let client = test_support::register_test_client_with_flags_and_session(
+                core,
+                b"mouse",
+                ClientFlags::TERMINAL,
+                Some(session),
+            );
+            let mut status = crate::ui::status::StatusLine::default();
+            status.init(core.ui_borrow(), 60);
+            core.ui_borrow()
+                .with_client_and_view_mut(client, |client, view| {
+                    client.reset_status_entries();
+                    *view.status_line_mut() = status;
+                })
+                .unwrap();
+            ClientView::new(core.client_borrow(), client).update(|client| {
+                client
+                    .tty_mut()
+                    .set_size(
+                        Size {
+                            width: 60,
+                            height: 20,
+                        },
+                        Size::default(),
+                    );
+            });
+            terminal_viewport::update_client(core.server_borrow(), client);
+            let options = mux
+                .globals()
+                .global_session_options();
+            for name in [b"status-style".as_slice(), b"status-fg", b"status-bg", b"status-format"] {
+                options
+                    .borrow_mut()
+                    .set_default(OptionDef::find(name).unwrap(), None);
+            }
+            (window, left, client)
+        }
+
+        fn set_status_format(core: &CommandFixture, client: ClientKey, format: &[u8]) {
+            let options = core
+                .mux_borrow()
+                .globals()
+                .global_session_options();
+            let mut options = options.borrow_mut();
+            let entry = options
+                .get_only_mut(b"status-format")
+                .unwrap();
+            entry
+                .array_set(b"0", format, false)
+                .unwrap();
+            drop(options);
+            U::status_view::redraw(&StatusView::new(core.ui_borrow()), client);
+        }
+
+        fn status_hit(core: &CommandFixture, client: ClientKey, format: &[u8], expected: Key) -> MouseEvent {
+            set_status_format(core, client, format);
+            let session = ClientView::new(core.client_borrow(), client)
+                .read(Client::session_key)
+                .unwrap();
+            let selected = core
+                .mux_borrow()
+                .with_registry(|models| {
+                    models
+                        .session(session)
+                        .unwrap()
+                        .current_key()
+                });
+            let mut event = mouse_event(2, 19, mouse_button::WHEEL_UP);
+            assert_eq!(server_client_check_mouse(core.command_borrow(), client, &mut event), expected);
+            assert_eq!(
+                (
+                    event
+                        .m
+                        .status_at,
+                    event
+                        .m
+                        .status_lines
+                ),
+                (Some(19), 1)
+            );
+            assert!(
+                !event
+                    .m
+                    .ignore
+            );
+            assert_eq!(ClientView::new(core.client_borrow(), client).read(Client::session_key), Some(session));
+            assert_eq!(
+                core.mux_borrow()
+                    .with_registry(|models| models
+                        .session(session)
+                        .unwrap()
+                        .current_key()),
+                selected
+            );
+            event.m
+        }
+
+        #[test]
+        fn no_status_range_uses_the_default_location() {
+            let core = crate::command::test_support::test_core();
+            let (_, _, client) = status_target(&core, 1, false);
+            let session = ClientView::new(core.client_borrow(), client)
+                .read(Client::session_key)
+                .unwrap();
+            let mouse = status_hit(&core, client, b"#[norange]PLAIN", Key::WHEELUP_STATUS_DEFAULT);
+            assert_mouse_target(&core, &mouse, session, None, None);
+        }
+
+        #[test]
+        fn left_status_range_keeps_its_location() {
+            let core = crate::command::test_support::test_core();
+            let (_, _, client) = status_target(&core, 1, false);
+            let session = ClientView::new(core.client_borrow(), client)
+                .read(Client::session_key)
+                .unwrap();
+            let mouse = status_hit(&core, client, b"#[range=left]LEFT#[norange]", Key::WHEELUP_STATUS_LEFT);
+            assert_mouse_target(&core, &mouse, session, None, None);
+        }
+
+        #[test]
+        fn right_status_range_keeps_its_location() {
+            let core = crate::command::test_support::test_core();
+            let (_, _, client) = status_target(&core, 1, false);
+            let session = ClientView::new(core.client_borrow(), client)
+                .read(Client::session_key)
+                .unwrap();
+            let mouse = status_hit(&core, client, b"#[range=right]RIGHT#[norange]", Key::WHEELUP_STATUS_RIGHT);
+            assert_mouse_target(&core, &mouse, session, None, None);
+        }
+
+        #[test]
+        fn pane_status_range_targets_its_pane_without_selecting_it() {
+            let core = crate::command::test_support::test_core();
+            let (window, left, client) = status_target(&core, 1, false);
+            let (right, id) = core
+                .mux_borrow()
+                .with_registry(|models| {
+                    let right = models
+                        .window(window)
+                        .unwrap()
+                        .pane_keys()
+                        .find(|key| *key != left)
+                        .unwrap();
+                    (
+                        right,
+                        models
+                            .pane(right)
+                            .unwrap()
+                            .id(),
+                    )
+                });
+            let session = ClientView::new(core.client_borrow(), client)
+                .read(Client::session_key)
+                .unwrap();
+            let format = format!("#[range=pane|%{id}]PANE#[norange]");
+            let mouse = status_hit(&core, client, format.as_bytes(), Key::WHEELUP_STATUS);
+            assert_mouse_target(&core, &mouse, session, None, Some(right));
+            assert_eq!(
+                core.mux_borrow()
+                    .with_registry(|models| models
+                        .window(window)
+                        .unwrap()
+                        .active_key()),
+                Some(left)
+            );
+        }
+
+        #[test]
+        fn window_status_range_uses_the_attached_sessions_link_index() {
+            let core = crate::command::test_support::test_core();
+            let (_, _, client) = status_target(&core, 1, false);
+            let session = ClientView::new(core.client_borrow(), client)
+                .read(Client::session_key)
+                .unwrap();
+            let other = crate::mux::test_support::quiet_window(core.mux_borrow());
+            let other_session = test_support::session(&core, b"other");
+            crate::server::session_links::attach(core.server_borrow(), other_session, other, 7).unwrap();
+            let target = crate::mux::test_support::quiet_window(core.mux_borrow());
+            let link = crate::server::session_links::attach(core.server_borrow(), session, target, 7).unwrap();
+            let mouse = status_hit(&core, client, b"#[range=window|7]WINDOW#[norange]", Key::WHEELUP_STATUS);
+            assert_mouse_target(&core, &mouse, session, Some(target), None);
+            // Dispatch marks a classified event valid before resolving a command's mouse target.
+            let mut classified = mouse;
+            classified.valid = true;
+            let resolved = core
+                .mux_borrow()
+                .with_registry(|models| {
+                    models
+                        .targets()
+                        .mouse_window(&classified)
+                });
+            assert_eq!(resolved, (Some(session), Some(link)));
+        }
+
+        #[test]
+        fn session_status_range_targets_another_session_without_switching() {
+            let core = crate::command::test_support::test_core();
+            let (_, _, client) = status_target(&core, 1, false);
+            let target = test_support::session(&core, b"other");
+            let id = core
+                .mux_borrow()
+                .with_registry(|models| {
+                    models
+                        .session(target)
+                        .unwrap()
+                        .id()
+                });
+            let format = format!("#[range=session|{id}]SESSION#[norange]");
+            let mouse = status_hit(&core, client, format.as_bytes(), Key::WHEELUP_STATUS);
+            assert_mouse_target(&core, &mouse, target, None, None);
+        }
+
+        #[test]
+        fn user_status_range_uses_status_without_a_model_target() {
+            let core = crate::command::test_support::test_core();
+            let (_, _, client) = status_target(&core, 1, false);
+            let session = ClientView::new(core.client_borrow(), client)
+                .read(Client::session_key)
+                .unwrap();
+            let mouse = status_hit(&core, client, b"#[range=user|custom]USER#[norange]", Key::WHEELUP_STATUS);
+            assert_mouse_target(&core, &mouse, session, None, None);
+        }
+
+        #[test]
+        fn control_status_range_adds_its_index_to_control_zero() {
+            let core = crate::command::test_support::test_core();
+            let (_, _, client) = status_target(&core, 1, false);
+            let session = ClientView::new(core.client_borrow(), client)
+                .read(Client::session_key)
+                .unwrap();
+            let expected = Key::from(
+                (KeyType::WheelUp as u64) << 32
+                    | (MouseLocation::Control0 as u64 + 7) << KEYC_MOUSE_LOCATION_SHIFT,
+            );
+            let mouse = status_hit(&core, client, b"#[range=control|7]CONTROL#[norange]", expected);
+            assert_mouse_target(&core, &mouse, session, None, None);
+        }
+
         #[test]
         fn status_drags_never_acquire_a_pane_and_a_new_pane_drag_still_does() {
             for lines in 1..=3 {
                 for top in [false, true] {
-                    let core = crate::app::core::test_support::test_core();
+                    let core = crate::command::test_support::test_core();
                     let mux = core.mux_borrow();
-                    let (window, left, _) = crate::mux::test_support::split_window(&core, 60, 20 - lines);
-                    let session = test_support::session(&core, b"mouse");
-                    let link =
-                        crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
-                    mux.with_registry_mut(|registry| {
-                        let session = registry
-                            .session_mut(session)
-                            .unwrap();
-                        session.set_current_key(Some(link));
-                        session.set_status_geometry(lines, i32::from(!top));
-                    });
-                    let client = test_support::register_test_client_with_flags_and_session(
-                        &core,
-                        b"mouse",
-                        ClientFlags::TERMINAL,
-                        Some(session),
-                    );
+                    let (_, left, client) = status_target(&core, lines, top);
                     let view = ClientView::new(core.client_borrow(), client);
-                    let mut status = crate::ui::status::StatusLine::default();
-                    status.init(core.ui_borrow(), 60);
-                    core.ui_borrow()
-                        .with_client_and_view_mut(client, |client, view| {
-                            client.reset_status_entries();
-                            *view.status_line_mut() = status;
-                        })
-                        .unwrap();
-                    view.update(|client| {
-                        client
-                            .tty_mut()
-                            .set_size(
-                                Size {
-                                    width: 60,
-                                    height: 20,
-                                },
-                                Size::default(),
-                            )
-                    });
-                    terminal_viewport::update_client(core.server_borrow(), client);
-                    let global_session_options = mux
-                        .globals()
-                        .global_session_options();
-                    for name in [b"status-style".as_slice(), b"status-fg", b"status-bg", b"status-format"] {
-                        global_session_options
-                            .borrow_mut()
-                            .set_default(OptionDef::find(name).unwrap(), None);
-                    }
                     let pane_id = mux.with_registry(|registry| {
                         registry
                             .pane(left)
@@ -3999,13 +5497,7 @@ pub(crate) mod tests {
                                 .tty_mut()
                                 .end_drag()
                         });
-                        global_session_options
-                            .borrow_mut()
-                            .get_only_mut(b"status-format")
-                            .unwrap()
-                            .array_set(b"0", &format, false)
-                            .unwrap();
-                        StatusView::new(core.ui_borrow()).redraw(client);
+                        set_status_format(&core, client, &format);
                         let status_y = if top { 0 } else { 20 - lines };
                         let mut event = KeyEvent {
                             key: Key::MOUSE,
@@ -4132,12 +5624,52 @@ pub(crate) mod tests {
     mod admission {
         use super::*;
 
+        /// Given an ignoring message, theme reports update even a read-only client without dismissing it.
+        #[test]
+        fn theme_reports_precede_message_and_read_only_admission() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            for flags in [ClientFlags::empty(), ClientFlags::READ_ONLY] {
+                let core = crate::command::test_support::test_core();
+                let (_, _, client) = dispatch_witnesses::attached_target(&core);
+                ClientView::new(core.client_borrow(), client).update(|client| {
+                    client.apply_flags(flags, ClientFlags::empty());
+                });
+                core.ui_borrow()
+                    .with_client_view_mut(client, |view| {
+                        U::client_view::show_message(view, BString::from(b"keep"), Some(true), false);
+                    })
+                    .unwrap();
+                for (key, theme) in [
+                    (Key::REPORT_LIGHT_THEME, ClientTheme::THEME_LIGHT),
+                    (Key::REPORT_DARK_THEME, ClientTheme::THEME_DARK),
+                ] {
+                    // When
+                    let event = KeyEvent {
+                        key,
+                        ..Default::default()
+                    };
+                    let queued = server_client_handle_key(core.command_borrow(), client, event, None);
+
+                    // Then
+                    assert_eq!(queued, None);
+                    assert_eq!(ClientView::new(core.client_borrow(), client).read(Client::theme), theme);
+                    core.ui_borrow()
+                        .with_client_view(client, |view| {
+                            assert_eq!(view.message_string(), Some(BStr::new(b"keep")));
+                        })
+                        .unwrap();
+                }
+            }
+        }
+
         /// Given a registered client without a session, when a key arrives, then it is not queued.
         #[test]
         fn a_client_without_a_session_does_not_queue_keys() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = crate::control::test_support::queued_client(&core);
+            let core = crate::command::test_support::test_core();
+            let client = crate::command::test_support::root::control::queued_client(&core);
             let event = KeyEvent {
                 key: Key::from_char('x'),
                 ..KeyEvent::default()
@@ -4151,7 +5683,7 @@ pub(crate) mod tests {
         #[test]
         fn an_unattached_client_does_not_queue_keys() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let session = test_support::session(&core, b"keys");
             let client = test_support::register_test_client_with_flags_and_session(
                 &core,
@@ -4172,14 +5704,12 @@ pub(crate) mod tests {
         #[test]
         fn a_stale_session_does_not_queue_keys() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let session = test_support::session(&core, b"keys");
             let client = test_support::register_test_client_with_session(&core, b"keys", session);
             core.mux_borrow()
                 .with_registry_mut(|registry| {
-                    registry
-                        .remove_session(session)
-                        .unwrap();
+                    crate::mux::test_support::model_registry::remove_session(registry, session).unwrap();
                 });
             let event = KeyEvent {
                 key: Key::from_char('x'),
@@ -4194,12 +5724,12 @@ pub(crate) mod tests {
         #[test]
         fn an_ignoring_message_consumes_the_key_without_clearing() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let session = test_support::session(&core, b"keys");
             let client = test_support::register_test_client_with_session(&core, b"keys", session);
             core.ui_borrow()
                 .with_client_view_mut(client, |client| {
-                    client.show_message(BString::from(b"keep"), Some(true), false);
+                    U::client_view::show_message(client, BString::from(b"keep"), Some(true), false);
                 })
                 .unwrap();
             let event = KeyEvent {
@@ -4238,9 +5768,9 @@ pub(crate) mod tests {
                 .build()
                 .unwrap();
             let _entered = runtime.enter();
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
             let session = test_support::session(&core, b"keys");
             let first = test_support::register_test_client_with_flags_and_session(
                 &core,
@@ -4257,7 +5787,7 @@ pub(crate) mod tests {
             for key in [first, second] {
                 core.ui_borrow()
                     .with_client_view_mut(key, |client| {
-                        client.show_message(BString::from(b"keep"), Some(true), false);
+                        U::client_view::show_message(client, BString::from(b"keep"), Some(true), false);
                     })
                     .unwrap();
             }
@@ -4308,5 +5838,494 @@ pub(crate) mod tests {
                 });
             assert_eq!(cmdq_next(core.command_borrow(), Some(first), &mut driver.io_context()), 2);
         }
+    }
+
+    mod binding_dispatch {
+        use super::super::*;
+        use crate::client::remove_key_table;
+        use crate::command::test_support::test_core;
+        use crate::language::CmdList;
+        use std::rc::Rc;
+
+        #[test]
+        fn read_only_dispatch_rejects_without_retaining_the_list() {
+            use crate::command::test_support::root::clients::register_test_client_with_flags;
+
+            let core = test_core();
+            // Draining the rejected items reports to the message log, which reads `message-limit`.
+            crate::config::test_support::install_non_command_defaults(
+                core.mux_borrow()
+                    .globals(),
+            );
+            let client = register_test_client_with_flags(&core, b"read-only", ClientFlags::READ_ONLY);
+            let clients = core.client_borrow();
+            let key = Key::from_char('x');
+            for (text, retained) in
+                [(b"kill-server".as_slice(), 0), (b"switch-client", 1), (b"switch-client ; kill-server", 0)]
+            {
+                let list = crate::command::parser::parse(core.command_borrow(), text, None).unwrap();
+                let weak = Rc::downgrade(&list);
+                clients
+                    .bindings()
+                    .add(
+                        core.format_borrow()
+                            .characters(),
+                        b"read-only",
+                        key,
+                        None,
+                        false,
+                        Some(list),
+                    );
+                let table = KeyTableRef::lookup(clients.bindings(), b"read-only", false).unwrap();
+                let binding = table
+                    .table()
+                    .binding_cloned(key)
+                    .unwrap();
+                assert_eq!(weak.strong_count(), 2);
+                let item =
+                    key_bindings_dispatch(core.command_borrow(), &binding, None, Some(client), None, None);
+                assert_eq!(
+                    CommandQueues::new(core.command_borrow())
+                        .item(item)
+                        .command()
+                        .is_some(),
+                    retained != 0
+                );
+                assert_eq!(weak.strong_count(), 2 + retained);
+                drop(binding);
+                clients
+                    .bindings()
+                    .remove_binding(
+                        core.format_borrow()
+                            .characters(),
+                        b"read-only",
+                        key,
+                    );
+                assert_eq!(weak.strong_count(), retained);
+            }
+            crate::command::test_support::run_role(|| async move {
+                let root = core.shared_state();
+                let mut driver = crate::command::test_support::IoFixture::start(core).unwrap();
+                crate::command::queue::cmdq_next(root.command_borrow(), Some(client), &mut driver.io_context());
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// C server-client.c:1507,1530 and key-bindings.c:173,336-340: dispatch pins the table only while it runs, so a
+        /// table removed afterwards is freed (its attached user reset first) while the queue alone keeps the commands.
+        #[test]
+        fn dispatch_releases_a_retired_table_but_keeps_its_queued_commands() {
+            use crate::client::ClientView;
+            use crate::command::interaction::key_dispatch::server_client_key_callback;
+            use crate::command::queue::cmdq_next;
+            use crate::command::test_support::root::clients as test_support;
+            use crate::kernel::key_event::KeyEvent;
+            use crate::tty::test_support::term_caps;
+
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let owner = test_core();
+            let core = owner.shared_state();
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+            let clients = core.client_borrow();
+            crate::config::test_support::install_non_command_defaults(
+                core.mux_borrow()
+                    .globals(),
+            );
+            let session = test_support::session(&core, b"dispatch-pin");
+            let window = crate::server::window_lifecycle::create_window(core.server_borrow(), 20, 5, 0, 0);
+            let pane =
+                crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
+            crate::server::layout_fix::init(core.server_borrow(), window, pane);
+            let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
+            // Client-relative command targets require both the session's current link and the window's active pane.
+            core.mux_borrow()
+                .with_registry_mut(|models| {
+                    crate::mux::test_support::window::set_active_key(
+                        models
+                            .window_mut(window)
+                            .unwrap(),
+                        Some(pane),
+                    );
+                    models
+                        .session_mut(session)
+                        .unwrap()
+                        .set_current_key(Some(link));
+                });
+            let client = test_support::register_test_client_with_flags_and_session(
+                &core,
+                b"dispatch-pin",
+                ClientFlags::ATTACHED,
+                Some(session),
+            );
+            ClientView::new(clients, client).update(|client| {
+                client
+                    .tty_mut()
+                    .install_term(Box::new(term_caps::unregistered(b"test")));
+            });
+            let key = Key::from_char('x');
+            let list =
+                crate::command::parser::parse(core.command_borrow(), b"set-option -g @dispatch-hit yes", None)
+                    .unwrap();
+            let commands = Rc::downgrade(&list);
+            clients
+                .bindings()
+                .add(
+                    core.format_borrow()
+                        .characters(),
+                    b"dispatch-pin",
+                    key,
+                    None,
+                    false,
+                    Some(list),
+                );
+            // An undispatched binding has no queue owner: its lifetime witnesses the table's release.
+            let unused = Rc::new(CmdList::new(
+                clients
+                    .queue()
+                    .list_groups(),
+                core.mux_borrow()
+                    .widths(),
+            ));
+            clients
+                .bindings()
+                .add(
+                    core.format_borrow()
+                        .characters(),
+                    b"dispatch-pin",
+                    Key::from_char('y'),
+                    None,
+                    false,
+                    Some(Rc::clone(&unused)),
+                );
+            let allocation = Rc::downgrade(&unused);
+            drop(unused);
+            ClientView::new(clients, client).set_key_table(Some(b"dispatch-pin"));
+            // The anchor carries the invoking client, as the production key callback's queue item does.
+            let item = clients
+                .admission()
+                .append(Some(client), crate::command::test_support::empty_command(core.client_borrow()));
+
+            server_client_key_callback(
+                core.command_borrow(),
+                item,
+                KeyEvent {
+                    client: Some(client),
+                    key,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+            // The binding returned the client to its default table, so the removed table has no user left.
+            assert!(
+                allocation
+                    .upgrade()
+                    .is_some(),
+                "the key table registry still owns the table"
+            );
+            remove_key_table(clients, b"dispatch-pin");
+            assert!(
+                allocation
+                    .upgrade()
+                    .is_none(),
+                "dispatch released every temporary table pin"
+            );
+            assert_eq!(commands.strong_count(), 1, "the queue, not the freed table, retains the commands");
+            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 2);
+            assert_eq!(
+                core.options(crate::config::options::OptionOwner::GlobalSession)
+                    .string(b"@dispatch-hit"),
+                b"yes"
+            );
+            assert!(
+                commands
+                    .upgrade()
+                    .is_none()
+            );
+        }
+    }
+
+    use crate::kernel::border::BoxLines;
+    use crate::server::window_menu::display_menu as menu_display;
+    use crate::ui::overlay::menu::{MenuDisplayOptions, MenuFlags};
+    use std::rc::Rc;
+
+    fn display_menu_with_callback(
+        server: crate::server::ServerBorrow<'_>,
+        client: ClientKey,
+        callback: crate::server::test_support::menu_probe::Observer,
+    ) -> Option<()> {
+        use crate::server::test_support::menu_probe as probe;
+
+        menu_display(
+            server,
+            U::menu::menu_fixture(),
+            client,
+            MenuDisplayOptions {
+                flags: MenuFlags::empty(),
+                starting_choice: 0,
+                event: None,
+                position: Point::default(),
+                lines: BoxLines::BOX_LINES_SINGLE,
+                styles: [None; 3],
+                target: None,
+                callback: Some(probe::completion(callback)),
+            },
+        )
+    }
+
+    fn deliver_selection(core: &CommandFixture, outcome: MenuKeyOutcome) -> MenuKeyOutcome {
+        match outcome {
+            MenuKeyOutcome::Continue {
+                continuation,
+                index,
+                key,
+            } => {
+                crate::command::interaction::key_dispatch::continue_menu(
+                    core.command_borrow(),
+                    continuation,
+                    index,
+                    key,
+                );
+                MenuKeyOutcome::Close
+            }
+            outcome => outcome,
+        }
+    }
+
+    mod key_dispatch {
+        use super::*;
+        use crate::command::test_support::root::PaneFixture;
+
+        /// Given an installed menu, when keys keep, redraw or select it, then only dismissal reports close.
+        #[test]
+        fn navigation_keeps_the_menu_and_selection_runs_the_callback_once() {
+            use crate::server::test_support::menu_probe as probe;
+
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(1);
+            let core = fixture.core();
+            let (client, window) = core
+                .client_borrow()
+                .with_registry_and_clients(|models, clients| {
+                    let client = clients.client_keys()[0];
+                    let window = clients
+                        .client_current_window(models, client)
+                        .unwrap();
+                    (
+                        client,
+                        window
+                            .key()
+                            .unwrap(),
+                    )
+                });
+            let selected = Rc::new(std::cell::Cell::new(false));
+            let observed = Rc::clone(&selected);
+            let installed = menu_display(
+                core.server_borrow(),
+                U::menu::menu_fixture(),
+                client,
+                MenuDisplayOptions {
+                    flags: MenuFlags::NO_MOUSE,
+                    starting_choice: 0,
+                    event: None,
+                    position: Point::default(),
+                    lines: BoxLines::BOX_LINES_SINGLE,
+                    styles: [None; 3],
+                    target: None,
+                    callback: Some(probe::completion(move |server, index, key| {
+                        assert!(server.is_some());
+                        assert_eq!((index, key), (3, Key::NONE));
+                        assert!(!observed.replace(true), "selection callback repeated");
+                    })),
+                },
+            );
+            assert_eq!(installed, Some(()));
+            // When / Then
+            for (key, close) in [(Key::from_char('x'), false), (Key::DOWN, false), (Key::from_char('\r'), true)]
+            {
+                let event = KeyEvent {
+                    key,
+                    ..KeyEvent::default()
+                };
+                let outcome = menu_key(
+                    core.ui_borrow(),
+                    window,
+                    MenuKeyInput {
+                        key: event.key,
+                        mouse: &event.m,
+                    },
+                );
+                assert!(!selected.get(), "UI must return completion without delivering it");
+                let outcome = deliver_selection(core, outcome);
+                assert_eq!(matches!(outcome, MenuKeyOutcome::Close), close);
+            }
+            assert!(selected.get(), "selection callback was not delivered");
+            menu_close(core.server_borrow(), window);
+            let event = KeyEvent::default();
+            assert!(matches!(
+                menu_key(
+                    core.ui_borrow(),
+                    window,
+                    MenuKeyInput {
+                        key: event.key,
+                        mouse: &event.m
+                    }
+                ),
+                MenuKeyOutcome::Close
+            ));
+        }
+    }
+
+    #[test]
+    fn selection_reentry_replacement_is_cancelled_once_when_the_caller_closes() {
+        use crate::command::test_support::root::PaneFixture;
+
+        let runtime = crate::runtime::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let fixture = PaneFixture::new(1);
+        let core = fixture.core();
+        let (client, window) = core
+            .client_borrow()
+            .with_registry_and_clients(|models, clients| {
+                let client = clients.client_keys()[0];
+                let window = clients
+                    .client_current_window(models, client)
+                    .unwrap()
+                    .key()
+                    .unwrap();
+                (client, window)
+            });
+        let trace = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let selection_trace = Rc::clone(&trace);
+        let replacement_root = std::rc::Rc::downgrade(&core.shared_state());
+        assert_eq!(
+            display_menu_with_callback(
+                core.server_borrow(),
+                client,
+                Box::new(move |supplied_core, index, key| {
+                    let core = supplied_core.expect("selection supplies its core");
+                    assert_eq!((index, key), (0, Key::NONE));
+                    selection_trace
+                        .borrow_mut()
+                        .push("selected");
+                    core.ui()
+                        .with_window_ui_mut(window, |ui| {
+                            let menu = ui
+                                .menu_mut()
+                                .as_deref_mut()
+                                .unwrap();
+                            assert!(
+                                U::menu_state::take_cb(menu).is_none(),
+                                "completion was taken before reentry"
+                            );
+                        })
+                        .unwrap();
+                    let cancellation_trace = Rc::clone(&selection_trace);
+                    assert_eq!(
+                        display_menu_with_callback(
+                            core,
+                            client,
+                            Box::new(move |supplied_core, index, key| {
+                                assert!(supplied_core.is_none());
+                                assert_eq!((index, key), (u32::MAX, Key::NONE));
+                                let core = replacement_root
+                                    .upgrade()
+                                    .unwrap();
+                                core.ui_borrow()
+                                    .with_window_ui_mut(window, |ui| {
+                                        assert!(
+                                            ui.menu_mut()
+                                                .is_none()
+                                        )
+                                    })
+                                    .unwrap();
+                                menu_close(core.server_borrow(), window);
+                                cancellation_trace
+                                    .borrow_mut()
+                                    .push("replacement-cancel");
+                            }),
+                        ),
+                        Some(())
+                    );
+                    selection_trace
+                        .borrow_mut()
+                        .push("replacement-installed");
+                }),
+            ),
+            Some(())
+        );
+        let mut event = KeyEvent {
+            key: Key::DOWN,
+            ..KeyEvent::default()
+        };
+        assert!(matches!(
+            menu_key(
+                core.ui_borrow(),
+                window,
+                MenuKeyInput {
+                    key: event.key,
+                    mouse: &event.m
+                }
+            ),
+            MenuKeyOutcome::Redraw
+        ));
+        event.key = Key::from_char('\r');
+
+        let outcome = menu_key(
+            core.ui_borrow(),
+            window,
+            MenuKeyInput {
+                key: event.key,
+                mouse: &event.m,
+            },
+        );
+        assert!(
+            trace
+                .borrow()
+                .is_empty(),
+            "UI must not run the selection"
+        );
+        assert!(matches!(deliver_selection(core, outcome), MenuKeyOutcome::Close));
+        trace
+            .borrow_mut()
+            .push("selection-returned");
+        assert_eq!(*trace.borrow(), ["selected", "replacement-installed", "selection-returned"]);
+        // Match handle_menu_key's existing unconditional close, rather than preserving the replacement.
+        menu_close(core.server_borrow(), window);
+        trace
+            .borrow_mut()
+            .push("caller-close-returned");
+        menu_close(core.server_borrow(), window);
+        assert!(matches!(
+            menu_key(
+                core.ui_borrow(),
+                window,
+                MenuKeyInput {
+                    key: event.key,
+                    mouse: &event.m
+                }
+            ),
+            MenuKeyOutcome::Close
+        ));
+        drop(fixture);
+
+        assert_eq!(
+            *trace.borrow(),
+            [
+                "selected",
+                "replacement-installed",
+                "selection-returned",
+                "replacement-cancel",
+                "caller-close-returned"
+            ]
+        );
     }
 }

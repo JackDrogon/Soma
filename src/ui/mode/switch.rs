@@ -664,6 +664,49 @@ pub(super) fn window_switch_mode_teardown(context: &mut ModeCtx<'_>) -> ModeFree
     }
 }
 
+/// Test hooks other crates' tests use as well: the switch list's template, filter, rows and matches are private.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{SwitchItem, SwitchModeState};
+    use bstr::BString;
+
+    /// Replaces the row template.
+    pub fn set_format(state: &mut SwitchModeState, format: &[u8]) {
+        state.format = BString::from(format);
+    }
+
+    /// Replaces the filter.
+    pub fn set_filter(state: &mut SwitchModeState, filter: &[u8]) {
+        state.filter = filter.into();
+    }
+
+    /// The built rows, in display order.
+    pub fn item_list(state: &SwitchModeState) -> &[SwitchItem] {
+        &state.item_list
+    }
+
+    /// Indices of the rows the filter matched.
+    pub fn matches(state: &SwitchModeState) -> &[usize] {
+        &state.matches
+    }
+
+    /// A row's expanded text.
+    pub fn text(item: &SwitchItem) -> &[u8] {
+        &item.text
+    }
+
+    /// A row's fuzzy-match score.
+    pub fn score(item: &SwitchItem) -> u32 {
+        item.score
+    }
+
+    /// A row's matched-column bitset, absent when unfiltered or unmatched.
+    pub fn highlights(item: &SwitchItem) -> Option<&Vec<u8>> {
+        item.r#match
+            .as_deref()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     mod switch_item {
@@ -722,75 +765,13 @@ mod tests {
     }
 
     use super::*;
-    use crate::kernel::target::ResolvedTarget;
 
     mod rendering {
         use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::emulator::test_support::screen_write::{ScreenOptions, render_with_core, row_bytes};
+        use crate::emulator::test_support::screen_write::row_bytes;
         use crate::kernel::attributes::CellAttributes;
         use crate::kernel::colour::AnsiColour;
-        use crate::ui::mode::Modes;
-
-        #[test]
-        fn build_pins_fuzzy_columns_and_empty_filter_rows() {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let pane = fixture.pane();
-            assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
-                pane,
-                None,
-                &WINDOW_SWITCH_MODE,
-                None,
-                Some(&ResolvedTarget::ZEROED),
-                None
-            ));
-            let mode = core
-                .ui_borrow()
-                .with_pane_ui(pane, |ui| {
-                    ui.current_mode_id()
-                        .unwrap()
-                })
-                .unwrap();
-            Modes::new(core.ui_borrow())
-                .with_mode(mode, |context| {
-                    let state = context.state::<SwitchModeState>();
-                    state
-                        .borrow_mut()
-                        .format = BString::from("abc");
-                    for (filter, expected) in [(b"ac".as_slice(), Some(5)), (b"z", None), (b"", Some(0))] {
-                        state
-                            .borrow_mut()
-                            .filter = filter.into();
-                        window_switch_build(context);
-                        let data = state.borrow();
-                        assert_eq!(
-                            data.item_list
-                                .len(),
-                            1
-                        );
-                        assert_eq!(data.item_list[0].text, b"abc");
-                        assert_eq!(data.matches, if expected.is_some() { vec![0] } else { vec![] });
-                        let highlights = data.item_list[0]
-                            .r#match
-                            .as_deref();
-                        match expected {
-                            Some(5) => {
-                                assert_eq!(highlights.map(Vec::as_slice), Some(b"\x05\0\0".as_slice()));
-                                assert_eq!(data.item_list[0].score, 11);
-                            }
-                            _ => assert_eq!(highlights, None),
-                        }
-                    }
-                })
-                .unwrap();
-            crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
-        }
+        use crate::ui::test_support::{ScreenOptions, render};
 
         #[test]
         fn viewport_snapshot_pins_local_rows_and_selected_identity() {
@@ -813,8 +794,8 @@ mod tests {
                 .screen_mut()
                 .init(
                     options
-                        .core()
-                        .ui_borrow()
+                        .ui()
+                        .borrow()
                         .screen_resources(),
                     8,
                     3,
@@ -838,16 +819,14 @@ mod tests {
                 background: Colour::Basic(AnsiColour::Green),
                 ..GRID_DEFAULT_CELL
             };
-            let rows = render_with_core(8, 3, |core, writer| {
+            let rows = render(8, 3, |ui, writer| {
                 let rows = vec![(0, "abc".into(), Some(vec![5].into()), true), (1, "plain".into(), None, false)];
                 SwitchModeState::draw_rows(
                     &FormatDrawInputs {
-                        style_links: core
-                            .format_borrow()
+                        style_links: ui
+                            .formats()
                             .style_links(),
-                        screen_resources: core
-                            .ui_borrow()
-                            .screen_resources(),
+                        screen_resources: ui.screen_resources(),
                     },
                     writer,
                     rows,
@@ -876,7 +855,7 @@ mod tests {
 
     mod selection {
         use super::*;
-        use crate::emulator::test_support::screen_write::ScreenOptions;
+        use crate::ui::test_support::ScreenOptions;
 
         /// Given more matches than screen rows, when selecting outside the viewport, then the prompt row is reserved.
         #[test]
@@ -891,8 +870,8 @@ mod tests {
                 .screen_mut()
                 .init(
                     options
-                        .core()
-                        .ui_borrow()
+                        .ui()
+                        .borrow()
                         .screen_resources(),
                     20,
                     4,

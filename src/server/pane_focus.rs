@@ -101,40 +101,146 @@ fn pane_client_facts(clients: &ClientRegistry) -> impl Iterator<Item = PaneClien
 #[cfg(test)]
 pub(super) mod tests {
     use super::{update_pane_focus, update_window_focus};
-    use crate::app::core::CoreState;
-    use crate::events::{Events, probe};
+    use crate::events::Events;
     use crate::kernel::client_flags::ClientFlags;
     use crate::kernel::model_key::{ClientKey, PaneKey, WindowKey};
     use crate::mux::window::PaneFlags;
+    use crate::server::test_support::{self as S, probe};
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    mod focus {
+        mod notifications {
+            use crate::events::Events;
+            use crate::mux::window::PaneFlags;
+            use crate::server::test_support::{self as S, probe};
+            use std::cell::Cell as Flag;
+            use std::rc::Rc;
+
+            /// Given a focused pane without a client, when focus changes, then sinks see the old flag before commit.
+            #[test]
+            fn sinks_see_the_old_flag_and_can_reenter_the_registry() {
+                // Given
+                let fixture = S::ServerFixture::new();
+                let server = fixture.borrow();
+                let pane = crate::mux::test_support::focused_pane(server.mux());
+                let observed = Rc::new(Flag::new(false));
+                let seen = Rc::clone(&observed);
+                let sink = Events::new(
+                    server
+                        .events()
+                        .dispatch(),
+                )
+                .add_sink(
+                    b"pane-focus-out",
+                    probe::sink(move |context| {
+                        let mux = context
+                            .server()
+                            .mux();
+                        mux.with_registry(|registry| {
+                            let pane = registry
+                                .pane(pane)
+                                .unwrap();
+                            seen.set(
+                                pane.flags()
+                                    .contains(PaneFlags::FOCUSED),
+                            );
+                        });
+                    }),
+                );
+
+                // When
+                crate::server::pane_focus::update_pane_focus(server, Some(pane));
+
+                // Then
+                assert!(observed.get(), "the sink must observe the pre-notification focus flag");
+                server
+                    .mux()
+                    .with_registry(|registry| {
+                        let pane = registry
+                            .pane(pane)
+                            .unwrap();
+                        assert!(
+                            !pane
+                                .flags()
+                                .contains(PaneFlags::FOCUSED)
+                        );
+                    });
+                Events::new(
+                    server
+                        .events()
+                        .dispatch(),
+                )
+                .remove_sink(sink);
+            }
+
+            /// Given an absent or exited pane, when focus is updated, then no notification or flag change occurs.
+            #[test]
+            fn absent_and_exited_panes_leave_focus_unchanged() {
+                // Given
+                let fixture = S::ServerFixture::new();
+                let server = fixture.borrow();
+                let pane = crate::mux::test_support::focused_pane(server.mux());
+                server
+                    .mux()
+                    .with_registry_mut(|registry| {
+                        registry
+                            .pane_mut(pane)
+                            .unwrap()
+                            .insert_flags(PaneFlags::EXITED)
+                    });
+
+                // When
+                crate::server::pane_focus::update_window_focus(server, None);
+                crate::server::pane_focus::update_pane_focus(server, None);
+                crate::server::pane_focus::update_pane_focus(server, Some(pane));
+
+                // Then
+                server
+                    .mux()
+                    .with_registry(|registry| {
+                        let pane = registry
+                            .pane(pane)
+                            .unwrap();
+                        assert!(
+                            pane.flags()
+                                .contains(PaneFlags::FOCUSED)
+                        );
+                    });
+            }
+        }
+    }
+
     /// The focused, attached client setup used by the active-pane ordering witness.
-    pub(crate) fn focused_client(core: &CoreState) -> (WindowKey, PaneKey, ClientKey) {
-        crate::command::test_support::initialize_options(core);
-        let server = core.server_borrow();
+    pub(crate) fn focused_client(fixture: &S::ServerFixture) -> (WindowKey, PaneKey, ClientKey) {
+        let server = fixture.borrow();
+        crate::config::test_support::install_non_command_defaults(
+            server
+                .mux()
+                .globals(),
+        );
         let window = crate::server::window_lifecycle::create_window(server, 81, 24, 0, 0);
         let pane = crate::server::pane_create::add_pane(server, window, None, 0, Default::default());
         crate::server::layout_fix::init(server, window, pane);
-        let session = crate::client::test_support::session(core, b"focus-witness");
+        let session = S::session(server, b"focus-witness");
         let link = crate::server::session_links::attach(server, session, window, 0).unwrap();
-        let client = crate::client::test_support::register_test_client_with_flags_and_session(
-            core,
-            b"focused",
-            ClientFlags::FOCUSED,
-            Some(session),
-        );
-        core.mux_borrow()
+        let client = fixture
+            .ui()
+            .client_with(b"focused", ClientFlags::FOCUSED, Some(session));
+        server
+            .mux()
             .with_registry_mut(|registry| {
                 let session = registry
                     .session_mut(session)
                     .unwrap();
                 session.set_current_key(Some(link));
                 session.note_attached_client();
-                registry
-                    .window_mut(window)
-                    .unwrap()
-                    .set_active_key(Some(pane));
+                crate::mux::test_support::window::set_active_key(
+                    registry
+                        .window_mut(window)
+                        .unwrap(),
+                    Some(pane),
+                );
             });
         (window, pane, client)
     }
@@ -152,12 +258,13 @@ pub(super) mod tests {
 
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let core = crate::app::core::test_support::shared_core();
-        let (_, pane, client) = focused_client(&core);
+        let fixture = S::ServerFixture::new();
+        let (_, pane, client) = focused_client(&fixture);
+        let server = fixture.borrow();
         let (stream, mut peer) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
-        let mux = core.mux_borrow();
+        let mux = server.mux();
         mux.with_pane_process_mut(pane, |record| {
             record
                 .io_mut()
@@ -176,7 +283,8 @@ pub(super) mod tests {
         {
             let observed = Rc::clone(&observed);
             Events::new(
-                core.events_borrow()
+                server
+                    .events()
                     .dispatch(),
             )
             .add_sink(
@@ -207,7 +315,7 @@ pub(super) mod tests {
                 }),
             );
         }
-        update_pane_focus(core.server_borrow(), Some(pane));
+        update_pane_focus(server, Some(pane));
         assert!(mux.with_registry(|registry| {
             registry
                 .pane(pane)
@@ -215,14 +323,15 @@ pub(super) mod tests {
                 .flags()
                 .contains(PaneFlags::FOCUSED)
         }));
-        core.client_borrow()
+        server
+            .clients()
             .with_clients_mut(|clients| {
                 clients
                     .client_mut(client)
                     .unwrap()
                     .apply_flags(ClientFlags::empty(), ClientFlags::FOCUSED)
             });
-        update_pane_focus(core.server_borrow(), Some(pane));
+        update_pane_focus(server, Some(pane));
         assert!(!mux.with_registry(|registry| {
             registry
                 .pane(pane)
@@ -270,16 +379,17 @@ pub(super) mod tests {
     fn absent_exited_and_unchanged_focus_do_nothing() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let core = crate::app::core::test_support::shared_core();
-        let (window, pane, _) = focused_client(&core);
-        let mux = core.mux_borrow();
-        let server = core.server_borrow();
+        let fixture = S::ServerFixture::new();
+        let (window, pane, _) = focused_client(&fixture);
+        let server = fixture.borrow();
+        let mux = server.mux();
         update_pane_focus(server, Some(pane));
         let observed = Rc::new(RefCell::new(Vec::new()));
         for event in [b"pane-focus-in".as_slice(), b"pane-focus-out"] {
             let observed = Rc::clone(&observed);
             Events::new(
-                core.events_borrow()
+                server
+                    .events()
                     .dispatch(),
             )
             .add_sink(
@@ -299,10 +409,12 @@ pub(super) mod tests {
                 .pane_mut(pane)
                 .unwrap()
                 .insert_flags(PaneFlags::EXITED);
-            registry
-                .window_mut(window)
-                .unwrap()
-                .set_active_key(None);
+            crate::mux::test_support::window::set_active_key(
+                registry
+                    .window_mut(window)
+                    .unwrap(),
+                None,
+            );
         });
         update_pane_focus(server, Some(pane));
         assert!(

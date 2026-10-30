@@ -116,9 +116,9 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
-    use crate::app::core::test_support::test_core;
-    use crate::app::driver::{RoleDriver, run_role};
     use crate::command::queue::cmdq_next;
+    use crate::command::test_support::test_core;
+    use crate::command::test_support::{IoFixture, run_role};
     use crate::command::test_support::{initialize_options, parse_command};
     use crate::deadline::{DeadlineKind, DeadlineOwner};
     use crate::language::ArgValue;
@@ -135,7 +135,7 @@ mod tests {
             let clients = core.client_borrow();
             let command_borrow = core.command_borrow();
             let mux = core.mux_borrow();
-            initialize_options(&core);
+            initialize_options(core.mux_borrow());
             let command = parse_command(
                 &mut [
                     ArgValue::from("run-shell"),
@@ -160,7 +160,7 @@ mod tests {
             let item = clients
                 .admission()
                 .append(None, cmdq_get_command(Rc::new(list), None));
-            let mut driver = RoleDriver::start(owner).unwrap();
+            let mut driver = IoFixture::start(owner).unwrap();
             assert_eq!(cmdq_next(command_borrow, None, &mut driver.io_context()), 0);
             let due = core
                 .pop_due(Instant::now() + Duration::from_secs(61), core.deadline_revision_cutoff())

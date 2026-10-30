@@ -129,13 +129,13 @@ fn validate_environment_value(command: &Command, ctx: &CmdCtx<'_, '_>, has_value
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::app::driver::{RoleDriver, run_role};
     use crate::client::ClientView;
     use crate::command::queue::cmdq_next;
+    use crate::command::test_support::CommandFixture;
+    use crate::command::test_support::finish_loading;
     use crate::command::test_support::parse_command;
+    use crate::command::test_support::{IoFixture, run_role};
     use crate::config::options::{OPTIONS_TABLE, OptionScope};
-    use crate::config::test_support::finish_loading;
     use crate::kernel::model_key::ClientKey;
     use crate::language::CmdList;
     use crate::language::CmdParseFlags;
@@ -149,11 +149,11 @@ mod tests {
     /// Runs real argv commands and checks both reporting and pruning of the rest of the failed group.
     fn assert_refusals(
         cases: &[RefusalCase<'_>],
-        setup: impl FnOnce(&CoreState, &mut RoleDriver) -> Option<ClientKey>,
+        setup: impl FnOnce(&CommandFixture, &mut IoFixture) -> Option<ClientKey>,
     ) {
         run_role(|| async {
             // Given
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let root = owner.shared_state();
             let core = root.as_ref();
             let ui = core.ui_borrow();
@@ -180,8 +180,8 @@ mod tests {
                     }
                 }
             }
-            let mut driver = RoleDriver::start(owner).unwrap();
-            finish_loading(core, &mut driver.io_context());
+            let mut driver = IoFixture::start(owner).unwrap();
+            finish_loading(core.command_borrow(), &mut driver.io_context());
             let status_client = setup(core, &mut driver);
             for &(words, diagnostic) in cases {
                 let mut values: Vec<_> = words
@@ -382,16 +382,16 @@ mod tests {
 
     mod sending {
         use super::*;
-        use crate::app::test_support::connect_client;
-        use crate::client::test_support;
+        use crate::command::test_support::root::clients as test_support;
+        use crate::command::test_support::root::connect_client;
         use crate::kernel::client_flags::ClientFlags;
         use crate::kernel::model_key::PaneKey;
         use crate::mux::session::Sessions;
         use crate::ui::mode::clock::WINDOW_CLOCK_MODE;
 
         /// A real pane linked to a named session, so queue target resolution exercises the handler.
-        fn target_pane(core: &CoreState) -> PaneKey {
-            let (window, pane, _) = crate::mux::layout::test_support::split_window(core, 80, 24);
+        fn target_pane(core: &CommandFixture) -> PaneKey {
+            let (window, pane, _) = crate::command::test_support::root::split_window(core, 80, 24);
             let session = test_support::session(core, b"keys");
             let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
             crate::server::session_links::set_current(core.server_borrow(), session, Some(link));

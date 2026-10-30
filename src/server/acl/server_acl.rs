@@ -286,20 +286,26 @@ mod tests {
     mod clients {
         use super::*;
         use crate::client::ExitReply;
+        use crate::client::test_support::{client, client_registry};
+        use crate::server::test_support as S;
 
         /// Given a client without credentials, when ACL access is checked, then it is rejected with the fixed message.
         #[test]
         fn clients_without_peer_credentials_are_rejected_and_flagged_for_exit() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let clients = core.client_borrow();
+            let fixture = S::ServerFixture::new();
+            let clients = fixture
+                .borrow()
+                .clients();
             let acl = ServerAcl::new(
-                core.server_borrow()
+                fixture
+                    .borrow()
                     .state(),
                 clients.clients(),
             );
             acl.init();
-            let key = clients.with_clients_mut(|clients| clients.insert_client(Client::empty()));
+            let key =
+                clients.with_clients_mut(|clients| client_registry::insert_client(clients, client::empty()));
             // When
             acl.update_clients();
             // Then
@@ -317,7 +323,7 @@ mod tests {
                     ExitReply::Exit { message: Some(message), .. } if message == b"access not allowed"
                 ));
             });
-            assert!(!acl.join(&mut Client::empty()));
+            assert!(!acl.join(&mut client::empty()));
         }
 
         /// Given a shared registry borrow, when clients are checked, then debug builds reject nested reads.

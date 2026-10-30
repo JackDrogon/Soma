@@ -20,14 +20,16 @@ pub enum CurrentLinkChange {
 
 #[cfg(test)]
 mod tests {
+    use crate::mux::test_support::MuxFixture;
+    use crate::mux::test_support::window_empty;
     use crate::mux::window::WinLinksMut;
-    use crate::mux::window::test_support::window_empty;
 
     #[test]
     fn link_allocation_shuffle_and_swap_keep_keys_indexes_and_reference_counts() {
-        let core = crate::app::core::test_support::test_core();
-        let session = crate::mux::session::fixtures::register_session(&core, 0, b"links", 0);
-        core.mux_borrow()
+        let fixture = MuxFixture::bare();
+        let session = crate::mux::test_support::register_session(fixture.mux(), 0, b"links", 0);
+        fixture
+            .mux()
             .with_registry_mut(|registry| {
                 let first = WinLinksMut::new(registry)
                     .add_winlink(session, 2)

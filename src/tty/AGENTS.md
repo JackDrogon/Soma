@@ -3,12 +3,13 @@
 ## 概览
 
 `tty/` 包含终端输出与 capability 处理。 这些模块按职责归组，但仍属同一 crate，直接交换领域类型。
+terminfo 数据查找与参数展开由独立 crate `soma-terminfo` 提供。
 
 ## 定位
 
 | 关注点 | 位置 |
 | --- | --- |
-| TTY 门面与模块装配（子目录 `mod.rs` 同样只做装配）；共享测试 fixture | `mod.rs`、`client_tty/mod.rs`、`draw/mod.rs`、`driver/mod.rs`、`keys/mod.rs`、`terminfo/mod.rs`；`test_support.rs` |
+| TTY 门面与模块装配（子目录 `mod.rs` 同样只做装配）；共享测试 fixture | `mod.rs`、`client_tty/mod.rs`、`draw/mod.rs`、`driver/mod.rs`、`keys/mod.rs`；`test_support.rs` |
 | 可见区投影的纯函数 `position_is_visible`、`project_ranges`（mux 可见区间 → `DrawingRanges`）；writer 输出编排（`ScreenOutput` 实现、路由执行、client placement、window offset deadline）在 `src/ui/screen_dispatch.rs` | `dispatch.rs` |
 | TTY owner `Tty` 与完整 inherent 实现（含 cell/属性、光标/模式输出与 pane 清除/绘制、私有颜色解析/属性添加/光标形状发射阶段；行绘制 `LineDrawArea`/`LineDrawRun` 与 padding/wrap/cell-choice/run-flush 阶段，复用原单个 byte buffer；probe 专用 `Tty::census`），以及组合结构 `TtyAttributes`、`TtyCursor`、`TtyRegion`、`TtyDeadlines`、`TtyNative`、`TtyColourWriter`、`TtyMouseDrag`；deadline 显式借 `DeadlineState`，恢复快照显式借 tparm `Variables` | `client_tty/tty.rs` |
 | retained client 遍历与 coverage 编排 | `src/app/resource_census.rs::census_ttys` |
@@ -24,7 +25,7 @@
 | 终端恢复 `TtyRestore`（不持根：只持 tparm 变量的 `rc::Weak` 数据视图与建立时 fallback）、传输事件/输出 chunk（`TtyDriverEvent`、`TtyOutputChunk`）、termios/尺寸/非阻塞 | `driver/tty_restore.rs`、`driver/tty_transport.rs`、`driver/terminal_modes.rs` |
 | 无根终端解码 `TtyKeys`：具体 tables/deadlines 与 terminal 数据步骤（私有 query/mouse/extended 解码；emulator 返回的拥有型 clipboard capture 在 `OSC52_QUERY` 复查前走普通同步 buffer 路径），prepare/partial-expiry/take 返回 typed reply/key，不做 client 事件或 drain；拥有型 `TerminalKeyInput` 保留 `Rc<[u8]>`；`KeyTrie`；`MouseEvent`；解析结果 `ParseResult` | `keys/tty_keys.rs`、`terminal_key_input.rs`；`keys/key_trie.rs`；`keys/mouse_event.rs`；`keys/parse_result.rs` |
 | TTY 静态 key 定义：raw、xterm 模板/修饰参数与 terminfo 表 | `keys/tables.rs` |
-| client 侧 terminfo 快照 `Database`、私有有界 regular-file candidate 读取与参数展开 | `terminfo/database.rs`、`terminfo/tparm.rs` |
+| client 侧 terminfo 快照 `Database`、私有有界 regular-file candidate 读取与参数展开 | 独立 crate `crates/soma-terminfo/src/{database,tparm}.rs`；crate 根别名 `crate::terminfo` |
 | 角色本地 tty 状态 `TtyState`：终端身份列表、debug tty log、共享 tparm 变量（唯一强 owner 为私有 `Rc<Variables>`，对外只给借用或弱数据视图；由 `CoreState` 按值持有） | `tty_state.rs` |
 
 ## 局部约束
@@ -40,6 +41,6 @@
   及其实现可见。`TtyOutput`（`tty_output.rs`）以及只被 `Tty` 使用、与它同在 `tty.rs` 的 `TtyCursor`、
   `TtyAttributes`、`TtyDeadlines` 都在各自定义旁持有私有状态和完整实现；inherent `impl Tty` 只有 `tty.rs`
   一处，不要在其他文件添加片段。目录外仍被直接访问的遗留字段保留，直到其调用方一起迁移。
-- `terminfo/` 是 client 侧数据查找与 capability 展开，不是原生 ncurses 依赖，也不是 server
+- `soma-terminfo` 是 client 侧数据查找与 capability 展开，不是原生 ncurses 依赖，也不是 server
   侧数据库查找。其契约与 fixture 见 [`tests/README.md`](../../tests/README.md)。
 - 终端行为变更遵循上级指南的固定基线与真实 PTY 验证要求；仅靠单元测试不能确立交互兼容性。

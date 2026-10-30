@@ -1203,7 +1203,6 @@ mod tests {
     }
 
     use super::*;
-    use crate::kernel::colour::AnsiColour;
     use crate::kernel::geometry::Point;
     use crate::kernel::option_choices::ModeKeys;
     use crate::text::utf8::Utf8Char;
@@ -1276,19 +1275,20 @@ mod tests {
         );
     }
 
-    /// A screen with the server options [`Screen::reinit`] reads.
+    /// A screen with emulator resources and settings for [`Screen::reinit`].
     mod lifecycle {
         use super::*;
-        use crate::app::role::server::tests::message::MessageFixture;
-        use crate::config::options::OptionDef;
+        use crate::emulator::emulator_settings::EmulatorSettings;
+        use crate::emulator::test_support::EmulatorFixture;
         use crate::kernel::cell::GRID_DEFAULT_CELL;
+        use crate::kernel::option_choices::ExtendedKeys;
 
         const WIDTH: u32 = 20;
         const HEIGHT: u32 = 4;
 
         struct Fixture {
             screen: Box<Screen>,
-            _options: MessageFixture,
+            fixture: EmulatorFixture,
         }
 
         impl Fixture {
@@ -1297,29 +1297,12 @@ mod tests {
             }
 
             fn sized(width: u32, height: u32, history_limit: u32) -> Self {
-                let options = MessageFixture::new(1000);
-                let definition = OptionDef::find(b"extended-keys").expect("extended-keys is in the schema");
-                let globals = options
-                    .core()
-                    .mux_borrow()
-                    .globals();
-                let global_options = globals.global_options();
-                global_options
-                    .borrow_mut()
-                    .set_default(definition, None);
+                let fixture = EmulatorFixture::new();
                 let mut screen = Box::new(Screen::default());
-                screen.init(
-                    options
-                        .core()
-                        .ui_borrow()
-                        .screen_resources(),
-                    width,
-                    height,
-                    history_limit,
-                );
+                screen.init(fixture.screen_resources(), width, height, history_limit);
                 Self {
                     screen,
-                    _options: options,
+                    fixture,
                 }
             }
 
@@ -1488,16 +1471,13 @@ mod tests {
             fn reset_keeps_crlf_and_configured_keys_but_forgets_links() {
                 // Given
                 let mut fixture = Fixture::new();
-                let core = fixture
-                    ._options
-                    .core();
-                let globals = core
-                    .mux_borrow()
-                    .globals();
-                globals
-                    .global_options()
-                    .borrow_mut()
-                    .set_number(b"extended-keys", 2);
+                let emulator = fixture
+                    .fixture
+                    .emulator();
+                emulator.set_settings(EmulatorSettings {
+                    extended_keys: ExtendedKeys::from(2),
+                    ..emulator.settings()
+                });
                 let screen = fixture
                     .screen
                     .as_mut();
@@ -1514,18 +1494,14 @@ mod tests {
                 let shared = links.clone();
 
                 // When
-                crate::emulator::test_support::input::refresh_settings(core);
                 screen.reinit(
-                    core.server_borrow()
-                        .with_input(None, |input| {
-                            input
-                                .emulator()
-                                .settings()
-                                .extended_keys
-                        }),
+                    emulator
+                        .settings()
+                        .extended_keys,
                     Rc::clone(
-                        core.ui_borrow()
-                            .hyperlinks(),
+                        fixture
+                            .fixture
+                            .hyperlink_store(),
                     ),
                     false,
                 );
@@ -1593,13 +1569,11 @@ mod tests {
             );
             assert_eq!(released.tab_stops, TabStops::default());
             // The fixture frees again on drop, so give it a live screen.
-            let core = fixture
-                ._options
-                .core();
             fixture
                 .screen
                 .init(
-                    core.ui_borrow()
+                    fixture
+                        .fixture
                         .screen_resources(),
                     WIDTH,
                     HEIGHT,
@@ -1661,22 +1635,18 @@ mod tests {
             fixture
                 .get()
                 .push_title();
-            let core = fixture
-                ._options
-                .core();
             fixture
                 .screen
                 .reinit(
-                    core.server_borrow()
-                        .with_input(None, |input| {
-                            input
-                                .emulator()
-                                .settings()
-                                .extended_keys
-                        }),
+                    fixture
+                        .fixture
+                        .emulator()
+                        .settings()
+                        .extended_keys,
                     Rc::clone(
-                        core.ui_borrow()
-                            .hyperlinks(),
+                        fixture
+                            .fixture
+                            .hyperlink_store(),
                     ),
                     false,
                 );
@@ -1830,42 +1800,6 @@ mod tests {
                 .get()
                 .resize(30, HEIGHT + 1, false);
             assert_eq!(stops(fixture.get()), [3, 8, 16, 24], "same width keeps stops");
-        }
-
-        #[test]
-        fn default_cursor_comes_from_the_options() {
-            let mut fixture = Fixture::new();
-            {
-                let core = fixture
-                    ._options
-                    .core();
-                {
-                    let globals = core
-                        .mux_borrow()
-                        .globals();
-                    let mut options = globals
-                        .global_window_options()
-                        .borrow_mut();
-                    for name in ["cursor-colour", "cursor-style"] {
-                        let definition =
-                            OptionDef::find(name.as_bytes()).expect("cursor option is in the schema");
-                        options.set_default(definition, None);
-                    }
-                    options.set_string(b"cursor-colour", b"red", false);
-                    options.set_number(b"cursor-style", 5);
-                }
-                use crate::config::cursor_colour::{CURSOR_COLOUR, CURSOR_STYLE, default_cursor_values};
-                let options = core.options(crate::config::options::OptionOwner::GlobalWindow);
-                let colour = options.string(CURSOR_COLOUR);
-                let (colour, style) = default_cursor_values(&colour, options.number(CURSOR_STYLE));
-                fixture
-                    .screen
-                    .apply_default_cursor(DefaultCursor::new(colour, style));
-            }
-            let s = fixture.get();
-            assert_eq!(s.default_cursor_colour, Colour::Basic(AnsiColour::Red));
-            assert_eq!(s.default_cursor_style, CursorStyle::Bar);
-            assert_eq!(s.default_mode, ScreenMode::CURSOR_BLINKING);
         }
 
         /// Puts `text` at the start of each visible row, one character a row.

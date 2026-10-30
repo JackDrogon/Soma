@@ -13,3 +13,10 @@ pub(super) use job_expander::JobExpander;
 
 pub(crate) use cache_identity::FormatJobScope;
 pub use cache_identity::FormatTag;
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    pub use super::format_job::test_hooks::{
+        is_idle, retire_format_job, retiring_job, running_job, set_running,
+    };
+}

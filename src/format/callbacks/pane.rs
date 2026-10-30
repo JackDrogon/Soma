@@ -891,84 +891,25 @@ fn pane_flag(tree: &FormatTree, flag: PaneFlags) -> Option<BString> {
 #[cfg(test)]
 mod tests {
     use super::{BString, format_cb_start_command_list, join_start_command_arguments};
-    use crate::format::test_support::tree;
-
-    /// A tree created before a mode change still reads status facts at each builtin query.
-    #[test]
-    fn status_formats_follow_the_current_hiding_mode_lazily() {
-        use crate::kernel::geometry::Point;
-        use crate::mux::window::PaneFlags;
-        use crate::ui::mode::WindowModeEntry;
-        use crate::ui::mode::descriptor::probe::ModeFixture;
-        use crate::ui::mode::panes::WindowPanesFlags;
-
-        static MODE: ModeFixture =
-            ModeFixture::new(&MODE, "hidden-status", WindowPanesFlags::HIDE_PANE_STATUS, |_, ()| {});
-        let fixture = crate::emulator::test_support::input::PaneFixture::new(0);
-        let core = fixture.core();
-        let ui = core.ui_borrow();
-        let mux = core.mux_borrow();
-        let globals = mux.globals();
-        let key = fixture.pane();
-        let mut formats = tree(core);
-        formats.defaults_by_key(None, None, None, Some(key));
-        for (status, y, visible, hidden) in
-            [(1, 1, b"1|0|4".as_slice(), b"0|0|5".as_slice()), (2, -1, b"0|1|4", b"0|0|5")]
-        {
-            globals
-                .global_window_options()
-                .borrow_mut()
-                .set_number(b"pane-border-status", status);
-            mux.with_registry_mut(|registry| {
-                let pane = registry
-                    .pane_mut(key)
-                    .unwrap();
-                pane.set_position(Point {
-                    x: 0,
-                    y,
-                });
-                pane.insert_flags(PaneFlags::ZOOMED);
-            });
-            let query = b"#{pane_at_top}|#{pane_at_bottom}|#{pane_unzoomed_height}";
-            assert_eq!(formats.expand(query), visible);
-            let entry = mux.with_registry(|registry| {
-                WindowModeEntry::new(
-                    registry
-                        .pane(key)
-                        .unwrap(),
-                    None,
-                    MODE.descriptor(),
-                    ui.new_mode_instance(),
-                )
-            });
-            ui.with_pane_ui_mut(key, |ui| ui.insert_mode_entry(0, entry))
-                .unwrap();
-            assert_eq!(formats.expand(query), hidden);
-            ui.with_pane_ui_mut(key, |ui| {
-                let id = ui.remove_mode_from_stack(0);
-                drop(ui.take_mode_entry(id));
-            });
-            assert_eq!(formats.expand(query), visible);
-        }
-    }
+    use crate::format::test_support::FormatFixture;
 
     mod command_result {
         use super::super::{
-            BString, Pane, format_cb_pane_command_duration, format_cb_pane_command_end_time,
+            BString, format_cb_pane_command_duration, format_cb_pane_command_end_time,
             format_cb_pane_command_start_time, format_cb_pane_command_status, format_cb_pane_dead_signal,
             format_cb_pane_dead_status, format_cb_pane_dead_time, format_cb_pane_last_output_time,
             format_cb_pane_last_prompt_time, format_cb_pane_output_generation, format_cb_pane_pipe_pid,
         };
-        use super::tree;
-        use crate::emulator::test_support::input::PaneFixture;
+        use super::FormatFixture;
+        use crate::mux::test_support::{model_registry, pane};
 
         /// Direct model fixtures retain empty-pane process formats without creating a companion record.
         #[test]
         fn unregistered_process_reads_keep_empty_pane_defaults() {
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let pane = mux.with_registry_mut(|registry| registry.insert_pane(Pane::empty()));
-            let mut tree = tree(&core);
+            let fixture = FormatFixture::new();
+            let mux = fixture.mux();
+            let pane = mux.with_registry_mut(|registry| model_registry::insert_pane(registry, pane::empty()));
+            let mut tree = fixture.tree();
             tree.defaults_by_key(None, None, None, Some(pane));
             assert_eq!(mux.with_pane_process(pane, |_| ()), None);
             // The bare model has no parent/options identity; exercise the process callbacks directly.
@@ -985,55 +926,42 @@ mod tests {
             assert_eq!(format_cb_pane_command_status(&mut tree), Some(BString::from(b"0")));
             assert_eq!(mux.with_pane_process(pane, |_| ()), None);
         }
-
-        /// Given OSC command events, when formatted, then an absent result is empty and byte statuses are decimal.
-        #[test]
-        fn shell_results_keep_absent_and_completed_output() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            for (input, expected) in [
-                (b"".as_slice(), b"".as_slice()),
-                (b"\x1b]133;C\x07", b""),
-                (b"\x1b]133;D;0\x07", b"0"),
-                (b"\x1b]133;C\x07\x1b]133;D;255\x07", b"255"),
-                (b"\x1b]133;C\x07", b""),
-            ] {
-                // When
-                fixture.parse(input);
-                let mut tree = tree(core);
-                tree.defaults_by_key(None, None, None, Some(fixture.pane()));
-                let output = tree.expand(b"#{pane_command_status}");
-
-                // Then
-                assert_eq!(output, expected, "input {input:?}");
-            }
-        }
     }
 
     mod model_reads {
         use super::super::{BString, format_cb_pane_dead_signal};
-        use super::tree;
-        use crate::kernel::geometry::Point;
+        use super::FormatFixture;
+        use crate::kernel::geometry::{Point, Size};
+        use crate::mux::test_support::model_registry;
 
         /// Given pane geometry, process bytes and wait status, when expanded, then distinct fields keep their values.
         #[test]
         fn geometry_process_and_exit_values_keep_their_format_bytes() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            crate::config::test_support::install_non_command_defaults(&core);
-            let window = crate::server::window_lifecycle::create_window(core.server_borrow(), 31, 13, 0, 0);
-            core.mux_borrow()
+            let fixture = FormatFixture::new();
+            crate::config::test_support::install_non_command_defaults(
+                fixture
+                    .mux()
+                    .globals(),
+            );
+            let window = fixture
+                .mux_fixture()
+                .window(Size {
+                    width: 31,
+                    height: 13,
+                });
+            fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     for _ in 0..19 {
-                        registry.allocate_pane_id();
+                        model_registry::allocate_pane_id(registry);
                     }
                 });
-            let pane =
-                crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
-            core.mux_borrow()
+            let pane = fixture
+                .mux_fixture()
+                .add_pane(window, None, crate::mux::spawn::SpawnFlags::empty());
+            fixture
+                .mux()
                 .with_registry_and_pane_process_mut(|registry, processes| {
                     let process = processes
                         .get_mut(pane)
@@ -1052,7 +980,7 @@ mod tests {
                     pane.record_exit_status(process, 7 << 8);
                     pane.mark_dead(process, 123);
                 });
-            let mut tree = tree(&core);
+            let mut tree = fixture.tree();
             tree.defaults_by_key(None, None, None, Some(pane));
 
             // When
@@ -1068,38 +996,10 @@ mod tests {
         }
     }
 
-    /// Output formats read the companion without altering parser generation or the timestamp sentinel.
-    #[test]
-    fn output_formats_read_io_metadata_and_preserve_the_zero_time_sentinel() {
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let fixture = crate::emulator::test_support::input::PaneFixture::new(0);
-        let core = fixture.core();
-        let key = fixture.pane();
-        let mut tree = tree(core);
-        tree.defaults_by_key(None, None, None, Some(key));
-        assert_eq!(tree.expand(b"#{pane_output_generation}|#{pane_last_output_time}"), b"0|");
-        core.mux_borrow()
-            .with_pane_process_mut(key, |record| {
-                record
-                    .io_mut()
-                    .record_output_time(123)
-            });
-        fixture.parse(b"A");
-        fixture.parse(b"");
-        assert_eq!(tree.expand(b"#{pane_output_generation}|#{pane_last_output_time}"), b"1|123");
-        core.mux_borrow()
-            .with_pane_process_mut(key, |record| {
-                record
-                    .io_mut()
-                    .record_output_time(0)
-            });
-        assert_eq!(tree.expand(b"#{pane_output_generation}|#{pane_last_output_time}"), b"1|");
-    }
-
     mod foreground_process {
-        use super::super::{BString, Pane, format_cb_current_command, format_cb_current_path};
-        use super::tree;
+        use super::super::{BString, format_cb_current_command, format_cb_current_path};
+        use super::FormatFixture;
+        use crate::mux::test_support::{model_registry, pane};
         use crate::runtime::test_support::pending_endpoint;
 
         /// Given raw foreground argv[0] and cwd, then the name keeps byte-wise rejection and cwd keeps bytes.
@@ -1110,7 +1010,7 @@ mod tests {
             use std::process::{Command, Stdio};
 
             // Given
-            let root = crate::test_support::repo_root()
+            let root = soma_test_harness::repo_root()
                 .join("_ref/tmp")
                 .join(format!("foreground-process-{}", std::process::id()));
             let cwd = root.join(std::ffi::OsStr::from_bytes(b"cwd-\xfe"));
@@ -1177,12 +1077,12 @@ mod tests {
                 .as_raw_pid();
             let command_line = std::fs::read(format!("/proc/{process_group}/cmdline")).unwrap();
             assert!(command_line.starts_with(b"foreground-\xff-job\0"), "raw argv[0] was not installed");
-            let core = crate::app::core::test_support::test_core();
-            let pane = Pane::empty();
-            let key = core
-                .mux_borrow()
+            let fixture = FormatFixture::new();
+            let pane = pane::empty();
+            let key = fixture
+                .mux()
                 .with_registry_and_pane_process_mut(|registry, processes| {
-                    let key = registry.insert_pane(pane);
+                    let key = model_registry::insert_pane(registry, pane);
                     use crate::process::PaneProcessRecord;
                     let mut record = PaneProcessRecord::default();
                     record
@@ -1196,7 +1096,7 @@ mod tests {
                         .unwrap();
                     key
                 });
-            let mut tree = tree(&core);
+            let mut tree = fixture.tree();
             tree.defaults_by_key(None, None, None, Some(key));
 
             // When / Then
@@ -1227,8 +1127,8 @@ mod tests {
         fn missing_foreground_process_uses_the_start_command_and_has_no_cwd() {
             // Given
             for with_descriptor in [false, true] {
-                let core = crate::app::core::test_support::test_core();
-                let pane = Pane::empty();
+                let fixture = FormatFixture::new();
+                let pane = pane::empty();
                 use crate::process::PaneProcessRecord;
                 let mut record = PaneProcessRecord::default();
                 if with_descriptor {
@@ -1237,10 +1137,10 @@ mod tests {
                         .io_mut()
                         .install_endpoint(*pending_endpoint(file.into(), true, true));
                 }
-                let key = core
-                    .mux_borrow()
+                let key = fixture
+                    .mux()
                     .with_registry_and_pane_process_mut(|registry, processes| {
-                        let key = registry.insert_pane(pane);
+                        let key = model_registry::insert_pane(registry, pane);
                         record
                             .process_mut()
                             .set_argv(vec![BString::from(b"/usr/bin/raw-\xff")]);
@@ -1252,7 +1152,7 @@ mod tests {
                             .unwrap();
                         key
                     });
-                let mut tree = tree(&core);
+                let mut tree = fixture.tree();
                 tree.defaults_by_key(None, None, None, Some(key));
                 // When / Then
                 assert_eq!(format_cb_current_command(&mut tree), Some(BString::from(b"raw-\\\\377")));
@@ -1263,8 +1163,8 @@ mod tests {
 
     #[test]
     fn a_pane_without_a_start_command_has_no_value() {
-        let core = crate::app::core::test_support::test_core();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::new();
+        let mut tree = fixture.tree();
         let value = format_cb_start_command_list(&mut tree);
         assert!(value.is_none(), "a tree without a pane produced a value");
     }

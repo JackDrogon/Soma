@@ -838,13 +838,66 @@ fn server_child_stopped(core: &CoreState, pid: i32, status: i32, io: &mut crate:
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod creation {
+        use crate::app::test_support::connect_client;
+
+        /// Given an inherited blocking socket, when registered, then it becomes nonblocking and owns a client pin.
+        #[test]
+        fn inherited_socket_becomes_a_nonblocking_client_peer() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let owner = crate::app::core::test_support::test_core();
+            let core = owner.shared_state();
+            let definition = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
+            let globals = core
+                .mux_borrow()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(definition, None);
+            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+            let (stream, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+            let observed = stream
+                .try_clone()
+                .unwrap();
+            assert!(
+                !rustix::fs::fcntl_getfl(&observed)
+                    .unwrap()
+                    .contains(rustix::fs::OFlags::NONBLOCK)
+            );
+            // When
+            let key = connect_client(&core, &mut driver, stream.into());
+            // Then
+            assert!(
+                rustix::fs::fcntl_getfl(&observed)
+                    .unwrap()
+                    .contains(rustix::fs::OFlags::NONBLOCK)
+            );
+            assert_eq!(
+                core.client_borrow()
+                    .with_clients(|clients| clients.client_pins(key)),
+                Some(1)
+            );
+            assert!(
+                core.client_borrow()
+                    .with_clients(|clients| {
+                        clients
+                            .client(key)
+                            .is_some()
+                    })
+            );
+        }
+    }
+
     mod teardown_order {
         use super::super::*;
-        use crate::client::test_support::register_test_client;
-        use crate::events::probe;
+        use crate::app::test_support::clients::register_test_client;
         use crate::kernel::mux_id::WindowId;
         use crate::mux::window::{PaneFlags, Panes};
         use crate::runtime::{EndpointEvent, NativeEndpoint};
+        use crate::server::test_support::probe;
         use std::cell::RefCell;
         use std::rc::Rc;
 
@@ -858,7 +911,7 @@ pub(crate) mod tests {
                 let core = owner.shared_state();
                 let clients = core.client_borrow();
                 let mux = core.mux_borrow();
-                let (_, key, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+                let (_, key, _) = crate::app::test_support::split_window(&core, 81, 24);
                 let (pty, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
                 peer.set_nonblocking(true)
                     .unwrap();
@@ -885,7 +938,7 @@ pub(crate) mod tests {
                 let mut driver = RoleDriver::start(owner).unwrap();
                 let wait = clients
                     .admission()
-                    .append(None, crate::command::test_support::waiting_command(&core));
+                    .append(None, crate::command::test_support::waiting_command(core.client_borrow()));
                 assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
                 let source = mux.with_registry_and_pane_process_mut(|registry, processes| {
                     registry
@@ -1093,14 +1146,20 @@ pub(crate) mod tests {
                 let mut selected = Vec::new();
                 let mut ignored = Vec::new();
                 for id in [2, 1] {
-                    let (window, first, second) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+                    let (window, first, second) = crate::app::test_support::split_window(&core, 81, 24);
                     mux.with_registry_and_pane_process_mut(|registry, processes| {
-                        registry.detach_window_index(window);
-                        registry
-                            .window_mut(window)
-                            .unwrap()
-                            .bind(WindowId::new(id), window);
-                        assert_eq!(registry.index_window(window), None);
+                        crate::mux::test_support::model_registry::detach_window_index(registry, window);
+                        crate::mux::test_support::window::bind(
+                            registry
+                                .window_mut(window)
+                                .unwrap(),
+                            WindowId::new(id),
+                            window,
+                        );
+                        assert_eq!(
+                            crate::mux::test_support::model_registry::index_window(registry, window),
+                            None
+                        );
                         for key in [first, second] {
                             let pane = registry
                                 .pane_mut(key)
@@ -1125,7 +1184,10 @@ pub(crate) mod tests {
                     let client = register_test_client(&core, b"reap-waiter");
                     let wait = clients
                         .admission()
-                        .append(Some(client), crate::command::test_support::waiting_command(&core));
+                        .append(
+                            Some(client),
+                            crate::command::test_support::waiting_command(core.client_borrow()),
+                        );
                     assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
                     assert_eq!(
                         clients
@@ -1343,7 +1405,7 @@ pub(crate) mod tests {
 
     mod maintenance {
         use super::super::*;
-        use crate::client::test_support::register_test_client;
+        use crate::app::test_support::clients::register_test_client;
         use crate::client::{ClientView, ExitReply};
         use crate::deadline::{DeadlineKind, DeadlineOwner};
         use bstr::BString;
@@ -1403,14 +1465,14 @@ pub(crate) mod tests {
                 let root = crate::app::core::test_support::test_core();
                 let core = root.shared_state();
                 let clients = core.client_borrow();
-                crate::command::test_support::initialize_options(&core);
+                crate::command::test_support::initialize_options(core.mux_borrow());
                 let mut driver = RoleDriver::start(root).unwrap();
                 let mut keys = Vec::new();
                 let mut peers = Vec::new();
                 for suspended in [false, true] {
                     let (socket, peer) = std::os::unix::net::UnixStream::pair().unwrap();
                     let key = crate::app::test_support::connect_client(&core, &mut driver, socket.into());
-                    let term = crate::server::client_terminal::create_term(
+                    let term = crate::server::test_support::client_terminal::create_term(
                         core.server_borrow(),
                         key,
                         b"shutdown",
@@ -1495,7 +1557,7 @@ pub(crate) mod tests {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let core = crate::app::core::test_support::test_core();
-            let (_, key, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            let (_, key, _) = crate::app::test_support::split_window(&core, 81, 24);
             core.mux_borrow()
                 .with_pane_process_mut(key, |record| {
                     record
@@ -1594,7 +1656,7 @@ pub(crate) mod tests {
         /// Given delivered signals, when logged, then their names and the role transitions stay intact.
         #[test]
         fn signal_logs_name_the_signals() {
-            use crate::app::test_support::{child_log, new_run_root, run_child};
+            use soma_test_harness::{child_log, new_run_root, run_child};
             // Given
             let root = new_run_root("server-signals");
             // When
@@ -1646,7 +1708,7 @@ pub(crate) mod tests {
 
     mod client_snapshots {
         use super::super::*;
-        use crate::client::Client;
+        use crate::client::test_support::{client, client_registry};
 
         /// Given a client snapshot, when an owner is detached and another accepted, then traversal
         /// keeps acceptance order, skips the detached key and defers the new client to the next snapshot.
@@ -1655,7 +1717,8 @@ pub(crate) mod tests {
             // Given
             let core = crate::app::core::test_support::test_core();
             let clients = core.client_borrow();
-            let insert = || clients.with_clients_mut(|clients| clients.insert_client(Client::empty()));
+            let insert =
+                || clients.with_clients_mut(|clients| client_registry::insert_client(clients, client::empty()));
             let first = insert();
             let detached = insert();
             let last = insert();
@@ -1689,7 +1752,7 @@ pub(crate) mod tests {
             // When
             first
                 .client_borrow()
-                .with_clients_mut(|clients| clients.insert_client(Client::empty()));
+                .with_clients_mut(|clients| client_registry::insert_client(clients, client::empty()));
             // Then
             assert!(
                 first
@@ -1748,8 +1811,8 @@ pub(crate) mod tests {
 
     mod marked_pane {
         use super::super::*;
+        use crate::app::test_support::split_window;
         use crate::command::test_support::{initialize_options, insert_session, link_window};
-        use crate::mux::layout::test_support::split_window;
 
         #[test]
         fn linked_window_mark_survives_other_unlink_but_not_its_own_link() {
@@ -1758,7 +1821,7 @@ pub(crate) mod tests {
             let (first, second) = mux_pack.with_registry_mut(|registry| {
                 (insert_session(registry, b"marked", 0, 0), insert_session(registry, b"linked", 0, 0))
             });
-            let link = link_window(&core, first, 3, b"shared");
+            let link = link_window(core.server_borrow(), first, 3, b"shared");
             let (window, pane) = mux_pack.with_registry(|registry| {
                 let window = registry
                     .winlink(link)
@@ -1831,7 +1894,7 @@ pub(crate) mod tests {
         fn killing_an_unmarked_pane_preserves_the_mark_and_killing_marked_clears_it() {
             for kill_marked in [false, true] {
                 let core = crate::app::core::test_support::test_core();
-                initialize_options(&core);
+                initialize_options(core.mux_borrow());
                 let session = core
                     .mux_borrow()
                     .with_registry_mut(|registry| insert_session(registry, b"panes", 0, 0));
@@ -1949,7 +2012,7 @@ pub(crate) mod tests {
         //!
         //! The log belongs to the role root; each fixture builds a fresh root (empty log,
         //! counter at 0) and takes [`LOG_LOCK`]. The log's own behaviour tests live with the store.
-        use std::sync::{Mutex, MutexGuard, TryLockError};
+        use std::sync::{Mutex, MutexGuard};
 
         use crate::config::options::OptionDef;
 
@@ -1963,14 +2026,6 @@ pub(crate) mod tests {
             LOG_LOCK
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-        }
-
-        pub(crate) fn try_global_options_guard() -> Option<MutexGuard<'static, ()>> {
-            match LOG_LOCK.try_lock() {
-                Ok(guard) => Some(guard),
-                Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-                Err(TryLockError::WouldBlock) => None,
-            }
         }
 
         /// A fresh message log (empty, counting from 0) with `message-limit` set, under
@@ -2024,48 +2079,6 @@ pub(crate) mod tests {
                     .global_options()
                     .borrow_mut()
                     .set_number(b"message-limit", limit);
-            }
-
-            /// The stored messages as the bytes and numbers a reader sees, oldest first.
-            pub(crate) fn stored(&self) -> Vec<(Vec<u8>, u32)> {
-                let mut stored = self.newest_first();
-                stored.reverse();
-                stored
-            }
-
-            /// The same messages in the order `show-messages` prints them.
-            pub(crate) fn newest_first(&self) -> Vec<(Vec<u8>, u32)> {
-                let ui = self
-                    ._core
-                    .ui_borrow();
-                let messages = ui
-                    .message_log()
-                    .newest_first();
-                messages
-                    .into_iter()
-                    .map(|message| {
-                        (
-                            message
-                                .text
-                                .as_slice()
-                                .to_vec(),
-                            message.number,
-                        )
-                    })
-                    .collect()
-            }
-
-            /// Records one message through the store's write rule.
-            pub(crate) fn add(&self, text: &[u8]) {
-                let ui = self
-                    ._core
-                    .ui_borrow();
-                ui.message_log()
-                    .add(
-                        self._core
-                            .option_views(),
-                        |message| message.bytes(text),
-                    );
             }
         }
     }

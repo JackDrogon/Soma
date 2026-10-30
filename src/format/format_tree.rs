@@ -1058,6 +1058,50 @@ impl<'core> FormatTree<'core> {
     }
 }
 
+/// Test hooks other contexts' tests use; each forwards to one module-private accessor of the tree, and no accessor
+/// is widened for them.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{FormatContext, FormatFlags, FormatTree};
+    use crate::format::FormatTag;
+    use crate::kernel::model_key::ClientKey;
+    use crate::kernel::queue_item::QueueItemId;
+
+    /// `FormatTree::context`.
+    pub fn context(tree: &FormatTree) -> FormatContext {
+        tree.context()
+    }
+
+    /// `FormatTree::queue_item`.
+    pub fn queue_item(tree: &FormatTree) -> Option<QueueItemId> {
+        tree.queue_item()
+    }
+
+    /// `FormatTree::flags`.
+    pub fn flags(tree: &FormatTree) -> FormatFlags {
+        tree.flags()
+    }
+
+    /// `FormatTree::tag`.
+    pub fn tag(tree: &FormatTree) -> FormatTag {
+        tree.tag()
+    }
+
+    /// `FormatTree::has_entry`.
+    pub fn has_entry(tree: &FormatTree, key: &[u8]) -> bool {
+        tree.has_entry(key)
+    }
+
+    /// `FormatTree::create_child`.
+    pub fn create_child<'core>(
+        tree: &FormatTree<'core>,
+        client: Option<ClientKey>,
+        tag: FormatTag,
+    ) -> FormatTree<'core> {
+        tree.create_child(client, tag)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     mod os_contract {
@@ -1070,31 +1114,42 @@ mod tests {
     }
 
     mod timestamp_values {
-        use super::tree;
-        use crate::client::test_support::{register_test_client, session};
+        use super::FormatFixture;
+        use crate::client::test_support::client;
         use crate::kernel::geometry::Size;
+        use crate::mux::test_support::{session, window};
         use jiff::Timestamp;
 
         /// Given production-set timestamps, when expanded, then builtins print seconds without fractions.
         #[test]
         fn activity_and_creation_print_only_whole_seconds() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = register_test_client(&core, b"times");
-            let session = session(&core, b"times");
-            let pane = crate::mux::window::test_support::pane(&core, Size::default());
-            core.client_borrow()
+            let fixture = FormatFixture::new();
+            let client = fixture
+                .clients()
+                .client(b"times");
+            let session = fixture
+                .clients()
+                .session(b"times");
+            let pane = crate::mux::test_support::model_pane(fixture.mux(), Size::default());
+            fixture
+                .clients()
+                .borrow()
                 .with_registry_and_clients_mut(|models, clients| {
-                    clients
-                        .client_mut(client)
-                        .unwrap()
-                        .touch_activity(Timestamp::new(12345, 999_999_000).unwrap());
-                    models
-                        .session_mut(session)
-                        .unwrap()
-                        .record_creation_time(Timestamp::new(54321, 1_000).unwrap());
+                    client::touch_activity(
+                        clients
+                            .client_mut(client)
+                            .unwrap(),
+                        Timestamp::new(12345, 999_999_000).unwrap(),
+                    );
+                    session::record_creation_time(
+                        models
+                            .session_mut(session)
+                            .unwrap(),
+                        Timestamp::new(54321, 1_000).unwrap(),
+                    );
                 });
-            let mut tree = tree(&core);
+            let mut tree = fixture.tree();
             tree.defaults_by_key(Some(client), Some(session), None, Some(pane));
             let format = b"#{client_activity}|#{session_created}|#{window_activity}";
 
@@ -1102,8 +1157,8 @@ mod tests {
             assert_eq!(tree.expand(format), b"12345|54321|", "an unset timestamp expands to empty bytes");
 
             // A fresh expansion reads the window's production activity sample, not a cached value.
-            let seconds = core
-                .mux_borrow()
+            let seconds = fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     let window = registry
                         .pane(pane)
@@ -1113,7 +1168,7 @@ mod tests {
                     let window = registry
                         .window_mut(window)
                         .unwrap();
-                    window.touch_activity();
+                    window::touch_activity(window);
                     window
                         .activity_time()
                         .as_second()
@@ -1123,13 +1178,10 @@ mod tests {
         }
     }
 
-    use super::{
-        BString, Client, FormatFlags, FormatTag, FormatTree, ModelRegistry, MouseEvent, Window, WindowKey,
-    };
-    use crate::app::core::CoreState;
+    use super::{BString, Client, FormatFlags, FormatTag, FormatTree, ModelRegistry, MouseEvent, WindowKey};
     use crate::config::options::OptionStore;
-    use crate::format::test_support::{LazySource, arm_builtin_table, tree};
-    use crate::tty::TtyFlags;
+    use crate::format::test_support::{FormatFixture, LazySource};
+    use crate::mux::test_support::model_registry;
 
     type Reported = (Vec<u8>, Option<Vec<u8>>);
     static EMPTY_SOURCE: LazySource = LazySource::new(Some(b""));
@@ -1137,9 +1189,8 @@ mod tests {
     static MERGE_SOURCE: LazySource = LazySource::new(Some(b"never merged"));
 
     mod target_kind {
-        use super::tree;
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::mux::session::fixtures::register_session;
+        use super::FormatFixture;
+        use crate::mux::test_support::register_session;
 
         /// Given related targets, when defaults fill missing targets, then only the explicit target selects format kind.
         #[test]
@@ -1150,11 +1201,17 @@ mod tests {
                 .build()
                 .unwrap();
             let _entered = runtime.enter();
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let pane = fixture.pane();
-            let window = core
-                .mux_borrow()
+            let fixture = FormatFixture::new();
+            crate::config::test_support::install_non_command_defaults(
+                fixture
+                    .mux()
+                    .globals(),
+            );
+            let pane = fixture
+                .mux_fixture()
+                .linked_pane();
+            let window = fixture
+                .mux()
                 .with_registry(|registry| {
                     let pane = registry
                         .pane(pane)
@@ -1162,10 +1219,12 @@ mod tests {
                     pane.window_key()
                         .unwrap()
                 });
-            let session = register_session(core, 7, b"format-kind", 0);
-            let winlink =
-                crate::server::session_links::attach(core.server_borrow(), session, window, 4).unwrap();
-            core.mux_borrow()
+            let session = register_session(fixture.mux(), 7, b"format-kind", 0);
+            let winlink = crate::mux::session::Sessions::new(fixture.mux())
+                .link_window(session, window, 4)
+                .unwrap();
+            fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     registry
                         .session_mut(session)
@@ -1179,7 +1238,7 @@ mod tests {
                 (Some(session), Some(winlink), Some(pane), b"0|0|1"),
                 (None, None, Some(pane), b"0|0|1"),
             ] {
-                let mut tree = tree(core);
+                let mut tree = fixture.tree();
                 // When
                 tree.defaults_by_key(None, session, winlink, pane);
                 let result = tree.expand(b"#{session_format}|#{window_format}|#{pane_format}");
@@ -1190,14 +1249,14 @@ mod tests {
     }
 
     mod model_fields {
-        use super::{BString, CoreState, OptionStore, Window, WindowKey, tree};
+        use super::{BString, FormatFixture, OptionStore, WindowKey};
         use crate::kernel::geometry::Size;
-        use crate::mux::session::fixtures::register_session;
+        use crate::mux::MuxBorrow;
+        use crate::mux::test_support::{register_session, session, win_link, window, window_registry_mut};
         use crate::mux::window::{WinLinkFlags, WindowRegistryMut};
 
         /// Registers a named window without starting processes or applying global option defaults.
-        fn register_window(core: &CoreState, name: &[u8]) -> WindowKey {
-            let mux = core.mux_borrow();
+        fn register_window(mux: MuxBorrow<'_>, name: &[u8]) -> WindowKey {
             let orders = (
                 mux.deadlines()
                     .new_deadline_order(),
@@ -1206,7 +1265,7 @@ mod tests {
                 mux.deadlines()
                     .new_deadline_order(),
             );
-            let mut window = Window::create(
+            let mut window = window::create(
                 Size {
                     width: 93,
                     height: 27,
@@ -1220,7 +1279,9 @@ mod tests {
                 Default::default(),
             );
             window.rename(BString::from(name));
-            mux.with_registry_mut(|registry| WindowRegistryMut::new(registry).create_window(window))
+            mux.with_registry_mut(|registry| {
+                window_registry_mut::create_window(&mut WindowRegistryMut::new(registry), window)
+            })
         }
 
         /// Given registered byte names and geometry, when defaults resolve related targets,
@@ -1228,11 +1289,14 @@ mod tests {
         #[test]
         fn related_targets_keep_identity_geometry_and_byte_names() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = register_session(&core, 7, b"session-\xff", 0);
-            let window = register_window(&core, b"window-\xfe");
-            let link = crate::server::session_links::attach(core.server_borrow(), session, window, 4).unwrap();
-            core.mux_borrow()
+            let fixture = FormatFixture::new();
+            let session = register_session(fixture.mux(), 7, b"session-\xff", 0);
+            let window = register_window(fixture.mux(), b"window-\xfe");
+            let link = crate::mux::session::Sessions::new(fixture.mux())
+                .link_window(session, window, 4)
+                .unwrap();
+            fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     let session = registry
                         .session_mut(session)
@@ -1242,7 +1306,7 @@ mod tests {
                     session.note_attached_client();
                     session.set_cwd(BString::from(b"/work/\xff"));
                 });
-            let mut tree = tree(&core);
+            let mut tree = fixture.tree();
             tree.defaults_by_key(None, Some(session), None, None);
 
             // When
@@ -1262,33 +1326,38 @@ mod tests {
         #[test]
         fn alerts_history_and_window_loops_keep_link_order() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = register_session(&core, 7, b"session", 0);
-            let first = register_window(&core, b"first-\xff");
-            let second = register_window(&core, b"second-\xfe");
-            let first_link =
-                crate::server::session_links::attach(core.server_borrow(), session, first, 2).unwrap();
-            let second_link =
-                crate::server::session_links::attach(core.server_borrow(), session, second, 9).unwrap();
-            core.mux_borrow()
+            let fixture = FormatFixture::new();
+            let session = register_session(fixture.mux(), 7, b"session", 0);
+            let first = register_window(fixture.mux(), b"first-\xff");
+            let second = register_window(fixture.mux(), b"second-\xfe");
+            let first_link = crate::mux::session::Sessions::new(fixture.mux())
+                .link_window(session, first, 2)
+                .unwrap();
+            let second_link = crate::mux::session::Sessions::new(fixture.mux())
+                .link_window(session, second, 9)
+                .unwrap();
+            fixture
+                .mux()
                 .with_registry_mut(|registry| {
-                    registry
-                        .winlink_mut(first_link)
-                        .unwrap()
-                        .add_alerts(WinLinkFlags::ACTIVITY | WinLinkFlags::BELL);
-                    registry
-                        .winlink_mut(second_link)
-                        .unwrap()
-                        .add_alerts(WinLinkFlags::SILENCE);
+                    win_link::add_alerts(
+                        registry
+                            .winlink_mut(first_link)
+                            .unwrap(),
+                        WinLinkFlags::ACTIVITY | WinLinkFlags::BELL,
+                    );
+                    win_link::add_alerts(
+                        registry
+                            .winlink_mut(second_link)
+                            .unwrap(),
+                        WinLinkFlags::SILENCE,
+                    );
                     let session = registry
                         .session_mut(session)
                         .unwrap();
                     session.set_current_key(Some(second_link));
-                    session
-                        .last_windows_mut()
-                        .push(first_link);
+                    session::last_windows_mut(session).push(first_link);
                 });
-            let mut tree = tree(&core);
+            let mut tree = fixture.tree();
             tree.defaults_by_key(None, Some(session), None, None);
 
             // When / Then
@@ -1307,9 +1376,9 @@ mod tests {
         #[test]
         fn environment_lookup_keeps_local_bytes_and_global_fallback() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = register_session(&core, 7, b"session", 0);
-            let mux = core.mux_borrow();
+            let fixture = FormatFixture::new();
+            let session = register_session(fixture.mux(), 7, b"session", 0);
+            let mux = fixture.mux();
             let globals = mux.globals();
             globals
                 .global_environment()
@@ -1327,7 +1396,7 @@ mod tests {
                 environment.set(b"LOCAL", b"local-\xff", false);
                 environment.clear(b"FALLBACK");
             });
-            let mut tree = tree(&core);
+            let mut tree = fixture.tree();
             tree.defaults_by_key(None, Some(session), None, None);
 
             // When
@@ -1339,9 +1408,8 @@ mod tests {
     }
 
     mod construction {
-        use super::{FormatFlags, FormatTag, FormatTree};
+        use super::{FormatFixture, FormatFlags, FormatTag, FormatTree};
         use crate::client::ClientView;
-        use crate::client::test_support::register_test_client;
         use crate::kernel::DeferredFree;
         use crate::kernel::pane_id::PaneId;
         use std::sync::Arc;
@@ -1351,8 +1419,8 @@ mod tests {
         /// C format_log1 remains synchronous in child trees and reentrant format callbacks.
         #[test]
         fn child_diagnostics_borrow_the_caller_and_cover_callback_reentry() {
-            use crate::command::test_support::drain_global_queue;
             use crate::queue::cmdq_get_command;
+            use crate::queue::test_support::{command_list, discard_global_queue};
             use std::cell::RefCell;
             use std::rc::Rc;
 
@@ -1360,22 +1428,35 @@ mod tests {
                 Some(tree.expand(b"raw-\xff"))
             }
 
-            let core = crate::app::core::test_support::test_core();
-            crate::config::test_support::install_non_command_defaults(&core);
-            let list =
-                crate::command::parser::parse(core.command_borrow(), b"set-buffer payload", None).unwrap();
-            let item = core
-                .client_borrow()
+            let fixture = FormatFixture::new();
+            crate::config::test_support::install_non_command_defaults(
+                fixture
+                    .mux()
+                    .globals(),
+            );
+            let clients = fixture
+                .clients()
+                .borrow();
+            let list = command_list(
+                clients
+                    .queue()
+                    .list_groups(),
+                fixture
+                    .mux()
+                    .widths(),
+                &[b"set-buffer", b"payload"],
+            );
+            let item = clients
                 .admission()
                 .append(None, cmdq_get_command(list, None));
             let messages = RefCell::new(Vec::new());
             let mut parent =
-                FormatTree::new_no_jobs(core.format_borrow(), None, item, FormatTag::None, FormatFlags::VERBOSE);
+                FormatTree::new_no_jobs(fixture.borrow(), None, item, FormatTag::None, FormatFlags::VERBOSE);
             parent.set_diagnostics(Rc::new(|id, depth, bytes| {
                 assert_eq!(id, item);
                 assert_eq!(depth, 1);
                 // The callback can reborrow the store: no queue borrow crosses a diagnostic.
-                core.client_borrow()
+                clients
                     .queue()
                     .with_item(id, |_| {});
                 messages
@@ -1398,19 +1479,25 @@ mod tests {
             assert_eq!(*messages.borrow(), expected);
             drop(child);
             drop(parent);
-            drain_global_queue(core);
+            discard_global_queue(clients.queue());
         }
 
         /// Parent and child carry independent entries and non-owning client keys in either drop order.
         #[test]
         fn parent_and_child_leave_job_client_pins_unchanged_in_either_order() {
             for parent_first in [true, false] {
-                let core = crate::app::core::test_support::test_core();
-                let owner = register_test_client(&core, b"job-owner");
-                let target = register_test_client(&core, b"target");
-                let clients = core.client_borrow();
+                let fixture = FormatFixture::new();
+                let owner = fixture
+                    .clients()
+                    .client(b"job-owner");
+                let target = fixture
+                    .clients()
+                    .client(b"target");
+                let clients = fixture
+                    .clients()
+                    .borrow();
                 let mut parent = FormatTree::new_no_jobs(
-                    core.format_borrow(),
+                    fixture.borrow(),
                     Some(owner),
                     None,
                     FormatTag::None,
@@ -1440,7 +1527,13 @@ mod tests {
                 if parent_first {
                     drop(parent);
                     assert_eq!(clients.with_clients(|clients| clients.client_pins(owner)), Some(1));
-                    assert_eq!(core.deferred_free_turn_cutoff(1), 0);
+                    assert_eq!(
+                        fixture
+                            .mux()
+                            .deferred_frees()
+                            .turn_cutoff(1),
+                        0
+                    );
                     assert_eq!(
                         child.get(b"child"),
                         Some(
@@ -1453,7 +1546,13 @@ mod tests {
                 } else {
                     drop(child);
                     assert_eq!(clients.with_clients(|clients| clients.client_pins(owner)), Some(1));
-                    assert_eq!(core.deferred_free_turn_cutoff(1), 0);
+                    assert_eq!(
+                        fixture
+                            .mux()
+                            .deferred_frees()
+                            .turn_cutoff(1),
+                        0
+                    );
                     assert_eq!(
                         parent.get(b"parent"),
                         Some(
@@ -1467,7 +1566,13 @@ mod tests {
 
                 assert_eq!(clients.with_clients(|clients| clients.client_pins(owner)), Some(1));
                 assert_eq!(clients.with_clients(|clients| clients.client_pins(target)), Some(1));
-                assert_eq!(core.deferred_free_turn_cutoff(1), 0);
+                assert_eq!(
+                    fixture
+                        .mux()
+                        .deferred_frees()
+                        .turn_cutoff(1),
+                    0
+                );
             }
         }
 
@@ -1483,18 +1588,23 @@ mod tests {
         /// Trees never change client pins or pending work; only the actual client's final release defers and wakes.
         #[test]
         fn tree_creation_and_drop_leave_client_pins_and_pending_work_unchanged() {
-            let core = crate::app::core::test_support::test_core();
-            let client = register_test_client(&core, b"format-client");
-            let clients = core.client_borrow();
+            let fixture = FormatFixture::new();
+            let client = fixture
+                .clients()
+                .client(b"format-client");
+            let clients = fixture
+                .clients()
+                .borrow();
             let wakes = Arc::new(WakeCount(AtomicUsize::new(0)));
             let waker = Waker::from(Arc::clone(&wakes));
             let context = Context::from_waker(&waker);
-            core.format_borrow()
+            fixture
+                .borrow()
                 .pending()
                 .register(&context);
 
             let mut tree = FormatTree::new_no_jobs(
-                core.format_borrow(),
+                fixture.borrow(),
                 Some(client),
                 None,
                 FormatTag::None,
@@ -1509,7 +1619,13 @@ mod tests {
             assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(1));
             drop(tree);
             assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(1));
-            assert_eq!(core.deferred_free_turn_cutoff(1), 0);
+            assert_eq!(
+                fixture
+                    .mux()
+                    .deferred_frees()
+                    .turn_cutoff(1),
+                0
+            );
             assert_eq!(
                 wakes
                     .0
@@ -1525,18 +1641,33 @@ mod tests {
                     .load(Ordering::SeqCst),
                 1
             );
-            let mut remaining = core.deferred_free_turn_cutoff(2);
-            assert_eq!(core.pop_deferred_free(&mut remaining), Some(DeferredFree::Client(client)));
-            assert_eq!(core.pop_deferred_free(&mut remaining), None);
+            let mut remaining = fixture
+                .mux()
+                .deferred_frees()
+                .turn_cutoff(2);
+            assert_eq!(
+                fixture
+                    .mux()
+                    .deferred_frees()
+                    .pop(&mut remaining),
+                Some(DeferredFree::Client(client))
+            );
+            assert_eq!(
+                fixture
+                    .mux()
+                    .deferred_frees()
+                    .pop(&mut remaining),
+                None
+            );
         }
 
         /// Given all tree flags and a pane tag, when a child is built, then it inherits job suppression and identity.
         #[test]
         fn children_preserve_flags_tag_and_disabled_jobs() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = FormatFixture::new();
             let flags = FormatFlags::STATUS | FormatFlags::FORCE | FormatFlags::NO_JOBS | FormatFlags::VERBOSE;
-            let tree = FormatTree::new(core.format_borrow(), None, None, FormatTag::Pane(PaneId::new(7)), flags);
+            let tree = FormatTree::new(fixture.borrow(), None, None, FormatTag::Pane(PaneId::new(7)), flags);
 
             // When
             let mut child = tree.create_child(None, tree.tag());
@@ -1573,7 +1704,8 @@ mod tests {
             ));
             assert_eq!(output, b"beforeafter", "disabled job changed literal output");
             assert_eq!(
-                core.format_borrow()
+                fixture
+                    .borrow()
                     .jobs()
                     .with_registry(|jobs| jobs
                         .format_job_keys_all()
@@ -1584,19 +1716,19 @@ mod tests {
     }
 
     mod borrowed_root {
-        use super::{BString, FormatFlags, FormatTag, FormatTree, ModelRegistry};
-        use crate::command::test_support::{drain_global_queue, recorded_runs, recording_command};
-        use crate::format::FormatContext;
-        use std::rc::Rc;
+        use super::{BString, FormatFixture, FormatFlags, FormatTag, FormatTree, ModelRegistry};
+        use crate::mux::test_support::model_registry;
 
         fn reentrant_value(tree: &mut FormatTree) -> Option<BString> {
             let mux = tree
                 .borrow()
                 .mux()
                 .mux();
-            mux.registry()
-                .borrow_mut()
-                .allocate_session_id();
+            model_registry::allocate_session_id(
+                &mut mux
+                    .registry()
+                    .borrow_mut(),
+            );
             Some(BString::from(b"value-\xff"))
         }
 
@@ -1605,9 +1737,9 @@ mod tests {
         #[test]
         fn lazy_reentry_uses_the_borrowed_root_without_a_role() {
             // Given
-            let core = crate::app::core::test_support::shared_core();
+            let fixture = FormatFixture::new();
             let mut tree =
-                FormatTree::new_no_jobs(core.format_borrow(), None, None, FormatTag::None, FormatFlags::empty());
+                FormatTree::new_no_jobs(fixture.borrow(), None, None, FormatTag::None, FormatFlags::empty());
             tree.add_callback(b"value", reentrant_value);
 
             // When
@@ -1618,61 +1750,12 @@ mod tests {
             assert_eq!(first, b"value-\xff", "{first:?}");
             assert_eq!(second, first, "cached value changed");
             assert_eq!(
-                core.mux_borrow()
+                fixture
+                    .mux()
                     .with_registry(ModelRegistry::next_session_id),
                 1,
                 "producer ran twice"
             );
-        }
-
-        /// Given a queue item and a no-jobs constructor, when the tree is built,
-        /// then queue access uses Jobs context while job expansion remains disabled.
-        #[test]
-        fn queue_items_keep_jobs_context_without_scheduling_jobs() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let executed = Rc::new(crate::queue::QueueState::default());
-            let batch = recording_command(&core, Rc::clone(&executed), b"executed");
-            let item = core
-                .client_borrow()
-                .admission()
-                .append(None, batch);
-
-            // When
-            let trees = [FormatTree::new_no_jobs(
-                core.format_borrow(),
-                None,
-                item,
-                FormatTag::None,
-                FormatFlags::empty(),
-            )];
-
-            // Then
-            for mut tree in trees {
-                assert!(matches!(tree.context(), FormatContext::Jobs), "queue context is not Jobs");
-                assert_eq!(tree.queue_item(), Some(item), "queue identity changed");
-                assert!(
-                    tree.flags()
-                        .contains(FormatFlags::NO_JOBS),
-                    "no-jobs flag was lost"
-                );
-                assert_eq!(tree.expand(b"#(printf should-not-run)"), b"", "job expansion was enabled");
-            }
-            assert_eq!(
-                core.format_borrow()
-                    .jobs()
-                    .with_registry(|jobs| jobs
-                        .format_job_keys_all()
-                        .count()),
-                0
-            );
-            assert_eq!(
-                recorded_runs(&executed, b"executed"),
-                0,
-                "format construction must not execute the queue"
-            );
-            drain_global_queue(core);
-            assert_eq!(recorded_runs(&executed, b"executed"), 1, "teardown did not drain the command");
         }
     }
 
@@ -1693,16 +1776,18 @@ mod tests {
     }
 
     mod mouse_status {
-        use super::{MouseEvent, TtyFlags, tree};
-        use crate::client::test_support::register_test_client;
+        use super::{FormatFixture, MouseEvent};
+        use crate::client::test_support::tty::TtyFlags;
 
         /// Given a valid status mouse event, when startup changes, then coordinates appear only in a started tty.
         #[test]
         fn status_coordinates_require_startup_and_a_status_row() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = register_test_client(&core, b"mouse");
-            let mut tree = tree(&core);
+            let fixture = FormatFixture::new();
+            let client = fixture
+                .clients()
+                .client(b"mouse");
+            let mut tree = fixture.tree();
             tree.defaults_by_key(Some(client), None, None, None);
             tree.m = MouseEvent {
                 valid: true,
@@ -1716,7 +1801,9 @@ mod tests {
 
             // When / Then
             assert_eq!(tree.expand(format), b"||");
-            core.client_borrow()
+            fixture
+                .clients()
+                .borrow()
                 .with_clients_mut(|clients| {
                     clients
                         .client_mut(client)
@@ -1734,9 +1821,13 @@ mod tests {
         #[test]
         fn bottom_status_formats_do_not_treat_wrapped_rows_as_visible() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = register_test_client(&core, b"bottom-mouse");
-            core.client_borrow()
+            let fixture = FormatFixture::new();
+            let client = fixture
+                .clients()
+                .client(b"bottom-mouse");
+            fixture
+                .clients()
+                .borrow()
                 .with_clients_mut(|clients| {
                     let client = clients
                         .client_mut(client)
@@ -1745,7 +1836,7 @@ mod tests {
                         .tty_mut()
                         .insert_flags(TtyFlags::STARTED)
                 });
-            let mut tree = tree(&core);
+            let mut tree = fixture.tree();
             tree.defaults_by_key(Some(client), None, None, None);
             for (status_at, y, expected) in [
                 (Some(22), 23, b"1|7|1".as_slice()),
@@ -1773,13 +1864,13 @@ mod tests {
 
     #[test]
     fn merge_copies_only_resolved_values() {
-        let core = crate::app::core::test_support::test_core();
-        let mut from = tree(&core);
+        let fixture = FormatFixture::new();
+        let mut from = fixture.tree();
         from.add(b"copied\0", |message| message.bytes(b"yes\0"));
         from.add_callback(b"lazy\0", merge_source_cb);
         from.add_time(b"stamp\0", 99);
         from.add_time(b"zero\0", 0);
-        let mut tree = tree(&core);
+        let mut tree = fixture.tree();
         tree.merge(&from);
         assert_eq!(
             tree.entries
@@ -1815,8 +1906,8 @@ mod tests {
 
     #[test]
     fn each_reports_the_builtin_table_before_the_tree_entries() {
-        let core = arm_builtin_table();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::armed();
+        let mut tree = fixture.tree();
         tree.add(b"host\0", |message| message.bytes(b"mine\0"));
         tree.add(b"zzz_own\0", |message| message.bytes(b"last\0"));
         tree.add_callback(b"aaa_lazy\0", each_source_cb);
@@ -1847,8 +1938,8 @@ mod tests {
 
     #[test]
     fn each_reports_a_valueless_entry_as_null() {
-        let core = arm_builtin_table();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::armed();
+        let mut tree = fixture.tree();
         tree.add_time(b"zzz_never\0", 0);
         tree.add_time(b"zzz_stamp\0", 4242);
         let collected = collect(&mut tree);
@@ -1864,8 +1955,8 @@ mod tests {
 
     #[test]
     fn an_empty_lazy_result_is_a_value_and_still_runs_once() {
-        let core = arm_builtin_table();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::armed();
+        let mut tree = fixture.tree();
         tree.add_callback(b"zzz_empty\0", empty_source_cb);
         let mut collected = collect(&mut tree);
         collected.extend(collect(&mut tree));
@@ -1882,8 +1973,8 @@ mod tests {
 
     #[test]
     fn each_reports_a_zero_builtin_timestamp_as_zero() {
-        let core = arm_builtin_table();
-        let formats = core.format_borrow();
+        let fixture = FormatFixture::armed();
+        let formats = fixture.borrow();
         assert_eq!(
             formats
                 .start_time()
@@ -1892,7 +1983,7 @@ mod tests {
             0,
             "no server has set the start time"
         );
-        let mut tree = tree(&core);
+        let mut tree = fixture.tree();
         let collected = collect(&mut tree);
         assert!(
             collected.contains(&(b"start_time".to_vec(), Some(b"0".to_vec()))),
@@ -1902,8 +1993,8 @@ mod tests {
 
     #[test]
     fn a_builtin_that_answers_nothing_reports_only_the_tree_entry() {
-        let core = arm_builtin_table();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::armed();
+        let mut tree = fixture.tree();
         // No pane is attached, so `pane_title` is a builtin with no answer.
         tree.add(b"pane_title\0", |message| message.bytes(b"mine\0"));
         let collected = collect(&mut tree);
@@ -1920,8 +2011,8 @@ mod tests {
 
     #[test]
     fn an_ordinary_string_builtin_reports_its_value() {
-        let core = arm_builtin_table();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::armed();
+        let mut tree = fixture.tree();
         let collected = collect(&mut tree);
         assert!(
             collected
@@ -1931,8 +2022,8 @@ mod tests {
 
     #[test]
     fn absent_targets_do_not_invoke_readers() {
-        let core = crate::app::core::test_support::test_core();
-        let tree = tree(&core);
+        let fixture = FormatFixture::new();
+        let tree = fixture.tree();
         assert_eq!(tree.with_session(|_| panic!("absent session read")), None::<()>);
         assert_eq!(tree.with_winlink(|_| panic!("absent winlink read")), None::<()>);
         assert_eq!(tree.with_window(|_| panic!("absent window read")), None::<()>);
@@ -1944,13 +2035,15 @@ mod tests {
     /// Given separate client identities, when read, then the target and job owner remain distinct.
     #[test]
     fn client_reads_keep_target_and_job_owner_separate() {
-        use crate::client::test_support::register_test_client;
-
-        let core = crate::app::core::test_support::test_core();
-        let target = register_test_client(&core, b"target");
-        let job_owner = register_test_client(&core, b"job-owner");
+        let fixture = FormatFixture::new();
+        let target = fixture
+            .clients()
+            .client(b"target");
+        let job_owner = fixture
+            .clients()
+            .client(b"job-owner");
         let mut tree = FormatTree::new_no_jobs(
-            core.format_borrow(),
+            fixture.borrow(),
             Some(job_owner),
             None,
             FormatTag::None,
@@ -1960,14 +2053,18 @@ mod tests {
 
         assert_eq!(tree.with_target_client(Client::key), Some(Some(target)));
         assert_eq!(tree.with_job_client(Client::key), Some(Some(job_owner)));
-        core.client_borrow()
+        fixture
+            .clients()
+            .borrow()
             .with_clients_mut(|clients| {
                 assert_eq!(clients.client_pins(target), Some(1));
                 assert_eq!(clients.client_pins(job_owner), Some(1));
             });
         drop(tree);
         assert_eq!(
-            core.client_borrow()
+            fixture
+                .clients()
+                .borrow()
                 .with_clients(|clients| clients.client_pins(job_owner)),
             Some(1)
         );
@@ -1975,24 +2072,26 @@ mod tests {
 
     #[test]
     fn model_reads_release_the_registry_before_the_next_operation() {
-        let core = crate::app::core::test_support::test_core();
-        let tree = tree(&core);
+        let fixture = FormatFixture::new();
+        let tree = fixture.tree();
         let before = tree.with_model(Some(()), |registry, ()| Some(registry), ModelRegistry::next_session_id);
         let mux = tree
             .borrow()
             .mux()
             .mux();
-        mux.registry()
-            .borrow_mut()
-            .allocate_session_id();
+        model_registry::allocate_session_id(
+            &mut mux
+                .registry()
+                .borrow_mut(),
+        );
         let after = tree.with_model(Some(()), |registry, ()| Some(registry), ModelRegistry::next_session_id);
         assert_eq!(after, before.map(|id| id + 1));
     }
 
     #[test]
     fn builtin_timestamps_are_read_again_and_zero_remains_a_value() {
-        let core = arm_builtin_table();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::armed();
+        let mut tree = fixture.tree();
         let start_time = |tree: &mut FormatTree| {
             let entries = collect(tree);
             entries
@@ -2010,81 +2109,5 @@ mod tests {
             .start_time()
             .set(jiff::Timestamp::UNIX_EPOCH);
         assert_eq!(start_time(&mut tree), Some(b"0".to_vec()));
-    }
-
-    #[test]
-    fn pane_defaults_live_builtins_and_lazy_values_keep_distinct_sampling_points() {
-        use crate::emulator::screen::Screen;
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::ui::mode::Modes;
-        use crate::ui::mode::copy::mode::window_copy_add;
-        use crate::ui::mode::copy::{CopyModeState, WINDOW_VIEW_MODE};
-
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let fixture = PaneFixture::new(0);
-        let core = fixture.core();
-        let mux = core.mux_borrow();
-        let first = fixture.pane();
-        let window = crate::server::window_lifecycle::create_window(core.server_borrow(), 20, 5, 0, 0);
-        let second =
-            crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
-        for (pane, text) in [(first, b"first".as_slice()), (second, b"second".as_slice())] {
-            assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
-                pane,
-                None,
-                &WINDOW_VIEW_MODE,
-                None,
-                None,
-                None,
-            ));
-            window_copy_add(core.ui_borrow(), pane, false, |message| message.bytes(text));
-        }
-
-        // Step 1: defaults sample immediately, while cursor builtins reread the base screen.
-        let mut tree = tree(core);
-        tree.defaults_by_key(None, None, None, Some(first));
-        assert_eq!(tree.get(b"top_line_time"), Some(b"0".into()));
-        assert_eq!(tree.get(b"copy_cursor_x"), Some(b"0".into()));
-        mux.screens()
-            .with_pane_mut(first, |screens| {
-                screens
-                    .base_mut()
-                    .set_cursor_x(3)
-            });
-        assert_eq!(tree.expand(b"#{cursor_x}"), b"3");
-        mux.screens()
-            .with_pane_mut(first, |screens| {
-                screens
-                    .base_mut()
-                    .set_cursor_x(4)
-            });
-        assert_eq!(tree.expand(b"#{cursor_x}"), b"4");
-        assert_eq!(tree.get(b"copy_cursor_x"), Some(b"0".into()));
-
-        // Step 2: retarget without replacing entries; the first lazy read follows the new target.
-        mux.with_registry(|registry| tree.set_pane(registry.pane(second)));
-        assert_eq!(tree.get(b"copy_cursor_word"), Some(b"second".into()));
-        assert_eq!(tree.get(b"copy_cursor_line"), Some(b"second".into()));
-        mux.with_registry(|registry| tree.set_pane(registry.pane(first)));
-        assert_eq!(tree.get(b"copy_cursor_word"), Some(b"second".into()));
-        assert_eq!(tree.get(b"copy_cursor_line"), Some(b"second".into()));
-
-        // Step 3: children install independent defaults and lazy entries at their own query points.
-        Modes::new(core.ui_borrow()).with_current(first, |context| {
-            let state = context.state::<CopyModeState>();
-            let mut data = state.borrow_mut();
-            data.cursor_mut()
-                .position_mut()
-                .x = 2;
-        });
-        let mut child = tree.create_child(None, tree.tag());
-        child.defaults_by_key(None, None, None, Some(first));
-        assert_eq!(child.get(b"copy_cursor_x"), Some(b"2".into()));
-        assert_eq!(child.get(b"copy_cursor_line"), Some(b"first".into()));
-        assert_eq!(tree.with_base_screen(Screen::cursor_x), Some(4));
-        for pane in [first, second] {
-            crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
-        }
     }
 }

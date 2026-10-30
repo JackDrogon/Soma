@@ -3036,24 +3036,81 @@ impl<'a> ScreenRedraw<'a> {
     }
 }
 
+/// Test hooks other crates' tests use as well: scene building, the full draw and slider geometry are private steps.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{DrawFlags, RedrawContext, RedrawSpanKind, ScreenRedraw};
+    use crate::kernel::model_key::ClientKey;
+    use crate::ui::UiBorrow;
+    use crate::ui::redraw::RedrawScene;
+
+    pub use super::{RedrawMenuCell, RedrawScrollbarCell, RedrawSpanContent};
+
+    /// The scene bucket holding menu spans.
+    pub const MENU_SPANS: usize = RedrawSpanKind::Menu as usize;
+
+    /// Builds the client's current scene without drawing it.
+    pub fn make_scene(ui: UiBorrow<'_>, client: ClientKey) -> Option<Box<RedrawScene>> {
+        ScreenRedraw::new(ui).make_scene(client)
+    }
+
+    /// Draws every layer of the client, as a full window redraw does.
+    pub fn draw_all(ui: UiBorrow<'_>, client: ClientKey) {
+        ScreenRedraw::new(ui).draw_client(client, None, DrawFlags::ALL);
+    }
+
+    /// The draw context a redraw pass captures for `scene`.
+    pub fn redraw_context<'a>(ui: UiBorrow<'a>, scene: &'a RedrawScene) -> RedrawContext<'a> {
+        RedrawContext::new(ui, scene)
+    }
+
+    /// The private slider geometry: the thumb's first row and height in visible scrollbar cells.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ScrollbarSlider {
+        y: u32,
+        height: u32,
+    }
+
+    impl ScrollbarSlider {
+        /// The slider the private geometry computes for this extent.
+        pub fn new(height: u32, total_height: u32, offset: Option<i32>) -> Option<Self> {
+            mirror(super::ScrollbarSlider::new(height, total_height, offset))
+        }
+    }
+
+    /// The slider the draw context resolves for a scrollbar span.
+    pub fn scrollbar_slider(context: &RedrawContext<'_>, data: RedrawScrollbarCell) -> Option<ScrollbarSlider> {
+        mirror(context.scrollbar_slider(data))
+    }
+
+    /// Copies a private slider into its mirror.
+    fn mirror(slider: Option<super::ScrollbarSlider>) -> Option<ScrollbarSlider> {
+        let slider = slider?;
+        Some(ScrollbarSlider {
+            y: slider.y,
+            height: slider.height,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mux::window::Windows;
+    use crate::emulator::test_support::grid::view_set_cells;
+    use crate::ui::test_support::{PaneFixture, UiFixture};
 
     #[test]
     fn screen_redraw_preserves_sync_mode_content_reset_order() {
-        use crate::emulator::test_support::input::PaneFixture;
         use crate::kernel::cell::GRID_DEFAULT_CELL;
-        use crate::tty::term::TermCaps;
-        use crate::tty::test_support::tty_bytes;
+        use crate::tty::test_support::term_caps;
 
         for full_screen in [true, false] {
             let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let clients = core.client_borrow();
+            let ui_fixture = fixture.ui();
+            let ui = ui_fixture.borrow();
+            let clients = ui.clients();
             let client = clients.with_clients(|clients| clients.client_keys()[0]);
-            let mut term = Box::new(TermCaps::new(b"redraw-order", None));
+            let mut term = Box::new(term_caps::unregistered(b"redraw-order"));
             for capability in
                 [b"cup=C%i%p1%d;%p2%d;".as_slice(), b"el=E", b"civis=<mode>", b"bold=<bold>", b"sgr0=<reset>"]
             {
@@ -3075,30 +3132,42 @@ mod tests {
             clients
                 .output()
                 .send(client, TtyOutputCommand::Invalidate);
-            assert!(tty_bytes(core, client).is_empty());
+            assert!(
+                ui_fixture
+                    .clients()
+                    .bytes(client)
+                    .is_empty()
+            );
             let cell = Cell {
                 attributes: CellAttributes::BRIGHT,
                 ..GRID_DEFAULT_CELL
             };
-            core.mux_borrow()
+            ui.mux()
                 .screens()
                 .with_pane_mut(fixture.pane(), |screens| {
                     for row in 0..5 {
-                        screens
-                            .base_mut()
-                            .grid_mut()
-                            .view_set_cells(0, row, &cell, b"XXXXXXXXXXXXXXXXXXXX");
+                        view_set_cells(
+                            screens
+                                .base_mut()
+                                .grid_mut(),
+                            0,
+                            row,
+                            &cell,
+                            b"XXXXXXXXXXXXXXXXXXXX",
+                        );
                     }
                 });
 
             // Step 2: exercise the public renderer paths, including a terminal without sync capability.
-            let redraw = ScreenRedraw::new(core.ui_borrow());
+            let redraw = ScreenRedraw::new(ui);
             if full_screen {
                 redraw.screen(client);
             } else {
                 redraw.pane(client, fixture.pane());
             }
-            let bytes = tty_bytes(core, client);
+            let bytes = ui_fixture
+                .clients()
+                .bytes(client);
             let mode = bytes
                 .windows(6)
                 .position(|part| part == b"<mode>")
@@ -3131,122 +3200,7 @@ mod tests {
     }
 
     #[test]
-    fn moving_floating_pane_redraws_damage_without_untouched_rows() {
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::server::layout_fix::fix_panes;
-
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let fixture = PaneFixture::new(1);
-        let core = fixture.core();
-        let mux = core.mux_borrow();
-        let client = core
-            .client_borrow()
-            .with_clients(|clients| clients.client_keys()[0]);
-        fixture.parse(b"UNTOUCHED\r\nBODY\r\nBODY\r\nBODY");
-        let window = mux.with_registry(|registry| {
-            registry
-                .pane(fixture.pane())
-                .unwrap()
-                .window_key()
-                .unwrap()
-        });
-        let floating = crate::server::pane_create::add_pane(
-            core.server_borrow(),
-            window,
-            None,
-            0,
-            crate::mux::spawn::SpawnFlags::FLOATING,
-        );
-        let cell = mux.with_registry_mut(|registry| {
-            let window = registry
-                .window_mut(window)
-                .unwrap();
-            let cell = window
-                .layout_mut()
-                .create(None);
-            window
-                .layout_mut()
-                .set_size(cell, 5, 1, 5, 2);
-            window
-                .layout_mut()
-                .set_floating(cell, true);
-            window
-                .layout_mut()
-                .make_leaf(cell, floating);
-            window.move_pane_in_z_order(floating, 0);
-            registry
-                .pane_mut(floating)
-                .unwrap()
-                .set_layout_cell(Some(cell));
-            cell
-        });
-        fix_panes(core.server_borrow(), window, None);
-        mux.with_registry_and_screens_mut(|_, screens| {
-            screens
-                .get_mut(floating)
-                .unwrap()
-                .remove_flags(
-                    crate::emulator::pane_screens::ScreenFlags::REDRAW
-                        | crate::emulator::pane_screens::ScreenFlags::REDRAWSCROLLBAR,
-                );
-            screens
-                .get_mut(floating)
-                .unwrap()
-                .base_mut()
-                .grid_mut()
-                .view_set_cells(0, 0, &crate::kernel::cell::GRID_DEFAULT_CELL, b"FLOAT");
-        });
-        ScreenRedraw::new(core.ui_borrow()).draw_client(client, None, DrawFlags::ALL);
-        let before = fixture
-            .tty_bytes(0)
-            .len();
-        let old = mux.with_registry_mut(|registry| {
-            let pane = registry
-                .pane(floating)
-                .unwrap();
-            let old = Rect {
-                origin: pane.position(),
-                size: pane.size(),
-            };
-            registry
-                .window_mut(window)
-                .unwrap()
-                .layout_mut()
-                .set_xoff(cell, 7);
-            old
-        });
-        fix_panes(core.server_borrow(), window, None);
-        let mut fx = crate::mux::MuxEffects::new();
-        Windows::new(mux).redraw_floating_pane(floating, old, &mut fx);
-        crate::server::mux_effects::flush(core.server_borrow(), &mut fx);
-        ScreenRedraw::new(core.ui_borrow()).damage(client);
-        let bytes = fixture.tty_bytes(0);
-        let damage = &bytes[before..];
-        assert!(
-            damage
-                .windows(5)
-                .any(|bytes| bytes == b"FLOAT")
-        );
-        assert!(
-            !damage
-                .windows(9)
-                .any(|bytes| bytes == b"UNTOUCHED")
-        );
-        mux.with_registry(|registry| {
-            assert!(
-                !registry
-                    .window(window)
-                    .unwrap()
-                    .damage()
-                    .is_empty()
-            )
-        });
-    }
-
-    #[test]
     fn offset_pane_prompt_draws_source_columns_on_its_only_row() {
-        use crate::emulator::test_support::input::PaneFixture;
         use crate::ui::pane::prompt::PanePrompt;
         use crate::ui::prompt::options::PromptOptions;
         use crate::ui::prompt::{Prompt, PromptKind};
@@ -3255,10 +3209,11 @@ mod tests {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let fixture = PaneFixture::new(1);
-        let core = fixture.core();
-        let ui = core.ui_borrow();
-        let client = core
-            .client_borrow()
+        let ui = fixture
+            .ui()
+            .borrow();
+        let client = ui
+            .clients()
             .with_clients(|clients| clients.client_keys()[0]);
         let prompt = Prompt::new(
             ui.prompt(),
@@ -3266,11 +3221,8 @@ mod tests {
                 prompt: b"0123456789"
                     .as_slice()
                     .into(),
-                continuation: Some(crate::app::test_support::inert_prompt_continuation()),
-                ..PromptOptions::from_options(
-                    core.format_borrow(),
-                    crate::config::options::OptionOwner::GlobalSession,
-                )
+                continuation: Some(crate::ui::test_support::inert_prompt_continuation()),
+                ..PromptOptions::from_options(ui.formats(), crate::config::options::OptionOwner::GlobalSession)
             },
         );
         ui.with_pane_ui_mut(fixture.pane(), |ui| {
@@ -3333,64 +3285,6 @@ mod tests {
     mod scrollbar {
         use super::*;
 
-        /// Redraw reads the current copy viewport at each draw, not the base extent or a scene snapshot.
-        #[test]
-        fn redraw_reads_the_live_copy_offset() {
-            use crate::command::interaction::mode::copy::window_copy_pageup;
-            use crate::emulator::grid::GridFlags;
-            use crate::emulator::test_support::input::PaneFixture;
-            use crate::language::Args;
-            use crate::ui::mode::copy::WINDOW_COPY_MODE;
-
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let pane = fixture.pane();
-            core.mux_borrow()
-                .screens()
-                .with_pane_mut(pane, |screens| {
-                    let grid = screens
-                        .base_mut()
-                        .grid_mut();
-                    grid.set_history_limit(20);
-                    grid.insert_grid_flags(GridFlags::HISTORY);
-                });
-            fixture.parse(b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n10\r\n11\r\n12\r\n13\r\n14");
-            let client = core
-                .client_borrow()
-                .with_clients(|clients| clients.client_keys()[0]);
-            let scene = ScreenRedraw::new(core.ui_borrow())
-                .make_scene(client)
-                .unwrap();
-            let context = RedrawContext::new(core.ui_borrow(), &scene);
-            let data = RedrawScrollbarCell {
-                pane: Some(pane),
-                y: 0,
-                height: 5,
-                left: false,
-                overlay: false,
-            };
-            assert_eq!(context.scrollbar_slider(data), ScrollbarSlider::new(5, 15, None));
-
-            let mut arguments = Args::default();
-            assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
-                pane,
-                Some(pane),
-                &WINDOW_COPY_MODE,
-                None,
-                None,
-                Some(&mut arguments),
-            ));
-            assert_eq!(context.scrollbar_slider(data), ScrollbarSlider::new(5, 15, Some(10)));
-            window_copy_pageup(core.command_borrow(), pane, 0);
-            assert_eq!(context.scrollbar_slider(data), ScrollbarSlider::new(5, 15, Some(7)));
-            window_copy_pageup(core.command_borrow(), pane, 0);
-            assert_eq!(context.scrollbar_slider(data), ScrollbarSlider::new(5, 15, Some(4)));
-            crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
-            assert_eq!(context.scrollbar_slider(data), ScrollbarSlider::new(5, 15, None));
-        }
-
         /// Given a fractional copy offset, when drawing its slider, then C rounding and clipping are preserved.
         #[test]
         fn fractional_offsets_round_down_and_clip_to_the_last_row() {
@@ -3449,19 +3343,19 @@ mod tests {
 
     mod scene_building {
         use super::*;
-        use crate::client::test_support::{register_test_client, register_test_client_with_flags};
 
         /// Given an unattached client, when a screen redraw is requested, then no scene is cached.
         #[test]
         fn unattached_clients_skip_screen_redraw() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = register_test_client(&core, b"unattached");
+            let fixture = UiFixture::new();
+            let client = fixture.client(b"unattached");
             // When
-            ScreenRedraw::new(core.ui_borrow()).screen(client);
+            ScreenRedraw::new(fixture.borrow()).screen(client);
             // Then
             assert!(
-                core.ui_borrow()
+                fixture
+                    .borrow()
                     .with_client_view(client, |view| {
                         view.redraw_scene()
                             .is_none()
@@ -3474,141 +3368,12 @@ mod tests {
         #[test]
         fn suspended_clients_do_not_build_a_scene() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = register_test_client_with_flags(&core, b"suspended-redraw", ClientFlags::SUSPENDED);
+            let fixture = UiFixture::new();
+            let key = fixture.client_with(b"suspended-redraw", ClientFlags::SUSPENDED, None);
             // When
-            let scene = ScreenRedraw::new(core.ui_borrow()).make_scene(key);
+            let scene = ScreenRedraw::new(fixture.borrow()).make_scene(key);
             // Then
             assert!(scene.is_none());
-        }
-
-        /// Menu geometry and fill cells are sampled once; later UI mutations cannot rewrite a built scene.
-        #[test]
-        fn menu_and_fill_cells_remain_scene_snapshots() {
-            use crate::emulator::test_support::input::PaneFixture;
-            use crate::kernel::border::BoxLines;
-            use crate::kernel::cell::GRID_DEFAULT_CELL;
-            use crate::kernel::geometry::Size;
-            use crate::server::window_menu::display_menu as menu_display;
-            use crate::ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
-
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let (client, window) = core
-                .client_borrow()
-                .with_registry_and_clients(|models, clients| {
-                    let client = clients.client_keys()[0];
-                    let window = clients
-                        .client_current_window(models, client)
-                        .unwrap();
-                    (
-                        client,
-                        window
-                            .key()
-                            .unwrap(),
-                    )
-                });
-            assert_eq!(
-                menu_display(
-                    core.server_borrow(),
-                    Menu::new(
-                        core.mux_borrow()
-                            .widths(),
-                        b"menu"
-                    ),
-                    client,
-                    MenuDisplayOptions {
-                        flags: MenuFlags::empty(),
-                        starting_choice: -1,
-                        event: None,
-                        position: Point {
-                            x: 6,
-                            y: 2
-                        },
-                        lines: BoxLines::BOX_LINES_SINGLE,
-                        styles: [None; 3],
-                        target: None,
-                        callback: None,
-                    },
-                ),
-                Some(())
-            );
-            let inside = Cell {
-                character: Utf8Char::from_byte(b'i'),
-                ..GRID_DEFAULT_CELL
-            };
-            let outside = Cell {
-                character: Utf8Char::from_byte(b'o'),
-                ..GRID_DEFAULT_CELL
-            };
-            let area = core
-                .ui_borrow()
-                .with_window_ui_mut(window, |ui| {
-                    ui.set_border_cells(inside, outside);
-                    ui.menu()
-                        .unwrap()
-                        .area()
-                })
-                .unwrap();
-            let scene = ScreenRedraw::new(core.ui_borrow())
-                .make_scene(client)
-                .unwrap();
-            assert_eq!(scene.menu_geometry(), Some(area));
-            assert_eq!((scene.inside_cell(), scene.outside_cell()), (inside, outside));
-            let spans = &scene.lines()[area
-                .origin
-                .y as usize]
-                .spans[RedrawSpanKind::Menu as usize];
-            let first = spans
-                .first()
-                .unwrap();
-            assert_eq!(
-                (first.x, first.width),
-                (
-                    area.origin
-                        .x,
-                    area.size
-                        .width
-                )
-            );
-            assert!(
-                first.data
-                    == RedrawSpanContent::Menu(RedrawMenuCell {
-                        px: 0,
-                        py: 0
-                    })
-            );
-
-            let resized_area = core
-                .ui_borrow()
-                .with_window_ui_mut(window, |ui| {
-                    ui.set_border_cells(outside, inside);
-                    let menu = ui
-                        .menu_mut()
-                        .as_deref_mut()
-                        .unwrap();
-                    menu.resize(Size {
-                        width: 4,
-                        height: 2,
-                    });
-                    menu.area()
-                })
-                .unwrap();
-
-            assert_ne!(resized_area, area);
-            assert_eq!(scene.menu_geometry(), Some(area));
-            assert_eq!((scene.inside_cell(), scene.outside_cell()), (inside, outside));
-            assert_eq!(
-                (first.x, first.width),
-                (
-                    area.origin
-                        .x,
-                    area.size
-                        .width
-                )
-            );
         }
 
         /// Given a viewport beyond the window, when initialized, then outside cells remain separate from empty cells.

@@ -434,8 +434,110 @@ impl PaneUi {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{ClientTheme, ModeId, PanePrompt, PaneUi, Prompt, Rc, StyleRange, WindowModeEntry};
+
+    /// Installs a pane prompt and its shared identity.
+    pub fn install_prompt(pane: &mut PaneUi, prompt: Box<Prompt>, data: Rc<PanePrompt>) -> Option<Box<Prompt>> {
+        pane.install_prompt(prompt, data)
+    }
+
+    /// Inserts a fresh mode entry into the pane's stack.
+    pub fn insert_mode_entry(pane: &mut PaneUi, index: usize, entry: Box<WindowModeEntry>) -> ModeId {
+        pane.insert_mode_entry(index, entry)
+    }
+
+    /// The last theme applied to the pane.
+    pub fn last_theme(pane: &PaneUi) -> ClientTheme {
+        pane.last_theme()
+    }
+
+    /// Looks up a retained mode entry, including unstacked entries.
+    pub fn find_mode_entry(pane: &PaneUi, id: ModeId) -> Option<&WindowModeEntry> {
+        pane.find_mode_entry(id)
+    }
+
+    /// Detaches a retained mode entry after stack removal.
+    pub fn take_mode_entry(pane: &mut PaneUi, id: ModeId) -> Box<WindowModeEntry> {
+        pane.take_mode_entry(id)
+    }
+
+    /// The pane prompt's installed shared metadata.
+    pub fn prompt_data(pane: &PaneUi) -> Option<&Rc<PanePrompt>> {
+        pane.prompt_data()
+    }
+
+    /// The exact copy or view mode instance's viewport offset.
+    pub fn copy_mode_offset(pane: &PaneUi, id: ModeId) -> Option<(u32, u32)> {
+        pane.copy_mode_offset(id)
+    }
+
+    /// Mutably borrows a retained mode entry.
+    pub fn mode_entry_mut(pane: &mut PaneUi, id: ModeId) -> Option<&mut WindowModeEntry> {
+        pane.mode_entry_mut(id)
+    }
+
+    /// Records the scrollbar slider's last drawn position and height.
+    pub fn set_scrollbar_slider(pane: &mut PaneUi, top: u32, height: u32) {
+        pane.set_scrollbar_slider(top, height);
+    }
+
+    /// The pane's installed prompt.
+    pub fn prompt(pane: &PaneUi) -> Option<&Prompt> {
+        pane.prompt()
+    }
+
+    /// The number of modes stacked on the pane.
+    pub fn mode_count(pane: &PaneUi) -> usize {
+        pane.mode_count()
+    }
+
+    /// The cached border status range at a text column.
+    pub fn border_range(pane: &PaneUi, text_column: u32) -> Option<StyleRange> {
+        pane.border_range(text_column)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    mod search {
+        use crate::emulator::screen::Screen;
+        use crate::emulator::screen_write::ScreenWriter;
+        use crate::kernel::cell::GRID_DEFAULT_CELL;
+        use crate::mux::window::Pane;
+        use crate::ui::test_support::PaneFixture;
+
+        /// Given a mode above the base screen, when searched, then the base screen still supplies matches.
+        #[test]
+        fn mode_screens_do_not_replace_the_search_source() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let ui = fixture
+                .ui()
+                .borrow();
+            ui.with_pane_writer(fixture.pane(), |borrow| {
+                let mut writer = ScreenWriter::start_moved(borrow, fixture.pane());
+                for &byte in b"base text" {
+                    writer.put_char(&GRID_DEFAULT_CELL, byte);
+                }
+                writer.finish();
+            });
+            crate::ui::mode::test_support::install_mode_screen(ui, fixture.pane(), Screen::default());
+
+            // When / Then
+            ui.mux()
+                .with_registry_and_screens(|_, screens| {
+                    let pane = screens
+                        .get(fixture.pane())
+                        .unwrap();
+                    assert_eq!(Pane::search_visible_line(pane.base(), b"base", false, false), 1);
+                });
+        }
+    }
+
     mod appearance {
         use super::super::PaneUi;
         use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
@@ -494,18 +596,19 @@ mod tests {
         fn border_ranges_preserve_geometry_and_text_boundaries() {
             use crate::emulator::screen::Screen;
             use crate::emulator::screen_write::ScreenWriter;
-            use crate::emulator::test_support::input::PaneFixture;
             use crate::format::{FormatDrawInputs, format_draw};
             use crate::kernel::geometry::Point;
             use crate::kernel::style::RangeType;
             use crate::kernel::style_line::StyleRanges;
             use crate::mux::window::PaneStatus;
             use crate::ui::redraw::window_pane_status_get_range;
+            use crate::ui::test_support::PaneFixture;
             use bstr::BString;
 
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let presentation = core.ui_borrow();
+            let presentation = fixture
+                .ui()
+                .borrow();
             let key = fixture.pane();
             let text = BString::from("#[range=left]abc#[norange]def");
             let address = text.as_ptr();
@@ -516,8 +619,8 @@ mod tests {
                 let mut writer = ScreenWriter::start(borrow, &mut screen);
                 format_draw(
                     &FormatDrawInputs {
-                        style_links: core
-                            .format_borrow()
+                        style_links: presentation
+                            .formats()
                             .style_links(),
                         screen_resources: presentation.screen_resources(),
                     },
@@ -548,7 +651,8 @@ mod tests {
             assert_eq!(ui.border_range(u32::MAX), None);
             let line = std::mem::take(ui.border_status_line_mut());
             presentation.with_pane_ui_mut(key, |ui| *ui.border_status_line_mut() = line);
-            core.mux_borrow()
+            presentation
+                .mux()
                 .with_registry_mut(|registry| {
                     let pane = registry
                         .pane_mut(key)
@@ -581,137 +685,50 @@ mod tests {
         use super::super::PaneUi;
         use crate::deadline::ModeInstance;
         use crate::emulator::screen::{CursorStyle, Screen};
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::mux::window::{Pane, test_support::TEST_MODE_DESCRIPTOR, test_support::TestMode};
+        use crate::emulator::test_support::screen::set_cursor_style;
+        use crate::mux::window::Pane;
         use crate::ui::mode::WindowModeEntry;
         use crate::ui::mode::id::ModeId;
         use crate::ui::mode::state::ModeState;
+        use crate::ui::mode::test_support::{TEST_MODE_DESCRIPTOR, TestMode};
+        use crate::ui::test_support::PaneFixture;
 
         fn insert(ui: &mut PaneUi, pane: &Pane, instance: ModeInstance) -> ModeId {
             let entry = WindowModeEntry::new(pane, None, TEST_MODE_DESCRIPTOR.descriptor(), instance);
             ui.insert_mode_entry(0, entry)
         }
 
-        /// Exact copy/view reads share the backing and work under a shared UI borrow, even below another kind.
-        #[test]
-        fn copy_queries_keep_exact_backing_identity_without_dispatch() {
-            use crate::language::Args;
-            use crate::ui::mode::copy::{WINDOW_COPY_MODE, WINDOW_VIEW_MODE};
-            use std::rc::Rc;
-
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let presentation = core.ui_borrow();
-            let pane = fixture.pane();
-            for descriptor in [&WINDOW_COPY_MODE, &WINDOW_VIEW_MODE] {
-                let mut arguments = Args::default();
-                assert!(
-                    crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
-                        pane,
-                        Some(pane),
-                        descriptor,
-                        None,
-                        None,
-                        Some(&mut arguments),
-                    )
-                );
-                let id = presentation
-                    .with_pane_ui(pane, |ui| {
-                        ui.current_mode_id()
-                            .unwrap()
-                    })
-                    .unwrap();
-                let backing = presentation
-                    .with_pane_ui(pane, |ui| {
-                        assert_eq!(ui.copy_mode_offset(id), Some((0, 0)));
-                        let backing = ui
-                            .copy_mode_backing(id)
-                            .unwrap();
-                        let display = ui
-                            .visible_mode()
-                            .unwrap()
-                            .with_screen(std::ptr::from_ref);
-                        assert_ne!(Rc::as_ptr(&backing), display, "backing must not be the visible display");
-                        backing
-                    })
-                    .unwrap();
-                let other = core
-                    .mux_borrow()
-                    .with_registry(|registry| {
-                        presentation
-                            .with_pane_ui_mut(pane, |ui| {
-                                insert(
-                                    ui,
-                                    registry
-                                        .pane(pane)
-                                        .unwrap(),
-                                    presentation.new_mode_instance(),
-                                )
-                            })
-                            .unwrap()
-                    });
-                presentation.with_pane_ui(pane, |ui| {
-                    assert_eq!(ui.current_mode_id(), Some(other));
-                    assert_eq!(ui.copy_mode_offset(other), None);
-                    assert!(
-                        ui.copy_mode_backing(other)
-                            .is_none()
-                    );
-                    assert!(Rc::ptr_eq(
-                        &backing,
-                        &ui.copy_mode_backing(id)
-                            .unwrap()
-                    ));
-                });
-                presentation.with_pane_ui_mut(pane, |ui| {
-                    assert_eq!(ui.remove_mode_from_stack(0), other);
-                    drop(ui.take_mode_entry(other));
-                });
-                drop(backing);
-                crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
-                presentation.with_pane_ui(pane, |ui| {
-                    assert_eq!(ui.copy_mode_offset(id), None);
-                    assert!(
-                        ui.copy_mode_backing(id)
-                            .is_none()
-                    );
-                });
-            }
-        }
-
         /// Stack membership and retained dispatch storage have distinct lifetimes.
         #[test]
         fn stack_order_and_removed_instance_storage_remain_distinct() {
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
+            let presentation = fixture
+                .ui()
+                .borrow();
             let pane = fixture.pane();
             let mut ui = PaneUi::new();
             assert_eq!(ui.current_mode_id(), None);
             assert_eq!(ui.mode_count(), 0);
-            let first = core
-                .mux_borrow()
+            let first = presentation
+                .mux()
                 .with_registry(|registry| {
                     insert(
                         &mut ui,
                         registry
                             .pane(pane)
                             .unwrap(),
-                        core.ui_borrow()
-                            .new_mode_instance(),
+                        presentation.new_mode_instance(),
                     )
                 });
-            let second = core
-                .mux_borrow()
+            let second = presentation
+                .mux()
                 .with_registry(|registry| {
                     insert(
                         &mut ui,
                         registry
                             .pane(pane)
                             .unwrap(),
-                        core.ui_borrow()
-                            .new_mode_instance(),
+                        presentation.new_mode_instance(),
                     )
                 });
             assert_eq!(ui.mode_ids(), &[second, first]);
@@ -737,40 +754,40 @@ mod tests {
         #[test]
         fn visible_owner_follows_initialized_stack_entries_without_copying() {
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
+            let presentation = fixture
+                .ui()
+                .borrow();
             let pane = fixture.pane();
             let mut ui = PaneUi::new();
             assert!(!ui.has_mode_screen());
-            let previous = core
-                .mux_borrow()
+            let previous = presentation
+                .mux()
                 .with_registry(|registry| {
                     insert(
                         &mut ui,
                         registry
                             .pane(pane)
                             .unwrap(),
-                        core.ui_borrow()
-                            .new_mode_instance(),
+                        presentation.new_mode_instance(),
                     )
                 });
             let mut screen = Screen::default();
-            screen.set_cursor_style(CursorStyle::Bar);
+            set_cursor_style(&mut screen, CursorStyle::Bar);
             let (state, _) = ModeState::new(TestMode::new(Some(Box::new(screen))), false);
             let entry = ui
                 .mode_entry_mut(previous)
                 .unwrap();
             entry.install_state(state);
             entry.finish_initialization();
-            let current = core
-                .mux_borrow()
+            let current = presentation
+                .mux()
                 .with_registry(|registry| {
                     insert(
                         &mut ui,
                         registry
                             .pane(pane)
                             .unwrap(),
-                        core.ui_borrow()
-                            .new_mode_instance(),
+                        presentation.new_mode_instance(),
                     )
                 });
             assert_eq!(ui.current_mode_id(), Some(current));
@@ -879,20 +896,21 @@ mod tests {
     /// Prompt ownership moves without changing identity, and stale cleanup cannot forget a replacement.
     #[test]
     fn prompt_identity_ownership_and_draw_column_round_trip() {
-        use crate::emulator::test_support::input::PaneFixture;
         use crate::ui::pane::prompt::PanePrompt;
         use crate::ui::prompt::options::PromptOptions;
         use crate::ui::prompt::{Prompt, PromptKind};
+        use crate::ui::test_support::{PaneFixture, inert_prompt_continuation};
         use std::rc::Rc;
 
         let fixture = PaneFixture::new(0);
-        let core = fixture.core();
+        let presentation = fixture
+            .ui()
+            .borrow();
         let mut ui = PaneUi::new();
         let prompt = Prompt::new(
-            core.ui_borrow()
-                .prompt(),
+            presentation.prompt(),
             PromptOptions {
-                continuation: Some(crate::app::test_support::inert_prompt_continuation()),
+                continuation: Some(inert_prompt_continuation()),
                 ..Default::default()
             },
         );
@@ -923,10 +941,9 @@ mod tests {
 
         let replacement_data = Rc::new(PanePrompt::new(None, PromptKind::default()));
         let replacement = Prompt::new(
-            core.ui_borrow()
-                .prompt(),
+            presentation.prompt(),
             PromptOptions {
-                continuation: Some(crate::app::test_support::inert_prompt_continuation()),
+                continuation: Some(inert_prompt_continuation()),
                 ..Default::default()
             },
         );

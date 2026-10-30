@@ -257,6 +257,70 @@ fn output_display_message(
 
 #[cfg(test)]
 mod tests {
+    /// C format_log1 prints verbose diagnostics before format_expand1 looks up the live pane mode.
+    #[test]
+    fn verbose_diagnostics_precede_the_same_expansions_mode_lookup() {
+        use crate::command::queue::cmdq_next;
+        use crate::command::queue::queues::CommandQueues;
+        use crate::command::test_support::root::clients::{register_test_client_with_session, session};
+        use crate::command::test_support::test_core;
+        use crate::command::test_support::{IoFixture, run_role};
+        use crate::format::{FormatFlags, FormatTag, FormatTree};
+        use crate::queue::cmdq_get_command;
+
+        run_role(|| async {
+            let owner = test_core();
+            let core = owner.shared_state();
+            crate::config::test_support::install_non_command_defaults(
+                core.mux_borrow()
+                    .globals(),
+            );
+            let (window, pane, _) = crate::command::test_support::root::split_window(&core, 80, 24);
+            let session = session(&core, b"format-output");
+            let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
+            core.mux_borrow()
+                .with_registry_mut(|registry| {
+                    registry
+                        .session_mut(session)
+                        .unwrap()
+                        .set_current_key(Some(link));
+                });
+            let client = register_test_client_with_session(&core, b"format-output", session);
+            let list =
+                crate::command::parser::parse(core.command_borrow(), b"set-buffer payload", None).unwrap();
+            let item = core
+                .client_borrow()
+                .admission()
+                .append(Some(client), cmdq_get_command(list, None));
+            let mut driver = IoFixture::start(owner).unwrap();
+
+            for (flags, expected) in
+                [(FormatFlags::empty(), b"0:".as_slice()), (FormatFlags::VERBOSE, b"1:view-mode")]
+            {
+                let mut tree =
+                    FormatTree::new_no_jobs(core.format_borrow(), Some(client), item, FormatTag::None, flags);
+                tree.set_diagnostics(std::rc::Rc::new(|item, depth, bytes| {
+                    CommandQueues::new(core.command_borrow())
+                        .item(item)
+                        .print_fmt(|message| {
+                            message.bytes(b"#");
+                            message.bytes_precision(b"          ", depth as i32);
+                            message.bytes(bytes);
+                        });
+                }));
+                tree.defaults(Some(client), Some(session), Some(link), Some(pane));
+                assert_eq!(tree.expand(b"#{pane_in_mode}:#{pane_mode}"), expected);
+            }
+
+            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    }
+
     /// C format_log1 enters view mode before the first lookup, including recursive format_expand1 calls.
     #[test]
     fn verbose_diagnostics_are_ordered_before_the_result_and_live_mode_reads() {
@@ -270,11 +334,11 @@ mod tests {
     }
 
     fn assert_expansion_output(verbose: bool) {
-        use crate::app::core::test_support::test_core;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support::{register_test_client_with_session, session};
         use crate::command::queue::cmdq_next;
         use crate::command::target::{FindFlags, FindState};
+        use crate::command::test_support::root::clients::{register_test_client_with_session, session};
+        use crate::command::test_support::test_core;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::queue::{QueueState, QueueStateFlags, cmdq_get_command};
         use crate::ui::mode::Modes;
         use crate::ui::mode::copy::copy_mode_state::CopyModeState;
@@ -283,8 +347,11 @@ mod tests {
         run_role(|| async {
             let owner = test_core();
             let core = owner.shared_state();
-            crate::config::test_support::install_non_command_defaults(&core);
-            let (window, pane, _) = crate::mux::layout::test_support::split_window(&core, 160, 40);
+            crate::config::test_support::install_non_command_defaults(
+                core.mux_borrow()
+                    .globals(),
+            );
+            let (window, pane, _) = crate::command::test_support::root::split_window(&core, 160, 40);
             let session = session(&core, b"format-output");
             let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
             let mut target = FindState::default();
@@ -297,7 +364,7 @@ mod tests {
                     target.fill_from_winlink(registry, link, FindFlags::empty());
                 });
             let client = register_test_client_with_session(&core, b"format-output", session);
-            crate::client::test_support::install_status_deadline_orders(&core, client);
+            crate::command::test_support::root::clients::install_status_deadline_orders(&core, client);
             let command = if verbose {
                 b"display-message -v -p '#{E:pane_mode}:#{session_name}'".as_slice()
             } else {
@@ -308,7 +375,7 @@ mod tests {
             core.client_borrow()
                 .admission()
                 .append(Some(client), cmdq_get_command(list, Some(state)));
-            let mut driver = RoleDriver::start(owner).unwrap();
+            let mut driver = IoFixture::start(owner).unwrap();
             assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
 
             let lines = Modes::new(core.ui_borrow()).with_current(pane, |context| {
@@ -361,12 +428,12 @@ mod tests {
     }
 
     mod status_messages {
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::app::test_support::connect_client;
-        use crate::client::test_support;
         use crate::command::queue::cmdq_next;
         use crate::command::target::{FindFlags, FindState};
         use crate::command::test_support::parse_command;
+        use crate::command::test_support::root::clients as test_support;
+        use crate::command::test_support::root::connect_client;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::config::options::{OPTIONS_TABLE, OptionScope};
         use crate::deadline::{DeadlineKind, DeadlineOwner};
         use crate::kernel::client_flags::ClientFlags;
@@ -376,6 +443,7 @@ mod tests {
         use crate::queue::{QueueState, QueueStateFlags};
         use crate::server::set_client_session;
         use crate::tty::TtyFlags;
+        use crate::ui::test_support as U;
         use std::rc::Rc;
         use std::time::Duration;
 
@@ -383,13 +451,13 @@ mod tests {
         fn assert_message(command: &[u8], timer: Option<u64>, ignore_keys: bool, no_freeze: bool, seed: bool) {
             run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let mux = core.mux_borrow();
                 let globals = mux.globals();
                 let clients = core.client_borrow();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 for definition in OPTIONS_TABLE {
                     if definition
                         .kind
@@ -452,7 +520,7 @@ mod tests {
                 set_client_session(core.server_borrow(), client, Some(session));
                 let mut target = FindState::default();
                 mux.with_registry(|registry| target.fill_from_winlink(registry, link, FindFlags::empty()));
-                let execute = |text: &[u8], driver: &mut RoleDriver| {
+                let execute = |text: &[u8], driver: &mut IoFixture| {
                     let mut values: Vec<_> = text
                         .split(|byte| *byte == b' ')
                         .map(|word| ArgValue::String(ArgString::from(word)))
@@ -496,7 +564,7 @@ mod tests {
                             "command {command:?}"
                         );
                         assert_eq!(view.message_ignore_keys(), ignore_keys, "command {command:?}");
-                        assert!(!view.message_ignore_styles(), "display commands parse styles");
+                        assert!(!U::client_view::message_ignore_styles(view), "display commands parse styles");
                         assert_eq!(
                             client
                                 .tty()

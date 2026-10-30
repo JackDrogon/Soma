@@ -594,11 +594,11 @@ mod tests {
 
     #[test]
     fn show_hooks_preserves_monitor_spelling_and_fire_counts() {
-        crate::app::driver::run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
+        crate::command::test_support::run_role(|| async {
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
-            crate::config::test_support::install_non_command_defaults(&core);
-            let client = crate::control::test_support::queued_client(&core);
+            crate::config::test_support::install_non_command_defaults(core.mux_borrow().globals());
+            let client = crate::command::test_support::root::control::queued_client(&core);
             core.client_borrow().with_clients_mut(|clients| clients.client_mut(client).unwrap().apply_flags(
                 crate::kernel::client_flags::ClientFlags::CONTROL,
                 crate::kernel::client_flags::ClientFlags::empty(),
@@ -608,9 +608,9 @@ mod tests {
                 None,
             ).unwrap();
             core.client_borrow().admission().append(Some(client), cmdq_get_command(commands, None));
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 2);
-            let replies = crate::control::test_support::replies(&core, client);
+            let replies = crate::command::test_support::root::control::replies(&core, client);
             let values: Vec<_> = replies.into_iter().filter(|line| !line.starts_with(b"%")).collect();
             assert_eq!(values, [b"@probe:%*:#{pane_title}:0".to_vec()]);
             driver.shutdown().await.unwrap();
@@ -619,10 +619,13 @@ mod tests {
 
     #[test]
     fn command_option_print_modes_and_show_output_keep_exact_bytes() {
-        crate::app::driver::run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
+        crate::command::test_support::run_role(|| async {
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
-            crate::config::test_support::install_non_command_defaults(&core);
+            crate::config::test_support::install_non_command_defaults(
+                core.mux_borrow()
+                    .globals(),
+            );
             let globals = core
                 .mux_borrow()
                 .globals();
@@ -668,7 +671,7 @@ mod tests {
                 flags.set(CmdListPrint::NO_GROUPS, no_groups);
                 assert_eq!(stored.print(flags), expected);
             }
-            let client = crate::control::test_support::queued_client(&core);
+            let client = crate::command::test_support::root::control::queued_client(&core);
             core.client_borrow()
                 .with_clients_mut(|clients| {
                     clients
@@ -688,9 +691,9 @@ mod tests {
             core.client_borrow()
                 .admission()
                 .append(Some(client), cmdq_get_command(show, None));
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
             assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 2);
-            let replies = crate::control::test_support::replies(&core, client);
+            let replies = crate::command::test_support::root::control::replies(&core, client);
             let values: Vec<_> = replies
                 .into_iter()
                 .filter(|line| !line.starts_with(b"%"))

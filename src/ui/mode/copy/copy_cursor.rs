@@ -784,7 +784,7 @@ mod tests {
     use super::super::interaction::CopyLineSelection;
     use super::super::test_support;
     use super::*;
-    use crate::emulator::test_support::grid::standalone_grid;
+    use crate::emulator::test_support::grid::{set_cell, standalone_grid};
     use crate::kernel::cell::Cell;
     use crate::kernel::cell::CellFlags;
     use crate::text::utf8::Utf8Char;
@@ -800,7 +800,8 @@ mod tests {
             // Given
             let (_core, mut state) = test_support::copy_state(6, 2);
             let mut grid = test_support::text_grid(6, b"a  b  c     ");
-            grid.set_cell(
+            set_cell(
+                &mut grid,
                 1,
                 0,
                 &Cell {
@@ -808,7 +809,8 @@ mod tests {
                     ..Cell::default()
                 },
             );
-            grid.set_cell(
+            set_cell(
+                &mut grid,
                 2,
                 0,
                 &Cell {
@@ -853,7 +855,8 @@ mod tests {
 
     fn put_text(grid: &mut Grid, row: u32, text: &[u8]) {
         for (column, &byte) in (0..).zip(text) {
-            grid.set_cell(
+            set_cell(
+                grid,
                 column,
                 row,
                 &Cell {
@@ -1269,7 +1272,8 @@ mod tests {
         let mut grid = standalone_grid(8, 6, 0);
         grid.set_history_size(2);
         grid.set_height(4);
-        grid.set_cell(
+        set_cell(
+            &mut grid,
             0,
             2,
             &Cell {
@@ -1277,7 +1281,8 @@ mod tests {
                 ..Cell::default()
             },
         );
-        grid.set_cell(
+        set_cell(
+            &mut grid,
             0,
             3,
             &Cell {

@@ -137,11 +137,79 @@ impl ClientFileOwners {
     }
 }
 
+/// Test hook other contexts' tests use; the exclusive registry borrow is not widened for it.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    use super::ClientFileOwners;
+    use crate::client::file::client_file_io::ClientFileIo;
+    use crate::client::file::file_operations::file_output_channel;
+    use crate::client::file::file_stream::FileStream;
+    use crate::client::file::{ClientFile, ClientFileRegistry, FileScope};
+    use crate::kernel::model_key::ClientFileKey;
+    use crate::runtime::flow::ResourceEpoch;
+    use crate::runtime::identity::ResourceId;
+    use std::collections::VecDeque;
+    use std::fmt::Debug;
+    use tokio::sync::watch;
+
+    /// `ClientFileOwners::with_registry_mut`: one short exclusive registry borrow.
+    pub fn with_registry_mut<R>(
+        owners: &ClientFileOwners,
+        operation: impl FnOnce(&mut ClientFileRegistry) -> R,
+    ) -> R {
+        owners.with_registry_mut(operation)
+    }
+
+    /// `ClientFileOwners::allocate_file_stream`; the module-private error type stays unnamed.
+    pub fn allocate_file_stream(owners: &ClientFileOwners) -> std::result::Result<i32, impl Debug + PartialEq> {
+        owners.allocate_file_stream()
+    }
+
+    /// Inserts a file with no client, no peer and no continuation at `stream` in `scope`.
+    pub fn insert_file(owners: &ClientFileOwners, scope: FileScope, stream: i32) -> ClientFileKey {
+        let file = ClientFile::new(None, None, FileStream::new(stream), false);
+        owners.with_registry_mut(|registry| {
+            registry
+                .try_insert_client_file(scope, stream, file)
+                .unwrap_or_else(|_| panic!("fixture file insertion failed"))
+        })
+    }
+
+    /// Installs pollable-write I/O on `key`: live output and cancel channels, `backlog` still waiting for the task
+    /// channel, `unwritten` bytes accepted but not yet written, close not requested. The returned value keeps both
+    /// channels' receivers open while it is held.
+    pub fn install_pollable_write(
+        owners: &ClientFileOwners,
+        key: ClientFileKey,
+        resource: ResourceId,
+        source: ResourceEpoch,
+        backlog: VecDeque<Vec<u8>>,
+        unwritten: usize,
+    ) -> impl Sized {
+        let (output, output_receiver) = file_output_channel();
+        let (cancel, cancel_receiver) = watch::channel(false);
+        owners.with_client_file(key, |file| {
+            file.state_mut()
+                .set_io(Some(ClientFileIo::PollableWrite {
+                    resource,
+                    source,
+                    output: Some(output),
+                    _cancel_guard: cancel,
+                    backlog,
+                    close_requested: false,
+                    unwritten,
+                }))
+        });
+        (output_receiver, cancel_receiver)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::client::file::file_stream::FileStream;
     use crate::client::file::{ClientFileEvent, FileScope};
+    use crate::client::test_support::ClientFixture;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     #[test]
@@ -217,12 +285,13 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn owner_access_rejects_a_registry_borrow_held_by_the_root() {
-        let core = crate::app::core::CoreState::new();
-        let files = core
-            .client_borrow()
+        let fixture = ClientFixture::new();
+        let files = fixture
+            .borrow()
             .files();
         let panic = catch_unwind(AssertUnwindSafe(|| {
-            core.client_borrow()
+            fixture
+                .borrow()
                 .files()
                 .with_registry(|_| files.with_registry(|_| ()))
         }));

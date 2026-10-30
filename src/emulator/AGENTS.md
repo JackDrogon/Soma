@@ -26,8 +26,8 @@ crate，直接交换领域类型。
 | `TextAssembler`：字节打印与分块 UTF-8 组装；输入 SGR 属性 | `input/text_assembler.rs`；`input/sgr.rs` |
 | `InputContexts` driver registry | `input/input_contexts.rs` |
 | 角色本地 emulator 状态 `EmulatorState`：parser registry、输入身份、parser 缓冲策略与可 unwind 的分派租约（由 `CoreState` 按值持有）；全局 `EmulatorSettings`（含 `buffer_limit`）由上层同步维护 | `emulator_state.rs`、`emulator_settings.rs` |
-| emulator 唯一共享 fixture 入口：inline 子模块 `input`（语料/reply）、`screen_write`、`grid`（`standalone_grid`） | `test_support.rs` |
-| 按键与鼠标编码给应用的字节（`InputKeyOutput`，含私有无修饰字符直写阶段）；UTF-8 值/宽度 | `keys.rs`；`src/text/utf8/`、`src/text/width/`，静态诊断在 `src/kernel/utf8/` |
+| emulator 唯一共享 fixture 入口（`cfg(any(test, feature = "test-support"))` 的 `pub mod`，别的 crate 的测试经 `test-support` feature 使用）：无根夹具 `EmulatorFixture`/`default_settings`；inline 子模块 `input`（语料/reply 与钩子）、`screen_write`（`render` 等）、`grid`（`standalone_grid`）；以及给别的 crate 的测试转调 `pub(crate)` 步骤的有名字函数（`grid`、`screen`、`pane_screens`、`screen_write`、`screen_output`、`hyperlinks`、`input` 子模块，每个只调用同名项，原项可见性不变）。只给本 crate 测试用的项 `#[cfg(test)]` | `test_support.rs` |
+| 按键与鼠标编码给应用的字节（`InputKeyOutput`，含私有无修饰字符直写阶段）；UTF-8 值/宽度 | `keys.rs`；`crates/soma-text/src/utf8/`、`crates/soma-text/src/width/`，静态诊断在 `src/kernel/utf8/` |
 | Key 与 grid 共用的 packed 字符编码和角色内字符驻留表 | `src/kernel/packed_char.rs`（`PackedUtf8Char`、`CharacterTable`） |
 | `codepoint-widths` 默认宽度与用户覆盖刷新 | `src/config/widths.rs`；共享宽度表经 `MuxBorrow::widths` 借用 |
 | OSC 8 超链接 registry（`Hyperlinks`、`HyperlinkStore`） | `hyperlinks.rs`；`HyperlinkStore` 只长期持 `Rc<WidthTable>` |
@@ -38,13 +38,14 @@ crate，直接交换领域类型。
 | 选择区与 `ModeKeys`、默认光标样式、OSC 9;4 进度条 | `screen/selection.rs`、`screen/default_cursor.rs`、`screen/progress.rs` |
 | `ScreenWriter`（只持 `WriterBorrow`，全部构造/恢复入口显式接收该借用束）、无 host 泛型的 `WriterState` / `WriterDispatchState` 与完整 writer 实现（含线、方框、同步输出启动、组合字符/Hangul jamo 合并）；`CollectBuffer`、`FlushState`、`CollectedScroll` 及其测试 | `screen_write/screen_writer.rs`；`writer_dispatch_state.rs` |
 | writer 的 Copy 借用束 `WriterBorrow`：具体 screen/emulator/deadline 仓库引用与 `ScreenOutput` 边界端口（不含呈现端口，可见屏由调用方经 ui 选好后 `start_pane`）；`HistoryClock` 与可选 `PaneFacts` 是本次用例的值，不跨 turn 保留；只经作用域访问器 `UiBorrow::{with_writer, with_pane_writer}` 借出（借用束不出作用域，writer 在作用域内 `finish`，跨阶段只留 `WriterState`），输入路径经 `with_input_borrow`；scrollbar redraw 由 `redraw_scrollbar` 依 `PaneFacts` 直接写屏幕脏位，alternate-screen 布局归 server | `writer_borrow.rs`；装配 `src/app/core.rs` |
-| 无 host 泛型的 `DrawingContext` / `DrawingFacts`，重绘路由 `RedrawRoute` 与 client 路由 `ClientRoute`；writer 经 `&dyn ScreenOutput` 派发的 object-safe 输出端口 | `drawing_context.rs`；`screen_output.rs` |
+| 无 host 泛型的 `DrawingContext` / `DrawingFacts`，重绘路由 `RedrawRoute` 与 client 路由 `ClientRoute`；writer 经 `&dyn ScreenOutput` 派发的 object-safe 输出端口，只为 pane 目标调用（安装 pane 样式与路由、同步资格、遮挡、原点、可见区、offset deadline、client 扇出与重绘）；可见区成员判断 `position_is_visible` 与裁剪前奏 `clip_window_span`（mux `window_visible_ranges` 复用）是本文件的纯函数 | `drawing_context.rs`；`screen_output.rs` |
+| 写屏派发状态 `WriterDispatchState`：C `screen-write.c` 里属于写屏本身的规则在这里执行，不经端口——detached 目标（`wp == NULL`）的全部分支、`initctx` 骨架与初始化回调、光标钳制、`should_draw_lines`（读屏幕仓库）、遮挡结果的 writer 内缓存 | `writer_dispatch_state.rs` |
 | `WriterScreen`：写者所有权转移与重入边界释放；base 屏直接经 `PaneScreenStore` 按原 key 取还，不持根、不保留仓库借用 | `screen_write/writer_screen.rs` |
 | writer 目标 `WriterTarget` 与无 host 的纯初始化器 `InitDrawingContext`；popup 目标 `PopupWriterTarget` | `screen_write/target.rs`；`screen_write/popup_writer_target.rs` |
 | 收集项 `CollectItem`；同步输出脏行 `DirtyRows` / `SyncScroll`；同步输出结束与到期入口只收 `WriterBorrow`，tracker、redraw/drop 状态直接借屏幕仓库，身份和几何读取本次用例的 `PaneFacts` | `screen_write/collection.rs`；`screen_write/dirty_rows.rs`；`screen_write/synchronized_output.rs` |
 | screen writer 消息解码 `MessageUnits` | `screen_write/message_units.rs` |
 | 边框与方框的字符表 `BorderTable`、cell 样式辅助 | `screen_write/border.rs` |
-| 不在 emulator 子树：`ScreenOutput` 的实现 `ScreenDispatch`（由 `ui::UiBorrow::with_writer` 在栈上构建）；UI 菜单绘制（方框测试归 writer 的 `tests::boxes`） | `src/ui/screen_dispatch.rs`；`src/ui/overlay/menu_draw.rs` |
+| 不在 emulator 子树：`ScreenOutput` 的实现 `ScreenDispatch`（由 `ui::UiBorrow::with_writer` 在栈上构建，经它输出的 writer 测试在其 `tests::screen_writer`）；UI 菜单绘制；方框绘制测试在 `src/format/box_drawing.rs` | `src/ui/screen_dispatch.rs`；`src/ui/overlay/menu_draw.rs` |
 
 ## 局部约束
 
@@ -52,9 +53,9 @@ crate，直接交换领域类型。
 - 解析/输入、屏幕状态与 TTY 渲染职责保持分离；沿用现有模块所有权，不要另建并行的终端框架。
 - `Line` 的 packed cell 存取只借 `CharacterTable`；消息测量与解码只借 `WidthTable`。Grid 分持两表，
   TTY drawing 快照只持字符表；复制、reflow 与备用屏克隆原句柄，宽度刷新就地更新共享表。
-- screen writer 测试放在各实现文件的 `#[cfg(test)] mod tests` 中；共享 screen/options fixture 只放在
-  `test_support.rs` 的 `screen_write` 子模块（emulator 唯一 fixture 入口）。collect transcript 测试留在
-  `screen_write/screen_writer.rs`（`tests::collect_buffer`）。
+- 本 crate 的测试只用本 crate 与依赖（在 `soma-emulator` 自己的 lib 测试目标里运行）：detached 写屏与 paneless 解析用
+  `EmulatorFixture`；断言上层用例效果（经 pane、client 或 `ScreenOutput` 实现输出）的测试放在定义该用例的上层文件
+  （`src/server/pane_input.rs`、`src/ui/screen_dispatch.rs` 等），见[测试归位设计](../../docs/test-placement-design.md) §3。
 - TTY 命令使用带借用 cell/字节载荷的 `TtyCommand<'_>` 和同步预备分派。收集到的字节必须在 client
   回调前脱离其 screen 借用；组合进 `WriterState` 的 `FlushState`
   持有可复用的发射缓冲。输出处理函数保持短暂的终端借用，直到 client-output 上下文被拆分。

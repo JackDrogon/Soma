@@ -168,6 +168,184 @@ fn census_ttys(core: &CoreState, census: &mut ResourceCensus) {
 #[cfg(test)]
 mod tests {
     #[cfg(soma_internal_resource_probe)]
+    mod ownership {
+        use crate::client::file::FileScope;
+        use crate::client::test_support as C;
+        use crate::runtime::UnregisteredResource;
+        use std::collections::VecDeque;
+        use std::os::fd::OwnedFd;
+
+        /// A pollable write hands its chunks to a task over a bounded channel, so what
+        /// stays in the file's own backlog is exactly what the channel could not take
+        /// yet -- and it is the file's to report. Nothing reported it before.
+        ///
+        /// `unwritten` is deliberately larger than the backlog here, because that is
+        /// what it looks like in practice: it also spans the chunks the channel and
+        /// the task are holding, each of which already answers for itself. Adding it
+        /// on top would report those chunks a second time.
+        #[cfg(soma_internal_resource_probe)]
+        #[test]
+        fn a_pollable_write_backlog_is_reported_once_and_unwritten_adds_nothing() {
+            let runtime =
+                crate::runtime::build_current_thread().expect("failed to build the file census runtime");
+            let local = tokio::task::LocalSet::new();
+            runtime.block_on(local.run_until(async {
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut state = crate::app::test_support::io_state(owner);
+                let scope = FileScope::Role;
+                let key = C::client_file_owners::insert_file(
+                    core.client_borrow()
+                        .files(),
+                    scope,
+                    9,
+                );
+                let start = state
+                    .resource_snapshot()
+                    .payload_bytes;
+
+                let (endpoint, _peer) =
+                    std::os::unix::net::UnixStream::pair().expect("failed to create a socket pair");
+                endpoint
+                    .set_nonblocking(true)
+                    .expect("failed to make the file census endpoint nonblocking");
+                let mut context = state.context();
+                let io = context.io();
+                let resource = io
+                    .resources_mut()
+                    .try_register(UnregisteredResource::fd(OwnedFd::from(endpoint)))
+                    .expect("failed to register the file census endpoint");
+                let source = io
+                    .resources()
+                    .source(resource)
+                    .expect("the registered endpoint lost its epoch");
+                let mut backlog = VecDeque::new();
+                backlog.push_back(vec![b'w'; 48]);
+                backlog.push_back(vec![b'w'; 16]);
+                let owners = core
+                    .client_borrow()
+                    .files();
+                let _receivers = C::client_file_owners::install_pollable_write(
+                    owners,
+                    key,
+                    resource,
+                    source,
+                    backlog,
+                    // Two more chunks are already with the channel and the task.
+                    64 + 100,
+                );
+
+                let reported = state.resource_snapshot();
+                assert_eq!(
+                    reported.payload_bytes - start,
+                    64,
+                    "only the chunks the file still holds are its own to report"
+                );
+            }));
+        }
+    }
+
+    #[cfg(soma_internal_resource_probe)]
+    mod resource_census {
+        use crate::app::test_support::clients::register_test_client;
+        use crate::app::test_support::io_state;
+        use crate::runtime::flow::TransportProgress;
+        use crate::tty::driver::tty_output_channel;
+        use crate::tty::test_support::{tty, tty_native};
+        use std::mem;
+        use std::rc::Rc;
+
+        /// Given terminal-owned payload, when collected and released, then bytes and storage return to baseline.
+        #[test]
+        fn input_native_and_output_payload_are_counted_without_retaining_storage() {
+            // Given
+            let owner = crate::app::core::test_support::test_core();
+            let core = owner.shared_state();
+            let state = io_state(owner);
+            let clients = core.client_borrow();
+            let key = register_test_client(&core, b"census");
+            let progress = Rc::new(TransportProgress::default());
+            let (sender, _receiver) = tty_output_channel();
+            clients.with_clients_mut(|clients| {
+                let client = clients
+                    .client_mut(key)
+                    .unwrap();
+                tty_native::connect_output(
+                    client
+                        .tty_mut()
+                        .native_mut(),
+                    sender,
+                    Rc::clone(&progress),
+                );
+            });
+            let baseline = state.resource_snapshot();
+            // Without an installed process role, only the peer family is deliberately unreported.
+            assert!(
+                baseline
+                    .fields()
+                    .contains("coverage=peer faults=0"),
+                "{}",
+                baseline.fields()
+            );
+
+            // When
+            let input = b"input-\xff";
+            let output = b"output-\xfe";
+            let mut lock = Vec::with_capacity(32);
+            lock.extend_from_slice(b"lock-\xfd");
+            let lock_bytes = lock.len();
+            let lock_storage = lock.capacity();
+            let input_storage = clients.with_clients_mut(|clients| {
+                let client = clients
+                    .client_mut(key)
+                    .unwrap();
+                let tty = client.tty_mut();
+                tty.feed_input(input);
+                tty::input_mut(tty).reserve(32);
+                tty.native_mut()
+                    .defer_lock(lock);
+                assert!(tty::queue_output(tty, output, false));
+                tty::input_mut(tty).capacity()
+            });
+            let sequence = progress
+                .submit(13)
+                .unwrap();
+            let snapshot = state.resource_snapshot();
+
+            // Then
+            assert_eq!(
+                snapshot.payload_bytes - baseline.payload_bytes,
+                input.len() + lock_bytes + output.len() + 13
+            );
+            assert_eq!(
+                snapshot.payload_storage - baseline.payload_storage,
+                input_storage + lock_storage + output.len()
+            );
+            assert!(
+                snapshot
+                    .fields()
+                    .contains("coverage=peer faults=0"),
+                "{}",
+                snapshot.fields()
+            );
+            clients.with_clients_mut(|clients| {
+                let client = clients
+                    .client_mut(key)
+                    .unwrap();
+                let tty = client.tty_mut();
+                drop(mem::take(tty::input_mut(tty)));
+                drop(
+                    tty.native_mut()
+                        .take_lock_command(),
+                );
+                assert_eq!(tty::clear_output(tty), output.len());
+            });
+            progress.retire(sequence);
+            assert_eq!(state.resource_snapshot(), baseline);
+        }
+    }
+
+    #[cfg(soma_internal_resource_probe)]
     mod owner {
         use super::super::*;
         use crate::app::driver::IoState;
@@ -364,5 +542,84 @@ mod tests {
                 assert!(!lines[2].contains("coverage=complete"), "{text}");
             });
         }
+    }
+
+    /// Given shared or separate control directions, when owners are visited, then each endpoint is visited once.
+    #[test]
+    fn shared_endpoint_is_visited_once() {
+        use crate::app::core::test_support::test_core;
+        use crate::app::driver::{RoleDriver, run_role};
+        use crate::app::endpoint_owner::EndpointOwner;
+        use crate::app::test_support::control::queued_client;
+        use crate::app::test_support::receive_input;
+        use crate::control::test_support as C;
+        use crate::control::test_support::transport::ControlEndpoint;
+        use std::os::unix::net::UnixStream;
+
+        run_role(|| async {
+            let core = test_core();
+            let root = core.shared_state();
+            let key = queued_client(&root);
+            let mut driver = RoleDriver::start(core).expect("test driver");
+            for shared in [true, false] {
+                // Given
+                let (read_socket, mut read_peer) = UnixStream::pair().expect("control read socket");
+                let (write_socket, mut write_peer) = UnixStream::pair().expect("control write socket");
+                let read = ControlEndpoint::new(read_socket.into(), true, shared);
+                let write = if shared {
+                    read.clone()
+                } else {
+                    ControlEndpoint::new(write_socket.into(), true, true)
+                };
+                receive_input(&mut driver, |edit| edit(&mut read.borrow_mut()), &mut read_peer, b"read").await;
+                if !shared {
+                    receive_input(&mut driver, |edit| edit(&mut write.borrow_mut()), &mut write_peer, b"write")
+                        .await;
+                    write
+                        .borrow_mut()
+                        .set_read_enabled(false);
+                }
+                let store = root
+                    .control_borrow()
+                    .store();
+                C::control_state::install_endpoints(
+                    &mut store
+                        .state_mut(key)
+                        .expect("control state"),
+                    Some(read),
+                    write,
+                );
+                // When
+                let mut visited = Vec::new();
+                crate::app::resource_census::visit_owned_endpoints(&root, |owner, endpoint| {
+                    assert_eq!(owner, EndpointOwner::Control(key));
+                    visited.push(
+                        endpoint
+                            .ingress()
+                            .to_vec(),
+                    );
+                    false
+                });
+
+                // Then
+                let expected: Vec<Vec<u8>> = if shared {
+                    vec![b"read".to_vec()]
+                } else {
+                    vec![b"read".to_vec(), b"write".to_vec()]
+                };
+                assert_eq!(visited, expected, "shared={shared}");
+                let mut stopped = 0;
+                crate::app::resource_census::visit_owned_endpoints(&root, |_, _| {
+                    stopped += 1;
+                    true
+                });
+                assert_eq!(stopped, 1, "visitor ignored its stop result");
+            }
+            driver
+                .shutdown()
+                .await
+                .expect("test shutdown");
+        })
+        .expect("test runtime");
     }
 }

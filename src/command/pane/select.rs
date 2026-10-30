@@ -499,28 +499,30 @@ mod tests {
 
         mod redraw {
             use super::*;
-            use crate::client::test_support::register_test_client_with_flags_and_session;
+            use crate::command::test_support::root::clients::register_test_client_with_flags_and_session;
             use crate::kernel::client_flags::ClientFlags;
             use crate::kernel::geometry::Size;
-            use crate::mux::window::test_support::window_empty;
+            use crate::mux::test_support::{register_session, window, window_empty, window_registry_mut};
 
             /// Given attached clients of different sizes, when selecting a pane, then only undersized clients fully redraw.
             #[test]
             fn fitting_clients_redraw_borders_and_status_but_control_clients_do_not() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let session = crate::mux::session::fixtures::register_session(&core, 1, b"selection", 0);
+                let core = crate::command::test_support::test_core();
+                let session = register_session(core.mux_borrow(), 1, b"selection", 0);
                 let (window, winlink) = core
                     .mux_borrow()
                     .with_registry_mut(|registry| {
                         let mut window = window_empty();
-                        window.set_size(Size {
-                            width: 80,
-                            height: 24,
-                        });
-                        let window = registry
-                            .window_registry_mut()
-                            .create_window(window);
+                        window::set_size(
+                            &mut window,
+                            Size {
+                                width: 80,
+                                height: 24,
+                            },
+                        );
+                        let window =
+                            window_registry_mut::create_window(&mut registry.window_registry_mut(), window);
                         let winlink = registry
                             .winlinks_mut()
                             .add_winlink(session, 0)

@@ -1721,9 +1721,48 @@ pub(crate) fn window_tree_mode_update(context: &mut ModeCtx<'_>) {
     tree.mark_redraw(context.ui());
 }
 
+/// Test hooks other crates' tests use as well: the preview arrows' hit columns are private state.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{BString, ModeTree, PromptFlags, ResolvedTarget, WindowTreeItemKind, WindowTreeModeState};
+
+    /// A pane-depth state over `tree` whose last preview drew arrows at `left`/`right` with `each`-column items.
+    pub fn preview_state(
+        tree: &ModeTree,
+        left: Option<u32>,
+        right: Option<u32>,
+        each: u32,
+    ) -> WindowTreeModeState {
+        WindowTreeModeState {
+            pane: tree.pane_handle(),
+            tree: tree.clone(),
+            format: BString::default(),
+            key_format: BString::default(),
+            command: BString::default(),
+            squash_groups: false,
+            hide_preview_this_pane: false,
+            preview_is_info: false,
+            prompt_flags: PromptFlags::empty(),
+            fs: ResolvedTarget::ZEROED,
+            r#type: WindowTreeItemKind::Pane,
+            offset: 0,
+            left,
+            right,
+            start: 0,
+            end: 0,
+            each,
+        }
+    }
+
+    /// Forgets the preview's left and right arrow columns, as a redraw without arrows leaves them.
+    pub fn clear_preview_arrows(state: &mut WindowTreeModeState) {
+        state.left = None;
+        state.right = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::registered_session;
     use super::{preview_columns, preview_window};
 
     mod sorting {
@@ -1747,288 +1786,6 @@ mod tests {
                 assert_eq!(criteria.reversed(), 1);
                 assert!(std::ptr::eq(criteria.order_seq(), &WINDOW_TREE_ORDER_SEQUENCE[..]));
             }
-        }
-    }
-
-    mod selection {
-        use super::super::*;
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::ui::mode::Modes;
-        use crate::ui::mode::list::test_support;
-
-        /// Creates a complete hierarchy using the same process-free fixture as the selection tests.
-        fn hierarchy(core: &crate::app::core::CoreState, name: &[u8]) -> ResolvedTarget {
-            let server = core.server_borrow();
-            let session = super::registered_session(core, name);
-            let window = crate::server::window_lifecycle::create_window(server, 40, 12, 0, 0);
-            let pane = crate::server::pane_create::add_pane(server, window, None, 0, Default::default());
-            crate::server::layout_fix::init(server, window, pane);
-            let link = crate::server::session_links::attach(server, session, window, 0).unwrap();
-            core.mux_borrow()
-                .with_registry_mut(|registry| {
-                    registry
-                        .session_mut(session)
-                        .unwrap()
-                        .set_current_key(Some(link));
-                });
-            ResolvedTarget {
-                session: Some(session),
-                winlink: Some(link),
-                window: Some(window),
-                pane: Some(pane),
-                ..ResolvedTarget::ZEROED
-            }
-        }
-
-        /// Session, link and pane rows retain their state even when all three owner tables grow.
-        #[test]
-        fn expanded_and_tagged_rows_survive_owner_table_growth() {
-            use crate::ui::mode::list::mode_tree::TreeKeys;
-
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            for kind in [WindowTreeItemKind::Session, WindowTreeItemKind::Window, WindowTreeItemKind::Pane] {
-                let fixture = PaneFixture::new(0);
-                let core = fixture.core();
-                let target = hierarchy(core, b"stable-row");
-                let pane = target
-                    .pane
-                    .unwrap();
-                assert!(
-                    crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
-                        fixture.pane(),
-                        None,
-                        &WINDOW_TREE_MODE,
-                        None,
-                        Some(&target),
-                        None
-                    )
-                );
-                let (state, tree) = Modes::new(core.ui_borrow())
-                    .with_current(fixture.pane(), |context| {
-                        let state = context.state::<WindowTreeModeState>();
-                        let tree = state
-                            .borrow()
-                            .tree
-                            .clone();
-                        (state, tree)
-                    })
-                    .unwrap();
-                let row = WindowTreeItem {
-                    r#type: kind,
-                    session: target
-                        .session
-                        .unwrap(),
-                    winlink: (kind != WindowTreeItemKind::Session).then_some(0),
-                    pane: (kind == WindowTreeItemKind::Pane).then_some(pane),
-                };
-                let node = {
-                    let model = tree
-                        .model()
-                        .borrow();
-                    model
-                        .items()
-                        .snapshot_nodes()
-                        .into_iter()
-                        .find(|id| {
-                            model
-                                .item(*id)
-                                .itemdata()
-                                .tree()
-                                == row
-                        })
-                        .unwrap()
-                };
-                TreeKeys::new(&tree).toggle_tag(node, false);
-                // The next build defaults session/window rows to collapsed, so saved expansion is observable.
-                state
-                    .borrow_mut()
-                    .set_type(WindowTreeItemKind::Session);
-                for index in 0..64 {
-                    hierarchy(core, format!("growth-{index}").as_bytes());
-                }
-                tree.rebuild(core.ui_borrow());
-                let model = tree
-                    .model()
-                    .borrow();
-                let node = model
-                    .items()
-                    .snapshot_nodes()
-                    .into_iter()
-                    .find(|id| {
-                        model
-                            .item(*id)
-                            .itemdata()
-                            .tree()
-                            == row
-                    })
-                    .unwrap();
-                let item = model.item(node);
-                assert!(item.expanded(), "{kind:?} lost its expansion");
-                assert!(item.tagged(), "{kind:?} lost its tag");
-                drop(model);
-                crate::server::pane_mode::reset_pane(core.server_borrow(), fixture.pane());
-            }
-        }
-
-        /// Given two window rows and their pane children, when swapping up and down, then only sibling windows move.
-        #[test]
-        fn swap_keys_skip_children_and_stop_at_session_boundaries() {
-            // Given
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            let session = super::registered_session(core, b"swap-keys");
-            let panes = [0, 1].map(|_| {
-                let window = crate::server::window_lifecycle::create_window(core.server_borrow(), 40, 12, 0, 0);
-                let pane = crate::server::pane_create::add_pane(
-                    core.server_borrow(),
-                    window,
-                    None,
-                    0,
-                    Default::default(),
-                );
-                crate::server::layout_fix::init(core.server_borrow(), window, pane);
-                pane
-            });
-            let windows = panes.map(|pane| {
-                mux.with_registry(|registry| {
-                    registry
-                        .pane(pane)
-                        .unwrap()
-                        .window_key()
-                        .unwrap()
-                })
-            });
-            let links = [0, 1].map(|index| {
-                crate::server::session_links::attach(core.server_borrow(), session, windows[index], index as i32)
-                    .unwrap()
-            });
-            let target = mux.with_registry_mut(|registry| {
-                registry
-                    .session_mut(session)
-                    .unwrap()
-                    .set_current_key(Some(links[0]));
-                ResolvedTarget {
-                    session: Some(session),
-                    winlink: Some(links[0]),
-                    window: Some(windows[0]),
-                    pane: Some(panes[0]),
-                    ..ResolvedTarget::ZEROED
-                }
-            });
-            assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
-                panes[0],
-                None,
-                &WINDOW_TREE_MODE,
-                None,
-                Some(&target),
-                None
-            ));
-            let mode = core
-                .ui_borrow()
-                .with_pane_ui(panes[0], |ui| {
-                    ui.current_mode_id()
-                        .unwrap()
-                })
-                .unwrap();
-            let tree = Modes::new(core.ui_borrow())
-                .with_mode(mode, |context| {
-                    context
-                        .state::<WindowTreeModeState>()
-                        .borrow()
-                        .tree
-                        .clone()
-                })
-                .unwrap();
-            let tag = ObjectTag::WinLink(links[0]);
-            assert!(tree.set_current(tag));
-            // When / Then
-            for (key, expected) in [('K', windows[0]), ('J', windows[1]), ('J', windows[1]), ('K', windows[0])] {
-                let mut key = Key::from_char(key);
-                crate::command::interaction::mode::list::TreeInput::new(&tree).handle_key(
-                    core.command_borrow(),
-                    None,
-                    &mut key,
-                    None,
-                    None,
-                    None,
-                );
-                let first_window = mux.with_registry(|registry| {
-                    registry
-                        .winlink(links[0])
-                        .unwrap()
-                        .window_key()
-                });
-                assert_eq!(first_window, Some(expected), "swap key={key:?}");
-            }
-        }
-
-        /// Given preview arrows at zero or later columns, when clicked, then only present arrows scroll.
-        #[test]
-        fn preview_arrow_boundaries_preserve_mouse_actions() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = super::registered_session(&core, b"tree-arrows");
-            let tree = test_support::tree();
-            let mut state = WindowTreeModeState {
-                pane: tree.pane_handle(),
-                tree: tree.clone(),
-                format: BString::default(),
-                key_format: BString::default(),
-                command: BString::default(),
-                squash_groups: false,
-                hide_preview_this_pane: false,
-                preview_is_info: false,
-                prompt_flags: PromptFlags::empty(),
-                fs: ResolvedTarget::ZEROED,
-                r#type: WindowTreeItemKind::Pane,
-                offset: 0,
-                left: Some(0),
-                right: Some(10),
-                start: 0,
-                end: 0,
-                each: 1,
-            };
-            let row = WindowTreeItem {
-                r#type: WindowTreeItemKind::Pane,
-                session,
-                winlink: None,
-                pane: None,
-            };
-            // When / Then
-            for (x, expected) in [(0, Key::from_char('<')), (1, Key::NONE), (10, Key::from_char('>'))] {
-                assert_eq!(
-                    crate::command::interaction::mode::tree::window_tree_mouse(
-                        &state,
-                        core.command_borrow(),
-                        &tree,
-                        Key::MOUSEDOWN1_PANE,
-                        x,
-                        &row
-                    ),
-                    expected,
-                    "column {x}"
-                );
-            }
-            state.left = None;
-            state.right = None;
-            assert_eq!(
-                crate::command::interaction::mode::tree::window_tree_mouse(
-                    &state,
-                    core.command_borrow(),
-                    &tree,
-                    Key::MOUSEDOWN1_PANE,
-                    0,
-                    &row
-                ),
-                Key::NONE
-            );
         }
     }
 

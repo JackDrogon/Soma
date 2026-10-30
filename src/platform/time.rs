@@ -30,24 +30,18 @@ pub fn ctime(timestamp: i64) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::ctime;
-    use std::process::Command;
+    use soma_test_harness::ChildTest;
 
     #[test]
     fn ctime_rejects_years_that_do_not_fit_its_fixed_buffer() {
         let Ok(zone) = std::env::var("SOMA_CTIME_ZONE") else {
             for zone in ["UTC", "America/New_York", "Asia/Shanghai"] {
-                let output = Command::new("/usr/bin/timeout")
-                    .arg("10")
-                    .arg(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        "platform::time::tests::ctime_rejects_years_that_do_not_fit_its_fixed_buffer",
-                    ])
-                    .env("TZ", zone)
-                    .env("SOMA_CTIME_ZONE", zone)
-                    .output()
-                    .unwrap();
-                assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"));
+                let output = ChildTest::new(
+                    "platform::time::tests::ctime_rejects_years_that_do_not_fit_its_fixed_buffer",
+                )
+                .env("TZ", zone)
+                .env("SOMA_CTIME_ZONE", zone)
+                .output();
                 assert!(
                     output
                         .status

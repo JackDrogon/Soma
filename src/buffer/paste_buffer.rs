@@ -172,8 +172,8 @@ mod tests {
         //! including where a long or heavily escaped sample is cut, so the change of
         //! owner cannot quietly change the escaped text or the cut position.
 
-        use crate::app::test_support::{assert_timestamped_fatal, child_log, new_run_root, run_child};
         use crate::platform::log::{log_add_level, log_open};
+        use soma_test_harness::{assert_timestamped_fatal, child_log, new_run_root, run_child};
 
         use super::super::{BString, PasteBuffer, VisFlags, WidthTable, WidthTableExt};
 

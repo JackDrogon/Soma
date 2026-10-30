@@ -22,9 +22,3 @@ pub use layout_tree::{
 pub use preset_layout::{
     PresetSelection, next_preset_layout, preset_layout_index, previous_preset_layout, step_layout_set_select,
 };
-
-#[cfg(test)]
-pub(crate) mod test_support {
-    pub(super) use crate::mux::test_support::pane_window;
-    pub(crate) use crate::mux::test_support::split_window;
-}

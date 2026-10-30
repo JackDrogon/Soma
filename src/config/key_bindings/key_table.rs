@@ -191,23 +191,17 @@ pub fn key_binding_order(left: &KeyBinding, right: &KeyBinding, criteria: &SortC
 #[cfg(test)]
 mod tests {
     use super::{Key, KeyBinding, SortCriteria, SortOrder, key_binding_order, sort_qsort};
-    use crate::app::core::test_support::test_core;
     use crate::kernel::key::KeyModifiers;
     use crate::language::CmdList;
+    use crate::language::test_support::LanguageFixture;
     use bstr::BString;
     use std::cmp::Ordering;
     use std::rc::Rc;
 
     #[test]
     fn key_sort_compares_whole_codes_and_modifiers_without_narrowing() {
-        let core = test_core();
-        let list: Rc<CmdList> = Rc::new(CmdList::new(
-            core.client_borrow()
-                .queue()
-                .list_groups(),
-            core.mux_borrow()
-                .widths(),
-        ));
+        let language = LanguageFixture::new();
+        let list: Rc<CmdList> = Rc::new(CmdList::new(language.groups(), language.widths()));
         let keys = [
             Key::from_char('b'),
             Key::UP,
@@ -242,14 +236,8 @@ mod tests {
 
     #[test]
     fn table_name_sort_breaks_case_insensitive_ties_by_whole_key() {
-        let core = test_core();
-        let list: Rc<CmdList> = Rc::new(CmdList::new(
-            core.client_borrow()
-                .queue()
-                .list_groups(),
-            core.mux_borrow()
-                .widths(),
-        ));
+        let language = LanguageFixture::new();
+        let list: Rc<CmdList> = Rc::new(CmdList::new(language.groups(), language.widths()));
         let mut bindings: Vec<_> = [
             (b"Z".as_slice(), Key::from_char('a')),
             (b"same", Key::from_char('c') | KeyModifiers::CTRL),

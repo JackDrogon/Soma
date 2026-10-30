@@ -1016,16 +1016,37 @@ impl<'a> ClientFiles<'a> {
     }
 }
 
+/// Test hook other contexts' tests use; `create_with_client` and the stream type are not widened for it.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    use super::{ClientFiles, FileStream};
+    use crate::kernel::model_key::{ClientFileKey, ClientKey};
+
+    /// `ClientFiles::create_with_client` for the stream numbered `stream`.
+    pub fn create_with_client(
+        files: &ClientFiles<'_>,
+        client: Option<ClientKey>,
+        stream: i32,
+        continuation: bool,
+    ) -> ClientFileKey {
+        files.create_with_client(client, FileStream::new(stream), continuation)
+    }
+
+    /// `ClientFiles::create_with_peer` with no peer, for the stream numbered `stream`.
+    pub fn create_without_peer(files: &ClientFiles<'_>, stream: i32, continuation: bool) -> ClientFileKey {
+        files.create_with_peer(None, FileStream::new(stream), continuation)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreState;
+    use crate::client::test_support::ClientFixture;
 
     mod wire {
-        use super::{ClientFiles, FileAdmission, FileStream};
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::app::test_support::connect_client;
+        use super::{ClientFiles, ClientFixture, FileAdmission, FileStream};
         use crate::client::{Client, ClientView};
+        use crate::runtime::test_support::run_local;
         use soma_tmux_ipc::{MessageType, WIRE_HEADER_LEN, message};
         use std::io::{ErrorKind, Read};
         use std::os::unix::net::UnixStream;
@@ -1056,34 +1077,30 @@ mod tests {
         /// Buffered output splits at the wire limit and closes only after both data frames.
         #[test]
         fn push_frames_split_at_the_data_limit_before_close() {
-            run_role(|| async {
+            run_local(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
                 let (socket, mut peer) = UnixStream::pair().unwrap();
                 peer.set_nonblocking(true)
                     .unwrap();
-                let client = connect_client(&core, &mut driver, socket.into());
-                let sender = ClientView::new(core.client_borrow(), client)
+                let client = transport.connect(clients, socket.into());
+                let sender = ClientView::new(clients, client)
                     .read(Client::peer_sender)
                     .unwrap();
-                let files = ClientFiles::new(core.client_borrow());
+                let files = ClientFiles::new(clients);
                 let key = files.create_with_client(Some(client), FileStream::new(23), false);
                 assert_eq!(message::MAX_DATA_LEN, 16_364);
                 let mut bytes = vec![0xff; 16_365];
                 bytes[0] = 0;
                 bytes[16_364] = 0x7f;
-                core.client_borrow()
+                clients
                     .files()
                     .with_client_file(key, |file| file.append_bytes(&bytes));
 
                 // When
                 files.push(key);
-                // Pending file completions bypass readiness waits until the role dispatches them.
-                let mut remaining = driver.file_done_turn_cutoff();
-                driver.dispatch_file_work(&mut remaining);
-                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(sender.id()))
+                tokio::time::timeout(Duration::from_secs(2), transport.flush_outbound(sender.id()))
                     .await
                     .unwrap()
                     .unwrap();
@@ -1118,10 +1135,6 @@ mod tests {
                     ErrorKind::WouldBlock
                 );
                 assert_eq!(files.pending_bytes(key), 0);
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
         }
@@ -1129,19 +1142,18 @@ mod tests {
         /// Remote read requests retain their descriptor/path bytes and cancellation retains their stream.
         #[test]
         fn read_open_and_cancel_frames_preserve_the_request() {
-            run_role(|| async {
+            run_local(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
                 let (socket, mut peer) = UnixStream::pair().unwrap();
                 peer.set_nonblocking(true)
                     .unwrap();
-                let client = connect_client(&core, &mut driver, socket.into());
-                let sender = ClientView::new(core.client_borrow(), client)
+                let client = transport.connect(clients, socket.into());
+                let sender = ClientView::new(clients, client)
                     .read(Client::peer_sender)
                     .unwrap();
-                let files = ClientFiles::new(core.client_borrow());
+                let files = ClientFiles::new(clients);
                 let cases: &[(i32, i32, &[u8], &[u8])] =
                     &[(3, 0, b"-\0tail", b"-\0"), (4, -1, b"/raw-\xff\0tail", b"/raw-\xff\0")];
                 for &(stream, descriptor, path, wire_path) in cases {
@@ -1156,7 +1168,7 @@ mod tests {
                     assert!(cancellable);
                     files.cancel(file);
                     files.cancel(file);
-                    tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(sender.id()))
+                    tokio::time::timeout(Duration::from_secs(2), transport.flush_outbound(sender.id()))
                         .await
                         .unwrap()
                         .unwrap();
@@ -1181,18 +1193,15 @@ mod tests {
                         ErrorKind::WouldBlock
                     );
                 }
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
         }
     }
 
     mod requests {
-        use super::{ClientFiles, ClientFlags, FileAdmission, FileCompletionEvent, FileScope, OFlags, io};
-        use crate::client::test_support::register_test_client_with_flags;
+        use super::{
+            ClientFiles, ClientFixture, ClientFlags, FileAdmission, FileCompletionEvent, FileScope, OFlags, io,
+        };
         use bstr::BStr;
         use std::cell::Cell;
 
@@ -1201,9 +1210,9 @@ mod tests {
         fn client_flags_preserve_file_scope_and_standard_stream_errors() {
             // Given
             for flags in [ClientFlags::ATTACHED, ClientFlags::CONTROL, ClientFlags::empty()] {
-                let core = crate::app::core::test_support::test_core();
-                let clients = core.client_borrow();
-                let key = register_test_client_with_flags(&core, b"file-client", flags);
+                let fixture = ClientFixture::new();
+                let clients = fixture.borrow();
+                let key = fixture.client_with(b"file-client", flags, None);
                 let role_scoped = flags.contains(ClientFlags::ATTACHED);
                 let scope = if role_scoped {
                     FileScope::Role
@@ -1268,7 +1277,8 @@ mod tests {
                         role_scoped,
                         "client flags {flags:?} changed ownership"
                     );
-                    core.mux_borrow()
+                    fixture
+                        .mux()
                         .with_registry(|_| calls.set(calls.get() + 1));
                     clients
                         .files()
@@ -1288,10 +1298,10 @@ mod tests {
         #[test]
         fn standard_streams_without_a_client_complete_with_bad_descriptor() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = ClientFixture::new();
             let calls = Cell::new(0);
             for write in [false, true] {
-                let files = ClientFiles::new(core.client_borrow());
+                let files = ClientFiles::new(fixture.borrow());
 
                 // When
                 let admission = if write {
@@ -1338,9 +1348,11 @@ mod tests {
                     Some(rustix::io::Errno::BADF.raw_os_error()),
                     "standard stream error changed"
                 );
-                core.mux_borrow()
+                fixture
+                    .mux()
                     .with_registry(|_| calls.set(calls.get() + 1));
-                core.client_borrow()
+                fixture
+                    .borrow()
                     .files()
                     .with_registry(|_| ());
                 files.finish_completion(keys[0]);
@@ -1352,9 +1364,12 @@ mod tests {
         #[test]
         fn shutdown_rejects_reads_and_writes_before_allocating_a_stream() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            core.begin_shutdown();
-            let clients = core.client_borrow();
+            let fixture = ClientFixture::new();
+            fixture
+                .mux()
+                .pending_work()
+                .begin_shutdown();
+            let clients = fixture.borrow();
             let calls = Cell::new(0);
             for write in [false, true] {
                 let files = ClientFiles::new(clients);
@@ -1374,7 +1389,8 @@ mod tests {
                 };
                 assert_eq!(path.as_slice(), BStr::new(b"path-\xff"), "raw path changed");
                 assert_eq!(error.kind(), io::ErrorKind::Interrupted, "shutdown error changed");
-                core.mux_borrow()
+                fixture
+                    .mux()
                     .with_registry(|_| calls.set(calls.get() + 1));
                 clients
                     .files()
@@ -1393,16 +1409,16 @@ mod tests {
     }
 
     mod peer_lookup {
-        use super::{ClientFile, ClientFiles, FileScope, FileSendFailed, FileStream};
+        use super::{ClientFile, ClientFiles, ClientFixture, FileScope, FileSendFailed, FileStream};
         use soma_tmux_ipc::message;
 
         /// Given a file without a process or peer, when sent, then absence reaches the caller as an error.
         #[test]
         fn missing_peer_rejected() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = core
-                .client_borrow()
+            let fixture = ClientFixture::new();
+            let key = fixture
+                .borrow()
                 .files()
                 .with_registry_mut(|registry| {
                     registry
@@ -1416,7 +1432,7 @@ mod tests {
 
             // When / Then
             assert_eq!(
-                ClientFiles::new(core.client_borrow()).send(
+                ClientFiles::new(fixture.borrow()).send(
                     key,
                     &message::ReadCancel {
                         stream: 3
@@ -1430,40 +1446,28 @@ mod tests {
 
     mod ownership {
         use crate::client::file::client_file::ClientFile;
-        #[cfg(soma_internal_resource_probe)]
-        use crate::client::file::file_operations::file_output_channel;
         use crate::client::file::file_operations::file_read_data;
         use crate::client::file::file_protocol::file_drain;
         use bstr::BString;
         use std::cell::Cell;
         use std::rc::Rc;
 
-        use crate::app::core::CoreState;
-        use crate::client::file::FileScope;
-        use crate::kernel::model_key::ClientKey;
-        #[cfg(soma_internal_resource_probe)]
-        use crate::runtime::UnregisteredResource;
-        #[cfg(soma_internal_resource_probe)]
-        use std::collections::VecDeque;
-        #[cfg(soma_internal_resource_probe)]
-        use std::os::fd::OwnedFd;
-        #[cfg(soma_internal_resource_probe)]
-        use tokio::sync::watch;
-
-        #[cfg(soma_internal_resource_probe)]
-        use super::super::ClientFileIo;
         use super::{
             ClientFileKey, ClientFiles, ClientFlags, FileCompletionEvent, FileStream, FileTerminalCallback,
             file_callback_allowed, io,
         };
+        use crate::client::ClientBorrow;
+        use crate::client::file::FileScope;
+        use crate::client::test_support::ClientFixture;
+        use crate::kernel::model_key::ClientKey;
 
         /// C file.c:156–179 leaves Data ungated, preserves consumed remainders, and allows closed DEAD streams' Done.
         #[test]
         fn real_client_callbacks_preserve_remainders_cancel_reentry_and_the_dead_gate() {
             for (dead, cancel, expected_done) in [(false, false, 1), (true, false, 0), (true, true, 1)] {
-                let core = crate::app::core::test_support::test_core();
-                let clients = core.client_borrow();
-                let client = crate::client::test_support::register_test_client(&core, b"file-callback");
+                let fixture = ClientFixture::new();
+                let clients = fixture.borrow();
+                let client = fixture.client(b"file-callback");
                 let data_calls = Cell::new(0);
                 let done_calls = Cell::new(0);
                 let files = ClientFiles::new(clients);
@@ -1552,102 +1556,12 @@ mod tests {
             }
         }
 
-        /// C file.c:147–164 delivers Done while pinned, removes the file, then unrefs the client's last owner.
-        #[test]
-        fn terminal_delivery_removes_the_file_before_deferred_client_reclaim() {
-            use crate::app::test_support::connect_client;
-            use crate::kernel::DeferredFree;
-            use std::os::unix::net::UnixStream;
-
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let root = crate::app::core::test_support::test_core();
-            let core = root.shared_state();
-            let clients = core.client_borrow();
-            crate::command::test_support::initialize_options(&core);
-            let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
-            let (socket, _peer) = UnixStream::pair().unwrap();
-            let client = connect_client(&core, &mut driver, socket.into());
-            let calls = Cell::new(0);
-            let files = ClientFiles::new(clients);
-            let key = files.create_with_client(Some(client), FileStream::new(3), true);
-            files.cancel(key);
-            crate::server::server_client_lost(core.server_borrow(), client);
-            assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(1));
-            let completion = files
-                .begin_completion(key)
-                .unwrap();
-            assert_eq!(completion.client, Some(client));
-            let FileCompletionEvent::Done {
-                result,
-                ..
-            } = completion
-                .event
-                .unwrap()
-            else {
-                panic!("loss received a nonterminal file event")
-            };
-            assert_eq!(
-                result
-                    .unwrap_err()
-                    .kind(),
-                io::ErrorKind::Interrupted
-            );
-            assert_eq!(files.keys(FileScope::Client(client)), [key]);
-            clients
-                .files()
-                .with_registry_mut(|_| ());
-            clients.with_clients_mut(|clients| {
-                assert_eq!(clients.client_pins(client), Some(1));
-                assert!(
-                    !clients
-                        .client_keys()
-                        .contains(&client)
-                );
-            });
-            assert_eq!(core.deferred_free_turn_cutoff(64), 0);
-            assert!(
-                files
-                    .begin_completion(key)
-                    .is_none()
-            );
-            calls.set(calls.get() + 1);
-            files.finish_completion(key);
-
-            assert_eq!(calls.get(), 1);
-            assert!(
-                files
-                    .begin_completion(key)
-                    .is_none()
-            );
-            assert!(
-                files
-                    .keys(FileScope::Client(client))
-                    .is_empty()
-            );
-            assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(0));
-            let mut cutoff = core.deferred_free_turn_cutoff(64);
-            assert_eq!(core.pop_deferred_free(&mut cutoff), Some(DeferredFree::Client(client)));
-            assert_eq!(core.pop_deferred_free(&mut cutoff), None);
-            assert!(clients.with_clients(|clients| {
-                clients
-                    .client(client)
-                    .is_some()
-            }));
-            crate::server::client_lifecycle::free_deferred(core.server_borrow(), client);
-            assert!(!clients.with_clients(|clients| {
-                clients
-                    .client(client)
-                    .is_some()
-            }));
-        }
-
         /// Given two role streams, when one completes, then an earlier key snapshot remains independent.
         #[test]
         fn completion_does_not_mutate_an_existing_scope_snapshot() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let files = ClientFiles::new(core.client_borrow());
+            let fixture = ClientFixture::new();
+            let files = ClientFiles::new(fixture.borrow());
             let first = files.create_with_peer(None, FileStream::new(3), false);
             let second = files.create_with_peer(None, FileStream::new(4), false);
             let snapshot = files.keys(FileScope::Role);
@@ -1680,8 +1594,8 @@ mod tests {
         #[test]
         fn partial_reads_preserve_remaining_bytes_and_scoped_keys() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let clients = core.client_borrow();
+            let fixture = ClientFixture::new();
+            let clients = fixture.borrow();
             let calls = Cell::new(0);
             let files = ClientFiles::new(clients);
             let key = files.create_with_peer(None, FileStream::new(3), true);
@@ -1702,7 +1616,8 @@ mod tests {
                 "role stream acquired a client"
             );
             assert_eq!(data.bytes, b"raw\0\xff", "callback bytes changed");
-            core.mux_borrow()
+            fixture
+                .mux()
                 .with_registry(|_| calls.set(calls.get() + 1));
             clients
                 .files()
@@ -1741,9 +1656,9 @@ mod tests {
         #[test]
         fn failed_completion_keeps_reentrant_data_rejected() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = ClientFixture::new();
             let calls = Cell::new(0);
-            let files = ClientFiles::new(core.client_borrow());
+            let files = ClientFiles::new(fixture.borrow());
             let key = files.create_with_peer(None, FileStream::new(23), true);
             files.fire_done(key, Err(io::Error::from(rustix::io::Errno::IO)));
             let completion = files
@@ -1757,7 +1672,7 @@ mod tests {
                 })
             ));
             // When
-            assert!(file_read_data(core.client_borrow(), FileScope::Role, 23, b"late data").is_none());
+            assert!(file_read_data(fixture.borrow(), FileScope::Role, 23, b"late data").is_none());
             // Then
             let key = files
                 .key_for_stream(FileScope::Role, FileStream::new(23))
@@ -1790,8 +1705,8 @@ mod tests {
             }
         }
 
-        fn record_completion(core: &CoreState, key: ClientFileKey, fixture: &CallbackFixture) {
-            let files = ClientFiles::new(core.client_borrow());
+        fn record_completion(clients: ClientBorrow<'_>, key: ClientFileKey, fixture: &CallbackFixture) {
+            let files = ClientFiles::new(clients);
             let completion = files
                 .begin_completion(key)
                 .expect("completion was not pending");
@@ -1824,12 +1739,13 @@ mod tests {
                 .get()
                 .unwrap();
             files.cancel(current);
-            core.mux_borrow()
+            clients
+                .mux()
                 .with_registry(|_| ());
             fixture
                 .cancel_reached_owner
                 .set(
-                    core.client_borrow()
+                    clients
                         .files()
                         .with_registry(|registry| {
                             registry
@@ -1862,9 +1778,9 @@ mod tests {
 
         #[test]
         fn read_callback_keeps_its_capture_across_chunks() {
-            let owner = Box::new(CoreState::new());
+            let fixture = ClientFixture::new();
             let calls = Cell::new(0);
-            let files = ClientFiles::new(owner.client_borrow());
+            let files = ClientFiles::new(fixture.borrow());
             let key = files.create_with_peer(None, FileStream::new(3), true);
             for _ in 0..2 {
                 let data = files
@@ -1881,8 +1797,8 @@ mod tests {
 
         #[test]
         fn read_callback_can_reenter_and_cancel_before_done_releases_the_file() {
-            let owner = Box::new(CoreState::new());
-            let clients = owner.client_borrow();
+            let fixture = ClientFixture::new();
+            let clients = fixture.borrow();
             let done = Cell::new(false);
             let files = ClientFiles::new(clients);
             let key = files.create_with_peer(None, FileStream::new(3), true);
@@ -1892,8 +1808,8 @@ mod tests {
             let data = files
                 .begin_read(key)
                 .unwrap();
-            owner
-                .mux_borrow()
+            fixture
+                .mux()
                 .with_registry(|_| ());
             assert!(
                 clients
@@ -1916,8 +1832,8 @@ mod tests {
             let completion = files
                 .begin_completion(key)
                 .unwrap();
-            owner
-                .mux_borrow()
+            fixture
+                .mux()
                 .with_registry(|_| ());
             assert!(
                 clients
@@ -1958,68 +1874,13 @@ mod tests {
         }
 
         #[test]
-        fn a_removed_files_callback_capture_drops_without_a_registry_borrow() {
-            use std::sync::Arc;
-
-            struct Capture {
-                core: std::sync::Weak<CoreState>,
-                dropped: Rc<Cell<bool>>,
-            }
-            impl Drop for Capture {
-                fn drop(&mut self) {
-                    let core = self
-                        .core
-                        .upgrade()
-                        .expect("test owner disappeared before its callback");
-                    core.mux_borrow()
-                        .with_registry(|_| {
-                            self.dropped
-                                .set(true)
-                        });
-                    core.client_borrow()
-                        .files()
-                        .with_registry(|_| ());
-                }
-            }
-
-            let owner = crate::app::core::test_support::test_core();
-            let current = Rc::new(Cell::new(None));
-            let callback_key = current.clone();
-            let dropped = Rc::new(Cell::new(false));
-            let capture = Capture {
-                core: Arc::downgrade(&owner.shared_state()),
-                dropped: dropped.clone(),
-            };
-            let key = ClientFiles::new(owner.client_borrow()).create_with_peer(None, FileStream::new(3), true);
-            crate::command::file_operations::probe::register(
-                owner.command_borrow(),
-                key,
-                move |command, _, _| {
-                    let _ = &capture;
-                    let file = command
-                        .clients()
-                        .files()
-                        .with_registry_mut(|registry| {
-                            registry.remove_client_file(
-                                callback_key
-                                    .get()
-                                    .unwrap(),
-                            )
-                        });
-                    drop(file);
-                    0
-                },
-            );
-            current.set(Some(key));
-            crate::command::file_operations::deliver_data(owner.command_borrow(), key);
-            assert!(dropped.get());
-        }
-
-        #[test]
         fn repeated_terminal_request_preserves_first_error_and_releases_once() {
-            let owner = Box::new(CoreState::new());
+            let owner = ClientFixture::new();
+            let clients = owner.borrow();
+            let owners = clients.files();
+            let file_done = owners.file_done();
             let fixture = Rc::new(CallbackFixture::new());
-            let files = ClientFiles::new(owner.client_borrow());
+            let files = ClientFiles::new(clients);
             let key = files.create_with_peer(None, FileStream::new(3), true);
             fixture
                 .current
@@ -2027,12 +1888,15 @@ mod tests {
 
             assert!(files.fire_done(key, Err(io::Error::from(rustix::io::Errno::NOMEM))));
             assert!(!files.fire_done(key, Ok(())));
-            let mut remaining = owner.file_done_turn_cutoff(64);
+            let mut remaining = file_done
+                .borrow()
+                .turn_cutoff(64);
             assert_eq!(remaining, 1);
-            let queued = owner
-                .pop_file_done(&mut remaining)
+            let queued = file_done
+                .borrow_mut()
+                .pop_before_cutoff(&mut remaining)
                 .unwrap();
-            record_completion(&owner, queued, &fixture);
+            record_completion(clients, queued, &fixture);
 
             assert_eq!(
                 fixture
@@ -2057,14 +1921,11 @@ mod tests {
                     .get()
             );
             assert!({
-                owner
-                    .client_borrow()
-                    .files()
-                    .with_registry(|registry| {
-                        registry
-                            .client_file(key)
-                            .is_none()
-                    })
+                owners.with_registry(|registry| {
+                    registry
+                        .client_file(key)
+                        .is_none()
+                })
             });
             assert!(
                 files
@@ -2075,10 +1936,13 @@ mod tests {
 
         #[test]
         fn callback_reentry_inherits_core_and_waits_for_the_next_cutoff() {
-            let owner = Box::new(CoreState::new());
+            let owner = ClientFixture::new();
+            let clients = owner.borrow();
+            let owners = clients.files();
+            let file_done = owners.file_done();
             let first_fixture = Rc::new(CallbackFixture::new());
             let second_fixture = Rc::new(CallbackFixture::new());
-            let files = ClientFiles::new(owner.client_borrow());
+            let files = ClientFiles::new(clients);
             let first = files.create_with_peer(None, FileStream::new(3), true);
             let second = files.create_with_peer(None, FileStream::new(4), true);
             first_fixture
@@ -2092,12 +1956,20 @@ mod tests {
                 .set(Some(second));
             files.fire_done(first, Ok(()));
 
-            let mut cutoff = owner.file_done_turn_cutoff(1);
-            let queued = owner
-                .pop_file_done(&mut cutoff)
+            let mut cutoff = file_done
+                .borrow()
+                .turn_cutoff(1);
+            let queued = file_done
+                .borrow_mut()
+                .pop_before_cutoff(&mut cutoff)
                 .unwrap();
-            record_completion(&owner, queued, &first_fixture);
-            assert_eq!(owner.pop_file_done(&mut cutoff), None);
+            record_completion(clients, queued, &first_fixture);
+            assert_eq!(
+                file_done
+                    .borrow_mut()
+                    .pop_before_cutoff(&mut cutoff),
+                None
+            );
             assert_eq!(
                 first_fixture
                     .calls
@@ -2111,11 +1983,14 @@ mod tests {
                 0
             );
 
-            let mut next_cutoff = owner.file_done_turn_cutoff(64);
-            let queued = owner
-                .pop_file_done(&mut next_cutoff)
+            let mut next_cutoff = file_done
+                .borrow()
+                .turn_cutoff(64);
+            let queued = file_done
+                .borrow_mut()
+                .pop_before_cutoff(&mut next_cutoff)
                 .unwrap();
-            record_completion(&owner, queued, &second_fixture);
+            record_completion(clients, queued, &second_fixture);
             assert_eq!(
                 second_fixture
                     .calls
@@ -2132,10 +2007,10 @@ mod tests {
 
         #[test]
         fn scoped_indexes_allow_equal_streams_without_cross_core_ownership() {
-            let first_owner = Box::new(CoreState::new());
-            let second_owner = Box::new(CoreState::new());
-            let first_clients = first_owner.client_borrow();
-            let second_clients = second_owner.client_borrow();
+            let first_fixture = ClientFixture::new();
+            let second_fixture = ClientFixture::new();
+            let first_clients = first_fixture.borrow();
+            let second_clients = second_fixture.borrow();
             let first = ClientFiles::new(first_clients).create_with_peer(None, FileStream::new(3), true);
             let second = ClientFiles::new(second_clients).create_with_peer(None, FileStream::new(3), true);
 
@@ -2182,8 +2057,8 @@ mod tests {
 
         #[test]
         fn client_scoped_pending_push_is_retried_by_global_dispatch() {
-            let owner = Box::new(CoreState::new());
-            let clients = owner.client_borrow();
+            let fixture = ClientFixture::new();
+            let clients = fixture.borrow();
             let scope = FileScope::Client(ClientKey::from_parts(1, 1).unwrap());
             let file = ClientFile::new(None, None, FileStream::new(1), false);
             let key = {
@@ -2230,86 +2105,6 @@ mod tests {
             );
         }
 
-        /// A pollable write hands its chunks to a task over a bounded channel, so what
-        /// stays in the file's own backlog is exactly what the channel could not take
-        /// yet -- and it is the file's to report. Nothing reported it before.
-        ///
-        /// `unwritten` is deliberately larger than the backlog here, because that is
-        /// what it looks like in practice: it also spans the chunks the channel and
-        /// the task are holding, each of which already answers for itself. Adding it
-        /// on top would report those chunks a second time.
-        #[cfg(soma_internal_resource_probe)]
-        #[test]
-        fn a_pollable_write_backlog_is_reported_once_and_unwritten_adds_nothing() {
-            let runtime =
-                crate::runtime::build_current_thread().expect("failed to build the file census runtime");
-            let local = tokio::task::LocalSet::new();
-            runtime.block_on(local.run_until(async {
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let mut state = crate::app::test_support::io_state(owner);
-                let scope = FileScope::Role;
-                let file = ClientFile::new(None, None, FileStream::new(9), false);
-                let key = {
-                    let owners = core
-                        .client_borrow()
-                        .files();
-                    owners.with_registry_mut(|registry| {
-                        registry
-                            .try_insert_client_file(scope, 9, file)
-                            .unwrap_or_else(|_| panic!("role-scoped insertion failed"))
-                    })
-                };
-                let start = state
-                    .resource_snapshot()
-                    .payload_bytes;
-
-                let (endpoint, _peer) =
-                    std::os::unix::net::UnixStream::pair().expect("failed to create a socket pair");
-                endpoint
-                    .set_nonblocking(true)
-                    .expect("failed to make the file census endpoint nonblocking");
-                let mut context = state.context();
-                let io = context.io();
-                let resource = io
-                    .resources_mut()
-                    .try_register(UnregisteredResource::fd(OwnedFd::from(endpoint)))
-                    .expect("failed to register the file census endpoint");
-                let source = io
-                    .resources()
-                    .source(resource)
-                    .expect("the registered endpoint lost its epoch");
-                let (output, _output_receiver) = file_output_channel();
-                let (cancel, _cancel_receiver) = watch::channel(false);
-                let mut backlog = VecDeque::new();
-                backlog.push_back(vec![b'w'; 48]);
-                backlog.push_back(vec![b'w'; 16]);
-                let owners = core
-                    .client_borrow()
-                    .files();
-                owners.with_client_file(key, |file| {
-                    file.state_mut()
-                        .set_io(Some(ClientFileIo::PollableWrite {
-                            resource,
-                            source,
-                            output: Some(output),
-                            _cancel_guard: cancel,
-                            backlog,
-                            close_requested: false,
-                            // Two more chunks are already with the channel and the task.
-                            unwritten: 64 + 100,
-                        }))
-                });
-
-                let reported = state.resource_snapshot();
-                assert_eq!(
-                    reported.payload_bytes - start,
-                    64,
-                    "only the chunks the file still holds are its own to report"
-                );
-            }));
-        }
-
         #[test]
         fn canceled_or_live_operations_keep_the_upstream_dead_client_predicate() {
             assert!(file_callback_allowed(false, None));
@@ -2320,18 +2115,28 @@ mod tests {
 
         #[test]
         fn shutdown_delivers_pending_completion_once_and_empties_owner_registry() {
-            let owner = Box::new(CoreState::new());
+            let owner = ClientFixture::new();
+            let clients = owner.borrow();
+            let owners = clients.files();
+            let file_done = owners.file_done();
             let fixture = Rc::new(CallbackFixture::new());
-            let files = ClientFiles::new(owner.client_borrow());
+            let files = ClientFiles::new(clients);
             let key = files.create_with_peer(None, FileStream::new(3), true);
             fixture
                 .current
                 .set(Some(key));
 
             files.shutdown_without_io(key);
-            let mut remaining = owner.file_done_turn_cutoff(64);
-            assert_eq!(owner.pop_file_done(&mut remaining), Some(key));
-            record_completion(&owner, key, &fixture);
+            let mut remaining = file_done
+                .borrow()
+                .turn_cutoff(64);
+            assert_eq!(
+                file_done
+                    .borrow_mut()
+                    .pop_before_cutoff(&mut remaining),
+                Some(key)
+            );
+            record_completion(clients, key, &fixture);
 
             assert_eq!(
                 fixture
@@ -2347,14 +2152,11 @@ mod tests {
             );
             assert_eq!(
                 {
-                    owner
-                        .client_borrow()
-                        .files()
-                        .with_registry(|registry| {
-                            registry
-                                .client_file_keys_all()
-                                .count()
-                        })
+                    owners.with_registry(|registry| {
+                        registry
+                            .client_file_keys_all()
+                            .count()
+                    })
                 },
                 0
             );
@@ -2386,7 +2188,7 @@ mod tests {
         #[test]
         fn write_then_append_round_trips_raw_bytes() {
             let path_buf =
-                crate::test_support::repo_root().join(format!("_ref/tmp/file-local-{}", std::process::id()));
+                soma_test_harness::repo_root().join(format!("_ref/tmp/file-local-{}", std::process::id()));
             let _ = std::fs::remove_file(&path_buf);
             let path = path_buf
                 .as_os_str()
@@ -2406,20 +2208,20 @@ mod tests {
 
         /// A captured operation whose destructor re-enters the registry.
         struct ReenterOnDrop<'a> {
-            core: &'a CoreState,
+            fixture: &'a ClientFixture,
             dropped: &'a Cell<bool>,
         }
 
         impl Drop for ReenterOnDrop<'_> {
             fn drop(&mut self) {
-                self.core
-                    .mux_borrow()
+                self.fixture
+                    .mux()
                     .with_registry(|_| {
                         self.dropped
                             .set(true)
                     });
-                self.core
-                    .client_borrow()
+                self.fixture
+                    .borrow()
                     .files()
                     .with_registry(|_| ());
             }
@@ -2429,16 +2231,16 @@ mod tests {
         #[test]
         fn stale_key_drops_the_operation_outside_the_registry() {
             // Given
-            let core = CoreState::new();
+            let fixture = ClientFixture::new();
             let key = ClientFileKey::from_parts(1, 1).expect("fixture key is valid");
             let dropped = Cell::new(false);
             let capture = ReenterOnDrop {
-                core: &core,
+                fixture: &fixture,
                 dropped: &dropped,
             };
             // When
-            let result = core
-                .client_borrow()
+            let result = fixture
+                .borrow()
                 .files()
                 .with_client_file(key, move |_| drop(capture));
             // Then
@@ -2450,12 +2252,12 @@ mod tests {
         #[test]
         fn missing_io_does_not_run_the_operation_or_remove_the_file() {
             // Given
-            let core = CoreState::new();
-            let key = ClientFiles::new(core.client_borrow()).create_with_peer(None, FileStream::new(3), false);
+            let fixture = ClientFixture::new();
+            let key = ClientFiles::new(fixture.borrow()).create_with_peer(None, FileStream::new(3), false);
             let ran = Cell::new(false);
             // When
-            let files = core
-                .client_borrow()
+            let files = fixture
+                .borrow()
                 .files();
             let result = files.with_client_file_io(key, |_| ran.set(true));
             // Then

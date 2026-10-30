@@ -812,6 +812,267 @@ impl ClientSize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::test_support as S;
+
+    mod resize {
+        use crate::kernel::geometry::{Point, Size};
+        use crate::kernel::model_key::WindowKey;
+        use crate::mux::test_support;
+        use crate::mux::window::WindowRegistryMut;
+        use crate::server::ServerBorrow;
+        use crate::server::test_support as S;
+
+        /// Menu clipping requests the full redraw; the menu-free path only commits geometry and scene.
+        #[test]
+        fn menu_resize_requests_full_redraw_and_commits_pixels_then_scene() {
+            use crate::kernel::border::BoxLines;
+            use crate::kernel::client_flags::ClientFlags;
+            use crate::server::test_support::PaneFixture;
+            use crate::server::window_menu::display_menu;
+            use crate::ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
+            for menu in [false, true] {
+                let fixture = PaneFixture::new(1);
+                let server = fixture
+                    .fixture()
+                    .borrow();
+                let mux = server.mux();
+                let clients = server.clients();
+                let key = mux.with_registry(|registry| {
+                    let pane = registry
+                        .pane(fixture.pane())
+                        .unwrap();
+                    pane.window_key()
+                        .unwrap()
+                });
+                let client = clients.with_clients(|clients| clients.client_keys()[0]);
+                if menu {
+                    display_menu(
+                        server,
+                        Menu::new(mux.widths(), b"menu"),
+                        client,
+                        MenuDisplayOptions {
+                            flags: MenuFlags::empty(),
+                            starting_choice: -1,
+                            event: None,
+                            position: Point {
+                                x: 6,
+                                y: 1,
+                            },
+                            lines: BoxLines::BOX_LINES_SINGLE,
+                            styles: [None; 3],
+                            target: None,
+                            callback: None,
+                        },
+                    )
+                    .unwrap();
+                }
+                clients.with_clients_mut(|clients| {
+                    clients
+                        .client_mut(client)
+                        .unwrap()
+                        .apply_flags(ClientFlags::empty(), ClientFlags::ALL_REDRAW)
+                });
+                let generation = mux.with_registry(|registry| {
+                    registry
+                        .window(key)
+                        .unwrap()
+                        .redraw_scene_generation()
+                });
+                let size = Size {
+                    width: 10,
+                    height: 2,
+                };
+                crate::server::window_resizes::resize_window(server, key, size, Some(7), Some(13));
+                clients.with_clients(|clients| {
+                    assert_eq!(
+                        clients
+                            .client(client)
+                            .unwrap()
+                            .flags()
+                            & ClientFlags::ALL_REDRAW,
+                        if menu {
+                            ClientFlags::ALL_REDRAW
+                        } else {
+                            ClientFlags::empty()
+                        }
+                    );
+                });
+                mux.with_registry(|registry| {
+                    let window = registry
+                        .window(key)
+                        .unwrap();
+                    assert_eq!(window.size(), size);
+                    assert_eq!(
+                        window.pixels(),
+                        Size {
+                            width: 7,
+                            height: 13
+                        }
+                    );
+                    assert_eq!(window.redraw_scene_generation(), generation + 1);
+                });
+                let area = server
+                    .ui()
+                    .with_window_ui(key, |ui| ui.menu_area())
+                    .flatten();
+                assert_eq!(
+                    area.map(|area| area.origin),
+                    if menu {
+                        Some(Point {
+                            x: 2,
+                            y: 0,
+                        })
+                    } else {
+                        None
+                    }
+                );
+            }
+        }
+
+        /// A registered window with explicit pixel sizes and no menu or pane callbacks.
+        fn window(server: ServerBorrow<'_>) -> WindowKey {
+            server
+                .mux()
+                .with_registry_mut(|registry| {
+                    let mut window = test_support::window(server.mux(), Size::default());
+                    test_support::window::set_pixels(
+                        &mut window,
+                        Size {
+                            width: 9,
+                            height: 11,
+                        },
+                    );
+                    test_support::window_registry_mut::create_window(
+                        &mut WindowRegistryMut::new(registry),
+                        window,
+                    )
+                })
+        }
+
+        /// Given zero pixel sizes, when resized, then the upstream defaults replace them.
+        #[test]
+        fn zero_pixels_select_the_defaults() {
+            // Given
+            let fixture = S::ServerFixture::new();
+            let server = fixture.borrow();
+            let key = window(server);
+            // When
+            crate::server::window_resizes::resize_window(
+                server,
+                key,
+                Size {
+                    width: 81,
+                    height: 25,
+                },
+                Some(0),
+                Some(0),
+            );
+            // Then
+            server
+                .mux()
+                .with_registry(|registry| {
+                    let window = registry
+                        .window(key)
+                        .unwrap();
+                    assert_eq!(
+                        window.size(),
+                        Size {
+                            width: 81,
+                            height: 25
+                        },
+                        "requested cell dimensions"
+                    );
+                    assert_eq!(
+                        window.pixels(),
+                        Size {
+                            width: 16,
+                            height: 32
+                        },
+                        "default pixel dimensions"
+                    );
+                });
+        }
+
+        /// Given existing pixel sizes, when no update is supplied, then each pixel size stays unchanged.
+        #[test]
+        fn absent_updates_preserve_the_pixels() {
+            // Given
+            let fixture = S::ServerFixture::new();
+            let server = fixture.borrow();
+            let key = window(server);
+            // When
+            crate::server::window_resizes::resize_window(
+                server,
+                key,
+                Size {
+                    width: 40,
+                    height: 12,
+                },
+                None,
+                None,
+            );
+            // Then
+            server
+                .mux()
+                .with_registry(|registry| {
+                    let window = registry
+                        .window(key)
+                        .unwrap();
+                    assert_eq!(
+                        window.size(),
+                        Size {
+                            width: 40,
+                            height: 12
+                        },
+                        "requested cell dimensions"
+                    );
+                    assert_eq!(
+                        window.pixels(),
+                        Size {
+                            width: 9,
+                            height: 11
+                        },
+                        "retained pixel dimensions"
+                    );
+                });
+        }
+
+        /// Given independent pixel requests, when resized, then each axis follows its own request.
+        #[test]
+        fn pixel_axes_are_independent() {
+            // Given
+            let fixture = S::ServerFixture::new();
+            let server = fixture.borrow();
+            let key = window(server);
+            // When
+            crate::server::window_resizes::resize_window(
+                server,
+                key,
+                Size {
+                    width: 40,
+                    height: 12,
+                },
+                Some(7),
+                None,
+            );
+            // Then
+            server
+                .mux()
+                .with_registry(|registry| {
+                    let window = registry
+                        .window(key)
+                        .unwrap();
+                    assert_eq!(
+                        window.pixels(),
+                        Size {
+                            width: 7,
+                            height: 11
+                        },
+                        "only the requested axis changes"
+                    );
+                });
+        }
+    }
 
     mod client_sizes {
         use super::super::{ClientFlags, ClientKey, ClientSize, ClientSizes, WindowSize, WindowSizePolicy};
@@ -979,18 +1240,20 @@ mod tests {
 
     mod layout_application {
         use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::events::{Events, probe};
+        use crate::events::Events;
+        use crate::server::test_support::PaneFixture;
+        use crate::server::test_support::probe;
         use std::cell::RefCell;
         use std::rc::Rc;
 
         /// Resize restores zoom before final layout/resized notifications and clears pending state last.
         #[test]
         fn resize_notifications_observe_zoom_and_pending_geometry_in_order() {
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let (window, left, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-            assert!(crate::server::window_zoom::zoom(core.server_borrow(), left));
+            let fixture = S::ServerFixture::new();
+            let server = fixture.borrow();
+            let mux = server.mux();
+            let (window, left, _) = S::split_window(server, 81, 24);
+            assert!(crate::server::window_zoom::zoom(server, left));
             let requested = Size {
                 width: 101,
                 height: 30,
@@ -1005,7 +1268,8 @@ mod tests {
             for name in [b"window-layout-changed".as_slice(), b"window-resized"] {
                 let observed = Rc::clone(&observed);
                 Events::new(
-                    core.events_borrow()
+                    server
+                        .events()
                         .dispatch(),
                 )
                 .add_sink(
@@ -1033,7 +1297,7 @@ mod tests {
                 );
             }
 
-            WindowResizes::new(core.server_borrow()).resize(window, requested, None, None);
+            WindowResizes::new(server).resize(window, requested, None, None);
 
             let pending = Some((requested, Size::default()));
             assert_eq!(
@@ -1073,8 +1337,10 @@ mod tests {
         #[test]
         fn deferred_recalculation_keeps_live_geometry_until_applied() {
             let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
+            let server = fixture
+                .fixture()
+                .borrow();
+            let mux = server.mux();
             let window = mux.with_registry(|registry| {
                 let pane = registry
                     .pane(fixture.pane())
@@ -1099,7 +1365,8 @@ mod tests {
                 width: 9,
                 height: 18,
             };
-            core.client_borrow()
+            server
+                .clients()
                 .with_clients_mut(|clients| {
                     let key = clients.client_keys()[0];
                     let client = clients
@@ -1112,7 +1379,8 @@ mod tests {
             let observed = Rc::new(RefCell::new(Vec::new()));
             let notifications = Rc::clone(&observed);
             Events::new(
-                core.events_borrow()
+                server
+                    .events()
                     .dispatch(),
             )
             .add_sink(
@@ -1123,7 +1391,7 @@ mod tests {
                         .push(())
                 }),
             );
-            let resizes = WindowResizes::new(core.server_borrow());
+            let resizes = WindowResizes::new(server);
 
             for _ in 0..2 {
                 resizes.recalculate(window, false);
@@ -1166,9 +1434,11 @@ mod tests {
         #[test]
         fn recalculation_excludes_each_unattached_flag_from_session_count() {
             let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let (key, session) = core
-                .client_borrow()
+            let server = fixture
+                .fixture()
+                .borrow();
+            let (key, session) = server
+                .clients()
                 .with_clients(|clients| {
                     let key = clients.client_keys()[0];
                     let session = clients
@@ -1178,10 +1448,11 @@ mod tests {
                         .unwrap();
                     (key, session)
                 });
-            let resizes = WindowResizes::new(core.server_borrow());
+            let resizes = WindowResizes::new(server);
             resizes.recalculate_all(false);
             assert_eq!(
-                core.mux_borrow()
+                server
+                    .mux()
                     .with_registry(|registry| registry
                         .session(session)
                         .unwrap()
@@ -1191,7 +1462,8 @@ mod tests {
 
             let flags = [ClientFlags::SUSPENDED, ClientFlags::DEAD, ClientFlags::EXIT];
             let observed = flags.map(|flag| {
-                core.client_borrow()
+                server
+                    .clients()
                     .with_clients_mut(|clients| {
                         let client = clients
                             .client_mut(key)
@@ -1199,7 +1471,8 @@ mod tests {
                         client.apply_flags(flag, client.flags());
                     });
                 resizes.recalculate_all(false);
-                core.mux_borrow()
+                server
+                    .mux()
                     .with_registry(|registry| {
                         registry
                             .session(session)
@@ -1214,11 +1487,11 @@ mod tests {
         /// Session status caches precede status-off decisions, including read-only and ignored clients.
         #[test]
         fn recalculation_refreshes_status_before_capturing_client_sizes() {
-            use crate::client::test_support::register_test_client_with_flags_and_session;
-
             let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let clients = core.client_borrow();
+            let server = fixture
+                .fixture()
+                .borrow();
+            let clients = server.clients();
             let (normal, session) = clients.with_clients(|clients| {
                 let key = clients.client_keys()[0];
                 let client = clients
@@ -1231,7 +1504,8 @@ mod tests {
                         .unwrap(),
                 )
             });
-            core.mux_borrow()
+            server
+                .mux()
                 .with_registry_mut(|registry| {
                     let session = registry
                         .session_mut(session)
@@ -1247,7 +1521,10 @@ mod tests {
             ];
             let mut expected = vec![(normal, false)];
             for (flags, height, status_off) in cases {
-                let key = register_test_client_with_flags_and_session(core, b"status", flags, Some(session));
+                let key = fixture
+                    .fixture()
+                    .ui()
+                    .client_with(b"status", flags, Some(session));
                 clients.with_clients_mut(|clients| {
                     let client = clients
                         .client_mut(key)
@@ -1265,9 +1542,10 @@ mod tests {
                 expected.push((key, status_off));
             }
 
-            WindowResizes::new(core.server_borrow()).recalculate_all(false);
+            WindowResizes::new(server).recalculate_all(false);
 
-            core.mux_borrow()
+            server
+                .mux()
                 .with_registry(|registry| {
                     let session = registry
                         .session(session)
@@ -1295,14 +1573,16 @@ mod tests {
         #[test]
         fn resizing_layout_preserves_pane_identity_and_fills_the_root() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let (window, left, right) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            let fixture = S::ServerFixture::new();
+            let server = fixture.borrow();
+            let (window, left, right) = S::split_window(server, 81, 24);
 
             // When
-            crate::server::layout_fix::resize_window_layout(core.server_borrow(), window, 101, 30);
+            crate::server::layout_fix::resize_window_layout(server, window, 101, 30);
 
             // Then
-            core.mux_borrow()
+            server
+                .mux()
                 .with_registry(|registry| {
                     let owner = registry
                         .window(window)
@@ -1328,8 +1608,8 @@ mod tests {
                     assert_eq!((root.sx, root.sy), (101, 30));
                     assert_eq!(first.sx + second.sx + 1, 101);
                     assert_eq!(second.xoff, (first.sx + 1) as i32);
-                    assert_eq!(tree.pane_key(left_cell), Some(left));
-                    assert_eq!(tree.pane_key(right_cell), Some(right));
+                    assert_eq!(crate::mux::test_support::layout_tree::pane_key(tree, left_cell), Some(left));
+                    assert_eq!(crate::mux::test_support::layout_tree::pane_key(tree, right_cell), Some(right));
                 });
         }
 
@@ -1338,12 +1618,15 @@ mod tests {
         fn recalculation_replaces_attachment_counts() {
             // Given
             let fixture = PaneFixture::new(1);
-            let core = fixture.core();
+            let server = fixture
+                .fixture()
+                .borrow();
 
             // When / Then
             for _ in 0..2 {
-                WindowResizes::new(core.server_borrow()).recalculate_all(false);
-                core.client_borrow()
+                WindowResizes::new(server).recalculate_all(false);
+                server
+                    .clients()
                     .with_registry_and_clients(|models, clients| {
                         let session = clients
                             .client_session(models, clients.client_keys()[0])
@@ -1356,15 +1639,16 @@ mod tests {
 
     mod client_snapshot {
         use super::*;
-        use crate::client::test_support::register_test_client_with_flags_and_session;
 
         /// Capture distinguishes current-only resizing, session membership and a missing current link.
         #[test]
         fn window_eligibility_keeps_current_and_membership_policies_separate() {
-            let fixture = crate::emulator::test_support::input::PaneFixture::new(1);
-            let core = fixture.core();
-            let (session, current, window) = core
-                .client_borrow()
+            let fixture = S::PaneFixture::new(1);
+            let server = fixture
+                .fixture()
+                .borrow();
+            let (session, current, window) = server
+                .clients()
                 .with_registry_and_clients(|models, clients| {
                     let session = clients
                         .client_session(models, clients.client_keys()[0])
@@ -1384,13 +1668,14 @@ mod tests {
                         window.unwrap(),
                     )
                 });
-            let (other, _, _) = crate::mux::layout::test_support::split_window(core, 81, 24);
+            let (other, _, _) = S::split_window(server, 81, 24);
             let mut sizes = ClientSizes::default();
-            sizes.capture(core.server_borrow(), None, Some(window), true);
+            sizes.capture(server, None, Some(window), true);
             assert!(sizes.clients[0].has_window && sizes.clients[0].is_eligible);
-            sizes.capture(core.server_borrow(), None, Some(other), false);
+            sizes.capture(server, None, Some(other), false);
             assert!(!sizes.clients[0].has_window && !sizes.clients[0].is_eligible);
-            core.mux_borrow()
+            server
+                .mux()
                 .with_registry_mut(|registry| {
                     registry
                         .session_mut(session)
@@ -1398,14 +1683,15 @@ mod tests {
                         .set_current_key(None);
                 });
 
-            sizes.capture(core.server_borrow(), None, Some(window), false);
+            sizes.capture(server, None, Some(window), false);
             assert!(sizes.clients[0].has_window && !sizes.clients[0].is_eligible);
-            sizes.capture(core.server_borrow(), Some(session), Some(window), false);
+            sizes.capture(server, Some(session), Some(window), false);
             assert!(sizes.clients[0].has_window && sizes.clients[0].is_eligible);
-            sizes.capture(core.server_borrow(), None, Some(window), true);
+            sizes.capture(server, None, Some(window), true);
             assert!(!sizes.clients[0].is_eligible);
 
-            core.mux_borrow()
+            server
+                .mux()
                 .with_registry_mut(|registry| {
                     registry
                         .session_mut(session)
@@ -1418,9 +1704,11 @@ mod tests {
         #[test]
         fn short_terminal_height_wraps_without_retaining_a_previous_snapshot() {
             // Given
-            let fixture = crate::mux::test_support::RegisteredSession::new(0);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
+            let fixture = S::RegisteredSession::new(0);
+            let server = fixture
+                .fixture()
+                .borrow();
+            let mux = server.mux();
             let definition = crate::config::options::OptionDef::find(b"status").unwrap();
             let globals = mux.globals();
             globals
@@ -1433,13 +1721,12 @@ mod tests {
                     .unwrap()
                     .set_status_geometry(2, 0);
             });
-            let key = register_test_client_with_flags_and_session(
-                core,
-                b"short",
-                ClientFlags::empty(),
-                Some(fixture.key()),
-            );
-            core.client_borrow()
+            let key = fixture
+                .fixture()
+                .ui()
+                .client_with(b"short", ClientFlags::empty(), Some(fixture.key()));
+            server
+                .clients()
                 .with_clients_mut(|clients| {
                     clients
                         .client_mut(key)
@@ -1457,7 +1744,7 @@ mod tests {
             // When
             let mut sizes = ClientSizes::default();
             for _ in 0..2 {
-                sizes.capture(core.server_borrow(), Some(fixture.key()), None, false);
+                sizes.capture(server, Some(fixture.key()), None, false);
 
                 // Then
                 assert_eq!(
@@ -1484,9 +1771,11 @@ mod tests {
         #[test]
         fn status_geometry_and_pixels_survive_capture() {
             // Given
-            let fixture = crate::mux::test_support::RegisteredSession::new(0);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
+            let fixture = S::RegisteredSession::new(0);
+            let server = fixture
+                .fixture()
+                .borrow();
+            let mux = server.mux();
             let definition = crate::config::options::OptionDef::find(b"status").unwrap();
             let globals = mux.globals();
             globals
@@ -1499,19 +1788,16 @@ mod tests {
                     .unwrap()
                     .set_status_geometry(2, 0);
             });
-            let normal = register_test_client_with_flags_and_session(
-                core,
-                b"normal",
-                ClientFlags::empty(),
-                Some(fixture.key()),
-            );
-            let control = register_test_client_with_flags_and_session(
-                core,
-                b"control",
-                ClientFlags::CONTROL,
-                Some(fixture.key()),
-            );
-            core.client_borrow()
+            let normal = fixture
+                .fixture()
+                .ui()
+                .client_with(b"normal", ClientFlags::empty(), Some(fixture.key()));
+            let control = fixture
+                .fixture()
+                .ui()
+                .client_with(b"control", ClientFlags::CONTROL, Some(fixture.key()));
+            server
+                .clients()
                 .with_clients_mut(|clients| {
                     for key in [normal, control] {
                         let tty = clients
@@ -1533,7 +1819,7 @@ mod tests {
 
             // When
             let mut sizes = ClientSizes::default();
-            sizes.capture(core.server_borrow(), Some(fixture.key()), None, false);
+            sizes.capture(server, Some(fixture.key()), None, false);
 
             // Then
             assert_eq!(
@@ -1575,12 +1861,13 @@ mod tests {
         #[test]
         fn recalculation_preserves_pending_geometry_without_an_active_pane() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = core
-                .mux_borrow()
+            let fixture = S::ServerFixture::new();
+            let server = fixture.borrow();
+            let key = server
+                .mux()
                 .with_registry_mut(|registry| {
-                    let mut window = crate::mux::window::test_support::window(
-                        &core,
+                    let mut window = crate::mux::test_support::window(
+                        server.mux(),
                         Size {
                             width: 80,
                             height: 24,
@@ -1593,16 +1880,18 @@ mod tests {
                         },
                         Size::default(),
                     );
-                    registry
-                        .window_registry_mut()
-                        .create_window(window)
+                    crate::mux::test_support::window_registry_mut::create_window(
+                        &mut registry.window_registry_mut(),
+                        window,
+                    )
                 });
 
             // When
-            WindowResizes::new(core.server_borrow()).recalculate(key, true);
+            WindowResizes::new(server).recalculate(key, true);
 
             // Then
-            core.mux_borrow()
+            server
+                .mux()
                 .with_registry(|registry| {
                     let window = registry
                         .window(key)
@@ -1643,9 +1932,11 @@ mod tests {
         #[test]
         fn fallback_keeps_scan_boundaries_and_clamps() {
             // Given
-            let fixture = crate::mux::test_support::RegisteredSession::new(0);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
+            let fixture = S::RegisteredSession::new(0);
+            let server = fixture
+                .fixture()
+                .borrow();
+            let mux = server.mux();
             let definition = crate::config::options::OptionDef::find(b"status").unwrap();
             let globals = mux.globals();
             globals
@@ -1691,13 +1982,8 @@ mod tests {
                 });
 
                 // When
-                let size = default_window_size(
-                    core.server_borrow(),
-                    None,
-                    fixture.key(),
-                    None,
-                    Some(WindowSizePolicy::Smallest),
-                );
+                let size =
+                    default_window_size(server, None, fixture.key(), None, Some(WindowSizePolicy::Smallest));
 
                 // Then
                 assert_eq!(

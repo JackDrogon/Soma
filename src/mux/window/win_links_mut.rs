@@ -199,12 +199,14 @@ impl<'a> WinLinksMut<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mux::test_support::MuxFixture;
 
     #[test]
     fn maximum_indexes_allocate_wrap_and_refuse_shuffling_without_changing_links() {
-        let core = crate::app::core::test_support::test_core();
-        let session = crate::mux::session::fixtures::register_session(&core, 0, b"limits", 0);
-        core.mux_borrow()
+        let fixture = MuxFixture::bare();
+        let session = crate::mux::test_support::register_session(fixture.mux(), 0, b"limits", 0);
+        fixture
+            .mux()
             .with_registry_mut(|registry| {
                 let maximum = WinLinksMut::new(registry)
                     .add_winlink(session, i32::MIN)
@@ -269,9 +271,10 @@ mod tests {
         #[test]
         fn duplicate_indexes_are_rejected_and_automatic_indexes_are_bound() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = crate::mux::session::fixtures::register_session(&core, 0, b"links", 0);
-            core.mux_borrow()
+            let fixture = MuxFixture::bare();
+            let session = crate::mux::test_support::register_session(fixture.mux(), 0, b"links", 0);
+            fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     let first = WinLinksMut::new(registry)
                         .add_winlink(session, 3)

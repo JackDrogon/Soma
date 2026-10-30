@@ -529,58 +529,56 @@ pub(super) fn format_cb_window_activity(tree: &mut FormatTree) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use crate::format::test_support::FormatFixture;
+
     mod linked_values {
         use super::super::{BString, format_cb_window_linked};
+        use super::FormatFixture;
         use crate::kernel::geometry::Size;
+        use crate::mux::test_support::{register_session, window as mux_window, window_registry_mut};
 
         #[test]
         fn linked_counts_same_session_and_cross_session_links_but_skips_other_windows() {
             for same_session in [true, false] {
-                let core = crate::app::core::test_support::test_core();
-                let first = crate::mux::session::fixtures::register_session(&core, 0, b"first", 0);
-                let second = crate::mux::session::fixtures::register_session(&core, 1, b"second", 0);
-                let window = crate::mux::window::test_support::window(&core, Size::default());
-                let unrelated = crate::mux::window::test_support::window(&core, Size::default());
-                let (window, unrelated, skipped, link) = core
-                    .mux_borrow()
-                    .with_registry_mut(|registry| {
-                        assert_eq!(registry.index_session(first), None);
-                        assert_eq!(registry.index_session(second), None);
-                        let window = registry
-                            .window_registry_mut()
-                            .create_window(window);
-                        let unrelated = registry
-                            .window_registry_mut()
-                            .create_window(unrelated);
-                        let skipped = registry
-                            .winlinks_mut()
-                            .add_winlink(first, 0)
-                            .unwrap();
-                        let link = registry
-                            .winlinks_mut()
-                            .add_winlink(first, 1)
-                            .unwrap();
-                        (window, unrelated, skipped, link)
-                    });
-                crate::server::window_lifecycle::set_link_window(core.server_borrow(), skipped, unrelated);
-                let mut tree = crate::format::test_support::tree(&core);
+                let fixture = FormatFixture::new();
+                let mux = fixture.mux();
+                let first = register_session(mux, 0, b"first", 0);
+                let second = register_session(mux, 1, b"second", 0);
+                let window = mux_window(mux, Size::default());
+                let unrelated = mux_window(mux, Size::default());
+                let (window, unrelated, skipped, link) = mux.with_registry_mut(|registry| {
+                    assert_eq!(registry.index_session(first), None);
+                    assert_eq!(registry.index_session(second), None);
+                    let window = window_registry_mut::create_window(&mut registry.window_registry_mut(), window);
+                    let unrelated =
+                        window_registry_mut::create_window(&mut registry.window_registry_mut(), unrelated);
+                    let skipped = registry
+                        .winlinks_mut()
+                        .add_winlink(first, 0)
+                        .unwrap();
+                    let link = registry
+                        .winlinks_mut()
+                        .add_winlink(first, 1)
+                        .unwrap();
+                    (window, unrelated, skipped, link)
+                });
+                crate::mux::window::Windows::new(mux).bind_link(skipped, unrelated);
+                let mut tree = fixture.tree();
                 assert_eq!(format_cb_window_linked(&mut tree), None);
                 tree.defaults_by_key(None, Some(first), Some(link), None);
                 assert_eq!(format_cb_window_linked(&mut tree), None);
 
-                crate::server::window_lifecycle::set_link_window(core.server_borrow(), link, window);
+                crate::mux::window::Windows::new(mux).bind_link(link, window);
                 assert_eq!(format_cb_window_linked(&mut tree), Some(BString::from("0")));
 
                 let owner = if same_session { first } else { second };
-                let extra = core
-                    .mux_borrow()
-                    .with_registry_mut(|registry| {
-                        registry
-                            .winlinks_mut()
-                            .add_winlink(owner, 2)
-                            .unwrap()
-                    });
-                crate::server::window_lifecycle::set_link_window(core.server_borrow(), extra, window);
+                let extra = mux.with_registry_mut(|registry| {
+                    registry
+                        .winlinks_mut()
+                        .add_winlink(owner, 2)
+                        .unwrap()
+                });
+                crate::mux::window::Windows::new(mux).bind_link(extra, window);
                 assert_eq!(format_cb_window_linked(&mut tree), Some(BString::from("1")));
             }
         }
@@ -588,41 +586,42 @@ mod tests {
 
     mod flag_values {
         use super::super::{BString, WinLinkFlags};
+        use super::FormatFixture;
         use crate::kernel::geometry::Size;
+        use crate::mux::test_support::{register_session, win_link, window, window_registry_mut};
 
         /// Given a zoomed window with bell and activity alerts, when expanded, then flags keep C order and escaping.
         #[test]
         fn zoom_and_alerts_preserve_printable_format_bytes() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = crate::mux::session::fixtures::register_session(&core, 0, b"flags", 0);
-            let mut window = crate::mux::window::test_support::window(
-                &core,
+            let fixture = FormatFixture::new();
+            let mux = fixture.mux();
+            let session = register_session(mux, 0, b"flags", 0);
+            let mut window = window(
+                mux,
                 Size {
                     width: 80,
                     height: 24,
                 },
             );
-            window.set_zoomed(true);
-            window.add_alerts(crate::mux::alerts::AlertFlags::BELL);
-            let (window, link) = core
-                .mux_borrow()
-                .with_registry_mut(|registry| {
-                    let window = registry
-                        .window_registry_mut()
-                        .create_window(window);
-                    let link = registry
-                        .winlinks_mut()
-                        .add_winlink(session, 0)
-                        .unwrap();
+            window::set_zoomed(&mut window, true);
+            window::add_alerts(&mut window, crate::mux::alerts::AlertFlags::BELL);
+            let (window, link) = mux.with_registry_mut(|registry| {
+                let window = window_registry_mut::create_window(&mut registry.window_registry_mut(), window);
+                let link = registry
+                    .winlinks_mut()
+                    .add_winlink(session, 0)
+                    .unwrap();
+                win_link::add_alerts(
                     registry
                         .winlink_mut(link)
-                        .unwrap()
-                        .add_alerts(WinLinkFlags::BELL | WinLinkFlags::ACTIVITY);
-                    (window, link)
-                });
-            crate::server::window_lifecycle::set_link_window(core.server_borrow(), link, window);
-            let mut tree = crate::format::test_support::tree(&core);
+                        .unwrap(),
+                    WinLinkFlags::BELL | WinLinkFlags::ACTIVITY,
+                );
+                (window, link)
+            });
+            crate::mux::window::Windows::new(mux).bind_link(link, window);
+            let mut tree = fixture.tree();
             tree.defaults_by_key(None, Some(session), Some(link), None);
 
             // When / Then
@@ -636,17 +635,24 @@ mod tests {
 
     mod layout_values {
         use super::super::{BString, format_cb_window_layout, format_cb_window_visible_layout};
-        use crate::emulator::test_support::input::PaneFixture;
+        use super::FormatFixture;
+        use crate::mux::test_support::layout_tree;
 
         /// Given a single-pane layout, when its builtins repeat, then bytes and the window-owned tree survive.
         #[test]
         fn layout_callbacks_preserve_the_tree_and_repeatable_bytes() {
             // Given
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let pane = fixture.pane();
-            let window = core
-                .mux_borrow()
+            let fixture = FormatFixture::new();
+            crate::config::test_support::install_non_command_defaults(
+                fixture
+                    .mux()
+                    .globals(),
+            );
+            let pane = fixture
+                .mux_fixture()
+                .linked_pane();
+            let window = fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     let key = registry
                         .pane(pane)
@@ -664,7 +670,7 @@ mod tests {
                         .set_size(root, 80, 24, 0, 0);
                     key
                 });
-            let mut tree = crate::format::test_support::tree(core);
+            let mut tree = fixture.tree();
             tree.defaults_by_key(None, None, None, Some(pane));
             // When / Then
             let expected = BString::from(
@@ -672,7 +678,8 @@ mod tests {
             );
             assert_eq!(format_cb_window_layout(&mut tree), Some(expected.clone()));
             assert_eq!(format_cb_window_visible_layout(&mut tree), Some(expected));
-            core.mux_borrow()
+            fixture
+                .mux()
                 .with_registry(|registry| {
                     let window = registry
                         .window(window)
@@ -680,12 +687,7 @@ mod tests {
                     let root = window
                         .layout_root()
                         .unwrap();
-                    assert_eq!(
-                        window
-                            .layout()
-                            .pane_key(root),
-                        Some(pane)
-                    );
+                    assert_eq!(layout_tree::pane_key(window.layout(), root), Some(pane));
                     assert_eq!(
                         window
                             .layout()

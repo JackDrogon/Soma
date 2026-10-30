@@ -114,11 +114,10 @@ unsafe fn close_from_procfs(lowest: RawFd) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::_exit;
-    use crate::process::test_support::{ForkAllocatorTrapGuard, OwnedChild, SignalMaskGuard};
     use nix::unistd::{ForkResult, fork};
     use rustix::io::fcntl_dupfd_cloexec;
     use rustix::process::{Resource, getrlimit, setrlimit};
+    use soma_test_harness::{_exit, ForkAllocatorTrapGuard, OwnedChild, SignalMaskGuard};
     use std::os::fd::IntoRawFd;
 
     #[derive(Clone, Copy, Debug)]

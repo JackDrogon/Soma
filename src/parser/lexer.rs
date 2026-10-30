@@ -1180,7 +1180,7 @@ mod tests {
     /// Given adjacent words, blanks and continuations, when punctuation is read, then only its byte is consumed.
     #[test]
     fn byte_tokens() {
-        let core = crate::app::core::test_support::test_core();
+        let environment = RefCell::new(Environment::default());
         for (source, tokens) in [
             (b"a;tail".as_slice(), vec![(Token::Word, 17, b"a".as_slice()), (Token::Semicolon, 17, b"")]),
             (b"a}tail", vec![(Token::Word, 17, b"a".as_slice()), (Token::CloseBrace, 17, b"")]),
@@ -1201,13 +1201,7 @@ mod tests {
             (b"\r;tail", vec![(Token::Word, 17, b"\r"), (Token::Semicolon, 17, b"")]),
             (b"\\; ;tail", vec![(Token::Word, 17, b";"), (Token::Semicolon, 17, b"")]),
         ] {
-            let mut lexer = Lexer::new(
-                BufferInput::new(source),
-                core.mux_borrow()
-                    .globals()
-                    .global_environment(),
-                17,
-            );
+            let mut lexer = Lexer::new(BufferInput::new(source), &environment, 17);
             for (token, line, expected) in tokens {
                 let mut words = Vec::new();
                 assert!(
@@ -1248,14 +1242,8 @@ mod tests {
     /// Given assignments before and after a name, when tokenized, then assignment classification uses NUL-cut bytes.
     #[test]
     fn word_roles() {
-        let core = crate::app::core::test_support::test_core();
-        let mut lexer = Lexer::new(
-            BufferInput::new(b"A=1 cmd B=2 C\0=3 D=4\0tail a'joined'"),
-            core.mux_borrow()
-                .globals()
-                .global_environment(),
-            17,
-        );
+        let environment = RefCell::new(Environment::default());
+        let mut lexer = Lexer::new(BufferInput::new(b"A=1 cmd B=2 C\0=3 D=4\0tail a'joined'"), &environment, 17);
         for (word, assignment) in [
             (b"A=1".as_slice(), true),
             (b"cmd", false),
@@ -1295,18 +1283,12 @@ mod tests {
     /// Given words at inline and block edges, when terminated or joined, then bytes and delimiters stay intact.
     #[test]
     fn word_edges() {
-        let core = crate::app::core::test_support::test_core();
+        let environment = RefCell::new(Environment::default());
         for length in [22, 23, 24, 62, 63, 64, 65, 127, 128, 4097] {
             let word = vec![b'x'; length];
             for suffix in [b"".as_slice(), b" ", b"\t", b"\n", b";", b"}"] {
                 let contents = [word.as_slice(), suffix].concat();
-                let mut lexer = Lexer::new(
-                    BufferInput::new(&contents),
-                    core.mux_borrow()
-                        .globals()
-                        .global_environment(),
-                    17,
-                );
+                let mut lexer = Lexer::new(BufferInput::new(&contents), &environment, 17);
                 assert_word(&mut lexer, &word, false);
                 assert_eq!(lexer.line(), 17);
                 let expected = match suffix {
@@ -1337,13 +1319,7 @@ mod tests {
                 let contents = [word.as_slice(), suffix].concat();
                 let expected =
                     [word.as_slice(), if suffix == b"\rtail " { b"\rtail" } else { b"tail" }].concat();
-                let mut lexer = Lexer::new(
-                    BufferInput::new(&contents),
-                    core.mux_borrow()
-                        .globals()
-                        .global_environment(),
-                    17,
-                );
+                let mut lexer = Lexer::new(BufferInput::new(&contents), &environment, 17);
                 assert_word(&mut lexer, &expected, false);
                 assert_eq!(lexer.line(), if suffix == b"\\\ntail " { 18 } else { 17 });
             }
@@ -1353,7 +1329,7 @@ mod tests {
     /// Given plain runs at arbitrary positions, when skipped across blocks, then every class stops at its boundary.
     #[test]
     fn run_edges() {
-        let core = crate::app::core::test_support::test_core();
+        let environment = RefCell::new(Environment::default());
         for (index, class) in [
             ByteClass::WordUnquoted,
             ByteClass::WordDoubleQuoted,
@@ -1370,13 +1346,7 @@ mod tests {
                     let contents = [vec![b'?'; prefix], vec![byte; length], b"\nnext".to_vec()].concat();
                     let mut source = BufferInput::new(&contents);
                     source.consume(prefix);
-                    let mut lexer = Lexer::new(
-                        source,
-                        core.mux_borrow()
-                            .globals()
-                            .global_environment(),
-                        0,
-                    );
+                    let mut lexer = Lexer::new(source, &environment, 0);
                     lexer.skip_plain_run(class);
                     assert_eq!(
                         lexer
@@ -1398,20 +1368,14 @@ mod tests {
     /// Given NUL and equals at block edges or byte zero, when lexed, then the NUL cut precedes assignment checks.
     #[test]
     fn nul_equals() {
-        let core = crate::app::core::test_support::test_core();
-        let mux = core.mux_borrow();
+        let environment = RefCell::new(Environment::default());
         for index in [0, 1, 62, 63, 64, 65, 127, 128] {
             for (nul, equals) in [(index, index + 1), (index + 1, index)] {
                 let mut word = vec![b'A'; 131];
                 word[nul] = 0;
                 word[equals] = b'=';
                 let contents = [word.as_slice(), b" tail\n"].concat();
-                let mut lexer = Lexer::new(
-                    BufferInput::new(&contents),
-                    mux.globals()
-                        .global_environment(),
-                    9,
-                );
+                let mut lexer = Lexer::new(BufferInput::new(&contents), &environment, 9);
                 assert_word(&mut lexer, &word[..nul], equals > 0 && equals < nul);
                 assert_word(&mut lexer, b"tail", false);
                 assert_eq!(lexer.line(), 9);
@@ -1421,23 +1385,13 @@ mod tests {
             for suffix in [b" ".as_slice(), b"", b"'tail' "] {
                 let contents = [word.as_slice(), suffix].concat();
                 let expected = [word.as_slice(), if suffix == b"'tail' " { b"tail" } else { b"" }].concat();
-                let mut lexer = Lexer::new(
-                    BufferInput::new(&contents),
-                    mux.globals()
-                        .global_environment(),
-                    0,
-                );
+                let mut lexer = Lexer::new(BufferInput::new(&contents), &environment, 0);
                 assert_word(&mut lexer, &expected, index != 0);
             }
         }
         for word in [b"1A=x".as_slice(), b"A-B=x", b"\x80=x", b"=x", b"A=x=y", b"A_1=x"] {
             let contents = [word, b" "].concat();
-            let mut lexer = Lexer::new(
-                BufferInput::new(&contents),
-                mux.globals()
-                    .global_environment(),
-                0,
-            );
+            let mut lexer = Lexer::new(BufferInput::new(&contents), &environment, 0);
             assert_word(&mut lexer, word, matches!(word, b"A=x=y" | b"A_1=x"));
         }
     }
@@ -1445,18 +1399,12 @@ mod tests {
     /// Given signed-char EOF markers, when read after or inside a word, then each marker is consumed without sticking.
     #[test]
     fn buffer_markers() {
-        let core = crate::app::core::test_support::test_core();
+        let environment = RefCell::new(Environment::default());
         for length in [1, 62, 63, 64, 65, 127, 128] {
             let word = vec![b'x'; length];
             for separator in [b"".as_slice(), b" "] {
                 let contents = [word.as_slice(), separator, b"\xfftail \xffafter"].concat();
-                let mut lexer = Lexer::new(
-                    BufferInput::new(&contents),
-                    core.mux_borrow()
-                        .globals()
-                        .global_environment(),
-                    17,
-                );
+                let mut lexer = Lexer::new(BufferInput::new(&contents), &environment, 17);
                 assert_word(&mut lexer, &word, false);
                 if !separator.is_empty() {
                     assert!(
@@ -1485,15 +1433,9 @@ mod tests {
     /// Given a read across offset 64, when pushed back, then a buffer rewinds the source byte rather than the supplied byte.
     #[test]
     fn buffer_push() {
-        let core = crate::app::core::test_support::test_core();
+        let environment = RefCell::new(Environment::default());
         let contents = [vec![b'x'; 64], b";tail".to_vec()].concat();
-        let mut lexer = Lexer::new(
-            BufferInput::new(&contents),
-            core.mux_borrow()
-                .globals()
-                .global_environment(),
-            0,
-        );
+        let mut lexer = Lexer::new(BufferInput::new(&contents), &environment, 0);
         lexer.skip_plain_run(ByteClass::WordUnquoted);
         assert_eq!(
             lexer
@@ -1574,7 +1516,6 @@ mod tests {
     /// These cases come from a differential run against glibc's `FILE`.
     mod file_input {
         use super::*;
-        use crate::app::core::test_support::test_core;
         use std::path::{Path, PathBuf};
 
         #[derive(Clone, Copy, Debug)]
@@ -1584,7 +1525,7 @@ mod tests {
         }
 
         fn scratch_file(case: &str, contents: &[u8]) -> PathBuf {
-            let directory = crate::test_support::repo_root()
+            let directory = soma_test_harness::repo_root()
                 .join("_ref/tmp")
                 .join(format!("cmd-parse-file-input-{case}-{}", std::process::id()));
             std::fs::create_dir_all(&directory).expect("failed to create scratch directory");
@@ -1663,16 +1604,11 @@ mod tests {
         #[test]
         fn sources_equal() {
             // Given
-            let fixture = test_core();
-            let core = &*fixture;
-            let mux = core.mux_borrow();
-            let globals = mux.globals();
-            globals
-                .global_environment()
+            let environment = RefCell::new(Environment::default());
+            environment
                 .borrow_mut()
                 .set(b"VAR", b"value with spaces", false);
-            globals
-                .global_environment()
+            environment
                 .borrow_mut()
                 .set(b"HOME", b"/lexer-home", false);
             let sources: &[&[u8]] = &[
@@ -1747,7 +1683,7 @@ mod tests {
                         at_end: false,
                     };
                     compare_sources(
-                        globals.global_environment(),
+                        &environment,
                         contents,
                         input,
                         &format!("corpus {index}, capacity {capacity:?}"),
@@ -1772,7 +1708,7 @@ mod tests {
         /// Given 0xff in file words at block edges, when lexed, then it remains data across refills.
         #[test]
         fn file_markers() {
-            let core = crate::app::core::test_support::test_core();
+            let environment = RefCell::new(Environment::default());
             for index in [0, 62, 63, 64, 65, 127, 128] {
                 let word = [vec![b'x'; index], b"\xfftail".to_vec()].concat();
                 let contents = [word.as_slice(), b" \xff\n"].concat();
@@ -1780,13 +1716,7 @@ mod tests {
                 for capacity in [1, 2, 3, 7, 64, 129, 8192] {
                     let mut input = FileInput::new(File::open(&path).expect("scratch file"));
                     input.reader = BufReader::with_capacity(capacity, File::open(&path).expect("scratch file"));
-                    let mut lexer = Lexer::new(
-                        input,
-                        core.mux_borrow()
-                            .globals()
-                            .global_environment(),
-                        0,
-                    );
+                    let mut lexer = Lexer::new(input, &environment, 0);
                     assert_word(&mut lexer, &word, false);
                     assert_word(&mut lexer, b"\xff", false);
                     assert!(
@@ -1804,16 +1734,10 @@ mod tests {
         fn file_push() {
             let contents = [vec![b'x'; 64], b";tail".to_vec()].concat();
             let path = scratch_file("block-push", &contents);
-            let core = crate::app::core::test_support::test_core();
+            let environment = RefCell::new(Environment::default());
             let mut input = FileInput::new(File::open(&path).expect("scratch file"));
             input.reader = BufReader::with_capacity(64, File::open(&path).expect("scratch file"));
-            let mut lexer = Lexer::new(
-                input,
-                core.mux_borrow()
-                    .globals()
-                    .global_environment(),
-                0,
-            );
+            let mut lexer = Lexer::new(input, &environment, 0);
             assert_eq!(
                 lexer
                     .source
@@ -1955,11 +1879,8 @@ mod tests {
         /// when buffer and file words are assembled, then only a valid name before the NUL cut assigns.
         #[test]
         fn assembled() {
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let globals = mux.globals();
-            globals
-                .global_environment()
+            let environment = RefCell::new(Environment::default());
+            environment
                 .borrow_mut()
                 .set(b"VAL", b"A=1", false);
             for prefix in [0, 62, 63, 64, 65, 127] {
@@ -1976,14 +1897,14 @@ mod tests {
                     (b"''=x", b"=x", false),
                 ] {
                     let bytes = [vec![b' '; prefix], source.to_vec(), b" tail".to_vec()].concat();
-                    let mut buffer = Lexer::new(BufferInput::new(&bytes), globals.global_environment(), 17);
+                    let mut buffer = Lexer::new(BufferInput::new(&bytes), &environment, 17);
                     assert_word(&mut buffer, expected, assignment);
                     assert_word(&mut buffer, b"tail", false);
                     let path = scratch_file("assembled", &bytes);
                     for capacity in [1, 3, 7, 64, 128] {
                         let file = File::open(&path).expect("scratch file");
                         let input = FileInput::from_reader(BufReader::with_capacity(capacity, file));
-                        let mut lexer = Lexer::new(input, globals.global_environment(), 17);
+                        let mut lexer = Lexer::new(input, &environment, 17);
                         assert_word(&mut lexer, expected, assignment);
                         assert_word(&mut lexer, b"tail", false);
                         assert_eq!(lexer.line(), 17);
@@ -1999,7 +1920,6 @@ mod tests {
     /// against glibc in the C and UTF-8 locales.
     mod lexer_character_classes {
         use super::*;
-        use crate::app::core::test_support::test_core;
 
         #[test]
         fn variable_names_are_ascii_letters_digits_and_underscores() {
@@ -2035,8 +1955,7 @@ mod tests {
         #[test]
         fn unicode_escapes_keep_locale_encoding_beyond_unicode() {
             // Given
-            let _ctype = test_core();
-            let mux = _ctype.mux_borrow();
+            let environment = RefCell::new(Environment::default());
             let cases: &[(&[u8], &[u8])] = &[
                 (b"u0000", b"\0"),
                 (b"u00e9", b"\xc3\xa9"),
@@ -2051,102 +1970,28 @@ mod tests {
             ];
             for &(source, expected) in cases {
                 // When / Then
-                assert_eq!(
-                    unicode_escape(
-                        mux.globals()
-                            .global_environment(),
-                        source
-                    ),
-                    Ok(expected.to_vec()),
-                    "{source:?}"
-                );
+                assert_eq!(unicode_escape(&environment, source), Ok(expected.to_vec()), "{source:?}");
             }
             for source in [b"uD800".as_slice(), b"uDFFF", b"U0000D800", b"U80000000", b"UFFFFFFFF"] {
                 // When / Then
                 let kind = source[0];
                 let expected = [b"invalid \\".as_slice(), &[kind], b" argument"].concat();
-                assert_eq!(
-                    unicode_escape(
-                        mux.globals()
-                            .global_environment(),
-                        source
-                    ),
-                    Err(expected),
-                    "{source:?}"
-                );
-                assert_eq!(
-                    unicode_escape(
-                        mux.globals()
-                            .global_environment(),
-                        b"u0041"
-                    ),
-                    Ok(b"A".to_vec()),
-                    "after {source:?}"
-                );
+                assert_eq!(unicode_escape(&environment, source), Err(expected), "{source:?}");
+                assert_eq!(unicode_escape(&environment, b"u0041"), Ok(b"A".to_vec()), "after {source:?}");
             }
         }
 
         #[test]
         fn unicode_escapes_take_hex_digits_in_either_case() {
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            assert_eq!(
-                unicode_escape(
-                    mux.globals()
-                        .global_environment(),
-                    b"u0041"
-                ),
-                Ok(b"A".to_vec())
-            );
-            assert_eq!(
-                unicode_escape(
-                    mux.globals()
-                        .global_environment(),
-                    b"u004a"
-                ),
-                Ok(b"J".to_vec())
-            );
-            assert_eq!(
-                unicode_escape(
-                    mux.globals()
-                        .global_environment(),
-                    b"U0000004B"
-                ),
-                Ok(b"K".to_vec())
-            );
-            assert_eq!(
-                unicode_escape(
-                    mux.globals()
-                        .global_environment(),
-                    b"u004G"
-                ),
-                Err(b"invalid \\u argument".to_vec())
-            );
-            assert_eq!(
-                unicode_escape(
-                    mux.globals()
-                        .global_environment(),
-                    b"U0000\xe941"
-                ),
-                Err(b"invalid \\U argument".to_vec())
-            );
+            let environment = RefCell::new(Environment::default());
+            assert_eq!(unicode_escape(&environment, b"u0041"), Ok(b"A".to_vec()));
+            assert_eq!(unicode_escape(&environment, b"u004a"), Ok(b"J".to_vec()));
+            assert_eq!(unicode_escape(&environment, b"U0000004B"), Ok(b"K".to_vec()));
+            assert_eq!(unicode_escape(&environment, b"u004G"), Err(b"invalid \\u argument".to_vec()));
+            assert_eq!(unicode_escape(&environment, b"U0000\xe941"), Err(b"invalid \\U argument".to_vec()));
             // A newline or the end of input rejects the word silently.
-            assert_eq!(
-                unicode_escape(
-                    mux.globals()
-                        .global_environment(),
-                    b"u00\n1"
-                ),
-                Err(Vec::new())
-            );
-            assert_eq!(
-                unicode_escape(
-                    mux.globals()
-                        .global_environment(),
-                    b"u00"
-                ),
-                Err(Vec::new())
-            );
+            assert_eq!(unicode_escape(&environment, b"u00\n1"), Err(Vec::new()));
+            assert_eq!(unicode_escape(&environment, b"u00"), Err(Vec::new()));
         }
     }
 }

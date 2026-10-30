@@ -864,6 +864,7 @@ fn input_key_mouse(
 mod tests {
     use super::*;
     use crate::emulator::screen::Screen;
+    use crate::emulator::test_support::EmulatorFixture;
 
     mod mouse_modes {
         use super::*;
@@ -905,7 +906,7 @@ mod tests {
         #[test]
         fn mouse_keys_without_a_matching_event_are_ignored() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = EmulatorFixture::new();
             let pane = PaneId::new(7);
             let mouse = MouseEvent {
                 pane_id: None,
@@ -913,34 +914,20 @@ mod tests {
             };
 
             // When / Then
-            let settings = core
-                .server_borrow()
-                .with_input(None, |input| {
-                    input
-                        .emulator()
-                        .settings()
-                });
+            let settings = fixture
+                .emulator()
+                .settings();
             let mode = ScreenMode::MOUSE_STANDARD | ScreenMode::MOUSE_SGR;
             let mut bytes = Vec::new();
             let mut write = |chunk: &[u8]| bytes.extend_from_slice(chunk);
             assert_eq!(
-                input_key_pane(
-                    settings,
-                    core.format_borrow()
-                        .characters(),
-                    pane,
-                    mode,
-                    Key::MOUSE,
-                    None,
-                    &mut write
-                ),
+                input_key_pane(settings, fixture.characters(), pane, mode, Key::MOUSE, None, &mut write),
                 Ok(())
             );
             assert_eq!(
                 input_key_pane(
                     settings,
-                    core.format_borrow()
-                        .characters(),
+                    fixture.characters(),
                     pane,
                     mode,
                     Key::MOUSE,
@@ -955,14 +942,10 @@ mod tests {
         /// Positioned reports and ordinary keys use the same synchronous byte destination.
         #[test]
         fn supplied_mouse_position_and_key_mode_preserve_bytes() {
-            let core = crate::app::core::test_support::test_core();
-            let settings = core
-                .server_borrow()
-                .with_input(None, |input| {
-                    input
-                        .emulator()
-                        .settings()
-                });
+            let fixture = EmulatorFixture::new();
+            let settings = fixture
+                .emulator()
+                .settings();
             let pane = PaneId::new(7);
             let mouse = MouseEvent {
                 pane_id: Some(pane),
@@ -972,8 +955,7 @@ mod tests {
             let mut bytes = Vec::new();
             input_key_pane(
                 settings,
-                core.format_borrow()
-                    .characters(),
+                fixture.characters(),
                 pane,
                 ScreenMode::MOUSE_STANDARD | ScreenMode::MOUSE_SGR,
                 Key::MOUSE,
@@ -983,8 +965,7 @@ mod tests {
             .unwrap();
             input_key_pane(
                 settings,
-                core.format_borrow()
-                    .characters(),
+                fixture.characters(),
                 pane,
                 ScreenMode::CURSOR_KEYS,
                 Key::UP | KeyModifiers::CURSOR,
@@ -1047,10 +1028,8 @@ mod tests {
         use std::fmt::Write as _;
 
         use super::super::*;
-        use crate::app::core::CoreState;
-        use crate::app::role::server::tests::message::global_options_guard;
-        use crate::config::options::OptionDef;
         use crate::emulator::screen::Screen;
+        use crate::emulator::test_support::EmulatorFixture;
 
         /// Under the UTF-8 `LC_CTYPE` tmux selects.
         const EXPECTED_KEY_HASH: u64 = 732_314_923_613_899_546;
@@ -1112,9 +1091,9 @@ mod tests {
                 [b"\xc3\xa9".as_slice(), b"\xe2\x82\xac", b"\xf0\x9f\x98\x80"]
                     .into_iter()
                     .map(|bytes| {
-                        let packed = characters
-                            .pack(&Utf8Char::from_parts(bytes, 1))
-                            .expect("test registry has room");
+                        let packed =
+                            crate::kernel::test_support::pack(characters, &Utf8Char::from_parts(bytes, 1))
+                                .expect("test registry has room");
                         Key::from(u64::from(packed))
                     }),
             );
@@ -1158,17 +1137,13 @@ mod tests {
             0x41 | 0x1000_0000_0000,
         ];
 
-        fn encode(core: &CoreState, mode: ScreenMode, key: Key) -> String {
+        fn encode(fixture: &EmulatorFixture, mode: ScreenMode, key: Key) -> String {
             let mut bytes = Vec::new();
             let result = input_key_to(
-                core.server_borrow()
-                    .with_input(None, |input| {
-                        input
-                            .emulator()
-                            .settings()
-                    }),
-                core.format_borrow()
-                    .characters(),
+                fixture
+                    .emulator()
+                    .settings(),
+                fixture.characters(),
                 mode,
                 &mut InputKeyOutput(&mut |chunk| bytes.extend_from_slice(chunk)),
                 key,
@@ -1179,68 +1154,50 @@ mod tests {
 
         #[test]
         fn key_transcript_matches_the_c_shaped_encoder() {
-            let _guard = global_options_guard();
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
+            let fixture = EmulatorFixture::new();
             let mut transcript = String::new();
-            {
-                {
-                    let globals = mux.globals();
-                    let mut global_options = globals
-                        .global_options()
-                        .borrow_mut();
-                    for name in ["backspace", "extended-keys-format"] {
-                        let definition = OptionDef::find(name.as_bytes()).expect("key option is in the schema");
-                        global_options.set_default(definition, None);
+            input_key_build(fixture.characters());
+            let keys = keys(fixture.characters());
+            for format in [0, 1] {
+                fixture
+                    .emulator()
+                    .set_settings(EmulatorSettings {
+                        extended_keys_format: ExtendedKeysFormat::from(format),
+                        ..fixture
+                            .emulator()
+                            .settings()
+                    });
+                for mode in key_modes() {
+                    for key in &keys {
+                        let _ = writeln!(
+                            transcript,
+                            "{format} {:x} {:x}: {}",
+                            mode.bits(),
+                            u64::from(*key),
+                            encode(&fixture, mode, *key)
+                        );
                     }
                 }
-                input_key_build(
-                    core.format_borrow()
-                        .characters(),
-                );
-                let keys = keys(
-                    core.format_borrow()
-                        .characters(),
-                );
-                for format in [0, 1] {
-                    let options = mux
-                        .globals()
-                        .global_options();
-                    options
-                        .borrow_mut()
-                        .set_number(b"extended-keys-format", format);
-                    crate::emulator::test_support::input::refresh_settings(&core);
-                    for mode in key_modes() {
-                        for key in &keys {
-                            let _ = writeln!(
-                                transcript,
-                                "{format} {:x} {:x}: {}",
-                                mode.bits(),
-                                u64::from(*key),
-                                encode(&core, mode, *key)
-                            );
-                        }
-                    }
-                }
-                for backspace in BACKSPACE_VALUES {
-                    let options = mux
-                        .globals()
-                        .global_options();
-                    options
-                        .borrow_mut()
-                        .set_number(b"backspace", backspace as i64);
-                    crate::emulator::test_support::input::refresh_settings(&core);
-                    for mode in [ScreenMode::empty(), ScreenMode::EXTENDED_KEYS_2] {
-                        for modifiers in [KeyModifiers::empty(), KeyModifiers::META, KeyModifiers::CTRL] {
-                            let key = Key::BSPACE | modifiers;
-                            let _ = writeln!(
-                                transcript,
-                                "bspace {backspace:x} {:x} {:x}: {}",
-                                mode.bits(),
-                                u64::from(key),
-                                encode(&core, mode, key)
-                            );
-                        }
+            }
+            for backspace in BACKSPACE_VALUES {
+                fixture
+                    .emulator()
+                    .set_settings(EmulatorSettings {
+                        backspace: Key::from(backspace),
+                        ..fixture
+                            .emulator()
+                            .settings()
+                    });
+                for mode in [ScreenMode::empty(), ScreenMode::EXTENDED_KEYS_2] {
+                    for modifiers in [KeyModifiers::empty(), KeyModifiers::META, KeyModifiers::CTRL] {
+                        let key = Key::BSPACE | modifiers;
+                        let _ = writeln!(
+                            transcript,
+                            "bspace {backspace:x} {:x} {:x}: {}",
+                            mode.bits(),
+                            u64::from(key),
+                            encode(&fixture, mode, key)
+                        );
                     }
                 }
             }

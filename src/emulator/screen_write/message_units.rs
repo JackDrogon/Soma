@@ -109,9 +109,8 @@ mod tests {
     //! width, combining characters and the caller's cell attributes.
 
     use super::*;
-    use crate::emulator::test_support::screen_write::{
-        ScreenOptions, default_cell, occupied, render, row_bytes,
-    };
+    use crate::emulator::test_support::EmulatorFixture;
+    use crate::emulator::test_support::screen_write::{default_cell, occupied, render, row_bytes};
     use crate::kernel::attributes::CellAttributes;
     use crate::kernel::cell::GRID_DEFAULT_CELL;
     use crate::kernel::colour::AnsiColour;
@@ -141,18 +140,11 @@ mod tests {
     #[test]
     fn strlen_counts_columns_rather_than_bytes() {
         // A tab counts as one column even though nothing is drawn for it.
-        // Multibyte character widths require the fixture's UTF-8 LC_CTYPE.
-        let _options = ScreenOptions::install();
-        let width = screen_write_strlen(
-            _options
-                .core()
-                .mux_borrow()
-                .widths(),
-            |out| {
-                out.bytes(b"ab\tc");
-                out.bytes(WIDE);
-            },
-        );
+        let fixture = EmulatorFixture::new();
+        let width = screen_write_strlen(fixture.widths(), |out| {
+            out.bytes(b"ab\tc");
+            out.bytes(WIDE);
+        });
         assert_eq!(width, 6);
     }
 
@@ -326,17 +318,11 @@ mod tests {
         });
         assert_eq!(row_bytes(&rows[0]), b"ab\xe4\xb8\x96");
         let measured = {
-            let _options = ScreenOptions::install();
-            screen_write_strlen(
-                _options
-                    .core()
-                    .mux_borrow()
-                    .widths(),
-                |out| {
-                    out.bytes(b"ab");
-                    out.bytes(WIDE);
-                },
-            )
+            let fixture = EmulatorFixture::new();
+            screen_write_strlen(fixture.widths(), |out| {
+                out.bytes(b"ab");
+                out.bytes(WIDE);
+            })
         };
         assert_eq!(measured, 4, "what was written and what was measured disagree");
     }

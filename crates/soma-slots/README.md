@@ -26,7 +26,9 @@ Soma 的 session、window、pane、client 等模型对象和 runtime 的 I/O 资
 - slot 编号是 `u32`：需要追加新 slot 而编号空间耗尽时，`insert` 会 panic。
 - key 不保活值，也不含表身份；只能交给签发它的表解释。同一种 key 类型的不同表可能签发相等的 key。
 - 生产构建没有从数字构造 key 的入口。`test-support` 仅供测试夹具开启 `KeyData::from_parts`；宏生成的
-  `KeyType::from_parts` 只在声明方的 `cfg(test)` 中可用，其依赖须开启 `soma-slots/test-support`。
+  `KeyType::from_parts` 只在声明方的 `cfg(test)` 或声明方自己的 `test-support` feature 下存在（别的 crate 的测试夹具
+  经后者构造它的 key），所以声明方须声明 `test-support` feature（或经 check-cfg 声明该值），并让它与测试构建打开
+  `soma-slots/test-support`。
 - 伴随值生命周期独立；签发方删除值不会删除伴随值，复用 slot 前须显式 `take` 旧代数的伴随值。
 
 ```rust

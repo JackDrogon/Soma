@@ -336,39 +336,552 @@ pub(crate) fn free_pane_modes(server: ServerBorrow<'_>, pane: PaneKey) {
 
 #[cfg(test)]
 mod tests {
+    use crate::emulator::screen::Screen;
+    use crate::format::test_support::format_tree;
+    use crate::format::{FormatFlags, FormatTag, FormatTree};
+    use crate::kernel::PaneModeFacts;
+    use crate::kernel::model_key::PaneKey;
+    use crate::server::ServerBorrow;
+    use crate::server::test_support as S;
+    use crate::ui::mode::ModeCtx;
+    use crate::ui::mode::descriptor::WindowModeDescriptor;
+    use crate::ui::mode::descriptor::probe::{ModeFixture, ModeFormatContext};
+    use crate::ui::mode::id::ModeId;
+    use crate::ui::mode::panes::WindowPanesFlags;
+    use crate::ui::test_support as U;
+
+    fn free(context: &mut ModeCtx<'_>, (): ()) {
+        let input = context.input();
+        assert_eq!(
+            input
+                .formats()
+                .pane_mode_facts(context.pane_key()),
+            Some(PaneModeFacts::default())
+        );
+        context
+            .ui()
+            .mux()
+            .with_registry_mut(|_| ());
+    }
+
+    fn formats(context: &ModeFormatContext<'_>, tree: &mut FormatTree) {
+        let borrow = tree.borrow();
+        assert!(
+            borrow
+                .pane_mode_facts(context.pane())
+                .unwrap()
+                .active
+        );
+        let mux = borrow.mux();
+        drop(
+            mux.mux()
+                .registry()
+                .borrow_mut(),
+        );
+        drop(
+            context
+                .panes()
+                .records()
+                .borrow_mut(),
+        );
+        tree.add(b"mode-port-witness", |value| value.bytes(b"borrow-ended"));
+    }
+
+    static MODE: ModeFixture = {
+        let mut mode = ModeFixture::new(&MODE, "port-mode", WindowPanesFlags::HIDE_PANE_STATUS, free);
+        mode.set_formats(Some(formats));
+        mode
+    };
+
+    fn insert_mode(server: ServerBorrow<'_>, key: PaneKey, descriptor: &'static WindowModeDescriptor) -> ModeId {
+        let instance = U::ui_borrow::new_mode_instance(server.ui());
+        let entry = server
+            .mux()
+            .with_registry(|registry| {
+                U::mode_entry::new(
+                    registry
+                        .pane(key)
+                        .unwrap(),
+                    None,
+                    descriptor,
+                    instance,
+                )
+            });
+        server
+            .ui()
+            .with_pane_ui_mut(key, |ui| U::pane_ui::insert_mode_entry(ui, 0, entry))
+            .unwrap()
+    }
+
+    #[test]
+    fn visible_screen_ports_choose_initialized_mode_then_return_to_base() {
+        let fixture = S::ServerFixture::new();
+        let server = fixture.borrow();
+        let pane = U::pane(server.ui(), Size::default());
+        server
+            .mux()
+            .with_registry_and_screens_mut(|_, screens| {
+                screens
+                    .get_mut(pane)
+                    .unwrap()
+                    .base_mut()
+                    .set_cursor_x(1)
+            });
+        assert_eq!(
+            server
+                .visible_screens()
+                .read(pane, Screen::cursor_x),
+            Some(1)
+        );
+        let mut screen = Screen::default();
+        screen.set_cursor_x(7);
+        crate::ui::mode::test_support::install_mode_screen(server.ui(), pane, screen);
+        let pending = insert_mode(server, pane, MODE.descriptor());
+        assert!(
+            server
+                .ui()
+                .pane_mode_active(pane)
+        );
+        assert_eq!(
+            server
+                .visible_screens()
+                .read(pane, Screen::cursor_x),
+            Some(7)
+        );
+        server
+            .visible_screens()
+            .write(pane, |screen| screen.set_cursor_x(8));
+        assert_eq!(
+            server
+                .visible_screens()
+                .read(pane, Screen::cursor_x),
+            Some(8)
+        );
+        server
+            .ui()
+            .with_pane_ui_mut(pane, |ui| {
+                assert_eq!(ui.remove_mode_from_stack(0), pending);
+                U::pane_ui::take_mode_entry(ui, pending)
+            });
+        crate::server::window_lifecycle::free_pane_modes(server, pane);
+        assert_eq!(
+            server
+                .visible_screens()
+                .read(pane, Screen::cursor_x),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn mode_defaults_and_free_callbacks_run_after_storage_borrows_end() {
+        let fixture = S::ServerFixture::new();
+        let pane = U::pane(
+            fixture
+                .borrow()
+                .ui(),
+            Size::default(),
+        );
+        insert_mode(fixture.borrow(), pane, MODE.descriptor());
+        let mut tree = FormatTree::new(
+            fixture
+                .borrow()
+                .formats(),
+            None,
+            None,
+            FormatTag::None,
+            FormatFlags::empty(),
+        );
+        format_tree::add_pane_mode_defaults(&mut tree, pane);
+        assert_eq!(tree.expand(b"#{mode-port-witness}"), b"borrow-ended");
+        crate::server::window_lifecycle::free_pane_modes(fixture.borrow(), pane);
+        assert_eq!(
+            fixture
+                .borrow()
+                .formats()
+                .pane_mode_facts(pane),
+            Some(PaneModeFacts::default())
+        );
+    }
+
+    mod target_recovery {
+        use crate::events::NotificationData;
+        use crate::kernel::target::ResolvedTarget;
+        use crate::server::test_support as S;
+
+        /// C restores a valid saved target, then pane/link, then session/window, session and default, rejecting a rebound index (events-payload.c:206-268).
+        #[test]
+        fn target_recovery_prefers_pane_then_saved_link_and_rejects_a_rebound_index() {
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = S::ServerFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            crate::config::test_support::install_non_command_defaults(mux.globals());
+            let saved = mux.with_registry_mut(|registry| {
+                crate::mux::test_support::indexed_session(registry, b"saved", 0, 1)
+            });
+            let recent = mux.with_registry_mut(|registry| {
+                crate::mux::test_support::indexed_session(registry, b"recent", 0, 2)
+            });
+            let saved_link = S::link_window(fixture.borrow(), saved, 3, b"saved-window");
+            let other_link = S::link_window(fixture.borrow(), saved, 7, b"other-window");
+            let recent_link = S::link_window(fixture.borrow(), recent, 0, b"recent-window");
+            let (full, other, fallback) = mux.with_registry(|registry| {
+                (
+                    registry
+                        .targets()
+                        .winlink_target(saved_link),
+                    registry
+                        .targets()
+                        .winlink_target(other_link),
+                    registry
+                        .targets()
+                        .winlink_target(recent_link),
+                )
+            });
+            for (stored, expected_link, expected_pane) in [
+                (full, saved_link, full.pane),
+                (
+                    ResolvedTarget {
+                        pane: fallback.pane,
+                        ..full
+                    },
+                    recent_link,
+                    fallback.pane,
+                ),
+                (
+                    ResolvedTarget {
+                        pane: None,
+                        ..full
+                    },
+                    saved_link,
+                    full.pane,
+                ),
+                (
+                    ResolvedTarget {
+                        winlink: None,
+                        pane: None,
+                        window: other.window,
+                        ..full
+                    },
+                    other_link,
+                    other.pane,
+                ),
+                (
+                    ResolvedTarget {
+                        session: Some(saved),
+                        ..ResolvedTarget::EMPTY
+                    },
+                    saved_link,
+                    full.pane,
+                ),
+                (ResolvedTarget::EMPTY, recent_link, fallback.pane),
+            ] {
+                let mut payload = NotificationData::new();
+                payload.set_target_keys(mux, stored);
+                let mut restored = ResolvedTarget::ZEROED;
+                assert!(crate::events::test_support::notification_data::get_target(
+                    &payload,
+                    mux,
+                    &mut restored
+                ));
+                assert_eq!((restored.winlink, restored.pane), (Some(expected_link), expected_pane));
+            }
+
+            let mut payload = NotificationData::new();
+            payload.set_target_keys(mux, full);
+            crate::server::window_lifecycle::set_link_window(
+                fixture.borrow(),
+                saved_link,
+                other
+                    .window
+                    .unwrap(),
+            );
+            let mut restored = ResolvedTarget::ZEROED;
+            assert!(crate::events::test_support::notification_data::get_target(&payload, mux, &mut restored));
+            assert_eq!(restored.window, other.window);
+            assert_ne!(restored.window, full.window, "a reused index must not restore its old window identity");
+            assert_eq!(restored.pane, other.pane);
+        }
+    }
+
+    mod monitor_registry {
+        use std::cell::RefCell;
+
+        use crate::events::monitor::{
+            MonitorChange, MonitorNotifyFlags, MonitorRef, MonitorSet, MonitorTargetKind,
+        };
+        use crate::events::test_support as E;
+        use crate::kernel::model_key::{HookMonitorKey, MonitorKey};
+        use crate::mux::session::Sessions;
+        use crate::server::test_support as S;
+        use bstr::BString;
+
+        #[derive(Debug, PartialEq, Eq)]
+        struct Report {
+            name: Vec<u8>,
+            value: Vec<u8>,
+            last: Option<Vec<u8>>,
+        }
+
+        fn record_report(change: &MonitorChange, reports: &mut Vec<Report>) {
+            reports.push(Report {
+                name: change
+                    .name()
+                    .to_vec(),
+                value: change
+                    .value()
+                    .to_vec(),
+                last: E::monitor::last(change).map(|last| last.to_vec()),
+            });
+        }
+
+        /// One registered monitor set and the role that owns it.
+        ///
+        /// The runtime is declared last so it outlives the deadlines the set arms, and
+        /// every operation that can arm one runs inside it.
+        struct MonitorFixture {
+            core: S::ServerFixture,
+            reports: RefCell<Vec<Report>>,
+            key: MonitorKey,
+            destroyed: bool,
+            runtime: tokio::runtime::Runtime,
+        }
+
+        impl MonitorFixture {
+            fn new() -> Self {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                    .expect("monitor fixture runtime");
+                let core = S::ServerFixture::new();
+                let reports = RefCell::new(Vec::new());
+                let key = E::monitor::for_session(
+                    Sessions::new(
+                        core.borrow()
+                            .mux(),
+                    ),
+                    core.borrow()
+                        .events()
+                        .monitors()
+                        .monitors(),
+                    core.borrow()
+                        .mux()
+                        .deadlines(),
+                    None,
+                    HookMonitorKey::from_parts(1, 1).unwrap(),
+                );
+                Self {
+                    core,
+                    reports,
+                    key,
+                    destroyed: false,
+                    runtime,
+                }
+            }
+
+            /// The set the fixture's key names, with the state kept private in the monitor module.
+            fn with<R>(&self, read: impl FnOnce(&mut MonitorSet) -> R) -> R {
+                E::monitor::with(
+                    MonitorRef::new(
+                        self.core
+                            .borrow()
+                            .events()
+                            .monitors(),
+                        self.key,
+                    ),
+                    read,
+                )
+                .expect("the fixture's monitor is still registered")
+            }
+        }
+
+        impl Drop for MonitorFixture {
+            fn drop(&mut self) {
+                if !self.destroyed {
+                    MonitorRef::new(
+                        self.core
+                            .borrow()
+                            .events()
+                            .monitors(),
+                        self.key,
+                    )
+                    .remove();
+                }
+            }
+        }
+
+        /// C monitor.c:438,468 reports per target; Rust rechecks the link and formats after each report.
+        #[test]
+        fn all_window_reports_recheck_a_rebound_link_before_the_next_subscription() {
+            let fixture = MonitorFixture::new();
+            let mux = fixture
+                .core
+                .borrow()
+                .mux();
+            let _entered = fixture
+                .runtime
+                .enter();
+            let session = mux
+                .with_registry_mut(|models| crate::mux::test_support::indexed_session(models, b"session", 0, 0));
+            let link = S::link_window(
+                fixture
+                    .core
+                    .borrow(),
+                session,
+                0,
+                b"original",
+            );
+            let replacement = S::window(
+                fixture
+                    .core
+                    .borrow(),
+                crate::kernel::geometry::Size {
+                    width: 80,
+                    height: 24,
+                },
+            );
+            mux.with_registry_mut(|models| {
+                models
+                    .window_mut(replacement)
+                    .unwrap()
+                    .rename(BString::from(b"replacement"));
+            });
+            let monitor = MonitorRef::new(
+                fixture
+                    .core
+                    .borrow()
+                    .events()
+                    .monitors(),
+                fixture.key,
+            );
+            for name in [b"a", b"z"] {
+                monitor.subscribe(
+                    name,
+                    MonitorTargetKind::MONITOR_ALL_WINDOWS,
+                    -1,
+                    b"#{window_name}",
+                    MonitorNotifyFlags::INITIAL,
+                );
+            }
+            let now = fixture
+                .core
+                .borrow()
+                .events()
+                .turn_clock()
+                .now();
+            let mut scan = monitor.reports(now);
+            let change = scan
+                .next()
+                .expect("first subscription reports");
+            record_report(
+                &change,
+                &mut fixture
+                    .reports
+                    .borrow_mut(),
+            );
+            assert_eq!(change.name(), b"a");
+            crate::server::window_lifecycle::set_link_window(
+                fixture
+                    .core
+                    .borrow(),
+                link,
+                replacement,
+            );
+            let change = scan
+                .next()
+                .expect("next subscription sees the rebound link");
+            record_report(
+                &change,
+                &mut fixture
+                    .reports
+                    .borrow_mut(),
+            );
+            assert!(
+                scan.next()
+                    .is_none()
+            );
+
+            assert_eq!(
+                *fixture
+                    .reports
+                    .borrow(),
+                [
+                    Report {
+                        name: b"a".to_vec(),
+                        value: b"original".to_vec(),
+                        last: None
+                    },
+                    Report {
+                        name: b"z".to_vec(),
+                        value: b"replacement".to_vec(),
+                        last: None
+                    },
+                ]
+            );
+            let replacement_id = mux.with_registry(|models| {
+                models
+                    .window(replacement)
+                    .unwrap()
+                    .id()
+                    .get()
+            });
+            fixture.with(|set| {
+                let history = E::monitor::window_history(set, b"z").unwrap();
+                assert_eq!(history.len(), 1);
+                assert!(history[0] == (replacement_id, 0));
+            });
+        }
+    }
+
+    use super::{release_window, remove_link, set_link_window};
+    use crate::events::Events;
     use crate::kernel::border::BoxLines;
-    use crate::kernel::geometry::Point;
+    use crate::kernel::geometry::{Point, Size};
     use crate::language::CmdList;
+    use crate::mux::test_support::{model_registry, window, window_registry_mut};
+    use crate::mux::window::{PaneFlags, WindowFlags};
     use crate::process::EditorFile;
+    use crate::server::test_support::{RegisteredSession, probe};
     use crate::ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags, install_menu, prepare_window_menu};
-    use crate::ui::pane::prompt::PanePrompt;
     use crate::ui::prompt::options::PromptOptions;
     use crate::ui::prompt::{Prompt, PromptKind};
     use bstr::BString;
     use std::cell::Cell;
     use std::os::unix::ffi::OsStrExt;
     use std::rc::Rc;
-    use std::sync::Arc;
 
     /// Retained children gate parent reclamation; UI teardown precedes process/model destruction.
     #[test]
     fn reclaim_retires_ui_before_process_and_model_and_waits_for_last_pane() {
-        let core = crate::app::core::test_support::test_core();
-        crate::config::test_support::install_non_command_defaults(&core);
-        let server = core.server_borrow();
+        let fixture = Rc::new(S::ServerFixture::new());
+        crate::config::test_support::install_non_command_defaults(
+            fixture
+                .borrow()
+                .mux()
+                .globals(),
+        );
+        let server = fixture.borrow();
         let window = super::create_window(server, 80, 24, 0, 0);
         let first = crate::server::pane_create::add_pane(server, window, None, 0, Default::default());
         let last = crate::server::pane_create::add_pane(server, window, Some(first), 0, Default::default());
-        let mux = core.mux_borrow();
+        let mux = fixture
+            .borrow()
+            .mux();
         let pane_commands = Rc::new(CmdList::new(
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .queue()
                 .list_groups(),
             mux.widths(),
         ));
         let pane_lifetime = Rc::downgrade(&pane_commands);
         let window_commands = Rc::new(CmdList::new(
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .queue()
                 .list_groups(),
             mux.widths(),
@@ -388,7 +901,7 @@ mod tests {
                 .options_mut()
                 .set_default(definition, Some(window_commands));
         });
-        let root = crate::app::test_support::new_run_root("reclaim-order");
+        let root = soma_test_harness::new_run_root("reclaim-order");
         let path = root.join("process-owner");
         std::fs::write(&path, b"editor").unwrap();
         mux.with_pane_process_mut(last, |record| {
@@ -407,15 +920,16 @@ mod tests {
         });
         let retired = Rc::new(Cell::new(false));
         let seen = Rc::clone(&retired);
-        let cleanup = Arc::downgrade(&core.shared_state());
+        let cleanup = Rc::downgrade(&fixture);
         let process_path = path.clone();
         let pane_at_ui_drop = pane_lifetime.clone();
-        let callbacks = crate::app::test_support::prompt_release_witness(move || {
+        let callbacks = U::prompt_release_witness(move || {
             let core = cleanup
                 .upgrade()
                 .unwrap();
             assert_eq!(
-                core.ui_borrow()
+                core.borrow()
+                    .ui()
                     .with_pane_ui(last, |_| ()),
                 None
             );
@@ -423,7 +937,9 @@ mod tests {
             assert_eq!(pane_at_ui_drop.strong_count(), 1, "model was dropped before PaneUi");
             seen.set(true);
         });
-        let ui = core.ui_borrow();
+        let ui = fixture
+            .borrow()
+            .ui();
         let prompt = Prompt::new(
             ui.prompt(),
             PromptOptions {
@@ -432,11 +948,11 @@ mod tests {
             },
         );
         ui.with_pane_ui_mut(last, |ui| {
-            ui.install_prompt(prompt, Rc::new(PanePrompt::new(None, PromptKind::default())))
+            U::pane_ui::install_prompt(ui, prompt, Rc::new(U::pane_prompt::new(None, PromptKind::default())))
         });
         let parent_retired = Rc::new(Cell::new(false));
         let parent_seen = Rc::clone(&parent_retired);
-        let cleanup = Arc::downgrade(&core.shared_state());
+        let cleanup = Rc::downgrade(&fixture);
         let parent_at_ui_drop = window_lifetime.clone();
         let child_at_parent_drop = pane_lifetime.clone();
         let process_path = path.clone();
@@ -452,12 +968,13 @@ mod tests {
                 lines: BoxLines::BOX_LINES_SINGLE,
                 styles: [None; 3],
                 target: None,
-                callback: Some(crate::ui::overlay::probe::completion(move |_, _, _| {
+                callback: Some(crate::server::test_support::menu_probe::completion(move |_, _, _| {
                     let core = cleanup
                         .upgrade()
                         .unwrap();
                     assert_eq!(
-                        core.ui_borrow()
+                        core.borrow()
+                            .ui()
                             .with_window_ui(window, |_| ()),
                         None
                     );
@@ -465,7 +982,8 @@ mod tests {
                     assert_eq!(child_at_parent_drop.strong_count(), 0);
                     assert!(!process_path.exists());
                     assert_eq!(
-                        core.mux_borrow()
+                        core.borrow()
+                            .mux()
                             .screens()
                             .with_pane(last, |_| ()),
                         None
@@ -476,14 +994,14 @@ mod tests {
         );
         assert_eq!(install_menu(ui, window, menu), Some(()));
         mux.with_registry_mut(|registry| {
-            registry.detach_window_index(window);
+            model_registry::detach_window_index(registry, window);
             registry
                 .window_mut(window)
                 .unwrap()
                 .mark_destroyed();
             for pane in [first, last] {
-                registry.detach_pane_index(pane);
-                assert_eq!(registry.unpin_pane(pane), Ok(0));
+                model_registry::detach_pane_index(registry, pane);
+                assert_eq!(model_registry::unpin_pane(registry, pane), Ok(0));
             }
         });
         super::reclaim_window_storage(server, window);
@@ -514,5 +1032,1007 @@ mod tests {
                 .window_storage(window)
                 .is_none()
         }));
+    }
+
+    #[test]
+    fn detached_current_link_remains_addressable_until_session_teardown() {
+        let fixture = RegisteredSession::new(0);
+        let server = fixture
+            .fixture()
+            .borrow();
+        let mux = server.mux();
+        let link_key = mux.with_registry_mut(|registry| {
+            let key = registry
+                .winlinks_mut()
+                .add_winlink(fixture.key(), 0)
+                .unwrap();
+            registry
+                .session_mut(fixture.key())
+                .unwrap()
+                .set_current_key(Some(key));
+            key
+        });
+        crate::server::window_lifecycle::remove_link(server, link_key, None);
+        mux.with_registry(|registry| {
+            let session = registry
+                .session(fixture.key())
+                .unwrap();
+            let current = registry
+                .winlink(
+                    session
+                        .current_key()
+                        .unwrap(),
+                )
+                .unwrap();
+            assert!(
+                session
+                    .windows()
+                    .is_empty()
+            );
+            assert_eq!(session.current_key(), Some(link_key));
+            assert_eq!(current.index(), 0);
+            assert_eq!(current.key(), Some(link_key));
+        });
+        let owner = mux.with_registry_mut(|registry| {
+            registry
+                .session_mut(fixture.key())
+                .unwrap()
+                .assign_current(None);
+            registry.remove_winlink(link_key)
+        });
+        assert!(owner.is_some(), "deferred winlink owner disappeared");
+        mux.with_registry(|registry| {
+            let session = registry
+                .session(fixture.key())
+                .unwrap();
+            assert!(
+                session
+                    .current_key()
+                    .is_none()
+            );
+            assert!(
+                registry
+                    .winlink(link_key)
+                    .is_none(),
+                "teardown releases detached link storage"
+            );
+        });
+    }
+
+    #[test]
+    fn destroying_a_zoomed_window_discards_snapshots_without_restoring_pane_geometry() {
+        let fixture = S::ServerFixture::new();
+        let (window, left, right) = S::split_window(fixture.borrow(), 81, 24);
+        assert!(crate::server::window_zoom::zoom(fixture.borrow(), left));
+        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let observed = std::rc::Rc::clone(&changes);
+        Events::new(
+            fixture
+                .borrow()
+                .events()
+                .dispatch(),
+        )
+        .add_sink(b"window-layout-changed", probe::sink(move |_| observed.set(observed.get() + 1)));
+
+        release_window(fixture.borrow(), window, b"zoom teardown");
+
+        assert_eq!(changes.get(), 0);
+        fixture
+            .borrow()
+            .mux()
+            .with_registry(|registry| {
+                let owner = registry
+                    .window_storage(window)
+                    .unwrap();
+                assert!(owner.destroyed());
+                assert!(
+                    !owner
+                        .flags()
+                        .contains(WindowFlags::ZOOMED)
+                );
+                assert_eq!(owner.layout_root(), None);
+                assert_eq!(owner.saved_layout_root(), None);
+                for (key, width) in [(left, 81), (right, 40)] {
+                    let pane = registry
+                        .pane(key)
+                        .unwrap();
+                    assert_eq!(
+                        pane.size()
+                            .width,
+                        width
+                    );
+                    assert_eq!(pane.layout_cell(), None);
+                    assert_eq!(pane.saved_layout_cell(), None);
+                    assert!(
+                        !pane
+                            .flags()
+                            .contains(PaneFlags::ZOOMED)
+                    );
+                    assert!(
+                        pane.flags()
+                            .contains(PaneFlags::DESTROYED)
+                    );
+                }
+            });
+    }
+
+    mod teardown_order {
+        use super::*;
+        use crate::emulator::input::{InputOwner, InputParserHandle};
+        use crate::emulator::screen::Screen;
+        use std::cell::RefCell;
+
+        /// Given retained pane storage with live screens, when reclaim sees pins then zero pins,
+        /// then the first call is untouched and the final owner drops before its destroyed parent is reclaimed.
+        #[test]
+        fn final_reclaim_preserves_pinned_storage_and_frees_screens_before_owner_and_parent() {
+            // Given
+            let fixture = Rc::new(S::ServerFixture::new());
+            let mux = fixture
+                .borrow()
+                .mux();
+            let ui = fixture
+                .borrow()
+                .ui();
+            crate::config::test_support::install_non_command_defaults(
+                fixture
+                    .borrow()
+                    .mux()
+                    .globals(),
+            );
+            let key = U::pane(
+                fixture
+                    .borrow()
+                    .ui(),
+                Size::default(),
+            );
+            let parser = fixture
+                .borrow()
+                .with_input(None, |input| InputParserHandle::new(input, InputOwner::Pane(key)));
+            let input = parser.owner();
+            let characters_before = Rc::strong_count(
+                fixture
+                    .borrow()
+                    .formats()
+                    .characters(),
+            );
+            let mut base = Screen::default();
+            let mut status = Screen::default();
+            base.init(ui.screen_resources(), 2, 2, 0);
+            status.init(ui.screen_resources(), 2, 1, 0);
+            ui.with_pane_ui_mut(key, |ui| {
+                ui.border_status_line_mut()
+                    .cache_expanded(Some(BString::from("border")));
+            });
+            let window = mux.with_registry_and_screens_mut(|registry, screens| {
+                let pane = registry
+                    .pane_mut(key)
+                    .unwrap();
+                let screen = screens
+                    .get_mut(key)
+                    .unwrap();
+                assert!(
+                    screen
+                        .install_input_parser(parser)
+                        .is_none()
+                );
+                *screen.base_mut() = base;
+                *screen.status_screen_mut() = status;
+                let parent = pane
+                    .window_key()
+                    .unwrap();
+                model_registry::detach_pane_index(registry, key);
+                model_registry::detach_window_index(registry, parent);
+                registry
+                    .window_mut(parent)
+                    .unwrap()
+                    .mark_destroyed();
+                parent
+            });
+            assert_eq!(
+                Rc::strong_count(
+                    fixture
+                        .borrow()
+                        .formats()
+                        .characters()
+                ),
+                characters_before + 2
+            );
+            let log: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+            let callback_log = Rc::clone(&log);
+            let cleanup = Rc::downgrade(&fixture);
+            // A residual prompt is only an owner-drop witness, not the semantic destroy fixture: its bare
+            // drop runs no `on_free`, so the observation rides on its input capture.
+            let witness = U::prompt_release_witness(move || {
+                let core = cleanup
+                    .upgrade()
+                    .unwrap();
+                core.borrow()
+                    .mux()
+                    .with_registry(|registry| {
+                        assert!(
+                            registry
+                                .pane(key)
+                                .is_none()
+                        );
+                        assert!(
+                            registry
+                                .window_storage(window)
+                                .is_some()
+                        );
+                    });
+                assert_eq!(
+                    Rc::strong_count(
+                        core.borrow()
+                            .formats()
+                            .characters()
+                    ),
+                    characters_before
+                );
+                assert_eq!(
+                    core.borrow()
+                        .ui()
+                        .with_pane_ui(key, |_| ()),
+                    None
+                );
+                assert_eq!(S::registered_parser_count(core.borrow()), 1);
+                callback_log
+                    .borrow_mut()
+                    .extend([
+                        "owner removed at drop",
+                        "both screens freed at drop",
+                        "owner prompt capture released while parent retained",
+                    ]);
+            });
+            U::install_prompt_callbacks(
+                fixture
+                    .borrow()
+                    .ui(),
+                key,
+                witness,
+            );
+
+            // When / Then
+            crate::server::window_lifecycle::reclaim_pane(fixture.borrow(), key);
+            assert_eq!(S::registered_parser_count(fixture.borrow()), 1);
+            assert_eq!(
+                ui.emulator()
+                    .with_input_parser(input, |_| ()),
+                Some(())
+            );
+            assert_eq!(ui.with_pane_ui(key, |ui| ui.has_prompt()), Some(true));
+            ui.with_pane_ui_mut(key, |ui| {
+                assert_eq!(
+                    ui.border_status_line_mut()
+                        .expanded(),
+                    Some(&BString::from("border"))
+                );
+            });
+            mux.with_registry_and_screens_mut(|registry, screens| {
+                let pane = screens
+                    .get_mut(key)
+                    .unwrap();
+                assert_eq!(
+                    pane.base()
+                        .grid()
+                        .height(),
+                    2
+                );
+                assert_eq!(
+                    pane.status_screen()
+                        .grid()
+                        .height(),
+                    1
+                );
+                assert_eq!(model_registry::unpin_pane(registry, key), Ok(0));
+            });
+            assert!(
+                log.borrow()
+                    .is_empty()
+            );
+            log.borrow_mut()
+                .push("nonzero pins leave storage untouched");
+            crate::server::window_lifecycle::reclaim_pane(fixture.borrow(), key);
+            assert_eq!(S::registered_parser_count(fixture.borrow()), 0);
+            assert_eq!(
+                ui.emulator()
+                    .with_input_parser(input, |_| ()),
+                None
+            );
+            assert_eq!(ui.with_pane_ui(key, |_| ()), None);
+            assert_eq!(mux.with_pane_process(key, |_| ()), None);
+            assert_eq!(
+                mux.screens()
+                    .with_pane(key, |_| ()),
+                None
+            );
+            assert!(mux.with_registry(|registry| {
+                registry
+                    .window_storage(window)
+                    .is_none()
+            }));
+            log.borrow_mut()
+                .push("destroyed parent reclaimed");
+            assert_eq!(
+                *log.borrow(),
+                [
+                    "nonzero pins leave storage untouched",
+                    "owner removed at drop",
+                    "both screens freed at drop",
+                    "owner prompt capture released while parent retained",
+                    "destroyed parent reclaimed"
+                ]
+            );
+        }
+    }
+
+    mod lifecycle {
+        use super::*;
+        use crate::mux::test_support::window_empty;
+        use crate::mux::window::Windows;
+
+        /// Production creation registers spawn identity, detach retains it, and final reclamation takes it.
+        #[test]
+        fn process_companion_lives_until_final_pane_reclaim() {
+            let fixture = S::ServerFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let (_, key, _) = S::split_window(fixture.borrow(), 80, 24);
+            assert_eq!(
+                mux.with_pane_process(key, |record| record
+                    .process()
+                    .pid()),
+                Some(0)
+            );
+            mux.with_pane_process_mut(key, |record| {
+                record
+                    .process_mut()
+                    .set_pid(42)
+            })
+            .unwrap();
+            mux.with_registry_mut(|registry| {
+                model_registry::detach_pane_index(registry, key);
+                assert_eq!(model_registry::pane_pins(registry, key), Some(1));
+            });
+            crate::server::window_lifecycle::reclaim_pane(fixture.borrow(), key);
+            assert_eq!(
+                mux.with_pane_process(key, |record| record
+                    .process()
+                    .pid()),
+                Some(42)
+            );
+            mux.with_registry_mut(|registry| {
+                assert_eq!(model_registry::unpin_pane(registry, key), Ok(0));
+            });
+            crate::server::window_lifecycle::reclaim_pane(fixture.borrow(), key);
+            assert_eq!(
+                mux.with_pane_process(key, |record| record
+                    .process()
+                    .pid()),
+                None
+            );
+            assert!(mux.with_registry(|registry| {
+                registry
+                    .pane(key)
+                    .is_none()
+            }));
+        }
+
+        mod orchestration {
+            use super::*;
+
+            /// Given a retained window, when a temporary pin is released, then its original ownership remains.
+            #[test]
+            fn temporary_pins_balance_without_destroying_the_window() {
+                // Given
+                let fixture = S::ServerFixture::new();
+                let mux = fixture
+                    .borrow()
+                    .mux();
+                let key = mux.with_registry_mut(|registry| {
+                    let key =
+                        window_registry_mut::create_window(&mut registry.window_registry_mut(), window_empty());
+                    model_registry::pin_window(registry, key).unwrap();
+                    key
+                });
+
+                // When
+                Windows::new(mux).retain_window(key, b"temporary");
+                release_window(fixture.borrow(), key, b"temporary");
+
+                // Then
+                mux.with_registry(|registry| {
+                    assert_eq!(
+                        crate::mux::test_support::window_registry::window_references(
+                            &model_registry::window_registry(registry),
+                            key
+                        ),
+                        1,
+                        "original pin remains"
+                    );
+                    assert!(
+                        registry
+                            .window(key)
+                            .is_some(),
+                        "window is still registered"
+                    );
+                });
+            }
+        }
+    }
+
+    mod teardown {
+        use super::*;
+        use crate::ui::prompt::{PromptContinuation, continuation::probe::PromptProbe};
+
+        /// Given a pane prompt, when destroyed, then cleanup can re-enter after the destroyed flag commits.
+        #[test]
+        fn prompt_cleanup_observes_destroyed_storage_and_no_public_identity() {
+            // Given
+            let fixture = Rc::new(S::ServerFixture::new());
+            let pane = U::pane(
+                fixture
+                    .borrow()
+                    .ui(),
+                Size::default(),
+            );
+            let cleaned = Rc::new(std::cell::Cell::new(false));
+            let seen = Rc::clone(&cleaned);
+            let cleanup = Rc::downgrade(&fixture);
+            let prompt = Prompt::new(
+                fixture
+                    .borrow()
+                    .ui()
+                    .prompt(),
+                PromptOptions {
+                    continuation: Some(PromptContinuation::Probe(PromptProbe::new(
+                        (),
+                        Some(Box::new(move || {
+                            let core = cleanup
+                                .upgrade()
+                                .unwrap();
+                            assert_eq!(
+                                core.borrow()
+                                    .ui()
+                                    .with_pane_ui(pane, |ui| ui.has_prompt()),
+                                Some(false),
+                                "prompt ownership is released before cleanup"
+                            );
+                            core.borrow()
+                                .mux()
+                                .with_registry(|registry| {
+                                    let owner = registry
+                                        .pane(pane)
+                                        .unwrap();
+                                    assert!(
+                                        owner
+                                            .flags()
+                                            .contains(PaneFlags::DESTROYED),
+                                        "destroyed flag precedes cleanup"
+                                    );
+                                    assert_eq!(
+                                        registry.pane_key_by_id(owner.id()),
+                                        None,
+                                        "identity detaches before cleanup"
+                                    );
+                                });
+                            seen.set(true);
+                        })),
+                    ))),
+                    ..Default::default()
+                },
+            );
+            fixture
+                .borrow()
+                .ui()
+                .with_pane_ui_mut(pane, |ui| {
+                    let data = Rc::new(U::pane_prompt::new(None, PromptKind::PROMPT_TYPE_INVALID));
+                    U::pane_ui::install_prompt(ui, prompt, data)
+                });
+
+            // When
+            crate::server::window_lifecycle::destroy_pane(fixture.borrow(), pane);
+
+            // Then
+            assert!(cleaned.get(), "cleanup must run once during teardown");
+            assert_eq!(
+                fixture
+                    .borrow()
+                    .mux()
+                    .with_registry(|registry| model_registry::pane_pins(registry, pane)),
+                Some(1),
+                "the close barrier retains storage"
+            );
+            assert!(
+                fixture
+                    .borrow()
+                    .mux()
+                    .with_registry(|registry| crate::mux::test_support::pane::pending_lifecycle(
+                        registry
+                            .pane(pane)
+                            .unwrap()
+                    )
+                    .is_some()),
+                "reclaim waits for lifecycle dispatch"
+            );
+        }
+    }
+
+    mod creation {
+        use super::*;
+        use crate::mux::window::{ScrollbarMode, ScrollbarPosition};
+
+        /// Given inherited window options, when created, then identity, geometry and timers are initialized.
+        #[test]
+        fn creation_initializes_owned_state_and_registration() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = S::ServerFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let globals = mux.globals();
+            for name in [
+                b"pane-scrollbars".as_slice(),
+                b"pane-scrollbars-position",
+                b"monitor-silence",
+                b"monitor-activity",
+            ] {
+                globals
+                    .global_window_options()
+                    .borrow_mut()
+                    .set_default(crate::config::options::OptionDef::find(name).unwrap(), None);
+            }
+            let expected_scrollbar = (ScrollbarMode::Off, ScrollbarPosition::Right);
+            globals
+                .global_window_options()
+                .borrow_mut()
+                .set_number(b"monitor-activity", 1);
+
+            // When
+            let first = crate::server::window_lifecycle::create_window(fixture.borrow(), 81, 25, 0, 7);
+            let second = crate::server::window_lifecycle::create_window(fixture.borrow(), 40, 12, 9, 0);
+
+            // Then
+            for key in [first, second] {
+                assert_eq!(
+                    fixture
+                        .borrow()
+                        .ui()
+                        .with_window_ui(key, |_| ()),
+                    Some(())
+                );
+                assert!(mux.with_registry(|registry| {
+                    window::alerts_queued(
+                        registry
+                            .window(key)
+                            .unwrap(),
+                    )
+                }));
+            }
+            mux.with_registry(|registry| {
+                let window = registry
+                    .window(first)
+                    .unwrap();
+                assert_eq!(window.key(), Some(first), "registered key");
+                assert_eq!(registry.window_key_by_id(window.id()), Some(first), "public index");
+                assert_eq!(
+                    window.size(),
+                    Size {
+                        width: 81,
+                        height: 25
+                    },
+                    "cell dimensions"
+                );
+                assert_eq!(window.manual_size(), window.size(), "manual dimensions start at cell size");
+                assert_eq!(
+                    window.pixels(),
+                    Size {
+                        width: 16,
+                        height: 7
+                    },
+                    "defaults apply per axis"
+                );
+                assert_eq!(window.scrollbar(), expected_scrollbar, "inherited scrollbar options");
+                assert_eq!(window.last_layout(), None, "no previous layout");
+                assert!(window::silence_deadline_order(window).is_some(), "silence timer order");
+                assert!(window::name_deadline_order(window).is_some(), "name timer order");
+                assert!(
+                    window
+                        .offset_deadline_order()
+                        .is_some(),
+                    "offset timer order"
+                );
+                assert!(window::creation_time(window).as_second() > 0, "creation timestamp");
+                assert!(
+                    window
+                        .activity_time()
+                        .as_second()
+                        > 0,
+                    "activity timestamp"
+                );
+                let other = registry
+                    .window(second)
+                    .unwrap();
+                assert_ne!(window.id(), other.id(), "distinct public IDs");
+                assert_eq!(
+                    other.pixels(),
+                    Size {
+                        width: 9,
+                        height: 32
+                    },
+                    "vertical default"
+                );
+            });
+        }
+    }
+
+    mod menu_lifecycle {
+        use super::*;
+        use crate::kernel::key::Key;
+        use crate::mux::window::Windows;
+        use std::cell::RefCell;
+
+        #[test]
+        fn destroying_a_window_cancels_its_menu_after_layout_clear_and_before_pane_teardown() {
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = Rc::new(S::ServerFixture::new());
+            let (window, pane) = S::window_with_pane(fixture.borrow());
+            Windows::new(
+                fixture
+                    .borrow()
+                    .mux(),
+            )
+            .retain_window(window, b"menu lifecycle");
+            let log = Rc::new(RefCell::new(Vec::new()));
+            let notification_log = Rc::clone(&log);
+            Events::new(
+                fixture
+                    .borrow()
+                    .events()
+                    .dispatch(),
+            )
+            .add_sink(
+                b"window-closed",
+                probe::sink(move |context| {
+                    let mux = context
+                        .server()
+                        .mux();
+                    mux.with_registry(|registry| {
+                        let window_state = registry
+                            .window_storage(window)
+                            .unwrap();
+                        assert_eq!(registry.window_key_by_id(window_state.id()), Some(window));
+                        assert!(
+                            window_state
+                                .layout_root()
+                                .is_some()
+                        );
+                        assert!(!window_state.destroyed());
+                        let pane_state = registry
+                            .pane(pane)
+                            .unwrap();
+                        assert!(
+                            pane_state
+                                .layout_cell()
+                                .is_some()
+                        );
+                        assert!(
+                            !pane_state
+                                .flags()
+                                .contains(PaneFlags::DESTROYED)
+                        );
+                    });
+                    notification_log
+                        .borrow_mut()
+                        .push("window-closed");
+                }),
+            );
+            let prompt_log = Rc::clone(&log);
+            let prompt_root = Rc::downgrade(&fixture);
+            let prompt_alive = U::install_prompt_witness(
+                fixture
+                    .borrow()
+                    .ui(),
+                pane,
+                move || {
+                    let core = prompt_root
+                        .upgrade()
+                        .unwrap();
+                    core.borrow()
+                        .mux()
+                        .with_registry(|registry| {
+                            let pane_state = registry
+                                .pane(pane)
+                                .unwrap();
+                            assert!(
+                                pane_state
+                                    .flags()
+                                    .contains(PaneFlags::DESTROYED)
+                            );
+                            let window_state = registry
+                                .window_storage(window)
+                                .unwrap();
+                            assert!(
+                                !window_state
+                                    .panes()
+                                    .contains(&pane)
+                            );
+                            assert!(!window_state.destroyed());
+                        });
+                    prompt_log
+                        .borrow_mut()
+                        .push("pane-prompt-free");
+                },
+            );
+            let cancel_log = Rc::clone(&log);
+            let cancel_root = Rc::downgrade(&fixture);
+            S::install_menu(
+                fixture.borrow(),
+                window,
+                Box::new(move |supplied_server, index, key| {
+                    assert!(supplied_server.is_none());
+                    assert_eq!((index, key), (u32::MAX, Key::NONE));
+                    let core = cancel_root
+                        .upgrade()
+                        .unwrap();
+                    assert_eq!(
+                        core.borrow()
+                            .ui()
+                            .with_pane_ui(pane, |ui| ui.has_prompt()),
+                        Some(true)
+                    );
+                    core.borrow()
+                        .mux()
+                        .with_registry(|registry| {
+                            let window_state = registry
+                                .window_storage(window)
+                                .unwrap();
+                            assert_eq!(registry.window_key_by_id(window_state.id()), None);
+                            assert_eq!(window_state.layout_root(), None);
+                            assert_eq!(window_state.saved_layout_root(), None);
+                            assert!(!window_state.destroyed());
+                            assert!(
+                                window_state
+                                    .panes()
+                                    .contains(&pane)
+                            );
+                            let pane_state = registry
+                                .pane(pane)
+                                .unwrap();
+                            assert_eq!(pane_state.layout_cell(), None);
+                            assert!(
+                                !pane_state
+                                    .flags()
+                                    .contains(PaneFlags::DESTROYED)
+                            );
+                        });
+                    assert!(
+                        prompt_alive
+                            .upgrade()
+                            .is_some()
+                    );
+                    cancel_log
+                        .borrow_mut()
+                        .push("menu-cancel");
+                }),
+            );
+
+            release_window(fixture.borrow(), window, b"menu lifecycle");
+
+            assert_eq!(*log.borrow(), ["window-closed", "menu-cancel", "pane-prompt-free"]);
+            assert_eq!(
+                fixture
+                    .borrow()
+                    .ui()
+                    .with_pane_ui(pane, |ui| ui.has_prompt()),
+                Some(false)
+            );
+            fixture
+                .borrow()
+                .mux()
+                .with_registry(|registry| {
+                    let window_state = registry
+                        .window_storage(window)
+                        .unwrap();
+                    assert!(window_state.destroyed());
+                    assert_eq!(registry.window_key_by_id(window_state.id()), None);
+                    let pane_state = registry
+                        .pane(pane)
+                        .unwrap();
+                    assert!(
+                        pane_state
+                            .flags()
+                            .contains(PaneFlags::DESTROYED)
+                    );
+                });
+            drop(fixture);
+            assert_eq!(*log.borrow(), ["window-closed", "menu-cancel", "pane-prompt-free"]);
+        }
+    }
+
+    mod links {
+        use super::*;
+        use crate::mux::window::WinLinkMap;
+
+        /// Given pinned windows, when a link is attached twice, rebound and removed, then ownership balances.
+        #[test]
+        fn rebinding_and_removing_preserve_pins_and_reverse_links() {
+            // Given
+            let fixture = S::ServerFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let session = crate::mux::test_support::register_session(mux, 0, b"rebind", 0);
+            let (first, link) = crate::mux::test_support::window_and_link(
+                fixture
+                    .borrow()
+                    .mux(),
+                session,
+                0,
+            );
+            let (second, _) = crate::mux::test_support::window_and_link(
+                fixture
+                    .borrow()
+                    .mux(),
+                session,
+                1,
+            );
+
+            // When
+            set_link_window(fixture.borrow(), link, first);
+            set_link_window(fixture.borrow(), link, first);
+            mux.with_registry(|registry| {
+                assert_eq!(
+                    registry
+                        .window_usage(first)
+                        .unwrap()
+                        .links,
+                    1,
+                    "same-window attach is a no-op"
+                );
+                assert_eq!(
+                    registry
+                        .window(first)
+                        .unwrap()
+                        .winlinks(),
+                    &[link]
+                );
+            });
+            set_link_window(fixture.borrow(), link, second);
+
+            // Then
+            mux.with_registry(|registry| {
+                assert_eq!(
+                    registry
+                        .window_usage(first)
+                        .unwrap()
+                        .links,
+                    0
+                );
+                assert_eq!(
+                    registry
+                        .window_usage(first)
+                        .unwrap()
+                        .pins,
+                    1
+                );
+                let first_window = registry
+                    .window(first)
+                    .unwrap();
+                assert!(
+                    first_window
+                        .winlinks()
+                        .is_empty()
+                );
+                assert_eq!(
+                    registry
+                        .window(second)
+                        .unwrap()
+                        .winlinks(),
+                    &[link]
+                );
+                assert_eq!(
+                    registry
+                        .winlink(link)
+                        .unwrap()
+                        .window_key(),
+                    Some(second)
+                );
+            });
+
+            // When / Then
+            remove_link(fixture.borrow(), link, None);
+            mux.with_registry(|registry| {
+                assert_eq!(
+                    registry
+                        .session(session)
+                        .unwrap()
+                        .winlink_at_index(0),
+                    None
+                );
+                assert_eq!(
+                    registry
+                        .window_usage(second)
+                        .unwrap()
+                        .links,
+                    0
+                );
+                assert_eq!(
+                    registry
+                        .window_usage(second)
+                        .unwrap()
+                        .pins,
+                    1
+                );
+                let second_window = registry
+                    .window(second)
+                    .unwrap();
+                assert!(
+                    second_window
+                        .winlinks()
+                        .is_empty()
+                );
+            });
+        }
+
+        /// Given a detached map, when its link is removed, then only that map loses the index.
+        #[test]
+        fn detached_removal_leaves_the_session_map_untouched() {
+            // Given
+            let fixture = S::ServerFixture::new();
+            let session = crate::mux::test_support::register_session(
+                fixture
+                    .borrow()
+                    .mux(),
+                0,
+                b"detached",
+                0,
+            );
+            let (window, link) = crate::mux::test_support::window_and_link(
+                fixture
+                    .borrow()
+                    .mux(),
+                session,
+                3,
+            );
+            set_link_window(fixture.borrow(), link, window);
+            let mut detached = WinLinkMap::from([(3, link)]);
+
+            // When
+            remove_link(fixture.borrow(), link, Some(&mut detached));
+
+            // Then
+            assert!(detached.is_empty());
+            fixture
+                .borrow()
+                .mux()
+                .with_registry(|registry| {
+                    assert_eq!(
+                        registry
+                            .session(session)
+                            .unwrap()
+                            .winlink_at_index(3),
+                        Some(link)
+                    );
+                    assert_eq!(
+                        registry
+                            .window_usage(window)
+                            .unwrap()
+                            .links,
+                        0
+                    );
+                    assert_eq!(
+                        registry
+                            .window_usage(window)
+                            .unwrap()
+                            .pins,
+                        1
+                    );
+                });
+        }
     }
 }

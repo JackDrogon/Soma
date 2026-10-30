@@ -97,8 +97,8 @@ fn cmd_set_buffer_exec(cmd: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
 #[cfg(test)]
 mod tests {
     mod errors {
-        use crate::app::driver::{RoleDriver, run_role};
         use crate::command::queue::cmdq_next;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::kernel::client_flags::ClientFlags;
         use crate::kernel::error::Message;
         use crate::queue::cmdq_get_command;
@@ -109,7 +109,7 @@ mod tests {
         #[test]
         fn command_messages_keep_bytes() {
             run_role(|| async {
-                let core = crate::app::core::test_support::test_core();
+                let core = crate::command::test_support::test_core();
                 let globals = core
                     .mux_borrow()
                     .globals();
@@ -122,7 +122,7 @@ mod tests {
                     .buffer_use_case()
                     .set(b"original".to_vec(), Some(b"named"))
                     .unwrap();
-                let client = crate::control::test_support::queued_client(&core);
+                let client = crate::command::test_support::root::control::queued_client(&core);
                 core.client_borrow()
                     .with_clients_mut(|clients| {
                         clients
@@ -131,7 +131,7 @@ mod tests {
                             .apply_flags(ClientFlags::CONTROL | ClientFlags::UTF8, ClientFlags::empty());
                     });
                 let root = core.shared_state();
-                let mut driver = RoleDriver::start(core).unwrap();
+                let mut driver = IoFixture::start(core).unwrap();
                 for (command, expected) in [
                     (b"set-buffer -b '' data".as_slice(), b"empty buffer name".as_slice()),
                     (b"set-buffer -b raw-\\377 data", b"invalid buffer name: raw-\xff"),
@@ -150,7 +150,7 @@ mod tests {
 
                     cmdq_next(root.command_borrow(), Some(client), &mut driver.io_context());
 
-                    let replies = crate::control::test_support::replies(&root, client);
+                    let replies = crate::command::test_support::root::control::replies(&root, client);
                     assert!(
                         replies
                             .iter()

@@ -139,28 +139,19 @@ impl DrawingSource for DrawingScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emulator::screen_output::CellStyle;
+    use crate::emulator::test_support::EmulatorFixture;
     use crate::kernel::attributes::CellAttributes;
     use crate::kernel::cell::GRID_DEFAULT_CELL;
     use crate::kernel::colour::AnsiColour;
     use crate::kernel::colour::Colour;
-    use crate::kernel::geometry::{Point, Size};
+    use crate::kernel::geometry::Point;
     use crate::text::utf8::Utf8Char;
-    use crate::tty::term::TermCaps;
-    use crate::tty::test_support::Fixture;
-    use crate::tty::{Tty, TtyOutputCommand, test_support};
 
     #[test]
     fn recapture_reuses_rows_and_refreshes_extended_cells_after_shrinking() {
-        let core = test_support::drawing_core();
+        let fixture = EmulatorFixture::new();
         let mut screen = Screen::default();
-        screen.init(
-            core.ui_borrow()
-                .screen_resources(),
-            20,
-            4,
-            0,
-        );
+        screen.init(fixture.screen_resources(), 20, 4, 0);
         for row in 0..4 {
             screen
                 .grid_mut()
@@ -188,7 +179,7 @@ mod tests {
                     ..GRID_DEFAULT_CELL
                 },
             );
-        let before = crate::process::test_support::allocation_stats::count();
+        let before = soma_test_harness::allocation_count();
         drawing.capture_into(&screen, 2, 2);
         assert_eq!(
             drawing.cell(0, 2),
@@ -203,7 +194,7 @@ mod tests {
                 .grid()
                 .view_cell(0, 2)
         );
-        assert_eq!(crate::process::test_support::allocation_stats::count() - before, 0);
+        assert_eq!(soma_test_harness::allocation_count() - before, 0);
         assert_eq!(
             drawing
                 .lines
@@ -221,24 +212,9 @@ mod tests {
         #[test]
         fn snapshot_keeps_cursor_mode_selection_and_visible_rows() {
             // Given
-            let fixture = Fixture::new();
-            let core = fixture.core();
-            let definition = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
-            let globals = core
-                .mux_borrow()
-                .globals();
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_default(definition, None);
+            let fixture = EmulatorFixture::new();
             let mut screen = Screen::default();
-            screen.init(
-                core.ui_borrow()
-                    .screen_resources(),
-                4,
-                2,
-                10,
-            );
+            screen.init(fixture.screen_resources(), 4, 2, 10);
             screen
                 .grid_mut()
                 .view_set_cells(0, 0, &GRID_DEFAULT_CELL, b"old");
@@ -247,13 +223,7 @@ mod tests {
                 .view_set_cells(0, 1, &GRID_DEFAULT_CELL, b"new");
             screen
                 .grid_mut()
-                .view_scroll_region_up(
-                    core.ui_borrow()
-                        .history_clock(),
-                    0,
-                    1,
-                    Colour::Default,
-                );
+                .view_scroll_region_up(fixture.history_clock(), 0, 1, Colour::Default);
             screen.set_cursor(Point {
                 x: 2,
                 y: 1,
@@ -313,235 +283,5 @@ mod tests {
                 "bottom row was not blank"
             );
         }
-    }
-
-    /// Given a linked status cell, when drawn from a capture, then its OSC 8 bytes match the live screen.
-    #[test]
-    fn status_capture_draws_like_the_live_screen() {
-        // Given
-        let fixture = Fixture::new();
-        let core = fixture.core();
-        let extended_keys = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
-        let globals = core
-            .mux_borrow()
-            .globals();
-        globals
-            .global_options()
-            .borrow_mut()
-            .set_default(extended_keys, None);
-        let mut screen = Screen::default();
-        screen.init(
-            core.ui_borrow()
-                .screen_resources(),
-            20,
-            1,
-            0,
-        );
-        let links = screen
-            .hyperlinks()
-            .unwrap();
-        let link = links
-            .put(b"https://example.test/status", Some(b"status"))
-            .unwrap();
-        screen
-            .grid_mut()
-            .view_set_cell(
-                0,
-                0,
-                &Cell {
-                    character: Utf8Char::from_byte(b'S'),
-                    link: Some(link),
-                    ..GRID_DEFAULT_CELL
-                },
-            );
-        let drawing = DrawingScreen::capture(&screen, 0, 0);
-        let hyperlinks = screen
-            .hyperlinks()
-            .cloned();
-        let style = CellStyle::default().with_hyperlinks(hyperlinks.as_ref());
-        let key = fixture.client_key();
-        let mut outputs = Vec::new();
-
-        // When
-        for (source, style) in [(&screen as &dyn DrawingSource, None), (&drawing, Some(style))] {
-            fixture.with_registered_tty(|tty| {
-                *tty = Tty::new();
-                tty.set_client_identity(core.handle(), key);
-                let mut term = Box::new(TermCaps::new(b"test", None));
-                for capability in [
-                    b"cup=\x1b[%i%p1%d;%p2%dH".as_slice(),
-                    b"sgr0=\x1b[0m",
-                    b"el=\x1b[K",
-                    b"Hls=\x1b]8;id=%p1%s;%p2%s\x1b\\\\",
-                ] {
-                    term.apply(capability, false);
-                }
-                tty.install_term(term);
-                tty.set_size(
-                    Size {
-                        width: 20,
-                        height: 3,
-                    },
-                    tty.cell_pixels(),
-                );
-            });
-            core.client_borrow()
-                .output()
-                .send(
-                    key,
-                    TtyOutputCommand::DrawLine {
-                        screen: source,
-                        source: Point {
-                            x: 0,
-                            y: 0,
-                        },
-                        count: 20,
-                        destination: Point {
-                            x: 0,
-                            y: 2,
-                        },
-                        style,
-                    },
-                );
-            outputs.push(test_support::tty_bytes(core, key));
-        }
-
-        // Then
-        assert_eq!(outputs[0], outputs[1], "status capture changed the terminal bytes");
-        let open_link = b"\x1b]8;id=tmux1;https://example.test/status\x1b\\";
-        assert!(
-            outputs[0]
-                .windows(open_link.len())
-                .any(|bytes| bytes == open_link),
-            "live status drawing did not emit its hyperlink: {:?}",
-            outputs[0]
-        );
-    }
-
-    /// Given a line with ASCII, a wide character and colour, when captured, then drawing emits the live bytes.
-    #[test]
-    fn capture_draws_like_the_live_screen() {
-        // Given
-        let fixture = Fixture::new();
-        let extended_keys = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
-        let globals = fixture
-            .core()
-            .mux_borrow()
-            .globals();
-        let options = globals.global_options();
-        options
-            .borrow_mut()
-            .set_default(extended_keys, None);
-        let mut screen = Screen::default();
-        screen.init(
-            fixture
-                .core()
-                .ui_borrow()
-                .screen_resources(),
-            20,
-            3,
-            0,
-        );
-        let grid = screen.grid_mut();
-        grid.view_set_cells(0, 1, &GRID_DEFAULT_CELL, b"a");
-        grid.view_set_cell(
-            1,
-            1,
-            &Cell {
-                character: Utf8Char::from_parts("世".as_bytes(), 2),
-                ..GRID_DEFAULT_CELL
-            },
-        );
-        grid.view_set_padding(2, 1, Colour::Default);
-        grid.view_set_cell(
-            3,
-            1,
-            &Cell {
-                character: Utf8Char::from_byte(b'R'),
-                foreground: Colour::Basic(AnsiColour::Red),
-                ..GRID_DEFAULT_CELL
-            },
-        );
-        let drawing = DrawingScreen::capture(&screen, 1, 1);
-        let mut outputs = Vec::new();
-
-        // When
-        for source in [&screen as &dyn DrawingSource, &drawing] {
-            let key = fixture.client_key();
-            fixture
-                .core()
-                .client_borrow()
-                .with_clients_mut(|clients| {
-                    clients
-                        .client_mut(key)
-                        .unwrap()
-                        .mark_utf8();
-                });
-            fixture.with_registered_tty(|tty| {
-                *tty = Tty::new();
-                tty.set_client_identity(
-                    fixture
-                        .core()
-                        .handle(),
-                    key,
-                );
-                let mut term = Box::new(TermCaps::new(b"test", None));
-                for capability in [
-                    b"cup=\x1b[%i%p1%d;%p2%dH".as_slice(),
-                    b"setaf=\x1b[3%p1%dm",
-                    b"sgr0=\x1b[0m",
-                    b"el=\x1b[K",
-                    b"colors=8",
-                ] {
-                    term.apply(capability, false);
-                }
-                tty.install_term(term);
-                tty.set_size(
-                    Size {
-                        width: 20,
-                        height: 3,
-                    },
-                    tty.cell_pixels(),
-                );
-            });
-            let output = fixture
-                .core()
-                .client_borrow()
-                .output();
-            output.send(
-                key,
-                TtyOutputCommand::DrawLine {
-                    screen: source,
-                    source: Point {
-                        x: 0,
-                        y: 1,
-                    },
-                    count: 20,
-                    destination: Point {
-                        x: 0,
-                        y: 1,
-                    },
-                    style: None,
-                },
-            );
-            outputs.push(test_support::tty_bytes(fixture.core(), key));
-        }
-
-        // Then
-        assert_eq!(outputs[0], outputs[1], "captured drawing changed the terminal bytes");
-        assert!(
-            outputs[0]
-                .windows("a世".len())
-                .any(|bytes| bytes == "a世".as_bytes()),
-            "live drawing did not emit the wide character: {:?}",
-            outputs[0]
-        );
-        assert!(
-            outputs[0]
-                .windows(5)
-                .any(|bytes| bytes == b"\x1b[31m"),
-            "live drawing did not emit red: {:?}",
-            outputs[0]
-        );
     }
 }

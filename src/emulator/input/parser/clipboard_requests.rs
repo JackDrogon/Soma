@@ -6,8 +6,8 @@ use crate::emulator::input_effects::{InputEffect, InputEffects};
 use crate::emulator::input_notifications::InputNotice;
 use crate::emulator::screen_write::ScreenWriter;
 use crate::kernel::option_choices::{GetClipboard, SetClipboard};
-use crate::text::base64::{b64_ntop, b64_pton};
 use crate::platform::log::LogBytes;
+use crate::text::base64::{b64_ntop, b64_pton};
 use crate::text::c_string_bytes;
 
 /// Clipboard operations, borrowing the parser's pane and reply queue.
@@ -230,9 +230,6 @@ pub(crate) fn parse_osc_52(payload: &[u8]) -> Option<ClipboardRequest<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emulator::screen::Screen;
-    use crate::emulator::test_support::input::PaneFixture;
-    use crate::tty::TtyFlags;
 
     mod frozen_corpus {
         use super::*;
@@ -277,163 +274,6 @@ mod tests {
             let every = b"cpqs01234567cpqs01234567x;?";
             digest.record(parse_osc_52(every).map(|request| (request.selections, request.data)));
             digest.assert_frozen(597_872, 0xbd29_680d_a157_7b86);
-        }
-    }
-
-    mod osc52 {
-        use super::*;
-
-        /// A query in the same parse batch sees the buffer installed by the preceding OSC 52 set.
-        #[test]
-        fn same_batch_query_reads_the_new_clipboard() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let globals = core
-                .mux_borrow()
-                .globals();
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_number(b"set-clipboard", 2);
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_number(b"get-clipboard", 1);
-            crate::emulator::test_support::input::refresh_settings(core);
-            fixture.parse(b"\x1b]52;c;bmV3\x1b\\\x1b]52;c;?\x1b\\");
-            assert_eq!(fixture.replies(), b"\x1b]52;c;bmV3\x1b\\");
-            let buffers = core
-                .format_borrow()
-                .buffers();
-            assert_eq!(
-                buffers
-                    .get_top()
-                    .unwrap()
-                    .data(),
-                b"new"
-            );
-        }
-
-        /// Given binary clipboard data, when a later base64 payload is malformed, then the saved bytes stay.
-        #[test]
-        fn malformed_base64_preserves_the_previous_binary_clipboard() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            clipboard_terminal(&fixture);
-            fixture.parse(b"\x1b]52;c;AP8=\x1b\\");
-            let output = fixture.tty_bytes(0);
-            // When
-            fixture.parse(b"\x1b]52;c;!!!!\x1b\\");
-            // Then
-            let buffers = fixture
-                .core()
-                .format_borrow()
-                .buffers();
-            assert_eq!(
-                buffers
-                    .get_top()
-                    .unwrap()
-                    .data(),
-                b"\0\xff"
-            );
-            assert_eq!(fixture.tty_bytes(0), output, "invalid base64 produced clipboard output");
-        }
-
-        const GOLDEN_OSC52: &[u8] = b"S1;Mc;eA==;";
-        const GOLDEN_OSC52_MODE: &[u8] = b"S1;Mc;eA==;";
-
-        /// An attached terminal accepting clipboard writes from its pane.
-        fn clipboard_terminal(fixture: &PaneFixture) {
-            let core = fixture.core();
-            let globals = core
-                .mux_borrow()
-                .globals();
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_number(b"set-clipboard", 2);
-            crate::emulator::test_support::input::refresh_settings(core);
-            core.client_borrow()
-                .with_clients_mut(|clients| {
-                    for key in clients.client_keys() {
-                        let tty = clients
-                            .client_mut(key)
-                            .unwrap()
-                            .tty_mut();
-                        tty.term_mut()
-                            .apply(b"Ms=M%p1%s;%p2%s;", false);
-                        tty.insert_flags(TtyFlags::STARTED);
-                    }
-                });
-        }
-
-        /// Given an attached client, when OSC 52 sets the clipboard, then its TTY and paste buffer receive it.
-        #[test]
-        fn reaches_attached_clients() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            clipboard_terminal(&fixture);
-
-            // When
-            fixture.parse(b"\x1b]52;c;eA==\x1b\\");
-
-            // Then
-            assert_eq!(fixture.tty_bytes(0), GOLDEN_OSC52, "OSC 52 TTY changed");
-            let buffers = fixture
-                .core()
-                .format_borrow()
-                .buffers();
-            assert_eq!(
-                buffers
-                    .get_top()
-                    .unwrap()
-                    .data(),
-                b"x"
-            );
-        }
-
-        /// Given a visible mode, when OSC 52 sets the clipboard, then selection output uses that screen.
-        #[test]
-        fn mode_screen_takes_the_selection() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            clipboard_terminal(&fixture);
-            let mut screen = Screen::default();
-            screen.init(
-                fixture
-                    .core()
-                    .ui_borrow()
-                    .screen_resources(),
-                20,
-                5,
-                0,
-            );
-            crate::mux::window::test_support::install_mode_screen(fixture.core(), fixture.pane(), screen);
-
-            // When
-            fixture.parse(b"\x1b]52;c;eA==\x1b\\");
-
-            // Then
-            assert_eq!(fixture.tty_bytes(0), GOLDEN_OSC52_MODE, "mode OSC 52 TTY changed");
-            let buffers = fixture
-                .core()
-                .format_borrow()
-                .buffers();
-            assert_eq!(
-                buffers
-                    .get_top()
-                    .unwrap()
-                    .data(),
-                b"x"
-            );
         }
     }
 }

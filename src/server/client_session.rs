@@ -259,21 +259,21 @@ pub(crate) fn replace_lost_latest_client(server: ServerBorrow<'_>, lost: ClientK
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::client::test_support::{register_test_client_with_session, session};
-    use crate::events::{Events, probe};
+    use crate::events::Events;
     use crate::kernel::client_flags::ClientFlags;
-    use crate::mux::layout::test_support::split_window;
+    use crate::server::test_support::{self as S, probe};
     use crate::ui::redraw::ScreenRedraw;
 
-    fn populated_session(core: &CoreState, name: &[u8]) -> (SessionKey, WindowKey) {
-        let session = session(core, name);
-        let (window, _, _) = split_window(core, 80, 24);
-        core.ui_borrow()
+    fn populated_session(server: ServerBorrow<'_>, name: &[u8]) -> (SessionKey, WindowKey) {
+        let session = S::session(server, name);
+        let (window, _, _) = S::split_window(server, 80, 24);
+        server
+            .ui()
             .windows()
             .register(window);
-        let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
-        core.mux_borrow()
+        let link = crate::server::session_links::attach(server, session, window, 0).unwrap();
+        server
+            .mux()
             .with_registry_mut(|models| {
                 models
                     .session_mut(session)
@@ -288,15 +288,22 @@ mod tests {
     fn attachment_and_detachment_keep_effect_order() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let core = crate::app::core::test_support::test_core();
-        crate::command::test_support::initialize_options(&core);
-        let (old, _) = populated_session(&core, b"old");
-        let (new, window) = populated_session(&core, b"new");
-        let key = register_test_client_with_session(&core, b"attachment", old);
-        let view = ClientView::new(core.client_borrow(), key);
+        let fixture = S::ServerFixture::new();
+        let server = fixture.borrow();
+        crate::config::test_support::install_non_command_defaults(
+            server
+                .mux()
+                .globals(),
+        );
+        let (old, _) = populated_session(server, b"old");
+        let (new, window) = populated_session(server, b"new");
+        let key = fixture
+            .ui()
+            .client_with(b"attachment", ClientFlags::empty(), Some(old));
+        let view = ClientView::new(server.clients(), key);
         let mut steps = Vec::new();
 
-        change_session(core.server_borrow(), key, Some(new), |step| steps.push(step));
+        change_session(server, key, Some(new), |step| steps.push(step));
         view.read(|client| {
             assert_eq!(client.session_key(), Some(new));
             assert_eq!(client.last_session_key(), Some(old));
@@ -307,7 +314,8 @@ mod tests {
             );
         });
         assert_eq!(
-            core.mux_borrow()
+            server
+                .mux()
                 .with_registry(|models| models
                     .window(window)
                     .unwrap()
@@ -338,7 +346,7 @@ mod tests {
             ]
         );
         steps.clear();
-        change_session(core.server_borrow(), key, None, |step| steps.push(step));
+        change_session(server, key, None, |step| steps.push(step));
         assert_eq!(steps, ["attachment", "old-focus", "unattached", "socket"]);
         assert_eq!(view.read(Client::session_key), None);
         assert_eq!(view.read(Client::last_session_key), None);
@@ -347,21 +355,23 @@ mod tests {
     /// C server-client.c:356–365 reads the redraw scene after the session-change notification.
     #[test]
     fn same_session_redraw_reads_the_scene_after_notification() {
-        use crate::emulator::test_support::input::PaneFixture;
+        use crate::server::test_support::PaneFixture;
 
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let fixture = PaneFixture::new(1);
-        let core = fixture.core();
-        let key = core
-            .client_borrow()
+        let server = fixture
+            .fixture()
+            .borrow();
+        let key = server
+            .clients()
             .with_clients(|clients| clients.client_keys()[0]);
-        let view = ClientView::new(core.client_borrow(), key);
+        let view = ClientView::new(server.clients(), key);
         let session = view
             .read(Client::session_key)
             .unwrap();
-        let window = core
-            .mux_borrow()
+        let window = server
+            .mux()
             .with_registry(|models| {
                 let pane = models
                     .pane(fixture.pane())
@@ -370,9 +380,10 @@ mod tests {
                     .unwrap()
             });
         view.update(Client::request_redraw);
-        ScreenRedraw::new(core.ui_borrow()).screen(key);
+        ScreenRedraw::new(server.ui()).screen(key);
         assert!(
-            core.ui_borrow()
+            server
+                .ui()
                 .with_client_view(key, |client| {
                     client
                         .redraw_scene()
@@ -382,7 +393,7 @@ mod tests {
         );
         view.update(|client| client.apply_flags(ClientFlags::empty(), ClientFlags::ALL_REDRAW));
         let mut steps = Vec::new();
-        change_session(core.server_borrow(), key, Some(session), |step| steps.push(step));
+        change_session(server, key, Some(session), |step| steps.push(step));
         assert!(!steps.contains(&"redraw"));
         assert!(
             !view
@@ -391,7 +402,8 @@ mod tests {
         );
 
         let sink = Events::new(
-            core.events_borrow()
+            server
+                .events()
                 .dispatch(),
         )
         .add_sink(
@@ -411,7 +423,7 @@ mod tests {
             }),
         );
         steps.clear();
-        change_session(core.server_borrow(), key, Some(session), |step| steps.push(step));
+        change_session(server, key, Some(session), |step| steps.push(step));
         assert_eq!(
             &steps[steps.len() - 5..],
             ["session-changed", "redraw-scene", "redraw", "unattached", "socket"]
@@ -421,7 +433,8 @@ mod tests {
                 .contains(ClientFlags::REDRAW_WINDOW)
         );
         Events::new(
-            core.events_borrow()
+            server
+                .events()
                 .dispatch(),
         )
         .remove_sink(sink);
@@ -434,9 +447,17 @@ mod tests {
         use std::cell::RefCell;
         use std::rc::Rc;
 
-        fn sized_client(core: &CoreState, name: &[u8], session: SessionKey, width: u32) -> ClientKey {
-            let key = register_test_client_with_session(core, name, session);
-            ClientView::new(core.client_borrow(), key).update(|client| {
+        fn sized_client(fixture: &S::ServerFixture, name: &[u8], session: SessionKey, width: u32) -> ClientKey {
+            let key = fixture
+                .ui()
+                .client_with(name, ClientFlags::empty(), Some(session));
+            ClientView::new(
+                fixture
+                    .borrow()
+                    .clients(),
+                key,
+            )
+            .update(|client| {
                 client
                     .tty_mut()
                     .set_size(
@@ -450,8 +471,9 @@ mod tests {
             key
         }
 
-        fn set_latest(core: &CoreState, window: WindowKey, client: ClientKey) {
-            core.mux_borrow()
+        fn set_latest(server: ServerBorrow<'_>, window: WindowKey, client: ClientKey) {
+            server
+                .mux()
                 .with_registry_mut(|models| {
                     models
                         .window_mut(window)
@@ -460,8 +482,9 @@ mod tests {
                 });
         }
 
-        fn latest(core: &CoreState, window: WindowKey) -> Option<ClientKey> {
-            core.mux_borrow()
+        fn latest(server: ServerBorrow<'_>, window: WindowKey) -> Option<ClientKey> {
+            server
+                .mux()
                 .with_registry(|models| {
                     models
                         .window(window)
@@ -470,9 +493,10 @@ mod tests {
                 })
         }
 
-        fn touch(core: &CoreState, client: ClientKey, second: i64) {
+        fn touch(server: ServerBorrow<'_>, client: ClientKey, second: i64) {
             let time = Timestamp::from_second(second).unwrap();
-            ClientView::new(core.client_borrow(), client).update(|client| client.touch_activity(time));
+            ClientView::new(server.clients(), client)
+                .update(|client| crate::client::test_support::client::touch_activity(client, time));
         }
 
         /// C server-client.c:1263-1279 resizes a latest-policy window before client-active fires once.
@@ -480,10 +504,16 @@ mod tests {
         fn latest_resizes_before_client_active_and_skips_the_current_latest() {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            crate::command::test_support::initialize_options(&core);
-            let (session, window) = populated_session(&core, b"latest");
-            core.mux_borrow()
+            let fixture = S::ServerFixture::new();
+            let server = fixture.borrow();
+            crate::config::test_support::install_non_command_defaults(
+                server
+                    .mux()
+                    .globals(),
+            );
+            let (session, window) = populated_session(server, b"latest");
+            server
+                .mux()
                 .with_registry_mut(|models| {
                     models
                         .window_mut(window)
@@ -491,13 +521,14 @@ mod tests {
                         .options_mut()
                         .set_number(b"window-size", WindowSizePolicy::Latest as i64);
                 });
-            let previous = sized_client(&core, b"previous", session, 100);
-            let next = sized_client(&core, b"next", session, 120);
-            set_latest(&core, window, previous);
+            let previous = sized_client(&fixture, b"previous", session, 100);
+            let next = sized_client(&fixture, b"next", session, 120);
+            set_latest(server, window, previous);
             let observed = Rc::new(RefCell::new(Vec::new()));
             let recorded = Rc::clone(&observed);
             let sink = Events::new(
-                core.events_borrow()
+                server
+                    .events()
                     .dispatch(),
             )
             .add_sink(
@@ -521,13 +552,14 @@ mod tests {
                 }),
             );
 
-            update_latest_client(core.server_borrow(), next);
-            update_latest_client(core.server_borrow(), next);
+            update_latest_client(server, next);
+            update_latest_client(server, next);
 
-            assert_eq!(latest(&core, window), Some(next));
+            assert_eq!(latest(server, window), Some(next));
             assert_eq!(*observed.borrow(), [(Some(next), Some(120))]);
             Events::new(
-                core.events_borrow()
+                server
+                    .events()
                     .dispatch(),
             )
             .remove_sink(sink);
@@ -538,27 +570,32 @@ mod tests {
         fn lost_latest_is_replaced_by_the_most_recent_viewer_only() {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            crate::command::test_support::initialize_options(&core);
-            let (shared, shared_window) = populated_session(&core, b"shared");
-            let (_, abandoned_window) = populated_session(&core, b"abandoned");
-            let (other, other_window) = populated_session(&core, b"other");
-            let lost = sized_client(&core, b"lost", shared, 80);
-            let older = sized_client(&core, b"older", shared, 80);
-            let newer = sized_client(&core, b"newer", shared, 80);
-            let bystander = sized_client(&core, b"bystander", other, 80);
+            let fixture = S::ServerFixture::new();
+            let server = fixture.borrow();
+            crate::config::test_support::install_non_command_defaults(
+                server
+                    .mux()
+                    .globals(),
+            );
+            let (shared, shared_window) = populated_session(server, b"shared");
+            let (_, abandoned_window) = populated_session(server, b"abandoned");
+            let (other, other_window) = populated_session(server, b"other");
+            let lost = sized_client(&fixture, b"lost", shared, 80);
+            let older = sized_client(&fixture, b"older", shared, 80);
+            let newer = sized_client(&fixture, b"newer", shared, 80);
+            let bystander = sized_client(&fixture, b"bystander", other, 80);
             for (client, second) in [(older, 10), (newer, 20), (lost, 30), (bystander, 40)] {
-                touch(&core, client, second);
+                touch(server, client, second);
             }
-            set_latest(&core, shared_window, lost);
-            set_latest(&core, abandoned_window, lost);
-            set_latest(&core, other_window, bystander);
+            set_latest(server, shared_window, lost);
+            set_latest(server, abandoned_window, lost);
+            set_latest(server, other_window, bystander);
 
-            replace_lost_latest_client(core.server_borrow(), lost);
+            replace_lost_latest_client(server, lost);
 
-            assert_eq!(latest(&core, shared_window), Some(newer));
-            assert_eq!(latest(&core, abandoned_window), Some(lost));
-            assert_eq!(latest(&core, other_window), Some(bystander));
+            assert_eq!(latest(server, shared_window), Some(newer));
+            assert_eq!(latest(server, abandoned_window), Some(lost));
+            assert_eq!(latest(server, other_window), Some(bystander));
         }
     }
 }

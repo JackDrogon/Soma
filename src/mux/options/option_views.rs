@@ -189,14 +189,14 @@ impl<'a> OptionViews<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mux::test_support::{register_session, window_empty};
+    use crate::mux::test_support::{MuxFixture, register_session, window_empty};
     use crate::mux::window::Pane;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     #[test]
     fn live_stores_call_readers_and_writers_only_for_local_entries() {
-        let core = crate::app::core::test_support::test_core();
-        let mux = core.mux_borrow();
+        let fixture = MuxFixture::bare();
+        let mux = fixture.mux();
         for store in [
             mux.globals()
                 .global_options(),
@@ -209,7 +209,7 @@ mod tests {
                 .borrow_mut()
                 .set_string(b"@value", b"before-\xff", false);
         }
-        let session = register_session(&core, 0, b"options", 0);
+        let session = register_session(mux, 0, b"options", 0);
         let window = mux.with_registry_mut(|registry| {
             let session = registry
                 .session_mut(session)
@@ -230,7 +230,7 @@ mod tests {
                 .set_string(b"@value", b"before-\xff", false);
             registry.insert_pane(pane)
         });
-        let views = core.option_views();
+        let views = fixture.option_views();
         let owners = [
             (OptionOwner::Global, None),
             (OptionOwner::GlobalSession, None),
@@ -246,7 +246,8 @@ mod tests {
                 read_calls += 1;
                 assert_eq!(
                     entry.to_bytes(
-                        core.format_borrow()
+                        fixture
+                            .emulator()
                             .characters(),
                         None,
                         false

@@ -4,10 +4,8 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 
-# Unit tests run in the root package's `unit` target, which compiles the whole tree as one crate.
 [lib]
 path = "lib.rs"
-test = false
 bench = false
 
 [features]
@@ -43,6 +41,29 @@ jiff.workspace = true
 nix.workspace = true
 rustix.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+soma-test-harness.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+# Fixtures for this crate's tests only; a dev-dependency feature never reaches an ordinary build.
+soma-runtime = { workspace = true, features = ["test-support"] }
+soma-tmux-transport = { workspace = true, features = ["test-support"] }
+soma-kernel = { workspace = true, features = ["test-support"] }
+soma-resource-probe = { workspace = true, features = ["test-support"] }
+soma-language = { workspace = true, features = ["test-support"] }
+soma-queue = { workspace = true, features = ["test-support"] }
+soma-config = { workspace = true, features = ["test-support"] }
+soma-process = { workspace = true, features = ["test-support"] }
+soma-emulator = { workspace = true, features = ["test-support"] }
+soma-mux = { workspace = true, features = ["test-support"] }
+soma-tty = { workspace = true, features = ["test-support"] }
+soma-client = { workspace = true, features = ["test-support"] }
+soma-format = { workspace = true, features = ["test-support"] }
+soma-events = { workspace = true, features = ["test-support"] }
+soma-ui = { workspace = true, features = ["test-support"] }
+soma-control = { workspace = true, features = ["test-support"] }
+soma-server = { workspace = true, features = ["test-support"] }
+soma-command = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

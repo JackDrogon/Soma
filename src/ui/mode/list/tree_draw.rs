@@ -451,10 +451,12 @@ mod tests {
     use super::super::{ObjectTag, TreeItem, test_support};
     use super::*;
     use crate::config::options::OptionOwner;
-    use crate::emulator::test_support::screen_write::ScreenOptions;
+    use crate::emulator::test_support::grid::set_cell;
+    use crate::emulator::test_support::screen_write::collect_add;
     use crate::kernel::cell::Cell;
     use crate::kernel::model_key::PaneKey;
     use crate::text::utf8::Utf8Char;
+    use crate::ui::test_support::ScreenOptions;
 
     /// Given one screen, when two writes collect text, then leases end without committing until finish.
     #[test]
@@ -467,8 +469,8 @@ mod tests {
             .unwrap();
         let _entered = runtime.enter();
         let options = ScreenOptions::install();
-        let core = options.core();
-        let ui = core.ui_borrow();
+        let fixture = options.ui();
+        let ui = fixture.borrow();
         let tree = test_support::tree();
         let screen = tree.screen();
         tree.with_screen_mut(|screen| screen.init(ui.screen_resources(), 10, 2, 0));
@@ -478,10 +480,13 @@ mod tests {
         ui.with_writer(|borrow| {
             draw.write(borrow, |writer| {
                 for byte in b"ab" {
-                    writer.collect_add(&Cell {
-                        character: Utf8Char::from_byte(*byte),
-                        ..GRID_DEFAULT_CELL
-                    });
+                    collect_add(
+                        writer,
+                        &Cell {
+                            character: Utf8Char::from_byte(*byte),
+                            ..GRID_DEFAULT_CELL
+                        },
+                    );
                 }
             })
         });
@@ -493,10 +498,13 @@ mod tests {
         );
         ui.with_writer(|borrow| {
             draw.write(borrow, |writer| {
-                writer.collect_add(&Cell {
-                    character: Utf8Char::from_byte(b'c'),
-                    ..GRID_DEFAULT_CELL
-                });
+                collect_add(
+                    writer,
+                    &Cell {
+                        character: Utf8Char::from_byte(b'c'),
+                        ..GRID_DEFAULT_CELL
+                    },
+                );
             })
         });
         assert_eq!(draw.cursor(), Point::default(), "writes committed the pending run before finish");
@@ -551,8 +559,8 @@ mod tests {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = options.ui();
+            let ui = fixture.borrow();
             let tree = test_support::tree();
             let first = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"first", None, true);
             let second = tree.add(None, TreeItem::None, ObjectTag::Value(2), b"second", None, true);
@@ -564,10 +572,10 @@ mod tests {
             let layout = draw
                 .prepare_layout()
                 .unwrap();
-            let mut formats = FormatTree::new_with_defaults(core.format_borrow(), None, None, None, None, None);
+            let mut formats = FormatTree::new_with_defaults(ui.formats(), None, None, None, None, None);
             let inputs = FormatDrawInputs {
-                style_links: core
-                    .format_borrow()
+                style_links: ui
+                    .formats()
                     .style_links(),
                 screen_resources: ui.screen_resources(),
             };
@@ -608,11 +616,11 @@ mod tests {
 
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let fixture = crate::emulator::test_support::input::PaneFixture::new(0);
-            let core = fixture.core();
-            let ui = core.ui_borrow();
-            let mode =
-                crate::mux::window::test_support::install_mode_screen(core, fixture.pane(), Screen::default());
+            let fixture = crate::ui::test_support::PaneFixture::new(0);
+            let ui = fixture
+                .ui()
+                .borrow();
+            let mode = crate::ui::mode::test_support::install_mode_screen(ui, fixture.pane(), Screen::default());
             let mut tree = test_support::tree();
             let row = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"row", None, true);
             tree.build_lines(ui, &[row], 0);
@@ -662,7 +670,7 @@ mod tests {
                         prompt: BString::from("live> "),
                         input: BString::from("ok"),
                         message_format: Some(BString::from("#{message}")),
-                        continuation: Some(crate::app::test_support::inert_prompt_continuation()),
+                        continuation: Some(crate::ui::test_support::inert_prompt_continuation()),
                         ..PromptOptions::default()
                     },
                 );
@@ -713,11 +721,11 @@ mod tests {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let fixture = crate::emulator::test_support::input::PaneFixture::new(0);
-            let core = fixture.core();
-            let ui = core.ui_borrow();
-            let mode =
-                crate::mux::window::test_support::install_mode_screen(core, fixture.pane(), Screen::default());
+            let fixture = crate::ui::test_support::PaneFixture::new(0);
+            let ui = fixture
+                .ui()
+                .borrow();
+            let mode = crate::ui::mode::test_support::install_mode_screen(ui, fixture.pane(), Screen::default());
             let mut tree = test_support::tree();
             let row = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"row", None, true);
             tree.build_lines(ui, &[row], 0);
@@ -764,8 +772,8 @@ mod tests {
                     draw.draw_preview(
                         borrow,
                         &FormatDrawInputs {
-                            style_links: core
-                                .format_borrow()
+                            style_links: ui
+                                .formats()
                                 .style_links(),
                             screen_resources: ui.screen_resources(),
                         },
@@ -812,8 +820,8 @@ mod tests {
         fn empty_and_zero_sized_views_keep_the_screen() {
             // Given
             let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = options.ui();
+            let ui = fixture.borrow();
             for (has_row, width, height) in [(false, 8, 2), (true, 0, 2), (true, 8, 0)] {
                 let tree = test_support::tree();
                 if has_row {
@@ -832,20 +840,20 @@ mod tests {
                         .as_deref_mut()
                         .unwrap()
                         .init(ui.screen_resources(), 8, 2, 0);
-                    state
-                        .screen()
-                        .borrow_mut()
-                        .as_deref_mut()
-                        .unwrap()
-                        .grid_mut()
-                        .set_cell(
-                            0,
-                            0,
-                            &Cell {
-                                character: Utf8Char::from_byte(b'x'),
-                                ..Cell::default()
-                            },
-                        );
+                    set_cell(
+                        state
+                            .screen()
+                            .borrow_mut()
+                            .as_deref_mut()
+                            .unwrap()
+                            .grid_mut(),
+                        0,
+                        0,
+                        &Cell {
+                            character: Utf8Char::from_byte(b'x'),
+                            ..Cell::default()
+                        },
+                    );
                 }
 
                 // When
@@ -884,11 +892,11 @@ mod tests {
                 .unwrap();
             let _entered = runtime.enter();
             let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = options.ui();
+            let ui = fixture.borrow();
             {
-                let globals = core
-                    .mux_borrow()
+                let globals = ui
+                    .mux()
                     .globals();
                 let mut options = globals
                     .global_window_options()

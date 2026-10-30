@@ -4,14 +4,29 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 
-# Unit tests run in the root package's `unit` target, which compiles the whole tree as one crate.
 [lib]
 path = "lib.rs"
-test = false
 bench = false
 
 [features]
-usdt-probes = ["soma-runtime/usdt-probes", "soma-server/usdt-probes"]
+usdt-probes = ["soma-runtime/usdt-probes", "soma-process/usdt-probes", "soma-server/usdt-probes"]
+# `command::test_support` (the command fixture, its root-shaped helpers and the parser bench adapters) for other
+# crates' unit tests and the parser bench; only dev-dependencies enable it.
+test-support = [
+    "soma-runtime/test-support",
+    "soma-kernel/test-support",
+    "soma-language/test-support",
+    "soma-queue/test-support",
+    "soma-config/test-support",
+    "soma-emulator/test-support",
+    "soma-mux/test-support",
+    "soma-client/test-support",
+    "soma-format/test-support",
+    "soma-events/test-support",
+    "soma-ui/test-support",
+    "soma-server/test-support",
+    "dep:soma-test-harness",
+]
 
 [dependencies]
 soma-text.workspace = true
@@ -40,6 +55,26 @@ nix.workspace = true
 rustix.workspace = true
 smallvec.workspace = true
 tokio.workspace = true
+soma-test-harness = { workspace = true, optional = true }
+
+[dev-dependencies]
+soma-kernel = { workspace = true, features = ["test-support"] }
+soma-runtime = { workspace = true, features = ["test-support"] }
+soma-process = { workspace = true, features = ["test-support"] }
+soma-language = { workspace = true, features = ["test-support"] }
+soma-queue = { workspace = true, features = ["test-support"] }
+soma-config = { workspace = true, features = ["test-support"] }
+soma-emulator = { workspace = true, features = ["test-support"] }
+soma-mux = { workspace = true, features = ["test-support"] }
+soma-tty = { workspace = true, features = ["test-support"] }
+soma-client = { workspace = true, features = ["test-support"] }
+soma-format = { workspace = true, features = ["test-support"] }
+soma-events = { workspace = true, features = ["test-support"] }
+soma-ui = { workspace = true, features = ["test-support"] }
+soma-control = { workspace = true, features = ["test-support"] }
+soma-server = { workspace = true, features = ["test-support"] }
+soma-test-harness.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

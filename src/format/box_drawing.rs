@@ -40,3 +40,186 @@ impl BoxDrawing {
         writer.set_cursor(Some(cursor_x), Some(cursor_y));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel::cell::{CellFlags, GRID_DEFAULT_CELL};
+    use crate::kernel::colour::Colour;
+
+    mod boxes {
+        use super::*;
+        use crate::config::options::OptionDef;
+        use crate::emulator::screen::Screen;
+        use crate::emulator::test_support::screen_write::row_bytes;
+        use crate::format::FormatDrawInputs;
+        use crate::format::box_drawing::BoxDrawing;
+        use crate::format::test_support::FormatFixture;
+
+        fn render(
+            sx: u32,
+            sy: u32,
+            write: impl FnOnce(&FormatFixture, &mut ScreenWriter<'_>),
+        ) -> Vec<Vec<Cell>> {
+            let fixture = FormatFixture::new();
+            let globals = fixture
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(OptionDef::find(b"extended-keys").unwrap(), None);
+            let emulator = fixture.emulator();
+            let mut screen = Screen::default();
+            screen.init(emulator.screen_resources(), sx, sy, 0);
+            emulator.with_writer(|borrow| {
+                let mut writer = ScreenWriter::start(borrow, &mut screen);
+                write(&fixture, &mut writer);
+                writer.finish();
+            });
+            let rows = (0..sy)
+                .map(|y| {
+                    (0..sx)
+                        .map(|x| {
+                            screen
+                                .grid()
+                                .view_cell(x, y)
+                        })
+                        .collect()
+                })
+                .collect();
+            screen.free();
+            rows
+        }
+
+        #[test]
+        fn a_title_wider_than_a_narrow_box_lands_where_c_puts_it() {
+            // A box narrower than 4 hands `format_draw` an available width of
+            // `width - 4`, which wraps to UINT_MAX in C. The title then starts two
+            // columns in and runs past the box, and a right-aligned title wraps its
+            // column to the left of the box. Debug builds used to panic here.
+            let draw = |title: &str| {
+                let rows = render(20, 4, |fixture, writer| {
+                    writer.cursor_move(Some(8), Some(0), false);
+                    BoxDrawing::draw_box(
+                        &FormatDrawInputs {
+                            style_links: fixture
+                                .borrow()
+                                .style_links(),
+                            screen_resources: fixture
+                                .emulator()
+                                .screen_resources(),
+                        },
+                        writer,
+                        3,
+                        3,
+                        BoxLines::BOX_LINES_DEFAULT,
+                        None,
+                        Some(title.as_bytes()),
+                    );
+                });
+                rows[0].clone()
+            };
+            let default_aligned = draw("pop");
+            assert_eq!(row_bytes(&default_aligned[10..13]), b"pop");
+            let right_aligned = draw("#[align=right]pop");
+            assert_eq!(row_bytes(&right_aligned[6..9]), b"pop");
+        }
+
+        /// Given each border style and a minimum-sized box, when drawn, then corners, sides and style match.
+        #[test]
+        fn all_border_styles_keep_the_interior_and_cursor() {
+            // Given
+            let template = Cell {
+                attributes: CellAttributes::BRIGHT,
+                foreground: Colour::Palette(2),
+                ..Cell::default()
+            };
+            let cases = [
+                (BoxLines::BOX_LINES_DEFAULT, ["l", "q", "k", "x", "m", "j"]),
+                (BoxLines::BOX_LINES_SINGLE, ["l", "q", "k", "x", "m", "j"]),
+                (BoxLines::BOX_LINES_SIMPLE, ["+", "-", "+", "|", "+", "+"]),
+                (BoxLines::BOX_LINES_DOUBLE, ["╔", "═", "╗", "║", "╚", "╝"]),
+                (BoxLines::BOX_LINES_HEAVY, ["┏", "━", "┓", "┃", "┗", "┛"]),
+                (BoxLines::BOX_LINES_ROUNDED, ["╭", "─", "╮", "│", "╰", "╯"]),
+                (BoxLines::BOX_LINES_PADDED, [" ", " ", " ", " ", " ", " "]),
+            ];
+            for (lines, glyphs) in cases {
+                for (width, height) in [(2, 2), (6, 4)] {
+                    let rows = render(10, 6, |fixture, writer| {
+                        writer.cursor_move(Some(2), Some(1), false);
+
+                        // When
+                        BoxDrawing::draw_box(
+                            &FormatDrawInputs {
+                                style_links: fixture
+                                    .borrow()
+                                    .style_links(),
+                                screen_resources: fixture
+                                    .emulator()
+                                    .screen_resources(),
+                            },
+                            writer,
+                            width,
+                            height,
+                            lines,
+                            Some(&template),
+                            None,
+                        );
+
+                        // Then
+                        assert_eq!(
+                            writer
+                                .screen()
+                                .cursor(),
+                            Point {
+                                x: 2,
+                                y: 1
+                            }
+                        );
+                    });
+                    for y in 0..height as usize {
+                        for x in 0..width as usize {
+                            let glyph = match (x, y) {
+                                (0, 0) => glyphs[0],
+                                (x, 0) if x == width as usize - 1 => glyphs[2],
+                                (_, 0) => glyphs[1],
+                                (0, y) if y == height as usize - 1 => glyphs[4],
+                                (x, y) if x == width as usize - 1 && y == height as usize - 1 => glyphs[5],
+                                (_, y) if y == height as usize - 1 => glyphs[1],
+                                (0, _) => glyphs[3],
+                                (x, _) if x == width as usize - 1 => glyphs[3],
+                                _ => {
+                                    assert_eq!(rows[y + 1][x + 2], GRID_DEFAULT_CELL);
+                                    continue;
+                                }
+                            };
+                            let cell = &rows[y + 1][x + 2];
+                            assert_eq!(
+                                cell.character
+                                    .as_bytes(),
+                                glyph.as_bytes()
+                            );
+                            assert_eq!(cell.foreground, template.foreground);
+                            assert!(
+                                cell.attributes
+                                    .contains(CellAttributes::BRIGHT)
+                            );
+                            assert!(
+                                cell.flags
+                                    .contains(CellFlags::NO_PALETTE)
+                            );
+                            let charset =
+                                matches!(lines, BoxLines::BOX_LINES_DEFAULT | BoxLines::BOX_LINES_SINGLE);
+                            assert_eq!(
+                                cell.attributes
+                                    .contains(CellAttributes::CHARSET),
+                                charset
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

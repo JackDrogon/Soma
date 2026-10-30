@@ -93,7 +93,7 @@ impl PrettyTime {
 #[cfg(test)]
 mod tests {
     use super::{PrettyTime, TimeLocale};
-    use crate::format::test_support::timezone_test;
+    use crate::format::test_support::{FormatFixture, timezone_test};
 
     /// Given a future timestamp, when displayed, then its own clock is used with optional seconds.
     #[test]
@@ -125,10 +125,10 @@ mod tests {
         }
         let timestamp = 86400i64;
         // When
-        let core = crate::app::core::test_support::test_core();
+        let fixture = FormatFixture::new();
         let actual = PrettyTime::new(timestamp, true).format(
-            *core
-                .format_borrow()
+            *fixture
+                .borrow()
                 .time_locale(),
         );
         // Then

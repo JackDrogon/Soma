@@ -271,15 +271,15 @@ impl<'a> MuxBorrow<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::test_support::test_core;
     use crate::config::options::{OptionDef, OptionOwner};
     use crate::mux::options::OptionViews;
+    use crate::mux::test_support::MuxFixture;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     #[test]
     fn copying_inputs_does_not_borrow_or_snapshot_options() {
-        let core = test_core();
-        let input = core.mux_borrow();
+        let fixture = MuxFixture::bare();
+        let input = fixture.mux();
         let copy = input;
         let options = OptionViews::new(copy.mux, copy.globals).at(OptionOwner::Global);
         let definition = OptionDef::find(b"focus-events").unwrap();
@@ -295,14 +295,14 @@ mod tests {
             .set_number(b"focus-events", 1);
         assert_eq!(options.number(b"focus-events"), 1);
         input.with_registry_and_pane_process_and_screens_mut(|_, _, _| {
-            let _copy_while_borrowed = core.mux_borrow();
+            let _copy_while_borrowed = fixture.mux();
         });
     }
 
     #[test]
     fn root_and_bundle_share_nested_access_rejection() {
-        let core = test_core();
-        let input = core.mux_borrow();
+        let fixture = MuxFixture::bare();
+        let input = fixture.mux();
         let key = PaneKey::from_parts(1, 1).unwrap();
         let nested_model = catch_unwind(AssertUnwindSafe(|| {
             input.with_registry(|_| input.with_registry(|_| ()));
@@ -321,8 +321,8 @@ mod tests {
 
     #[test]
     fn joint_guards_release_before_followup_and_after_unwind() {
-        let core = test_core();
-        let input = core.mux_borrow();
+        let fixture = MuxFixture::bare();
+        let input = fixture.mux();
         let key = PaneKey::from_parts(1, 1).unwrap();
         assert_eq!(input.with_pane_process(key, |_| unreachable!()), None::<()>);
         assert_eq!(input.with_pane_process_mut(key, |_| unreachable!()), None::<()>);

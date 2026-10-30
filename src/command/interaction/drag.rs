@@ -55,12 +55,12 @@ pub(crate) fn dispatch(command: CommandBorrow<'_>, action: DragAction, client: C
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::test_support::register_test_client;
+    use crate::command::test_support::root::clients::register_test_client;
     use crate::kernel::geometry::Point;
 
     #[test]
     fn updates_dispatch_after_the_lookup_and_preserve_the_release_slot() {
-        let core = crate::app::core::test_support::test_core();
+        let core = crate::command::test_support::test_core();
         let key = register_test_client(&core, b"drag");
         let view = ClientView::new(core.client_borrow(), key);
         for action in [DragAction::JoinMove, DragAction::ResizeFloating, DragAction::ResizeTiled] {
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn release_dispatch_does_not_end_the_live_drag_or_consume_its_slot() {
-        let core = crate::app::core::test_support::test_core();
+        let core = crate::command::test_support::test_core();
         let key = register_test_client(&core, b"release");
         let view = ClientView::new(core.client_borrow(), key);
         view.update(|client| {

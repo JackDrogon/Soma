@@ -397,21 +397,19 @@ fn draw_client_info_line(
 #[cfg(test)]
 mod tests {
     use super::ClientModeItem;
-    use crate::client::test_support::register_test_client;
+    use crate::ui::test_support::UiFixture;
     use std::rc::Rc;
 
     mod preview {
         use super::super::ClientPreview;
         use crate::emulator::screen::{Screen, ScreenMode};
         use crate::emulator::screen_write::ScreenWriter;
-        use crate::emulator::test_support::screen_write::render_with_core;
         use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
         use crate::kernel::colour::Colour;
         use crate::kernel::geometry::{Point, Rect, Size};
 
         fn render(status_lines: u32, top: bool, has_pane: bool) -> Vec<Vec<Cell>> {
-            render_with_core(12, 8, |core, writer| {
-                let ui = core.ui_borrow();
+            crate::ui::test_support::render(12, 8, |ui, writer| {
                 let mut pane = Screen::default();
                 pane.init(ui.screen_resources(), 12, 6, 0);
                 pane.remove_mode(ScreenMode::CURSOR);
@@ -563,9 +561,11 @@ mod tests {
     /// Snapshots never acquire or return a client pin; the mode state alone owns them.
     #[test]
     fn row_snapshots_do_not_change_client_pins() {
-        let core = crate::app::core::test_support::test_core();
-        let key = register_test_client(&core, b"shared-pin");
-        let clients = core.client_borrow();
+        let fixture = UiFixture::new();
+        let key = fixture.client(b"shared-pin");
+        let clients = fixture
+            .borrow()
+            .clients();
         let pin = clients
             .pins()
             .retain(key);
@@ -573,13 +573,17 @@ mod tests {
         let snapshot = Rc::clone(&item);
         assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(2));
         drop(item);
-        core.client_borrow()
+        clients
             .pins()
             .release(pin);
         assert_eq!(snapshot.key, key);
         assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
         drop(snapshot);
         assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
-        assert_eq!(core.deferred_free_turn_cutoff(10), 0);
+        let deferred = fixture
+            .borrow()
+            .mux()
+            .deferred_frees();
+        assert_eq!(deferred.turn_cutoff(10), 0);
     }
 }

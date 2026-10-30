@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// Observes a retained exact-mode share without adding a production test payload.
-pub(crate) fn lifetime(tree: &ModeTree) -> Rc<Cell<Option<crate::ui::mode::id::ModeId>>> {
+pub fn lifetime(tree: &ModeTree) -> Rc<Cell<Option<crate::ui::mode::id::ModeId>>> {
     Rc::clone(
         tree.model()
             .mode(),
@@ -17,7 +17,7 @@ pub(crate) fn lifetime(tree: &ModeTree) -> Rc<Cell<Option<crate::ui::mode::id::M
 }
 
 /// An empty standalone tree with a two-row viewport and no live mode.
-pub(crate) fn tree() -> ModeTree {
+pub fn tree() -> ModeTree {
     ModeTree::from_parts(
         TreeModel::new(
             ModeTreeState::new(
@@ -34,7 +34,8 @@ pub(crate) fn tree() -> ModeTree {
     )
 }
 
-pub(crate) fn row_names(tree: &ModeTree) -> Vec<BString> {
+/// The names of the tree's visible rows, top to bottom.
+pub fn row_names(tree: &ModeTree) -> Vec<BString> {
     let state = tree
         .model()
         .borrow();

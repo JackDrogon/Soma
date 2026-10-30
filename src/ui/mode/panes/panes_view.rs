@@ -892,6 +892,7 @@ mod tests {
         use crate::kernel::colour::Colour;
         use crate::kernel::geometry::Size;
         use crate::mux::layout::LayoutTree;
+        use crate::mux::test_support::layout_tree;
         use crate::mux::window::LayoutCellKind;
         use crate::text::utf8::Utf8Char;
 
@@ -1046,37 +1047,37 @@ mod tests {
         #[test]
         fn nested_layouts_keep_both_join_axes_at_scaled_sizes() {
             let mut tree = LayoutTree::default();
-            let root = tree.create(None);
-            tree.set_kind(root, LayoutCellKind::LAYOUT_TOPBOTTOM);
+            let root = layout_tree::create(&mut tree, None);
+            layout_tree::set_kind(&mut tree, root, LayoutCellKind::LAYOUT_TOPBOTTOM);
             tree.set_size(root, 7, 7, 0, 0);
-            let upper = tree.create(Some(root));
-            tree.set_kind(upper, LayoutCellKind::LAYOUT_LEFTRIGHT);
+            let upper = layout_tree::create(&mut tree, Some(root));
+            layout_tree::set_kind(&mut tree, upper, LayoutCellKind::LAYOUT_LEFTRIGHT);
             tree.set_size(upper, 7, 3, 0, 0);
-            tree.append(root, upper);
-            let floating = tree.create(Some(root));
+            layout_tree::append(&mut tree, root, upper);
+            let floating = layout_tree::create(&mut tree, Some(root));
             tree.set_size(floating, 2, 2, 1, 1);
             tree.set_floating(floating, true);
-            tree.append(root, floating);
-            let lower = tree.create(Some(root));
+            layout_tree::append(&mut tree, root, floating);
+            let lower = layout_tree::create(&mut tree, Some(root));
             tree.set_size(lower, 7, 3, 0, 4);
-            tree.append(root, lower);
+            layout_tree::append(&mut tree, root, lower);
 
-            let left = tree.create(Some(upper));
+            let left = layout_tree::create(&mut tree, Some(upper));
             tree.set_size(left, 3, 3, 0, 0);
-            tree.append(upper, left);
-            let right = tree.create(Some(upper));
-            tree.set_kind(right, LayoutCellKind::LAYOUT_TOPBOTTOM);
+            layout_tree::append(&mut tree, upper, left);
+            let right = layout_tree::create(&mut tree, Some(upper));
+            layout_tree::set_kind(&mut tree, right, LayoutCellKind::LAYOUT_TOPBOTTOM);
             tree.set_size(right, 3, 3, 4, 0);
-            tree.append(upper, right);
+            layout_tree::append(&mut tree, upper, right);
             for y in [0, 2] {
-                let leaf = tree.create(Some(right));
+                let leaf = layout_tree::create(&mut tree, Some(right));
                 tree.set_size(leaf, 3, 1, 4, y);
-                tree.append(right, leaf);
+                layout_tree::append(&mut tree, right, leaf);
             }
-            let trailing_float = tree.create(Some(upper));
+            let trailing_float = layout_tree::create(&mut tree, Some(upper));
             tree.set_size(trailing_float, 1, 1, 5, 1);
             tree.set_floating(trailing_float, true);
-            tree.append(upper, trailing_float);
+            layout_tree::append(&mut tree, upper, trailing_float);
 
             let source = Size {
                 width: 7,

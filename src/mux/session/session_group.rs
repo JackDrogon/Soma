@@ -56,14 +56,14 @@ impl SessionGroup {
 mod tests {
     mod membership {
         use super::super::SessionGroup;
-        use crate::mux::session::tests::insert_session;
+        use crate::mux::test_support::{MuxFixture, insert_session};
 
         /// Given ordered members, when the first leaves, then the remaining member and original name survive.
         #[test]
         fn removal_preserves_the_remaining_member_order_and_name() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let members = [0, 0].map(|attached| insert_session(&core, attached));
+            let fixture = MuxFixture::bare();
+            let members = [0, 0].map(|attached| insert_session(fixture.mux(), attached));
             let mut group = SessionGroup::new(b"group-\xff");
             for member in members {
                 group.add_member(member);

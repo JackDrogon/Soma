@@ -140,18 +140,23 @@ mod tests {
     use crate::emulator::screen::Screen;
     use crate::ui::mode::Modes;
     use crate::ui::mode::list::{ObjectTag, TreeItem, test_support};
+    use crate::ui::test_support as U;
 
     #[test]
     fn search_callbacks_observe_later_rows_without_reborrowing_live_state() {
-        let fixture = crate::emulator::test_support::input::PaneFixture::new(0);
+        let fixture = crate::command::test_support::root::PaneFixture::new(0);
         let core = fixture.core();
-        let mode =
-            crate::mux::window::test_support::install_mode_screen(core, fixture.pane(), Screen::default());
+        let mode = crate::ui::mode::test_support::install_mode_screen(
+            core.ui_borrow(),
+            fixture.pane(),
+            Screen::default(),
+        );
         let mut tree = test_support::tree();
-        let current = tree.add(None, TreeItem::None, ObjectTag::Value(0), b"current", None, false);
-        let first = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"first", None, false);
-        let second = tree.add(None, TreeItem::None, ObjectTag::Value(2), b"second", None, false);
-        tree.build_lines(core.ui_borrow(), &[current, first, second], 0);
+        let current =
+            U::mode_tree::add(&tree, None, TreeItem::None, ObjectTag::Value(0), b"current", None, false);
+        let first = U::mode_tree::add(&tree, None, TreeItem::None, ObjectTag::Value(1), b"first", None, false);
+        let second = U::mode_tree::add(&tree, None, TreeItem::None, ObjectTag::Value(2), b"second", None, false);
+        U::mode_tree::build_lines(&tree, core.ui_borrow(), &[current, first, second], 0);
         test_support::lifetime(&tree).set(Some(mode));
         tree.callbacks_mut()
             .search = |_, tree, _, pattern, _| {
@@ -163,15 +168,9 @@ mod tests {
                 .view_name()
                 .is_none()
             {
-                let nodes = state
-                    .items()
-                    .snapshot_nodes();
-                state
-                    .item_mut(nodes[1])
-                    .set_name(b"needle".into());
-                state
-                    .item_mut(nodes[2])
-                    .set_name(b"needle".into());
+                let nodes = U::tree_model::snapshot_nodes(state.items());
+                U::tree_model::item_mut(&mut state, nodes[1]).set_name(b"needle".into());
+                U::tree_model::item_mut(&mut state, nodes[2]).set_name(b"needle".into());
                 state
                     .search_mut()
                     .set_pattern(Some(b"replacement"));
@@ -180,7 +179,7 @@ mod tests {
             }
             None
         };
-        let mut search = TreeSearch::new(None);
+        let mut search = U::tree_model::new_search(None);
         search.set_pattern(Some(b"needle"));
         assert_eq!(
             TreeSearchController::find(core.command_borrow(), &tree, &search),
@@ -202,12 +201,12 @@ mod tests {
 
     #[test]
     fn search_and_filter_continue_only_for_handled_edits() {
-        let core = crate::app::core::test_support::test_core();
-        crate::command::test_support::initialize_options(&core);
-        let pane = crate::mux::window::test_support::pane(&core, crate::kernel::geometry::Size::default());
-        let mode = crate::mux::window::test_support::install_mode_screen(&core, pane, Screen::default());
+        let core = crate::command::test_support::test_core();
+        crate::command::test_support::initialize_options(core.mux_borrow());
+        let pane = crate::command::test_support::root::pane(&core, crate::kernel::geometry::Size::default());
+        let mode = crate::ui::mode::test_support::install_mode_screen(core.ui_borrow(), pane, Screen::default());
         let tree = test_support::tree();
-        tree.with_screen_mut(|screen| {
+        U::mode_tree::with_screen_mut(&tree, |screen| {
             screen.init(
                 core.ui_borrow()
                     .screen_resources(),

@@ -274,7 +274,7 @@ mod tests {
         let (core, state) = super::super::test_support::copy_state(4, 1);
         let mut source = crate::emulator::screen::Screen::default();
         source.init(
-            core.ui_borrow()
+            core.borrow()
                 .screen_resources(),
             8,
             3,
@@ -285,7 +285,7 @@ mod tests {
             y: 2,
         });
         let (backing, cursor) = state.clone_backing(
-            core.ui_borrow()
+            core.borrow()
                 .screen_resources(),
             &source,
             true,
@@ -301,7 +301,7 @@ mod tests {
     }
     use super::super::test_support;
     use crate::emulator::screen::Screen;
-    use crate::emulator::test_support::grid::standalone_grid;
+    use crate::emulator::test_support::grid::{set_cell, standalone_grid};
     use crate::kernel::cell::Cell;
     use crate::kernel::geometry::Point;
     use crate::text::utf8::Utf8Char;
@@ -316,29 +316,28 @@ mod tests {
             let (core, state) = test_support::copy_state(4, 3);
             let mut source = Screen::default();
             source.init(
-                core.ui_borrow()
+                core.borrow()
                     .screen_resources(),
                 4,
                 3,
                 10,
             );
-            source
-                .grid_mut()
-                .set_cell(
-                    1,
-                    1,
-                    &Cell {
-                        character: Utf8Char::from_byte(0xff),
-                        ..Cell::default()
-                    },
-                );
+            set_cell(
+                source.grid_mut(),
+                1,
+                1,
+                &Cell {
+                    character: Utf8Char::from_byte(0xff),
+                    ..Cell::default()
+                },
+            );
             source.set_cursor(Point {
                 x: 3,
                 y: 2,
             });
             // When
             let (backing, cursor) = state.clone_backing(
-                core.ui_borrow()
+                core.borrow()
                     .screen_resources(),
                 &source,
                 false,
@@ -447,19 +446,18 @@ mod tests {
     #[test]
     fn cloning_backing_trims_blank_rows_and_clamps_source_cursor() {
         let (_core, state) = test_support::copy_state(4, 3);
-        let ui = _core.ui_borrow();
+        let ui = _core.borrow();
         let mut source = Screen::default();
         source.init(ui.screen_resources(), 4, 3, 10);
-        source
-            .grid_mut()
-            .set_cell(
-                0,
-                0,
-                &Cell {
-                    character: Utf8Char::from_byte(b'x'),
-                    ..Cell::default()
-                },
-            );
+        set_cell(
+            source.grid_mut(),
+            0,
+            0,
+            &Cell {
+                character: Utf8Char::from_byte(b'x'),
+                ..Cell::default()
+            },
+        );
         source.set_cursor(Point {
             x: 2,
             y: 2,
@@ -484,7 +482,7 @@ mod tests {
         let mut source = Screen::default();
         source.init(
             _core
-                .ui_borrow()
+                .borrow()
                 .screen_resources(),
             4,
             2,
@@ -494,16 +492,15 @@ mod tests {
             .iter()
             .enumerate()
         {
-            source
-                .grid_mut()
-                .set_cell(
-                    column as u32,
-                    0,
-                    &Cell {
-                        character: Utf8Char::from_byte(byte),
-                        ..Cell::default()
-                    },
-                );
+            set_cell(
+                source.grid_mut(),
+                column as u32,
+                0,
+                &Cell {
+                    character: Utf8Char::from_byte(byte),
+                    ..Cell::default()
+                },
+            );
         }
         state
             .cursor_mut()

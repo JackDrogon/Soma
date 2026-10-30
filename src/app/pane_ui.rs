@@ -4,13 +4,17 @@
 mod tests {
     use crate::app::core::CoreState;
     use crate::app::core::test_support::test_core;
+    use crate::emulator::test_support::pane_screens::{cached_window_cell, sync_deadline_order};
+    use crate::format::test_support::format_borrow;
     use crate::kernel::colour::Colour;
     use crate::kernel::model_key::PaneKey;
     use crate::kernel::slots::Key;
     use crate::kernel::theme::ClientTheme;
+    use crate::mux::test_support::{model_registry, pane, panes};
     use crate::mux::window::Panes;
     use crate::runtime::DeadlineDispatchOrder;
     use crate::ui::pane::PaneUi;
+    use crate::ui::test_support as U;
 
     /// Externally issued generations select one record; stale retirement never removes a live one.
     #[test]
@@ -31,7 +35,7 @@ mod tests {
         assert_eq!(ui.with_pane_ui_mut(key, |ui| ui.replace_last_theme(ClientTheme::THEME_LIGHT)), Some(true));
         assert_eq!(ui.with_pane_ui_mut(key, |ui| ui.replace_last_theme(ClientTheme::THEME_LIGHT)), Some(false));
         ui.with_pane_ui_mut(key, |ui| ui.set_last_theme(ClientTheme::THEME_DARK));
-        assert_eq!(ui.with_pane_ui(key, |ui| ui.last_theme()), Some(ClientTheme::THEME_DARK));
+        assert_eq!(ui.with_pane_ui(key, U::pane_ui::last_theme), Some(ClientTheme::THEME_DARK));
         assert_eq!(ui.with_pane_ui(next, |_| ()), None);
         assert_eq!(ui.with_pane_ui_mut(next, |_| ()), None);
         drop(
@@ -47,7 +51,7 @@ mod tests {
         assert_eq!(ui.with_pane_ui_mut(key, |_| ()), None);
         ui.panes()
             .register(next);
-        assert_eq!(ui.with_pane_ui(next, |ui| ui.last_theme()), Some(ClientTheme::THEME_UNKNOWN));
+        assert_eq!(ui.with_pane_ui(next, U::pane_ui::last_theme), Some(ClientTheme::THEME_UNKNOWN));
         assert_eq!(ui.with_pane_ui(key, |_| ()), None);
     }
 
@@ -81,7 +85,6 @@ mod tests {
     #[test]
     fn retired_prompt_cleanup_runs_after_ui_and_registry_borrows_end() {
         use crate::kernel::geometry::Size;
-        use crate::ui::pane::prompt::PanePrompt;
         use crate::ui::prompt::options::PromptOptions;
         use crate::ui::prompt::{Prompt, PromptKind};
         use std::cell::Cell;
@@ -90,7 +93,7 @@ mod tests {
 
         let core = test_core();
         let ui = core.ui_borrow();
-        let key = crate::mux::window::test_support::pane(&core, Size::default());
+        let key = crate::app::test_support::pane(&core, Size::default());
         let freed = Rc::new(Cell::new(false));
         let seen = Rc::clone(&freed);
         let cleanup = Arc::downgrade(&core.shared_state());
@@ -127,7 +130,7 @@ mod tests {
         );
         let replaced = ui
             .with_pane_ui_mut(key, |ui| {
-                ui.install_prompt(prompt, Rc::new(PanePrompt::new(None, PromptKind::default())))
+                U::pane_ui::install_prompt(ui, prompt, Rc::new(U::pane_prompt::new(None, PromptKind::default())))
             })
             .unwrap();
         assert!(replaced.is_none());
@@ -148,7 +151,7 @@ mod tests {
         assert_eq!(
             mux.with_registry(|registry| registry
                 .pane(key)
-                .and_then(|pane| pane.scrollbar_deadline_order())),
+                .and_then(pane::scrollbar_deadline_order)),
             None
         );
         assert_eq!(formats.pane_mode_facts(key), None);
@@ -159,7 +162,7 @@ mod tests {
                 .read(key, |_| ()),
             None
         );
-        assert_eq!(formats.pane_mode_summary(key), None);
+        assert_eq!(format_borrow::pane_mode_summary(formats, key), None);
         assert_eq!(
             mux.with_registry(|registry| registry
                 .pane(key)
@@ -167,7 +170,7 @@ mod tests {
             None
         );
         assert_eq!(
-            ui.with_pane_ui(key, |ui| ui.border_range(0))
+            ui.with_pane_ui(key, |ui| U::pane_ui::border_range(ui, 0))
                 .flatten(),
             None
         );
@@ -176,7 +179,7 @@ mod tests {
                 .window_styles(key),
             [(crate::kernel::cell::Cell::ZEROED, 0); 2]
         );
-        assert!(!Panes::new(mux).set_scrollbar_visible(key, true));
+        assert!(!panes::set_scrollbar_visible(&Panes::new(mux), key, true));
         Panes::new(mux).set_scrollbar_hover(key, true);
         ui.with_pane_ui_mut(key, |ui| ui.set_last_theme(ClientTheme::THEME_DARK));
         assert!(
@@ -208,7 +211,7 @@ mod tests {
     fn style_ports_share_cells_and_keep_intermediate_dims() {
         use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
         let core = test_core();
-        let key = crate::mux::window::test_support::pane(&core, Default::default());
+        let key = crate::app::test_support::pane(&core, Default::default());
         let screens = core
             .mux_borrow()
             .screens();
@@ -222,7 +225,7 @@ mod tests {
         screens.set_window_style(key, false, cell, 12);
         assert_eq!(screens.window_styles(key), [(cell, 12), (GRID_DEFAULT_CELL, 37)]);
         screens.with_pane(key, |screens| {
-            assert_eq!(screens.cached_window_cell(false), (cell, 12));
+            assert_eq!(cached_window_cell(screens, false), (cell, 12));
         });
     }
 
@@ -231,7 +234,10 @@ mod tests {
     fn creation_pairs_deadline_order_and_reclamation() {
         let core = test_core();
         let mux = core.mux_borrow();
-        crate::config::test_support::install_non_command_defaults(&core);
+        crate::config::test_support::install_non_command_defaults(
+            core.mux_borrow()
+                .globals(),
+        );
         let window = crate::server::window_lifecycle::create_window(core.server_borrow(), 80, 24, 0, 0);
         let key =
             crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
@@ -243,16 +249,17 @@ mod tests {
             assert_eq!(io.resize_deadline_order(), DeadlineDispatchOrder::new(4));
             assert_eq!(
                 mux.screens()
-                    .with_pane(key, |screens| screens.sync_deadline_order())
+                    .with_pane(key, sync_deadline_order)
                     .unwrap(),
                 DeadlineDispatchOrder::new(5)
             );
         });
         assert_eq!(
-            mux.with_registry(|registry| registry
-                .pane(key)
-                .unwrap()
-                .scrollbar_deadline_order()),
+            mux.with_registry(|registry| pane::scrollbar_deadline_order(
+                registry
+                    .pane(key)
+                    .unwrap()
+            )),
             DeadlineDispatchOrder::new(6)
         );
         assert_eq!(
@@ -261,12 +268,12 @@ mod tests {
             DeadlineDispatchOrder::new(7).unwrap()
         );
         mux.with_registry_mut(|registry| {
-            registry.detach_pane_index(key);
+            model_registry::detach_pane_index(registry, key);
             registry
                 .window_mut(window)
                 .unwrap()
                 .remove_pane_order(key);
-            assert_eq!(registry.unpin_pane(key), Ok(0));
+            assert_eq!(model_registry::unpin_pane(registry, key), Ok(0));
         });
         crate::server::window_lifecycle::reclaim_pane(core.server_borrow(), key);
         assert_eq!(
@@ -297,7 +304,7 @@ mod tests {
         );
         assert_eq!(
             core.ui_borrow()
-                .with_pane_ui(next, |ui| ui.last_theme()),
+                .with_pane_ui(next, U::pane_ui::last_theme),
             Some(ClientTheme::THEME_UNKNOWN)
         );
     }

@@ -620,13 +620,14 @@ mod tests {
 
     mod control_panes {
         use super::*;
-        use crate::client::test_support::register_test_client;
+        use crate::command::test_support::root::clients::register_test_client;
         use crate::kernel::colour::Colour;
+        use crate::mux::test_support::model_registry;
 
         /// Missing panes stop before any effect or client state access, even for valid requests.
         #[test]
         fn missing_panes_do_not_trigger_effects() {
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let client = register_test_client(&core, b"missing-pane");
             let mux = MuxState::new();
             let clients = ClientState::new();
@@ -653,13 +654,13 @@ mod tests {
         /// Unknown state tokens stop after the pane lookup without dispatching a control effect.
         #[test]
         fn unknown_pane_states_do_not_trigger_effects() {
-            let core = crate::app::core::test_support::test_core();
-            let (_, pane, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            let core = crate::command::test_support::test_core();
+            let (_, pane, _) = crate::command::test_support::root::split_window(&core, 81, 24);
             let client = register_test_client(&core, b"unknown-state");
             let id = core
                 .mux_borrow()
                 .with_registry_mut(|registry| {
-                    let _ = registry.index_pane(pane);
+                    let _ = model_registry::index_pane(registry, pane);
                     let pane = registry
                         .pane(pane)
                         .unwrap();
@@ -688,13 +689,13 @@ mod tests {
             use crate::tty::TtyFlags;
 
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let clients = core.client_borrow();
-            let (_, pane, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            let (_, pane, _) = crate::command::test_support::root::split_window(&core, 81, 24);
             let client = register_test_client(&core, b"colours");
             let flags = TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND | TtyFlags::FREEZE;
             let id = clients.with_registry_and_clients_mut(|models, clients| {
-                let _ = models.index_pane(pane);
+                let _ = model_registry::index_pane(models, pane);
                 clients
                     .client_mut(client)
                     .unwrap()
@@ -742,13 +743,13 @@ mod tests {
             use crate::tty::TtyFlags;
 
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let clients = core.client_borrow();
-            let (_, pane, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            let (_, pane, _) = crate::command::test_support::root::split_window(&core, 81, 24);
             let client = register_test_client(&core, b"colours");
             let flags = TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND;
             let id = clients.with_registry_and_clients_mut(|models, clients| {
-                let _ = models.index_pane(pane);
+                let _ = model_registry::index_pane(models, pane);
                 clients
                     .client_mut(client)
                     .unwrap()
@@ -793,9 +794,9 @@ mod tests {
         /// Background changes mark theme refresh, while a repeated report leaves the cleared flag untouched.
         #[test]
         fn background_reports_only_mark_changed_colours() {
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let mux = core.mux_borrow();
-            let (_, pane, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            let (_, pane, _) = crate::command::test_support::root::split_window(&core, 81, 24);
             let client = register_test_client(&core, b"colours");
             let id = mux.with_registry(|registry| {
                 let pane = registry

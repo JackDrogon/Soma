@@ -42,8 +42,8 @@ mod tests {
     use super::{PaneProcessRecord, PaneProcessRegistry};
     use crate::kernel::model_key::PaneKey;
     use crate::kernel::queue_item::QueueItemId;
+    use crate::kernel::test_support::CompanionError;
     use bstr::{BStr, BString};
-    use soma_slots::CompanionError;
 
     /// Defaults and owned bytes survive registration/take; stale generations cannot read or replace a record.
     #[test]

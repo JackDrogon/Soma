@@ -131,15 +131,74 @@ impl WindowModeEntry {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{ModeInstance, ModeState, Pane, WindowModeDescriptor, WindowModeEntry};
+
+    /// Creates an uninitialized mode entry with its pane and instance identity.
+    pub fn new(
+        pane: &Pane,
+        source_pane: Option<&Pane>,
+        descriptor: &'static WindowModeDescriptor,
+        instance: ModeInstance,
+    ) -> Box<WindowModeEntry> {
+        WindowModeEntry::new(pane, source_pane, descriptor, instance)
+    }
+
+    /// Installs the mode initializer's state.
+    pub fn install_state(entry: &mut WindowModeEntry, state: ModeState) {
+        entry.install_state(state);
+    }
+
+    /// Publishes the initialized mode's screen.
+    pub fn finish_initialization(entry: &mut WindowModeEntry) {
+        entry.finish_initialization();
+    }
+
+    /// The initialized state available for visible-screen selection.
+    pub fn visible_state(entry: &WindowModeEntry) -> Option<&ModeState> {
+        entry.visible_state()
+    }
+
+    /// The mode entry's numeric command repetition prefix.
+    pub fn prefix(entry: &WindowModeEntry) -> u32 {
+        entry.prefix()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::mode_pane;
     use super::*;
     use crate::emulator::screen::{CursorStyle, Screen, ScreenMode};
-    use crate::mux::window::test_support::{TEST_MODE_DESCRIPTOR, TestMode, install_mode_screen};
-    use crate::mux::window::{WINDOW_PANE_COPY_MODE, WINDOW_PANE_NO_MODE, WINDOW_PANE_VIEW_MODE, test_support};
-    use crate::ui::mode::Modes;
+    use crate::emulator::test_support::screen::set_cursor_style;
+    use crate::format::FormatTree;
+    use crate::kernel::geometry::Size;
+    use crate::kernel::mux_id::WindowId;
+    use crate::mux::test_support;
+    use crate::mux::test_support::{model_registry, pane, pane_records_mut, window};
+    use crate::mux::window::{WINDOW_PANE_COPY_MODE, WINDOW_PANE_NO_MODE, WINDOW_PANE_VIEW_MODE};
+    use crate::ui::UiBorrow;
     use crate::ui::mode::copy::{WINDOW_COPY_MODE, WINDOW_VIEW_MODE};
+    use crate::ui::mode::descriptor::ModeInitArgs;
+    use crate::ui::mode::descriptor::probe::{ModeFixture, ModeFormatContext};
+    use crate::ui::mode::panes::WindowPanesFlags;
+    use crate::ui::mode::state::ModeStateScreen;
+    use crate::ui::mode::test_support::{TEST_MODE_DESCRIPTOR, TestMode, install_mode_screen, test_mode_free};
+    use crate::ui::mode::{ModeCtx, Modes};
+
+    /// A registered pane in a window, as required by format defaults.
+    fn mode_pane(ui: UiBorrow<'_>) -> PaneKey {
+        let pane = crate::ui::test_support::pane(ui, Size::default());
+        ui.mux()
+            .with_registry_and_screens_mut(|_, screens| {
+                let pane = screens
+                    .get_mut(pane)
+                    .unwrap();
+                set_cursor_style(pane.base_mut(), CursorStyle::Block);
+            });
+        pane
+    }
+    use crate::ui::test_support::UiFixture;
     use bstr::BString;
     use std::ptr;
 
@@ -150,9 +209,10 @@ mod tests {
         #[test]
         fn current_descriptor_selects_copy_view_or_no_mode() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = mode_pane(&core);
-            core.ui_borrow()
+            let fixture = UiFixture::new();
+            let key = mode_pane(fixture.borrow());
+            fixture
+                .borrow()
                 .with_pane_ui_mut(key, |pane| {
                     assert_eq!(pane.mode(), WINDOW_PANE_NO_MODE);
                     for (descriptor, expected) in [
@@ -161,8 +221,9 @@ mod tests {
                         (TEST_MODE_DESCRIPTOR.descriptor(), WINDOW_PANE_NO_MODE),
                     ] {
                         // When
-                        let entry = core
-                            .mux_borrow()
+                        let entry = fixture
+                            .borrow()
+                            .mux()
                             .with_registry(|registry| {
                                 WindowModeEntry::new(
                                     registry
@@ -170,7 +231,8 @@ mod tests {
                                         .unwrap(),
                                     None,
                                     descriptor,
-                                    core.ui_borrow()
+                                    fixture
+                                        .borrow()
                                         .new_mode_instance(),
                                 )
                             });
@@ -190,16 +252,17 @@ mod tests {
         #[test]
         fn current_descriptor_precedes_visible_screen_until_initialization_finishes() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = mode_pane(&core);
+            let fixture = UiFixture::new();
+            let key = mode_pane(fixture.borrow());
             let mut screen = Screen::default();
-            screen.set_cursor_style(CursorStyle::Bar);
-            let previous = install_mode_screen(&core, key, screen);
-            let instance = core
-                .ui_borrow()
+            set_cursor_style(&mut screen, CursorStyle::Bar);
+            let previous = install_mode_screen(fixture.borrow(), key, screen);
+            let instance = fixture
+                .borrow()
                 .new_mode_instance();
-            let entry = core
-                .mux_borrow()
+            let entry = fixture
+                .borrow()
+                .mux()
                 .with_registry(|registry| {
                     WindowModeEntry::new(
                         registry
@@ -210,7 +273,8 @@ mod tests {
                         instance,
                     )
                 });
-            core.ui_borrow()
+            fixture
+                .borrow()
                 .with_pane_ui_mut(key, |pane| {
                     let current = pane.insert_mode_entry(0, entry);
                     assert!(ptr::eq(
@@ -227,7 +291,7 @@ mod tests {
 
                     // When
                     let mut screen = Screen::default();
-                    screen.set_cursor_style(CursorStyle::Underline);
+                    set_cursor_style(&mut screen, CursorStyle::Underline);
                     let (state, _) = ModeState::new(TestMode::new(Some(Box::new(screen))), false);
                     pane.mode_entry_mut(current)
                         .unwrap()
@@ -272,12 +336,12 @@ mod tests {
         #[test]
         fn changing_prefix_preserves_mode_identity_and_visible_screen() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let ui = core.ui_borrow();
-            let pane = mode_pane(&core);
+            let fixture = UiFixture::new();
+            let ui = fixture.borrow();
+            let pane = mode_pane(fixture.borrow());
             let mut screen = Screen::default();
-            screen.set_cursor_style(CursorStyle::Bar);
-            let mode = install_mode_screen(&core, pane, screen);
+            set_cursor_style(&mut screen, CursorStyle::Bar);
+            let mode = install_mode_screen(ui, pane, screen);
             ui.with_mode(|input| {
                 let context = ModeCtx::new(ui, input, mode);
                 assert_eq!(context.prefix(), 1);
@@ -306,36 +370,24 @@ mod tests {
     #[test]
     fn visible_screen_formats_follow_the_mode_stack() {
         // Given
-        let core = crate::app::core::test_support::test_core();
-        let pane = mode_pane(&core);
+        let fixture = UiFixture::new();
+        let ui = fixture.borrow();
+        let pane = mode_pane(fixture.borrow());
         let mut screen = Screen::default();
-        screen.set_cursor_style(CursorStyle::Bar);
+        set_cursor_style(&mut screen, CursorStyle::Bar);
         screen.set_mode(ScreenMode::BRACKET_PASTE);
-        let mode = install_mode_screen(&core, pane, screen);
+        let mode = install_mode_screen(ui, pane, screen);
 
         // When / Then
-        let mut tree = crate::format::FormatTree::new_with_defaults(
-            core.format_borrow(),
-            None,
-            None,
-            None,
-            None,
-            Some(pane),
-        );
+        let mut tree =
+            crate::format::FormatTree::new_with_defaults(ui.formats(), None, None, None, None, Some(pane));
         assert_eq!(tree.expand(b"#{cursor_shape},#{bracket_paste_flag}"), BString::from("bar,1"));
-        core.ui_borrow()
-            .with_pane_ui_mut(pane, |pane| {
-                assert_eq!(pane.remove_mode_from_stack(0), mode);
-                drop(pane.take_mode_entry(mode));
-            });
-        let mut tree = crate::format::FormatTree::new_with_defaults(
-            core.format_borrow(),
-            None,
-            None,
-            None,
-            None,
-            Some(pane),
-        );
+        ui.with_pane_ui_mut(pane, |pane| {
+            assert_eq!(pane.remove_mode_from_stack(0), mode);
+            drop(pane.take_mode_entry(mode));
+        });
+        let mut tree =
+            crate::format::FormatTree::new_with_defaults(ui.formats(), None, None, None, None, Some(pane));
         assert_eq!(tree.expand(b"#{cursor_shape},#{bracket_paste_flag}"), BString::from("block,0"));
     }
 
@@ -343,19 +395,19 @@ mod tests {
     #[test]
     fn visible_screen_reads_beside_a_shared_mode_borrow() {
         // Given
-        let core = crate::app::core::test_support::test_core();
-        let pane = mode_pane(&core);
+        let fixture = UiFixture::new();
+        let ui = fixture.borrow();
+        let pane = mode_pane(fixture.borrow());
         let mut screen = Screen::default();
-        screen.set_cursor_style(CursorStyle::Bar);
-        let mode = install_mode_screen(&core, pane, screen);
-        let state = Modes::new(core.ui_borrow())
+        set_cursor_style(&mut screen, CursorStyle::Bar);
+        let mode = install_mode_screen(ui, pane, screen);
+        let state = Modes::new(ui)
             .with_mode(mode, |context| context.state::<TestMode>())
             .unwrap();
         let state = state.borrow();
 
         // When / Then
-        let style = core
-            .ui_borrow()
+        let style = ui
             .with_pane_ui(pane, |ui| {
                 ui.visible_mode()
                     .unwrap()
@@ -374,18 +426,284 @@ mod tests {
         );
     }
 
+    struct FormatQueryingMode {
+        screen: Option<Box<Screen>>,
+        formats_seen: bool,
+    }
+
+    impl ModeStateScreen for FormatQueryingMode {
+        fn read_screen<R>(&self, read: impl FnOnce(&Screen) -> R) -> R {
+            read(
+                self.screen
+                    .as_deref()
+                    .expect("mode screen is with its writer"),
+            )
+        }
+
+        fn with_screen_slot<R>(&mut self, access: impl FnOnce(&mut Option<Box<Screen>>) -> R) -> R {
+            access(&mut self.screen)
+        }
+    }
+
+    fn format_querying_mode_init(context: &mut ModeCtx<'_>, _arguments: ModeInitArgs<'_>) -> bool {
+        let pane = context
+            .id()
+            .pane();
+        drop(context.install_state(
+            FormatQueryingMode {
+                screen: Some(Box::default()),
+                formats_seen: false,
+            },
+            false,
+        ));
+
+        let _tree = crate::format::FormatTree::new_with_defaults(
+            context
+                .input()
+                .formats(),
+            None,
+            None,
+            None,
+            None,
+            Some(pane),
+        );
+        true
+    }
+
+    fn format_querying_mode_formats(context: &ModeFormatContext<'_>, _tree: &mut FormatTree) {
+        let state = context.state::<FormatQueryingMode>();
+        state
+            .borrow_mut()
+            .formats_seen = true;
+    }
+
+    static FORMAT_QUERYING_MODE_DESCRIPTOR: ModeFixture = {
+        let mut mode = ModeFixture::new(
+            &FORMAT_QUERYING_MODE_DESCRIPTOR,
+            "format-querying-test-mode",
+            WindowPanesFlags::empty(),
+            test_mode_free,
+        );
+        mode.set_formats(Some(format_querying_mode_formats));
+        mode
+    };
+
+    /// Marks a hand-inserted mode as initialized, as `Modes::set_pane` does after init.
+    fn mark_mode_initialized(ui: UiBorrow<'_>, id: ModeId) {
+        ui.with_pane_ui_mut(id.pane(), |pane| {
+            let entry = pane
+                .mode_entry_mut(id)
+                .expect("test mode entry disappeared");
+            entry.finish_initialization();
+        })
+        .unwrap();
+    }
+
     #[test]
     fn mode_init_installs_state_before_reentrant_format_query() {
-        test_support::mode_init_installs_state_before_reentrant_format_query();
+        let fixture = UiFixture::new();
+        let ui = fixture.borrow();
+        let mux = ui.mux();
+        let window_owner = test_support::window(mux, Size::default());
+        let window_key = mux.with_registry_mut(|registry| {
+            let key = model_registry::insert_window(registry, window_owner);
+            window::bind(
+                registry
+                    .window_mut(key)
+                    .unwrap(),
+                WindowId::new(79),
+                key,
+            );
+            key
+        });
+        let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
+        let (pane_owner, screens, _, _) = pane::new(mux, window_key, 80, 24, settings);
+        let pane_key = mux.with_registry_and_screens_mut(|registry, records| {
+            let key = pane_records_mut::create_pane(registry, pane_owner);
+            records
+                .register(key, screens)
+                .unwrap();
+            let window = registry
+                .window_mut(window_key)
+                .unwrap();
+            window.insert_pane_at(0, 0, key);
+            window::set_active_key(window, Some(key));
+            key
+        });
+        let instance = ui.new_mode_instance();
+        let pane_uis = ui.panes();
+        pane_uis.register(pane_key);
+        let entry = mux.with_registry(|registry| {
+            let pane = registry
+                .pane(pane_key)
+                .unwrap();
+            WindowModeEntry::new(pane, None, FORMAT_QUERYING_MODE_DESCRIPTOR.descriptor(), instance)
+        });
+        let id = ui
+            .with_pane_ui_mut(pane_key, |ui| ui.insert_mode_entry(0, entry))
+            .unwrap();
+        let initialized = Modes::new(ui)
+            .with_mode(id, |context| {
+                format_querying_mode_init(
+                    context,
+                    ModeInitArgs {
+                        item: None,
+                        target: None,
+                        arguments: None,
+                    },
+                )
+            })
+            .expect("initializing mode disappeared");
+        assert!(initialized);
+        let formats_seen = Modes::new(ui)
+            .with_mode(id, |context| {
+                let state = context.state::<FormatQueryingMode>();
+                state
+                    .borrow()
+                    .formats_seen
+            })
+            .expect("initialized mode disappeared");
+        assert!(formats_seen);
+
+        ui.with_pane_ui_mut(pane_key, |pane| {
+            assert_eq!(pane.remove_mode_from_stack(0), id);
+            drop(pane.take_mode_entry(id));
+        });
     }
 
-    #[test]
-    fn self_removing_mode_keeps_nested_dispatch_and_teardown_order() {
-        test_support::self_removing_mode_keeps_nested_dispatch_and_teardown_order();
-    }
-
+    /// Given a mode stack, only initialized entries replace the base screen in stack order.
     #[test]
     fn pane_screen_uses_only_initialized_modes_in_stack_order() {
-        test_support::pane_screen_uses_only_initialized_modes_in_stack_order();
+        // Given
+        let fixture = UiFixture::new();
+        let ui = fixture.borrow();
+        let mux = ui.mux();
+        let pane_key = crate::ui::test_support::pane(ui, Size::default());
+        let insert_mode = || {
+            let instance = ui.new_mode_instance();
+            let entry = mux.with_registry(|registry| {
+                let pane = registry
+                    .pane(pane_key)
+                    .unwrap();
+                WindowModeEntry::new(pane, None, TEST_MODE_DESCRIPTOR.descriptor(), instance)
+            });
+            ui.with_pane_ui_mut(pane_key, |ui| ui.insert_mode_entry(0, entry))
+                .unwrap()
+        };
+        mux.with_registry_and_screens(|_, screens| {
+            let pane = screens
+                .get(pane_key)
+                .unwrap();
+            assert!(
+                ui.with_pane_ui(pane_key, |ui| match ui.visible_mode() {
+                    Some(mode) => mode.with_screen(|screen| ptr::eq(screen, pane.base())),
+                    None => ptr::eq(pane.base(), pane.base()),
+                })
+                .unwrap(),
+                "an empty stack shows the base screen"
+            );
+        });
+
+        // When: the previous mode finishes initialization.
+        let previous_id = insert_mode();
+        let previous_state = TestMode::new(Some(Box::default()));
+        let previous_state = Modes::new(ui)
+            .with_mode(previous_id, |context| context.install_state(previous_state, false))
+            .expect("previous mode disappeared during state installation");
+        let previous_screen = ptr::from_ref(
+            previous_state
+                .borrow()
+                .screen()
+                .as_deref()
+                .unwrap(),
+        );
+        drop(previous_state);
+        mark_mode_initialized(ui, previous_id);
+        {
+            assert!(
+                fixture
+                    .visible_screens()
+                    .read(pane_key, |screen| ptr::eq(screen, previous_screen))
+                    .unwrap(),
+                "the initialized mode is visible"
+            );
+        }
+
+        // When: a new top mode starts initialization, then finishes and is popped.
+        let initializing_id = insert_mode();
+        let initializing_state = TestMode::new(Some(Box::default()));
+        let initializing_state = Modes::new(ui)
+            .with_mode(initializing_id, |context| context.install_state(initializing_state, false))
+            .expect("initializing mode disappeared during state installation");
+        let initializing_screen = ptr::from_ref(
+            initializing_state
+                .borrow()
+                .screen()
+                .as_deref()
+                .unwrap(),
+        );
+        drop(initializing_state);
+        {
+            assert!(
+                fixture
+                    .visible_screens()
+                    .read(pane_key, |screen| ptr::eq(screen, previous_screen))
+                    .unwrap(),
+                "initialization keeps the previous screen visible"
+            );
+            mark_mode_initialized(ui, initializing_id);
+            assert!(
+                fixture
+                    .visible_screens()
+                    .read(pane_key, |screen| ptr::eq(screen, initializing_screen))
+                    .unwrap(),
+                "the top initialized mode is visible"
+            );
+
+            let removed_initializing_id = ui
+                .with_pane_ui_mut(pane_key, |ui| ui.remove_mode_from_stack(0))
+                .unwrap();
+            assert_eq!(removed_initializing_id, initializing_id);
+            assert!(
+                fixture
+                    .visible_screens()
+                    .read(pane_key, |screen| ptr::eq(screen, previous_screen))
+                    .unwrap(),
+                "popping the top mode restores the previous screen"
+            );
+            drop(
+                ui.with_pane_ui_mut(pane_key, |ui| ui.take_mode_entry(removed_initializing_id))
+                    .unwrap(),
+            );
+
+            let removed_previous_id = ui
+                .with_pane_ui_mut(pane_key, |ui| ui.remove_mode_from_stack(0))
+                .unwrap();
+            assert_eq!(removed_previous_id, previous_id);
+            assert!(
+                mux.with_registry_and_screens(|_, screens| {
+                    let pane = screens
+                        .get(pane_key)
+                        .unwrap();
+                    ui.with_pane_ui(pane_key, |ui| match ui.visible_mode() {
+                        Some(mode) => mode.with_screen(|screen| ptr::eq(screen, pane.base())),
+                        None => ptr::eq(pane.base(), pane.base()),
+                    })
+                    .unwrap()
+                }),
+                "popping the last mode restores the base screen"
+            );
+            drop(
+                ui.with_pane_ui_mut(pane_key, |ui| ui.take_mode_entry(removed_previous_id))
+                    .unwrap(),
+            );
+        }
+        let pane = mux.with_registry_mut(|registry| {
+            model_registry::unpin_pane(registry, pane_key).expect("failed to release test pane pin");
+            model_registry::remove_pane(registry, pane_key).expect("pane removal failed")
+        });
+        let pane_uis = ui.panes();
+        drop(pane_uis.take(pane_key));
+        drop(pane);
     }
 }

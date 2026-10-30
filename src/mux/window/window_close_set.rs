@@ -51,13 +51,11 @@ impl WindowCloseSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mux::test_support::MuxFixture;
+    use crate::mux::test_support::window_empty;
     use crate::mux::window::Windows;
-    use crate::mux::window::pane_close_set::tests::barriers::{
-        open_pane,
-        teardown_order::{block_retirement, settle_barrier},
-    };
+    use crate::mux::window::pane_close_set::tests::barriers::open_pane;
     use crate::mux::window::pane_records::PaneRecords;
-    use crate::mux::window::test_support::window_empty;
     use crate::runtime::ResourceOperationError;
     use std::cell::RefCell;
     use std::io::{ErrorKind, Read};
@@ -68,21 +66,18 @@ mod tests {
     /// (the pane a window respawn keeps) is never part of the barrier and stays open.
     #[test]
     fn window_barrier_retires_in_owner_then_slot_order_before_releasing_detached_fields() {
-        crate::app::driver::run_role(|| async {
+        crate::runtime::test_support::run_local(|| async {
             // Given
-            let owner = crate::app::core::test_support::test_core();
-            let window = owner
-                .mux_borrow()
-                .with_registry_mut(|registry| {
-                    registry
-                        .window_registry_mut()
-                        .create_window(window_empty())
-                });
-            let root = owner.shared_state();
-            let mux = root.mux_borrow();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            let (first, first_peers) = open_pane(&root, &mut driver.io_context(), window);
-            let (second, second_peers) = open_pane(&root, &mut driver.io_context(), window);
+            let fixture = MuxFixture::bare();
+            let mux = fixture.mux();
+            let window = mux.with_registry_mut(|registry| {
+                registry
+                    .window_registry_mut()
+                    .create_window(window_empty())
+            });
+            let mut driver = crate::runtime::test_support::EndpointHarness::start().unwrap();
+            let (first, first_peers) = open_pane(mux, &mut driver.io_context(), window);
+            let (second, second_peers) = open_pane(mux, &mut driver.io_context(), window);
             let mut peers = Vec::from(second_peers);
             peers.extend(first_peers);
             for peer in &peers {
@@ -130,7 +125,14 @@ mod tests {
             });
             let tasks = sources
                 .iter()
-                .map(|&source| block_retirement(&mut driver.io_context(), source))
+                .map(|&source| {
+                    crate::runtime::test_support::block_retirement(
+                        driver
+                            .io_context()
+                            .io(),
+                        source,
+                    )
+                })
                 .collect::<Vec<_>>();
             let log = Rc::new(RefCell::new(Vec::new()));
             assert!(matches!(
@@ -151,7 +153,13 @@ mod tests {
                 .into_iter()
                 .enumerate()
             {
-                settle_barrier(&mut driver.io_context(), task).await;
+                crate::runtime::test_support::settle_barrier(
+                    driver
+                        .io_context()
+                        .io(),
+                    task,
+                )
+                .await;
                 let outcome = close.step(
                     mux.mux(),
                     mux.process(),

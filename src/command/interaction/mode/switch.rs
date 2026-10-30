@@ -570,10 +570,71 @@ fn window_switch_select(command: CommandBorrow<'_>, context: &mut ModeCtx<'_>, c
 
 #[cfg(test)]
 mod tests {
+    mod rendering {
+        use super::super::*;
+        use crate::command::test_support::root::PaneFixture;
+        use crate::ui::mode::Modes;
+        use crate::ui::mode::switch::WINDOW_SWITCH_MODE;
+        use crate::ui::test_support as U;
+
+        #[test]
+        fn build_pins_fuzzy_columns_and_empty_filter_rows() {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            let pane = fixture.pane();
+            assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
+                pane,
+                None,
+                &WINDOW_SWITCH_MODE,
+                None,
+                Some(&ResolvedTarget::ZEROED),
+                None
+            ));
+            let mode = core
+                .ui_borrow()
+                .with_pane_ui(pane, |ui| {
+                    ui.current_mode_id()
+                        .unwrap()
+                })
+                .unwrap();
+            Modes::new(core.ui_borrow())
+                .with_mode(mode, |context| {
+                    let state = context.state::<SwitchModeState>();
+                    U::switch_mode::set_format(&mut state.borrow_mut(), b"abc");
+                    for (filter, expected) in [(b"ac".as_slice(), Some(5)), (b"z", None), (b"", Some(0))] {
+                        U::switch_mode::set_filter(&mut state.borrow_mut(), filter);
+                        window_switch_build(context);
+                        let data = state.borrow();
+                        assert_eq!(U::switch_mode::item_list(&data).len(), 1);
+                        assert_eq!(U::switch_mode::text(&U::switch_mode::item_list(&data)[0]), b"abc");
+                        assert_eq!(
+                            U::switch_mode::matches(&data),
+                            if expected.is_some() { vec![0] } else { vec![] }
+                        );
+                        let highlights = U::switch_mode::highlights(&U::switch_mode::item_list(&data)[0]);
+                        match expected {
+                            Some(5) => {
+                                assert_eq!(highlights.map(Vec::as_slice), Some(b"\x05\0\0".as_slice()));
+                                assert_eq!(U::switch_mode::score(&U::switch_mode::item_list(&data)[0]), 11);
+                            }
+                            _ => assert_eq!(highlights, None),
+                        }
+                    }
+                })
+                .unwrap();
+            crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
+        }
+    }
+
     mod prompt_results {
         use super::super::window_switch_prompt_callback;
         use crate::command::interaction::mode::entry::ModeEntry;
-        use crate::emulator::test_support::input::PaneFixture;
+        use crate::command::test_support::root::PaneFixture;
         use crate::kernel::target::ResolvedTarget;
         use crate::server::pane_mode::reset_pane;
         use crate::ui::mode::Modes;

@@ -172,19 +172,18 @@ pub fn screen_write_handle_offset_due(server: ServerBorrow<'_>, key: WindowKey, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::client::{self, test_support::register_test_client_with_flags_and_session};
     use crate::emulator::screen::Screen;
     use crate::kernel::geometry::Rect;
+    use crate::server::test_support as S;
 
     mod panning {
         use super::*;
 
         /// A current window larger than a terminal, with a registered active pane.
-        fn current_window_fixture(core: &CoreState) -> (SessionKey, WindowKey) {
+        fn current_window_fixture(server: ServerBorrow<'_>) -> (SessionKey, WindowKey) {
             use crate::config::options::{OPTIONS_TABLE, OptionScope};
 
-            let mux = core.mux_borrow();
+            let mux = server.mux();
             let globals = mux.globals();
             for definition in OPTIONS_TABLE {
                 // Command defaults parse aliases and would re-enter the borrowed option store.
@@ -211,8 +210,7 @@ mod tests {
                     .borrow_mut()
                     .set_default(definition, None);
             }
-            let session = client::test_support::session(core, b"viewport");
-            let server = core.server_borrow();
+            let session = S::session(server, b"viewport");
             let window = crate::server::window_lifecycle::create_window(server, 100, 50, 0, 0);
             let link = crate::server::session_links::attach(server, session, window, 0).unwrap();
             mux.with_registry_mut(|registry| {
@@ -235,15 +233,14 @@ mod tests {
         #[test]
         fn client_update_commits_clamped_pan_and_requests_redraw() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let (session, window) = current_window_fixture(&core);
-            let key = register_test_client_with_flags_and_session(
-                &core,
-                b"viewport\xff",
-                ClientFlags::TERMINAL | ClientFlags::READ_ONLY,
-                Some(session),
-            );
-            core.client_borrow()
+            let fixture = S::ServerFixture::new();
+            let (session, window) = current_window_fixture(fixture.borrow());
+            let key = fixture
+                .ui()
+                .client_with(b"viewport\xff", ClientFlags::TERMINAL | ClientFlags::READ_ONLY, Some(session));
+            fixture
+                .borrow()
+                .clients()
                 .with_clients_mut(|clients| {
                     let client = clients
                         .client_mut(key)
@@ -264,10 +261,12 @@ mod tests {
                 });
 
             // When
-            update_client(core.server_borrow(), key);
+            update_client(fixture.borrow(), key);
 
             // Then
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .with_clients(|clients| {
                     let client = clients
                         .client(key)
@@ -306,10 +305,11 @@ mod tests {
         #[test]
         fn mode_cursor_steers_the_view() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let (session, window) = current_window_fixture(&core);
-            let pane = core
-                .mux_borrow()
+            let fixture = S::ServerFixture::new();
+            let (session, window) = current_window_fixture(fixture.borrow());
+            let pane = fixture
+                .borrow()
+                .mux()
                 .with_registry_mut(|registry| {
                     registry
                         .session_mut(session)
@@ -322,13 +322,12 @@ mod tests {
                         .active_key()
                         .unwrap()
                 });
-            let key = register_test_client_with_flags_and_session(
-                &core,
-                b"viewport",
-                ClientFlags::TERMINAL,
-                Some(session),
-            );
-            let clients = core.client_borrow();
+            let key = fixture
+                .ui()
+                .client_with(b"viewport", ClientFlags::TERMINAL, Some(session));
+            let clients = fixture
+                .borrow()
+                .clients();
             clients.with_clients_mut(|clients| {
                 let tty = clients
                     .client_mut(key)
@@ -344,7 +343,9 @@ mod tests {
             });
             let mut screen = Screen::default();
             screen.init(
-                core.ui_borrow()
+                fixture
+                    .borrow()
+                    .ui()
                     .screen_resources(),
                 100,
                 50,
@@ -354,10 +355,16 @@ mod tests {
                 x: 70,
                 y: 40,
             });
-            crate::mux::window::test_support::install_mode_screen(&core, pane, screen);
+            crate::ui::mode::test_support::install_mode_screen(
+                fixture
+                    .borrow()
+                    .ui(),
+                pane,
+                screen,
+            );
 
             // When / Then
-            let server = core.server_borrow();
+            let server = fixture.borrow();
             update_client(server, key);
             let (bigger, area) = clients.with_clients(|clients| {
                 let client = clients
@@ -394,15 +401,14 @@ mod tests {
         /// An unchanged area still commits clamped pan and the bigger flag without adding redraw flags.
         #[test]
         fn unchanged_area_commits_pan_and_bigger_without_redraw() {
-            let core = crate::app::core::test_support::test_core();
-            let (session, window) = current_window_fixture(&core);
-            let key = register_test_client_with_flags_and_session(
-                &core,
-                b"viewport",
-                ClientFlags::TERMINAL | ClientFlags::READ_ONLY,
-                Some(session),
-            );
-            core.client_borrow()
+            let fixture = S::ServerFixture::new();
+            let (session, window) = current_window_fixture(fixture.borrow());
+            let key = fixture
+                .ui()
+                .client_with(b"viewport", ClientFlags::TERMINAL | ClientFlags::READ_ONLY, Some(session));
+            fixture
+                .borrow()
+                .clients()
                 .with_clients_mut(|clients| {
                     let client = clients
                         .client_mut(key)
@@ -436,9 +442,11 @@ mod tests {
                     .apply(tty);
                 });
 
-            update_client(core.server_borrow(), key);
+            update_client(fixture.borrow(), key);
 
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .with_clients(|clients| {
                     let client = clients
                         .client(key)
@@ -465,10 +473,13 @@ mod tests {
     /// Non-terminal clients return before session/status/model lookups, even without an attached session.
     #[test]
     fn non_terminal_update_skips_sampling() {
-        let core = crate::app::core::test_support::test_core();
-        let key = register_test_client_with_flags_and_session(&core, b"control", ClientFlags::CONTROL, None);
-        let before = core
-            .client_borrow()
+        let fixture = S::ServerFixture::new();
+        let key = fixture
+            .ui()
+            .client_with(b"control", ClientFlags::CONTROL, None);
+        let before = fixture
+            .borrow()
+            .clients()
             .with_clients(|clients| {
                 let client = clients
                     .client(key)
@@ -478,9 +489,11 @@ mod tests {
                     .window_view()
             });
 
-        update_client(core.server_borrow(), key);
+        update_client(fixture.borrow(), key);
 
-        core.client_borrow()
+        fixture
+            .borrow()
+            .clients()
             .with_clients(|clients| {
                 let client = clients
                     .client(key)

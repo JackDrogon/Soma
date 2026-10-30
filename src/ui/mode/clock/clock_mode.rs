@@ -274,12 +274,24 @@ fn window_clock_draw_glyphs(ctx: &mut ScreenWriter<'_>, text: &[u8], colour: Col
     }
 }
 
+/// Test hooks for other crates' tests: the clock's resize callback is private to the mode.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::ModeCtx;
+
+    /// `window_clock_resize()`, as the mode stack runs it on a resize.
+    pub fn resize(context: &mut ModeCtx<'_>, size: (u32, u32)) {
+        super::window_clock_resize(context, size);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::deadline::ModeInstance;
     use crate::emulator::screen::ScreenMode;
     use crate::kernel::model_key::PaneKey;
+    use crate::ui::test_support::UiFixture;
     use std::rc::Rc;
     use tokio::runtime::{Builder, Runtime};
 
@@ -388,87 +400,10 @@ mod tests {
     }
 
     #[test]
-    fn small_clock_pins_centered_text_and_undersized_blank_screen() {
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::emulator::test_support::screen_write::row_bytes;
-        use crate::platform::TimeLocale;
-        use crate::ui::mode::Modes;
-
-        let runtime = paused_runtime();
-        let _entered = runtime.enter();
-        let fixture = PaneFixture::new(0);
-        let core = fixture.core();
-        let pane = fixture.pane();
-        let globals = core
-            .mux_borrow()
-            .globals();
-        globals
-            .global_window_options()
-            .borrow_mut()
-            .set_number(b"clock-mode-style", 1);
-        assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
-            pane,
-            None,
-            &WINDOW_CLOCK_MODE,
-            None,
-            None,
-            None
-        ));
-        let mode = core
-            .ui_borrow()
-            .with_pane_ui(pane, |ui| {
-                ui.current_mode_id()
-                    .unwrap()
-            })
-            .unwrap();
-        Modes::new(core.ui_borrow())
-            .with_mode(mode, |context| {
-                for width in [4, 5, 11] {
-                    let before =
-                        localtime(Timestamp::now().as_second()).format_clock(b"%H:%M", TimeLocale::POSIX);
-                    window_clock_resize(context, (width, 1));
-                    let after =
-                        localtime(Timestamp::now().as_second()).format_clock(b"%H:%M", TimeLocale::POSIX);
-                    let state = context.state::<ClockMode>();
-                    let data = state.borrow();
-                    data.read_screen(|screen| {
-                        let row: Vec<_> = (0..width)
-                            .map(|x| {
-                                screen
-                                    .grid()
-                                    .view_cell(x, 0)
-                            })
-                            .collect();
-                        let text = row_bytes(&row);
-                        if width == 4 {
-                            assert!(text.is_empty());
-                        } else {
-                            let prefix = vec![b' '; (width / 2 - 2) as usize];
-                            let expected_before = [prefix.as_slice(), before.as_slice()].concat();
-                            let expected_after = [prefix.as_slice(), after.as_slice()].concat();
-                            assert!(text == expected_before || text == expected_after, "{text:?}");
-                            assert!(
-                                row[(width / 2 - 2) as usize]
-                                    .flags
-                                    .contains(CellFlags::NO_PALETTE)
-                            );
-                        }
-                        assert!(
-                            !screen
-                                .mode()
-                                .contains(ScreenMode::CURSOR)
-                        );
-                    });
-                }
-            })
-            .unwrap();
-        crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
-    }
-
-    #[test]
     fn screen_initialization_reads_extended_keys_after_borrow_admission() {
-        let core = crate::app::core::test_support::test_core();
-        let mux = core.mux_borrow();
+        let fixture = UiFixture::new();
+        let ui = fixture.borrow();
+        let mux = ui.mux();
         let globals = mux.globals();
         let definition = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
         let mut options = globals
@@ -477,60 +412,53 @@ mod tests {
         options.set_default(definition, None);
         options.set_number(b"extended-keys", 0);
         // Admission must not borrow even the option store that is already exclusively borrowed.
-        core.ui_borrow()
-            .with_mode(|input| {
-                options.set_number(b"extended-keys", 2);
-                drop(options);
-                crate::emulator::test_support::input::refresh_settings(&core);
+        ui.with_mode(|input| {
+            options.set_number(b"extended-keys", 2);
+            drop(options);
+            fixture.refresh_settings();
 
-                let resources = input.screen_resources();
-                assert_eq!(resources.extended_keys, crate::kernel::option_choices::ExtendedKeys::Always);
-                assert!(Rc::ptr_eq(&resources.widths, mux.widths()));
-                assert!(Rc::ptr_eq(
-                    &resources.characters,
-                    core.format_borrow()
-                        .characters()
-                ));
-                assert!(Rc::ptr_eq(
-                    &resources.hyperlink_store,
-                    &Rc::clone(
-                        core.ui_borrow()
-                            .hyperlinks()
-                    )
-                ));
-                let mut screen = Screen::default();
-                screen.init(resources, 80, 24, 0);
-                assert!(
-                    screen
-                        .mode()
-                        .contains(ScreenMode::EXTENDED_KEYS)
-                );
+            let resources = input.screen_resources();
+            assert_eq!(resources.extended_keys, crate::kernel::option_choices::ExtendedKeys::Always);
+            assert!(Rc::ptr_eq(&resources.widths, mux.widths()));
+            assert!(Rc::ptr_eq(
+                &resources.characters,
+                ui.formats()
+                    .characters()
+            ));
+            assert!(Rc::ptr_eq(&resources.hyperlink_store, &Rc::clone(ui.hyperlinks())));
+            let mut screen = Screen::default();
+            screen.init(resources, 80, 24, 0);
+            assert!(
+                screen
+                    .mode()
+                    .contains(ScreenMode::EXTENDED_KEYS)
+            );
 
-                globals
-                    .global_options()
-                    .borrow_mut()
-                    .set_number(b"extended-keys", 0);
-                crate::emulator::test_support::input::refresh_settings(&core);
-                screen.init(input.screen_resources(), 80, 24, 0);
-                assert!(
-                    !screen
-                        .mode()
-                        .intersects(ScreenMode::EXTENDED_KEY_MODES)
-                );
-                assert!(Rc::ptr_eq(
-                    screen
-                        .grid()
-                        .widths(),
-                    mux.widths()
-                ));
-                assert!(Rc::ptr_eq(
-                    screen
-                        .grid()
-                        .character_table(),
-                    core.format_borrow()
-                        .characters()
-                ));
-            });
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_number(b"extended-keys", 0);
+            fixture.refresh_settings();
+            screen.init(input.screen_resources(), 80, 24, 0);
+            assert!(
+                !screen
+                    .mode()
+                    .intersects(ScreenMode::EXTENDED_KEY_MODES)
+            );
+            assert!(Rc::ptr_eq(
+                screen
+                    .grid()
+                    .widths(),
+                mux.widths()
+            ));
+            assert!(Rc::ptr_eq(
+                screen
+                    .grid()
+                    .character_table(),
+                ui.formats()
+                    .characters()
+            ));
+        });
     }
 
     #[test]

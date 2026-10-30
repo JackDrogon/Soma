@@ -270,7 +270,7 @@ mod tests {
         let local = LocalSet::new();
         runtime.block_on(local.run_until(async {
             let id = LISTENER_TEST_ID.fetch_add(1, Ordering::Relaxed);
-            let path = crate::runtime::test_support::repo_root()
+            let path = soma_test_harness::repo_root()
                 .join("_ref/tmp")
                 .join(format!("wp4-listener-{}-{id}.sock", std::process::id()));
             let _ = std::fs::remove_file(&path);

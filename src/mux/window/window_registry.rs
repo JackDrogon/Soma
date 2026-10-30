@@ -51,21 +51,34 @@ impl<'a> WindowRegistry<'a> {
     }
 }
 
+/// Test hooks other crates' tests use as well, so they sit outside `mod tests`; nothing here is widened for them.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::WindowRegistry;
+    use crate::kernel::model_key::WindowKey;
+
+    /// Link ownership plus temporary pins of a retained window.
+    pub fn window_references(registry: &WindowRegistry<'_>, key: WindowKey) -> usize {
+        registry.window_references(key)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::kernel::geometry::Size;
     use crate::kernel::mux_id::WindowId;
-    use crate::mux::window::test_support;
+    use crate::mux::test_support;
+    use crate::mux::test_support::MuxFixture;
     use crate::mux::window::{Pane, PaneRecordsMut, WindowRegistryMut};
 
     /// Given tiled and floating panes, when ranked, then floating panes come first and a dead window keeps its storage.
     #[test]
     fn zindex_and_count_read_retained_window_storage() {
-        let core = crate::app::core::test_support::test_core();
-        let mux = core.mux_borrow();
+        let fixture = MuxFixture::bare();
+        let mux = fixture.mux();
         mux.with_registry_mut(|registry| {
-            let window = test_support::window(&core, Size::default());
+            let window = test_support::window(mux, Size::default());
             let window_key = registry.insert_window(window);
             let window = registry
                 .window_mut(window_key)

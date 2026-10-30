@@ -1676,6 +1676,8 @@ mod tests {
     };
     use super::super::scroll::window_copy_do_refresh;
     use super::*;
+    use crate::emulator::test_support::grid::{end_output, set_cell, start_output, start_prompt};
+    use crate::format::test_support::format_tree;
     use crate::format::{FormatFlags, FormatTag, FormatTree};
     use crate::kernel::cell::Cell;
     use crate::kernel::geometry::Point;
@@ -1751,22 +1753,23 @@ mod tests {
 
     mod handlers {
         use super::*;
-        use crate::app::core::CoreState;
-        use crate::client::test_support::register_test_client;
+        use crate::command::test_support::CommandFixture;
+        use crate::command::test_support::root::clients::register_test_client;
         use crate::config::options::{OPTIONS_TABLE, OptionKind, OptionScope};
         use crate::kernel::client_flags::ClientFlags;
         use crate::language::{ArgString, ArgValue};
         use crate::mux::window::{Panes, Windows};
+        use crate::ui::test_support as U;
 
         /// A registered copy pane with real mode dispatch, but no terminal client or PTY.
-        fn with_copy_mode(run: impl FnOnce(&CoreState, &mut ModeCtx<'_>, &mut CopyCommandContext)) {
+        fn with_copy_mode(run: impl FnOnce(&CommandFixture, &mut ModeCtx<'_>, &mut CopyCommandContext)) {
             // Cursor redraws arm the window offset deadline, which needs a Tokio timer.
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .build()
                 .expect("copy mode runtime");
             let _entered = runtime.enter();
-            let (core, _) = test_support::copy_state(8, 4);
+            let (core, _) = crate::command::test_support::root::copy_state(8, 4);
             let mux = core.mux_borrow();
             let globals = mux.globals();
             for definition in OPTIONS_TABLE {
@@ -1810,16 +1813,16 @@ mod tests {
                     .copied()
                     .enumerate()
                 {
-                    pane.base_mut()
-                        .grid_mut()
-                        .set_cell(
-                            column as u32,
-                            0,
-                            &Cell {
-                                character: Utf8Char::from_byte(byte),
-                                ..Cell::default()
-                            },
-                        );
+                    set_cell(
+                        pane.base_mut()
+                            .grid_mut(),
+                        column as u32,
+                        0,
+                        &Cell {
+                            character: Utf8Char::from_byte(byte),
+                            ..Cell::default()
+                        },
+                    );
                 }
             });
             let mut arguments = Args::default();
@@ -1960,15 +1963,10 @@ mod tests {
                     let mut data = command
                         .state()
                         .borrow_mut();
-                    let grid = data
-                        .backing_mut()
-                        .grid_mut();
-                    grid.line_mut(0)
-                        .start_prompt(0);
-                    grid.line_mut(0)
-                        .start_output(2);
-                    grid.line_mut(0)
-                        .end_output(5, 0);
+                    let grid = U::copy_mode::backing_mut(&mut data).grid_mut();
+                    start_prompt(grid.line_mut(0), 0);
+                    start_output(grid.line_mut(0), 2);
+                    end_output(grid.line_mut(0), 5, 0);
                 }
                 assert!(window_copy_cmd_select_output(context, command) == CopyCommandAction::Redraw);
                 let data = command
@@ -1992,13 +1990,18 @@ mod tests {
                 );
                 assert_eq!(data.output_bytes(false), Some(b"cde".to_vec()));
                 drop(data);
-                command
-                    .state()
-                    .borrow_mut()
-                    .backing_mut()
-                    .grid_mut()
-                    .line_mut(0)
-                    .end_output(2, 0);
+                {
+                    let mut data = command
+                        .state()
+                        .borrow_mut();
+                    end_output(
+                        U::copy_mode::backing_mut(&mut data)
+                            .grid_mut()
+                            .line_mut(0),
+                        2,
+                        0,
+                    );
+                }
                 assert!(window_copy_cmd_select_output(context, command) == CopyCommandAction::Nothing);
                 assert_eq!(
                     command
@@ -2100,7 +2103,7 @@ mod tests {
 
         #[test]
         fn dispatcher_reads_live_permissions_before_running_the_handler() {
-            use crate::client::test_support::{
+            use crate::command::test_support::root::clients::{
                 install_status_deadline_orders, register_test_client_with_session, session,
             };
 
@@ -2353,12 +2356,7 @@ mod tests {
                         expected,
                         "text={text:?}, direction={direction:?}"
                     );
-                    assert_eq!(
-                        state
-                            .search()
-                            .counts(),
-                        (Some(1), false)
-                    );
+                    assert_eq!(U::copy_mode::counts(state.search()), (Some(1), false));
                     core.ui_borrow()
                         .with_pane_ui(context.pane_key(), |ui| {
                             assert_eq!(ui.search(), (Some(text.as_bstr()), text == b"b[cd]"));
@@ -2404,12 +2402,7 @@ mod tests {
                         Some(text.as_bstr())
                     );
                     if scanned {
-                        assert_eq!(
-                            state
-                                .search()
-                                .counts(),
-                            (count, false)
-                        );
+                        assert_eq!(U::copy_mode::counts(state.search()), (count, false));
                     } else {
                         assert!(
                             !state
@@ -2547,7 +2540,7 @@ mod tests {
                             FormatTag::None,
                             FormatFlags::empty(),
                         );
-                        tree.add_pane_mode_defaults(context.pane_key());
+                        format_tree::add_pane_mode_defaults(&mut tree, context.pane_key());
 
                         // Then
                         let expected = if enabled && configured != 0 { b"1" } else { b"0" };
@@ -2604,7 +2597,7 @@ mod tests {
                     assert_eq!((entry.handler)(context, command), CopyCommandAction::Nothing, "{name:?}");
                     let mut tree =
                         FormatTree::new(core.format_borrow(), None, None, FormatTag::None, FormatFlags::empty());
-                    tree.add_pane_mode_defaults(context.pane_key());
+                    format_tree::add_pane_mode_defaults(&mut tree, context.pane_key());
 
                     // Then
                     assert_eq!(tree.expand(b"#{copy_line_numbers}"), expected.as_slice());
@@ -2640,16 +2633,16 @@ mod tests {
                         let pane = screens
                             .get_mut(context.pane_key())
                             .unwrap();
-                        pane.base_mut()
-                            .grid_mut()
-                            .set_cell(
-                                0,
-                                0,
-                                &Cell {
-                                    character: Utf8Char::from_byte(0xff),
-                                    ..Cell::default()
-                                },
-                            );
+                        set_cell(
+                            pane.base_mut()
+                                .grid_mut(),
+                            0,
+                            0,
+                            &Cell {
+                                character: Utf8Char::from_byte(0xff),
+                                ..Cell::default()
+                            },
+                        );
                     });
 
                 // When

@@ -55,14 +55,15 @@ pub fn format_true(value: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{format_skip_bytes, format_true};
+    use crate::format::test_support::FormatFixture;
 
     #[test]
     fn expired_budget_rejects_even_an_immediate_delimiter() {
         use crate::format::FORMAT_TIME_LIMIT;
         use crate::format::expander::{ExpandFlags, Expander};
 
-        let core = crate::app::core::test_support::test_core();
-        let mut tree = crate::format::test_support::tree(&core);
+        let fixture = FormatFixture::new();
+        let mut tree = fixture.tree();
         let mut state = Expander::new(&mut tree, ExpandFlags::empty()).state();
         state.start_time -= FORMAT_TIME_LIMIT;
         let mut expander = Expander::with_state(&mut tree, state);

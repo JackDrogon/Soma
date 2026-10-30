@@ -134,7 +134,6 @@ mod tests {
     use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
     use std::time::Instant;
 
     use crate::platform::pty::open_pty;
@@ -146,13 +145,15 @@ mod tests {
 
     use crate::kernel::environment::Environment;
     use crate::process::test_support::{
-        CHILD_DEADLINE, ForkAllocatorTrapGuard, OwnedChild, SignalMaskGuard,
-        assert_parent_environment_unchanged, fork_allocator_trap_state, parent_environment_snapshot,
-        set_environment_entry,
+        assert_parent_environment_unchanged, parent_environment_snapshot, set_environment_entry,
     };
     use crate::process::{ChildExec, PreparedExec};
     use crate::process::{
         ExecSignalState, PreparedArgv, PreparedEnvironment, PreparedShellArgv0, ProcessEnvironment,
+    };
+    use soma_test_harness::{
+        CHILD_DEADLINE, ChildTest, ForkAllocatorTrapGuard, OwnedChild, SignalMaskGuard,
+        fork_allocator_trap_state,
     };
 
     use super::*;
@@ -213,18 +214,14 @@ mod tests {
             "sigpipe-pre-exec",
             "cleanup-controls",
         ] {
-            let executable = std::env::current_exe().expect("missing current unit-test executable");
-            let working_directory = crate::test_support::repo_root().join("_ref/tmp");
+            let working_directory = soma_test_harness::repo_root().join("_ref/tmp");
             assert!(working_directory.is_dir(), "missing private child working directory");
 
-            let output = Command::new("/usr/bin/prlimit")
-                .args(["--core=0", "--", "/usr/bin/timeout", "--signal=TERM", "--kill-after=1s", "10s"])
-                .arg(executable)
-                .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
+            let child = ChildTest::new(CHILD_TEST)
+                .no_core_dumps()
                 .current_dir(working_directory)
-                .env("SOMA_PANE_SPAWN_CASE", case)
-                .output()
-                .unwrap_or_else(|error| panic!("failed to launch private pane case {case}: {error}"));
+                .env("SOMA_PANE_SPAWN_CASE", case);
+            let output = child.output();
             assert!(
                 output
                     .status
@@ -233,14 +230,6 @@ mod tests {
                 output.status,
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(
-                output
-                    .stdout
-                    .windows(b"1 passed".len())
-                    .any(|bytes| bytes == b"1 passed"),
-                "private pane case {case} selected no test:\n{}",
-                String::from_utf8_lossy(&output.stdout)
             );
         }
     }
@@ -389,7 +378,7 @@ mod tests {
     }
 
     fn argc_zero_exec() {
-        let path = crate::test_support::repo_root()
+        let path = soma_test_harness::repo_root()
             .join("_ref/tmp")
             .join(format!("wp3-pane-login-shell-{}", std::process::id()));
         std::fs::write(&path, b"#!/bin/sh\nprintf argc-zero").expect("failed to write login-shell probe");
@@ -497,28 +486,14 @@ mod tests {
         }
         settings.special_codes[SpecialCodeIndex::VINTR] = 0x13;
         settings.special_codes[SpecialCodeIndex::VERASE] = 0x08;
-        let session = crate::mux::session::Session::create(
-            crate::mux::session::SessionInit {
-                prefix: None,
-                name: None,
-                cwd: None,
-                environment: Box::default(),
-                options: Box::new(crate::config::options::OptionStore::new(None)),
-                termios: Some(settings),
-            },
-            crate::kernel::mux_id::SessionId::new(0),
-            b"saved-terminal"
-                .as_slice()
-                .into(),
-            crate::mux::session::SessionTime::default(),
-        );
-        spawn.session_termios = session.tio();
+        spawn.session_termios = Some(&settings);
         spawn.backspace = 0x7f;
         let mut original_mask = SigSet::empty();
         sigprocmask(SigmaskHow::SIG_SETMASK, Some(&SigSet::empty()), Some(&mut original_mask))
             .expect("failed to clear probe mask");
         let result = run_in_pty(spawn);
         sigprocmask(SigmaskHow::SIG_SETMASK, Some(&original_mask), None).expect("failed to restore probe mask");
+        soma_test_harness::assert_one_test_ran(CHILD_TEST, &result.output, &[]);
         assert_eq!(exit_code(result.status), Some(0), "probe output: {:?}", result.output);
     }
 

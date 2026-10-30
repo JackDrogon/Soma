@@ -24,3 +24,130 @@ pub fn set_flags(server: ServerBorrow<'_>, key: ClientKey, flags: &[u8]) {
         .encode(),
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::kernel::client_flags::ClientFlags;
+    use crate::server::test_support as S;
+
+    /// Given a peerless non-control client, when named flags toggle, then read-only remains sticky.
+    #[test]
+    fn set_flags_keeps_read_only_and_toggles_named_flags() {
+        // Given
+        let fixture = S::ServerFixture::new();
+        let key = fixture
+            .ui()
+            .client(b"flags");
+
+        // When
+        crate::server::client_flags::set_flags(fixture.borrow(), key, b"read-only,ignore-size,bogus");
+        // Then
+        assert_eq!(
+            fixture
+                .borrow()
+                .clients()
+                .with_clients(|clients| clients
+                    .client(key)
+                    .unwrap()
+                    .flags()),
+            ClientFlags::READ_ONLY | ClientFlags::IGNORE_SIZE,
+            "unknown flags must not affect a non-control client"
+        );
+
+        // When
+        crate::server::client_flags::set_flags(
+            fixture.borrow(),
+            key,
+            b"!read-only,!ignore-size,no-detach-on-destroy",
+        );
+        // Then
+        assert_eq!(
+            fixture
+                .borrow()
+                .clients()
+                .with_clients(|clients| clients
+                    .client(key)
+                    .unwrap()
+                    .flags()),
+            ClientFlags::READ_ONLY | ClientFlags::NO_DETACH_ON_DESTROY,
+            "read-only cannot be cleared once set"
+        );
+    }
+
+    mod exit_requests {
+        use crate::client::{Client, ClientView};
+        use crate::kernel::client_flags::ClientFlags;
+        use crate::server::test_support as S;
+        use soma_tmux_ipc::MessageType;
+        use std::time::Duration;
+
+        /// Reads one completely flushed peer frame without depending on UTF-8 or C-string decoding.
+        fn read_exit_frame(peer: &mut std::os::unix::net::UnixStream) -> (u32, Vec<u8>) {
+            use std::io::Read;
+
+            let mut header = [0; soma_tmux_ipc::WIRE_HEADER_LEN];
+            peer.read_exact(&mut header)
+                .unwrap();
+            let message_type = u32::from_ne_bytes(
+                header[..4]
+                    .try_into()
+                    .unwrap(),
+            );
+            let length = u32::from_ne_bytes(
+                header[4..8]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            assert!(length >= header.len());
+            let mut payload = vec![0; length - header.len()];
+            peer.read_exact(&mut payload)
+                .unwrap();
+            (message_type, payload)
+        }
+
+        /// Given named flags and retained high bits, when committed, then the peer receives all eight bytes.
+        #[test]
+        fn flags_frame_contains_the_committed_bits() {
+            use std::os::unix::net::UnixStream;
+
+            crate::runtime::test_support::run_local(|| async {
+                // Given
+                let fixture = S::ServerFixture::new();
+                let mut io = S::ServerIoFixture::new();
+                let (socket, mut peer) = UnixStream::pair().unwrap();
+                peer.set_nonblocking(true)
+                    .unwrap();
+                let key = io.connect(&fixture, socket.into());
+                let view = ClientView::new(
+                    fixture
+                        .borrow()
+                        .clients(),
+                    key,
+                );
+                view.update(|client| {
+                    client.apply_flags(
+                        ClientFlags::from_bits_retain(1 << 63) | ClientFlags::UTF8,
+                        ClientFlags::empty(),
+                    );
+                });
+                let peer_id = view
+                    .read(Client::peer_id)
+                    .unwrap();
+
+                // When
+                crate::server::client_flags::set_flags(fixture.borrow(), key, b"read-only,ignore-size");
+                tokio::time::timeout(Duration::from_secs(2), io.flush_peer(peer_id))
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                // Then
+                let expected = (1_u64 << 63 | 0x38800)
+                    .to_ne_bytes()
+                    .to_vec();
+                assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_FLAGS), expected));
+            })
+            .unwrap();
+        }
+    }
+}

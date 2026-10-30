@@ -431,7 +431,7 @@ pub(super) fn window_copy_cmd_open_output(
 mod tests {
     use super::super::interaction::{CopyCursorDrag, CopyLineSelection};
     use crate::emulator::grid::LineFlags;
-    use crate::emulator::test_support::grid::standalone_grid;
+    use crate::emulator::test_support::grid::{set_cell, standalone_grid};
     use crate::kernel::attributes::CellAttributes;
     use crate::kernel::cell::{Cell, CellFlags};
     use crate::kernel::geometry::Point;
@@ -439,6 +439,7 @@ mod tests {
     use crate::text::utf8::Utf8Char;
     use crate::ui::mode::copy::grid_text::GridText;
     use crate::ui::mode::copy::test_support;
+    use crate::ui::test_support as U;
     use bstr::ByteSlice;
 
     #[test]
@@ -503,7 +504,7 @@ mod tests {
             {
                 let mut bytes = Vec::new();
                 // When
-                GridText::new(&grid).append_selected_line(&mut bytes, 0, start, end);
+                U::copy_mode::append_selected_line(&GridText::new(&grid), &mut bytes, 0, start, end);
                 // Then
                 assert_eq!(bytes, expected, "range {start}..{end}");
             }
@@ -519,7 +520,8 @@ mod tests {
             .copied()
             .enumerate()
         {
-            grid.set_cell(
+            set_cell(
+                &mut grid,
                 column as u32,
                 0,
                 &Cell {
@@ -528,7 +530,8 @@ mod tests {
                 },
             );
         }
-        grid.set_cell(
+        set_cell(
+            &mut grid,
             0,
             1,
             &Cell {
@@ -573,7 +576,7 @@ mod tests {
 
     #[test]
     fn owned_selection_handoff_preserves_bytes_and_c_prefix_truncation() {
-        let (core, mut state) = test_support::copy_state(4, 1);
+        let (core, mut state) = crate::command::test_support::root::copy_state(4, 1);
         {
             // The test root starts without the schema defaults; create the entry before assigning it.
             let global_options = core
@@ -591,7 +594,8 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            grid.set_cell(
+            set_cell(
+                &mut grid,
                 column as u32,
                 0,
                 &Cell {
@@ -650,7 +654,8 @@ mod tests {
                 .iter()
                 .enumerate()
             {
-                grid.set_cell(
+                set_cell(
+                    &mut grid,
                     column as u32,
                     row,
                     &Cell {
@@ -723,10 +728,10 @@ mod tests {
         .iter()
         .enumerate()
         {
-            grid.set_cell(column as u32, 0, cell);
+            set_cell(&mut grid, column as u32, 0, cell);
         }
         let mut bytes = Vec::new();
-        GridText::new(&grid).append_selected_line(&mut bytes, 0, 0, 4);
+        U::copy_mode::append_selected_line(&GridText::new(&grid), &mut bytes, 0, 0, 4);
         assert_eq!(bytes, b"\t\xe2\x94\x80\xff\n");
     }
 }

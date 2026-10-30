@@ -7,3 +7,10 @@ use soma_text as text;
 
 #[path = "mod.rs"]
 pub mod platform;
+
+// The `close_from` fork tests arm the allocation trap, which needs the fork-aware allocator as this test binary's.
+#[cfg(test)]
+mod test_allocator {
+    #[global_allocator]
+    static ALLOCATOR: soma_test_harness::ForkAwareTestAllocator = soma_test_harness::ForkAwareTestAllocator;
+}

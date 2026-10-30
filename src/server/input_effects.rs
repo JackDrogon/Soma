@@ -153,8 +153,9 @@ pub(super) fn invalidate(server: ServerBorrow<'_>, invalidation: Invalidation) {
 
 #[cfg(test)]
 mod tests {
-    use crate::emulator::test_support::input::PaneFixture;
-    use crate::events::{Events, probe};
+    use crate::events::Events;
+    use crate::server::test_support::PaneFixture;
+    use crate::server::test_support::probe;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -164,12 +165,15 @@ mod tests {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let fixture = PaneFixture::new(0);
-        let core = fixture.core();
+        let server = fixture
+            .fixture()
+            .borrow();
         let seen = Rc::new(RefCell::new(Vec::new()));
         for event in [b"pane-title-changed".as_slice(), b"pane-command-started", b"pane-command-finished"] {
             let seen = Rc::clone(&seen);
             Events::new(
-                core.events_borrow()
+                server
+                    .events()
                     .dispatch(),
             )
             .add_sink(

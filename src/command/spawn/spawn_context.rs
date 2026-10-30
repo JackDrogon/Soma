@@ -1749,18 +1749,21 @@ fn spawn_winsize(screens: &crate::emulator::PaneScreens, pixels: crate::kernel::
 mod tests {
     use super::super::spawn_editor;
     use super::*;
-    use crate::app::core::CoreState;
+    use crate::command::test_support::CommandFixture;
+    use crate::emulator::test_support::pane_screens::settings;
     use crate::kernel::error::Message;
-    use crate::mux::window::test_support::TestMode;
+    use crate::mux::test_support::model_registry;
     use crate::process::EditorFile;
-    use crate::ui::pane::editor_completion::{EditorContinuation, probe};
+    use crate::server::test_support::editor_probe as probe;
+    use crate::ui::mode::test_support::TestMode;
+    use crate::ui::pane::editor_completion::EditorContinuation;
     use bstr::ByteSlice;
     use std::cell::RefCell;
     use std::rc::Rc;
 
     /// Installs paired file/completion ownership using the same short-store stages as production.
     fn install_editor(
-        core: &CoreState,
+        core: &CommandFixture,
         key: PaneKey,
         path: Option<BString>,
         pid: i32,
@@ -1782,7 +1785,7 @@ mod tests {
     }
 
     /// Runs the same immediate server-to-command handoff as child-exit dispatch.
-    fn finish_editor(core: &CoreState, pane: PaneKey) {
+    fn finish_editor(core: &CommandFixture, pane: PaneKey) {
         if let Some(delivery) = crate::server::pane_editor::finish_editor(core.server_borrow(), pane) {
             crate::command::spawn::deliver_editor(core.command_borrow(), delivery);
         }
@@ -1847,11 +1850,10 @@ mod tests {
 
     mod registry_spawn {
         use super::*;
+        use crate::command::test_support::root::PaneFixture;
         use crate::control::ControlClients;
-        use crate::emulator::test_support::input::PaneFixture;
         use crate::events::Events;
-        use crate::events::probe;
-        use std::sync::Arc;
+        use crate::server::test_support::probe;
 
         /// Creation publishes initialized process/layout state before selecting the pane and reporting layout change.
         #[test]
@@ -2058,8 +2060,9 @@ mod tests {
                     .set_number(b"cursor-style", 3);
             });
             crate::server::option_changes::OptionChanges::new(core.server_borrow()).push(b"cursor-style");
-            let expected =
-                crate::mux::emulator_settings::resolve_pane_settings(core.options(OptionOwner::Pane(key)));
+            let expected = crate::mux::test_support::emulator_settings::resolve_pane_settings(
+                core.options(OptionOwner::Pane(key)),
+            );
             let address = mux
                 .screens()
                 .with_pane(key, std::ptr::from_ref)
@@ -2079,7 +2082,7 @@ mod tests {
             mux.screens()
                 .with_pane(key, |screens| {
                     assert_eq!(std::ptr::from_ref(screens), address);
-                    assert_eq!(screens.settings(), expected);
+                    assert_eq!(settings(screens), expected);
                 })
                 .unwrap();
         }
@@ -2096,7 +2099,7 @@ mod tests {
                 .with_pane(fixture.pane(), |screens| screens.input_parser_owner())
                 .unwrap();
             let old = old.unwrap();
-            assert_eq!(crate::emulator::test_support::input::registered_parser_count(core), 1);
+            assert_eq!(crate::command::test_support::root::registered_parser_count(core), 1);
 
             install_spawn_event(core.command_borrow(), fixture.pane(), None);
 
@@ -2106,7 +2109,7 @@ mod tests {
                     .with_input_parser(old, |_| ()),
                 None
             );
-            assert_eq!(crate::emulator::test_support::input::registered_parser_count(core), 1);
+            assert_eq!(crate::command::test_support::root::registered_parser_count(core), 1);
         }
 
         /// Given old pane state, when an empty respawn runs, then mode free precedes reset and PaneCreated.
@@ -2167,7 +2170,7 @@ mod tests {
                         .unwrap(),
                 )
             });
-            let client = crate::control::test_support::queued_client(core);
+            let client = crate::command::test_support::root::control::queued_client(core);
             core.client_borrow()
                 .with_clients_mut(|clients| {
                     clients
@@ -2197,14 +2200,14 @@ mod tests {
                     .with_input_parser(old_parser, |_| ()),
                 Some(())
             );
-            assert_eq!(crate::emulator::test_support::input::registered_parser_count(core), 1);
+            assert_eq!(crate::command::test_support::root::registered_parser_count(core), 1);
 
             // The VIEW witness keeps its test environment explicitly; ModeCtx does not expose a root.
             struct RespawnWitnessMode {
                 inner: TestMode,
-                core: std::sync::Weak<CoreState>,
+                core: std::rc::Weak<CommandFixture>,
             }
-            impl crate::ui::mode::state::ModeStateScreen for RespawnWitnessMode {
+            impl crate::ui::test_support::mode_state::ModeStateScreen for RespawnWitnessMode {
                 fn read_screen<R>(&self, read: impl FnOnce(&crate::emulator::screen::Screen) -> R) -> R {
                     self.inner
                         .read_screen(read)
@@ -2231,7 +2234,10 @@ mod tests {
                     let core = root
                         .upgrade()
                         .unwrap();
-                    crate::server::pane_editor::abandon_editor(core.server_borrow(), mode.pane_key())
+                    crate::server::test_support::pane_editor::abandon_editor(
+                        core.server_borrow(),
+                        mode.pane_key(),
+                    )
                 });
             assert!(crate::server::pane_mode::enter(
                 core.server_borrow(),
@@ -2250,7 +2256,7 @@ mod tests {
                     drop(mode.install_state(
                         RespawnWitnessMode {
                             inner: TestMode::new(Some(Box::new(screen))),
-                            core: Arc::downgrade(&core.shared_state()),
+                            core: std::rc::Rc::downgrade(&core.shared_state()),
                         },
                         false,
                     ));
@@ -2265,7 +2271,7 @@ mod tests {
             ));
             let free_log = Rc::clone(&log);
             // STATUSREADY with a zero raw status makes `finish` read the editor file, so the witness owns a real one.
-            let root = crate::test_support::repo_root().join("_ref/tmp");
+            let root = soma_test_harness::repo_root().join("_ref/tmp");
             std::fs::create_dir_all(&root).unwrap();
             let editor_path = root.join(format!("editor-respawn-witness-{}.txt", std::process::id()));
             std::fs::write(&editor_path, b"").unwrap();
@@ -2278,7 +2284,7 @@ mod tests {
                         .as_encoded_bytes(),
                 )),
                 42,
-                Rc::new(RefCell::new(Some(crate::ui::pane::editor_completion::probe::completion(
+                Rc::new(RefCell::new(Some(crate::server::test_support::editor_probe::completion(
                     move |server, _| {
                         let mux = server.mux();
                         mux.with_registry_and_pane_process(|registry, processes| {
@@ -2495,12 +2501,12 @@ mod tests {
         fn empty_window_respawn_retains_first_pane_after_layout_clear_and_other_pane_cleanup() {
             use crate::kernel::geometry::Size;
             use crate::mux::window::PaneFlags;
-            use crate::ui::pane::prompt::PanePrompt;
             use crate::ui::prompt::options::PromptOptions;
             use crate::ui::prompt::{
                 Prompt, PromptContinuation, PromptFlags, PromptKind, PromptResult,
                 continuation::probe::PromptProbe,
             };
+            use crate::ui::test_support as U;
 
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
@@ -2539,8 +2545,8 @@ mod tests {
                     let window = registry
                         .window_mut(window)
                         .unwrap();
-                    window.set_size(size);
-                    window.set_active_key(Some(third));
+                    crate::mux::test_support::window::set_size(window, size);
+                    crate::mux::test_support::window::set_active_key(window, Some(third));
                     assert!(
                         window
                             .layout_root()
@@ -2553,14 +2559,16 @@ mod tests {
                 (third, "third on_free(layout cleared, first retained)"),
             ] {
                 let callback_log = Rc::clone(&log);
-                let root = Arc::downgrade(&core.shared_state());
+                let root = std::rc::Rc::downgrade(&core.shared_state());
                 let prompt = Prompt::new(
                     core.ui_borrow()
                         .prompt(),
                     PromptOptions {
                         flags: PromptFlags::NO_FORMAT,
                         continuation: Some(PromptContinuation::Probe(PromptProbe::new(
-                            Box::new(|_, _, _, _| PromptResult::PROMPT_CONTINUE),
+                            crate::command::test_support::prompt_probe::observer(|_, _, _, _| {
+                                PromptResult::PROMPT_CONTINUE
+                            }),
                             Some(Box::new(move || {
                                 let core = root
                                     .upgrade()
@@ -2610,7 +2618,11 @@ mod tests {
                 let replaced = core
                     .ui_borrow()
                     .with_pane_ui_mut(key, |ui| {
-                        ui.install_prompt(prompt, Rc::new(PanePrompt::new(None, PromptKind::default())))
+                        U::pane_ui::install_prompt(
+                            ui,
+                            prompt,
+                            Rc::new(U::pane_prompt::new(None, PromptKind::default())),
+                        )
                     })
                     .unwrap();
                 assert!(replaced.is_none());
@@ -2867,8 +2879,7 @@ mod tests {
                                 .mux()
                                 .with_registry(|registry| {
                                     assert!(
-                                        registry
-                                            .window_keys()
+                                        model_registry::window_keys(registry)
                                             .next()
                                             .is_some(),
                                         "event lost its model root"
@@ -3127,9 +3138,7 @@ mod tests {
                         context.winlink
                     );
                     assert_eq!(
-                        registry
-                            .window_keys()
-                            .count(),
+                        model_registry::window_keys(registry).count(),
                         1,
                         "failed spawn created a window"
                     );
@@ -3241,13 +3250,7 @@ mod tests {
                             .current_key(),
                         Some(link)
                     );
-                    assert_eq!(
-                        registry
-                            .window_keys()
-                            .count(),
-                        1,
-                        "kill retained the old window"
-                    );
+                    assert_eq!(model_registry::window_keys(registry).count(), 1, "kill retained the old window");
                 });
         }
 
@@ -3447,16 +3450,17 @@ mod tests {
 
     mod editor_completion {
         use super::*;
+        use crate::mux::test_support::pane;
         use crate::process::PaneProcessRecord;
         use crate::ui::pane::editor_completion::{SpawnEditorState, spawn_cancel_editor};
         use std::os::unix::ffi::OsStrExt;
 
         /// Registers model, process and presentation owners for editor fixtures.
-        fn register_editor_pane(core: &CoreState, pane: Pane) -> PaneKey {
+        fn register_editor_pane(core: &CommandFixture, pane: Pane) -> PaneKey {
             let key = core
                 .mux_borrow()
                 .with_registry_and_pane_process_mut(|registry, processes| {
-                    let key = registry.insert_pane(pane);
+                    let key = model_registry::insert_pane(registry, pane);
                     processes
                         .register(key, PaneProcessRecord::default())
                         .unwrap();
@@ -3472,12 +3476,12 @@ mod tests {
         #[test]
         fn successful_editor_delivers_before_unlink() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let root = crate::test_support::repo_root().join("_ref/tmp");
+            let core = crate::command::test_support::test_core();
+            let root = soma_test_harness::repo_root().join("_ref/tmp");
             std::fs::create_dir_all(&root).unwrap();
             let path = root.join(format!("editor-delivery-success-{}.txt", std::process::id()));
             std::fs::write(&path, b"edited\0\xff").unwrap();
-            let key = register_editor_pane(&core, Pane::empty());
+            let key = register_editor_pane(&core, pane::empty());
             let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
             let callback_log = Rc::clone(&log);
             let callback_path = path.clone();
@@ -3546,12 +3550,12 @@ mod tests {
         #[test]
         fn failed_editor_delivers_empty_before_unlink() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let root = crate::test_support::repo_root().join("_ref/tmp");
+            let core = crate::command::test_support::test_core();
+            let root = soma_test_harness::repo_root().join("_ref/tmp");
             std::fs::create_dir_all(&root).unwrap();
             let path = root.join(format!("editor-delivery-failure-{}.txt", std::process::id()));
             std::fs::write(&path, b"must not be delivered").unwrap();
-            let key = register_editor_pane(&core, Pane::empty());
+            let key = register_editor_pane(&core, pane::empty());
             let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
             let callback_log = Rc::clone(&log);
             let callback_path = path.clone();
@@ -3620,8 +3624,8 @@ mod tests {
         #[test]
         fn cancelled_editor_unlinks_only_when_the_pane_owned_state_drops() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let root = crate::test_support::repo_root().join("_ref/tmp");
+            let core = crate::command::test_support::test_core();
+            let root = soma_test_harness::repo_root().join("_ref/tmp");
             std::fs::create_dir_all(&root).unwrap();
             let path = root.join(format!("editor-delivery-cancel-{}.txt", std::process::id()));
             std::fs::write(&path, b"cancelled").unwrap();
@@ -3634,7 +3638,7 @@ mod tests {
                         .push("unexpected delivery");
                 }))));
             let handle = SpawnEditorState::new(42, Rc::clone(&callback));
-            let key = register_editor_pane(&core, Pane::empty());
+            let key = register_editor_pane(&core, pane::empty());
             install_editor(
                 &core,
                 key,
@@ -3679,11 +3683,11 @@ mod tests {
         #[test]
         fn cancelled_editor_is_removed_without_delivery() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let callback: Rc<RefCell<Option<EditorContinuation>>> =
                 Rc::new(RefCell::new(Some(probe::completion(|_, _| panic!("cancelled editor delivered")))));
             spawn_cancel_editor(Some(&SpawnEditorState::new(42, Rc::clone(&callback))));
-            let key = register_editor_pane(&core, Pane::empty());
+            let key = register_editor_pane(&core, pane::empty());
             install_editor(&core, key, None, 42, callback);
 
             // When
@@ -3711,7 +3715,7 @@ mod tests {
         #[test]
         fn cancellation_handle_does_not_unlink_the_editors_file() {
             // Given
-            let root = crate::test_support::repo_root().join("_ref/tmp");
+            let root = soma_test_harness::repo_root().join("_ref/tmp");
             std::fs::create_dir_all(&root).unwrap();
             let path = root.join(format!("mux-editor-owner-{}.txt", std::process::id()));
             std::fs::write(&path, b"raw\0\xff\n").unwrap();
@@ -3746,13 +3750,13 @@ mod tests {
         #[test]
         fn completion_transfers_bytes_once_and_allows_registry_reentry() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let root = crate::test_support::repo_root().join("_ref/tmp");
+            let core = crate::command::test_support::test_core();
+            let root = soma_test_harness::repo_root().join("_ref/tmp");
             std::fs::create_dir_all(&root).unwrap();
             let path = root.join(format!("mux-editor-{}.txt", std::process::id()));
             let expected = b"edited\0raw-\xff\n";
             std::fs::write(&path, expected).unwrap();
-            let key = register_editor_pane(&core, Pane::empty());
+            let key = register_editor_pane(&core, pane::empty());
             let received = Rc::new(RefCell::new(Vec::new()));
             let output = Rc::clone(&received);
             let callback: Rc<RefCell<Option<EditorContinuation>>> =
@@ -3822,10 +3826,10 @@ mod tests {
         #[test]
         fn failed_editor_delivers_an_empty_replacement() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let received = Rc::new(RefCell::new(None));
             let output = Rc::clone(&received);
-            let key = register_editor_pane(&core, Pane::empty());
+            let key = register_editor_pane(&core, pane::empty());
             install_editor(
                 &core,
                 key,
@@ -3846,11 +3850,11 @@ mod tests {
         /// Dropping a pathless handle does not cancel successful delivery; both stores are detached first.
         #[test]
         fn dropping_handle_alone_keeps_delivery_and_file_ownership() {
-            let core = crate::app::core::test_support::test_core();
-            let root = crate::test_support::repo_root().join("_ref/tmp");
+            let core = crate::command::test_support::test_core();
+            let root = soma_test_harness::repo_root().join("_ref/tmp");
             let path = root.join(format!("editor-handle-delivery-{}.txt", std::process::id()));
             std::fs::write(&path, b"edited\0\xff").unwrap();
-            let key = register_editor_pane(&core, Pane::empty());
+            let key = register_editor_pane(&core, pane::empty());
             let received = Rc::new(RefCell::new(Vec::new()));
             let output = Rc::clone(&received);
             let callback_path = path.clone();
@@ -3910,8 +3914,8 @@ mod tests {
         /// A successful exit still delivers empty bytes when opening the replacement fails.
         #[test]
         fn unreadable_file_with_successful_status_delivers_empty_once() {
-            let core = crate::app::core::test_support::test_core();
-            let key = register_editor_pane(&core, Pane::empty());
+            let core = crate::command::test_support::test_core();
+            let key = register_editor_pane(&core, pane::empty());
             let received = Rc::new(RefCell::new(Vec::new()));
             let output = Rc::clone(&received);
             install_editor(
@@ -3946,8 +3950,8 @@ mod tests {
 
     mod environment_composition {
         use super::*;
-        use crate::app::driver::RoleDriver;
-        use crate::client::test_support::identify_environment;
+        use crate::command::test_support::IoFixture;
+        use crate::command::test_support::root::identify_environment;
 
         /// Given an unattached client's raw PATH, when spawn inherits it, then it overrides the request
         /// environment and preserves bytes. (Identify only stores `name=value` entries, so a client PATH is
@@ -3960,11 +3964,11 @@ mod tests {
                 .build()
                 .unwrap();
             let _entered = runtime.enter();
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let root = owner.shared_state();
             let core = root.as_ref();
-            let mut driver = RoleDriver::start(owner).unwrap();
-            let client = crate::control::test_support::queued_client(core);
+            let mut driver = IoFixture::start(owner).unwrap();
+            let client = crate::command::test_support::root::control::queued_client(core);
             let mut environment = Environment::default();
             environment.set(b"PATH", b"request", true);
             identify_environment(core, &mut driver, client, b"PATH=/bin/\xff\0");
@@ -3990,8 +3994,8 @@ mod tests {
         #[test]
         fn absent_client_or_path_keeps_request_environment() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = crate::control::test_support::queued_client(&core);
+            let core = crate::command::test_support::test_core();
+            let client = crate::command::test_support::root::control::queued_client(&core);
             let mut environment = Environment::default();
             environment.set(b"PATH", b"request", false);
 
@@ -4027,24 +4031,9 @@ mod tests {
         );
         assert_eq!(command.argv[0].as_slice(), b"printf");
         assert_eq!(command.argv[1].as_slice(), b"raw-\xff");
-        let words: SmallVec<[&[u8]; 4]> = command
-            .argv
-            .iter()
-            .map(|argument| argument.as_slice())
-            .collect();
-        let prepared = PreparedArgv::from_words(&words);
-        let entries = prepared
-            .child_view()
-            .entries();
-        // That each entry points at its own NUL-terminated copy of the word is `PreparedArgv`'s contract, proven in
-        // `process/prepared_argv.rs` (`raw_arguments_own_their_strings_and_terminal_null`) with the same raw words.
-        assert_eq!(entries.len(), words.len() + 1);
-        assert!(
-            entries[..words.len()]
-                .iter()
-                .all(|entry| !entry.is_null())
-        );
-        assert!(entries[words.len()].is_null());
+        // The argv table prepared from these words (one NUL-terminated copy per word, then the terminal null) is
+        // `PreparedArgv`'s contract, proven in `process/prepared_argv.rs`
+        // (`raw_arguments_own_their_strings_and_terminal_null`) with the same raw words.
     }
 
     #[test]

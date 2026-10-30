@@ -129,8 +129,9 @@ impl PromptOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::test_support::{child_log, new_run_root, run_child};
     use crate::config::options::OptionDef;
+    use crate::ui::test_support::UiFixture;
+    use soma_test_harness::{child_log, new_run_root, run_child};
 
     #[test]
     fn paired_styles_expand_between_cursor_and_input_option_reads() {
@@ -148,9 +149,10 @@ mod tests {
         let missing = stages
             .iter()
             .position(|(env, _)| std::env::var_os(env).is_some());
-        let core = crate::app::core::test_support::test_core();
-        let globals = core
-            .mux_borrow()
+        let fixture = UiFixture::new();
+        let globals = fixture
+            .borrow()
+            .mux()
             .globals();
         {
             let mut store = globals
@@ -164,7 +166,9 @@ mod tests {
             store.set_string(b"@normal", b"red", false);
             store.set_string(b"@command", b"green", false);
         }
-        let formats = core.format_borrow();
+        let formats = fixture
+            .borrow()
+            .formats();
         if let Some(missing) = missing {
             use crate::platform::log::{log_add_level, log_open};
             let mut store = globals

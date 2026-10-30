@@ -11,12 +11,9 @@ pub use session_records::SessionRecords;
 pub use sessions::SessionInit;
 pub use sessions::{Sessions, WindowSelection, session_adjacent};
 
-#[cfg(test)]
-pub(crate) mod fixtures {
-    pub(crate) use crate::mux::test_support::register_session;
-}
-
-#[cfg(test)]
-pub(super) mod tests {
-    pub(crate) use crate::mux::test_support::{RegisteredSession, insert_session};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    pub mod session {
+        pub use super::super::session::test_hooks::{flags, lock_deadline_order};
+    }
 }

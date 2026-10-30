@@ -728,7 +728,7 @@ mod tests {
         use super::super::super::input::window_customize_add_current;
         use super::super::*;
         use crate::command::target::{FindFlags, FindState};
-        use crate::emulator::test_support::input::PaneFixture;
+        use crate::command::test_support::root::PaneFixture;
         use crate::events::Events;
         use crate::kernel::key::Key;
         use crate::language::Args;
@@ -738,6 +738,7 @@ mod tests {
         use crate::ui::mode::customize::customize_owner::CustomizeOwnerName;
         use crate::ui::mode::customize::lifecycle::WINDOW_CUSTOMIZE_MODE;
         use crate::ui::mode::list::ObjectTag;
+        use crate::ui::test_support as U;
         use bstr::BString;
 
         /// Given a live server option row, when edited, unset or reset, then parsing and schema defaults stay intact.
@@ -759,10 +760,12 @@ mod tests {
                     .unwrap()
                     .window_key()
                     .unwrap();
-                registry
-                    .window_mut(window)
-                    .unwrap()
-                    .set_active_key(Some(pane));
+                crate::mux::test_support::window::set_active_key(
+                    registry
+                        .window_mut(window)
+                        .unwrap(),
+                    Some(pane),
+                );
             });
             let default = core
                 .options(crate::config::options::OptionOwner::Global)
@@ -969,7 +972,7 @@ mod tests {
                         default
                     );
 
-                    let mut hook = snapshot.new_item();
+                    let mut hook = U::customize_mode::new_item(&snapshot);
                     hook.set_scope(CustomizeScope::Server);
                     hook.set_owner(item.owner());
                     hook.set_option_type(CustomizeOptionKind::Hooks);
@@ -1048,7 +1051,7 @@ mod tests {
                                 .len(),
                             registrations - 1
                         );
-                        assert!(crate::app::core::test_support::with_monitors_mut(core, |sets| {
+                        assert!(crate::command::test_support::with_monitors_mut(core, |sets| {
                             sets.get_mut(key)
                                 .is_none()
                         }));
@@ -1061,7 +1064,7 @@ mod tests {
                         );
                     }
 
-                    let mut array = snapshot.new_item();
+                    let mut array = U::customize_mode::new_item(&snapshot);
                     array.set_scope(CustomizeScope::GlobalSession);
                     array.set_owner(CustomizeOwner::new(CustomizeOwnerName::GlobalSession));
                     array.set_name(BString::from("update-environment"));
@@ -1134,9 +1137,7 @@ mod tests {
             let retained = Modes::new(ui)
                 .with_mode(mode, |context| context.state::<CustomizeModeState>())
                 .unwrap();
-            let row = retained
-                .borrow()
-                .new_item();
+            let row = U::customize_mode::new_item(&retained.borrow());
             assert!(ui.with_mode(|input| window_customize_item_state(input, &row).is_some()));
             crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
             assert!(

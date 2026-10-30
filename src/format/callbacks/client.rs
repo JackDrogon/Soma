@@ -331,16 +331,19 @@ pub(super) fn format_cb_client_mode_format(_tree: &mut FormatTree) -> Option<BSt
 
 #[cfg(test)]
 mod tests {
+    use crate::format::test_support::FormatFixture;
 
     #[test]
     fn unidentified_client_names_expand_safely_to_empty_bytes() {
-        use super::{Client, format_cb_client_termname};
+        use super::format_cb_client_termname;
+        use crate::client::test_support::{client, client_registry};
 
-        let core = crate::app::core::test_support::test_core();
-        let client = core
-            .client_borrow()
-            .with_clients_mut(|clients| clients.insert_client(Client::empty()));
-        let mut tree = crate::format::test_support::tree(&core);
+        let fixture = FormatFixture::new();
+        let client = fixture
+            .clients()
+            .borrow()
+            .with_clients_mut(|clients| client_registry::insert_client(clients, client::empty()));
+        let mut tree = fixture.tree();
         tree.defaults_by_key(Some(client), None, None, None);
         assert_eq!(format_cb_client_termname(&mut tree), None);
         assert_eq!(tree.expand(b"[#{client_name}][#{client_termname}][#{client_tty}]"), b"[][][]");
@@ -355,11 +358,10 @@ mod tests {
             BString, format_cb_client_cell_width, format_cb_client_height, format_cb_client_termfeatures,
             format_cb_client_user, format_cb_window_offset_x,
         };
-        use crate::client::test_support::register_test_client_with_flags;
+        use super::FormatFixture;
+        use crate::client::test_support::tty::{TermFlags, TtyFlags, client_terminal, term_caps};
         use crate::kernel::client_flags::ClientFlags;
         use crate::kernel::geometry::Size;
-        use crate::tty::TtyFlags;
-        use crate::tty::term::TermFlags;
 
         /// C format.c:1541,1616,1783,1801 reads each builtin live, with absent TTY values distinct from width.
         #[test]
@@ -369,22 +371,29 @@ mod tests {
                 format_cb_client_width,
             };
             use crate::kernel::theme::ClientTheme;
-            use crate::tty::term::TermCaps;
 
-            let core = crate::app::core::test_support::test_core();
-            let clients = core.client_borrow();
-            crate::command::test_support::initialize_options(&core);
-            let mut tree = crate::format::test_support::tree(&core);
+            let fixture = FormatFixture::new();
+            let clients = fixture
+                .clients()
+                .borrow();
+            crate::config::test_support::install_non_command_defaults(
+                fixture
+                    .mux()
+                    .globals(),
+            );
+            let mut tree = fixture.tree();
             assert_eq!(format_cb_client_width(&mut tree), None);
             assert_eq!(format_cb_client_theme(&mut tree), None);
-            let client = register_test_client_with_flags(&core, b"live-\xff", ClientFlags::empty());
+            let client = fixture
+                .clients()
+                .client_with(b"live-\xff", ClientFlags::empty(), None);
             tree.defaults_by_key(Some(client), None, None, None);
             let format = b"#{client_width}|#{client_height}|#{client_cell_width}|#{client_cell_height}|#{client_colours}|#{client_theme}";
             for (width, theme, expected) in [
                 (101, ClientTheme::THEME_LIGHT, b"101|||||light".as_slice()),
                 (117, ClientTheme::THEME_DARK, b"117|||||dark".as_slice()),
             ] {
-                crate::server::client_appearance::report_theme(core.server_borrow(), client, theme);
+                crate::client::ClientAppearance::new(clients.clients(), client).commit_theme(theme);
                 clients.with_clients_mut(|clients| {
                     let client = clients
                         .client_mut(client)
@@ -412,7 +421,7 @@ mod tests {
                     .client_mut(client)
                     .unwrap()
                     .tty_mut();
-                let mut term = Box::new(TermCaps::new(b"test", None));
+                let mut term = Box::new(term_caps::unregistered(b"test"));
                 term.apply(b"colors=8", false);
                 tty.install_term(term);
                 tty.insert_flags(TtyFlags::STARTED);
@@ -432,9 +441,13 @@ mod tests {
         #[test]
         fn unstarted_terminal_reports_width_but_not_terminal_dependent_values() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = register_test_client_with_flags(&core, b"terminal", ClientFlags::empty());
-            core.client_borrow()
+            let fixture = FormatFixture::new();
+            let client = fixture
+                .clients()
+                .client_with(b"terminal", ClientFlags::empty(), None);
+            fixture
+                .clients()
+                .borrow()
                 .with_clients_mut(|clients| {
                     clients
                         .client_mut(client)
@@ -451,7 +464,7 @@ mod tests {
                             },
                         );
                 });
-            let mut tree = crate::format::test_support::tree(&core);
+            let mut tree = fixture.tree();
             tree.defaults_by_key(Some(client), None, None, None);
 
             // When
@@ -466,8 +479,6 @@ mod tests {
         /// Given plain colour counts, when read, then the same capability thresholds select 2, 8 or 16.
         #[test]
         fn plain_colour_counts_keep_their_thresholds() {
-            use crate::tty::term::TermCaps;
-
             // Given
             for (capability, expected) in [
                 (b"am".as_slice(), b"2".as_slice()),
@@ -478,11 +489,15 @@ mod tests {
                 (b"colors=16", b"16"),
                 (b"colors=256", b"16"),
             ] {
-                let core = crate::app::core::test_support::test_core();
-                let client = register_test_client_with_flags(&core, b"terminal", ClientFlags::empty());
-                let mut term = Box::new(TermCaps::new(b"test", None));
+                let fixture = FormatFixture::new();
+                let client = fixture
+                    .clients()
+                    .client_with(b"terminal", ClientFlags::empty(), None);
+                let mut term = Box::new(term_caps::unregistered(b"test"));
                 term.apply(capability, false);
-                core.client_borrow()
+                fixture
+                    .clients()
+                    .borrow()
                     .with_clients_mut(|clients| {
                         let tty = clients
                             .client_mut(client)
@@ -491,7 +506,7 @@ mod tests {
                         tty.install_term(term);
                         tty.insert_flags(TtyFlags::STARTED);
                     });
-                let mut tree = crate::format::test_support::tree(&core);
+                let mut tree = fixture.tree();
                 tree.defaults_by_key(Some(client), None, None, None);
 
                 // When / Then
@@ -502,8 +517,7 @@ mod tests {
         /// Given extended colour flags, when read, then RGB takes priority over 256 colours.
         #[test]
         fn extended_colour_flags_keep_rgb_precedence() {
-            use crate::tty::features::{TerminalFeatures, tty_parse_features};
-            use crate::tty::term::TermCaps;
+            use crate::client::test_support::tty::{TerminalFeatures, tty_parse_features};
 
             // Given
             for (names, capabilities, flags, expected) in [
@@ -516,30 +530,34 @@ mod tests {
                     b"16777216",
                 ),
             ] {
-                let core = crate::app::core::test_support::test_core();
-                let client = register_test_client_with_flags(&core, b"terminal", ClientFlags::empty());
-                let mut term = Box::new(TermCaps::new(b"test", None));
+                let fixture = FormatFixture::new();
+                let clients = fixture
+                    .clients()
+                    .borrow();
+                let client = fixture
+                    .clients()
+                    .client_with(b"terminal", ClientFlags::empty(), None);
+                let mut term = Box::new(term_caps::unregistered(b"test"));
                 let mut features = TerminalFeatures::empty();
                 tty_parse_features(names, b",", &mut features, None);
                 term.apply_features(features);
                 term.apply(capabilities, true);
                 term.apply_overrides(
-                    core.client_borrow()
+                    clients
                         .tty()
                         .tparm_variables(),
                     &[],
                 );
                 assert_eq!(term.flags(), flags, "capability flags for {names:?} {capabilities:?}");
-                core.client_borrow()
-                    .with_clients_mut(|clients| {
-                        let tty = clients
-                            .client_mut(client)
-                            .unwrap()
-                            .tty_mut();
-                        tty.install_term(term);
-                        tty.insert_flags(TtyFlags::STARTED);
-                    });
-                let mut tree = crate::format::test_support::tree(&core);
+                clients.with_clients_mut(|clients| {
+                    let tty = clients
+                        .client_mut(client)
+                        .unwrap()
+                        .tty_mut();
+                    tty.install_term(term);
+                    tty.insert_flags(TtyFlags::STARTED);
+                });
+                let mut tree = fixture.tree();
                 tree.defaults_by_key(Some(client), None, None, None);
 
                 // When / Then
@@ -551,19 +569,21 @@ mod tests {
         #[test]
         fn cached_user_and_raw_features_survive_explicit_exclusions() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = register_test_client_with_flags(&core, b"cached", ClientFlags::empty());
-            core.client_borrow()
+            let fixture = FormatFixture::new();
+            let client = fixture
+                .clients()
+                .client_with(b"cached", ClientFlags::empty(), None);
+            fixture
+                .clients()
+                .borrow()
                 .with_clients_mut(|clients| {
                     let client = clients
                         .client_mut(client)
                         .unwrap();
                     client.remember_user(BString::from(b"user-\xff"));
-                    client
-                        .terminal_mut()
-                        .add_terminal_features(b"RGB,extkeys,!RGB", b",");
+                    client_terminal::add_terminal_features(client.terminal_mut(), b"RGB,extkeys,!RGB", b",");
                 });
-            let mut tree = crate::format::test_support::tree(&core);
+            let mut tree = fixture.tree();
             tree.defaults_by_key(Some(client), None, None, None);
 
             // When / Then
@@ -577,13 +597,15 @@ mod tests {
         #[test]
         fn client_flags_and_unstarted_terminal_values_stay_distinct() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = register_test_client_with_flags(
-                &core,
-                b"client-\xff",
-                ClientFlags::CONTROL | ClientFlags::READ_ONLY | ClientFlags::UTF8,
-            );
-            let mut tree = crate::format::test_support::tree(&core);
+            let fixture = FormatFixture::new();
+            let client = fixture
+                .clients()
+                .client_with(
+                    b"client-\xff",
+                    ClientFlags::CONTROL | ClientFlags::READ_ONLY | ClientFlags::UTF8,
+                    None,
+                );
+            let mut tree = fixture.tree();
             tree.defaults_by_key(Some(client), None, None, None);
 
             // When / Then
@@ -602,9 +624,13 @@ mod tests {
         #[test]
         fn started_terminal_keeps_cell_and_screen_dimensions() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = register_test_client_with_flags(&core, b"terminal", ClientFlags::empty());
-            core.client_borrow()
+            let fixture = FormatFixture::new();
+            let client = fixture
+                .clients()
+                .client_with(b"terminal", ClientFlags::empty(), None);
+            fixture
+                .clients()
+                .borrow()
                 .with_clients_mut(|clients| {
                     let tty = clients
                         .client_mut(client)
@@ -622,7 +648,7 @@ mod tests {
                         },
                     );
                 });
-            let mut tree = crate::format::test_support::tree(&core);
+            let mut tree = fixture.tree();
             tree.defaults_by_key(Some(client), None, None, None);
 
             // When

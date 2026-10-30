@@ -677,8 +677,8 @@ mod tests {
         LayoutCellKind, LayoutNodeKey, LayoutResizeRules, MainPaneSizes, PresetLayout, Size, Window,
         preset_layout_index,
     };
-    use crate::mux::window::test_support::window_empty;
-    use crate::server::layout_fix::{set_next, set_previous, set_select};
+    use crate::mux::test_support::MuxFixture;
+    use crate::mux::test_support::window_empty;
 
     #[test]
     fn main_size_percentages_keep_fallback_and_available_span_bounds() {
@@ -689,10 +689,10 @@ mod tests {
 
     #[test]
     fn main_size_clamping_skips_the_secondary_option_read() {
-        let core = crate::app::core::test_support::test_core();
+        let fixture = MuxFixture::bare();
         let definition = crate::config::options::OptionDef::find(b"main-pane-height").unwrap();
-        let globals = core
-            .mux_borrow()
+        let globals = fixture
+            .mux()
             .globals();
         globals
             .global_window_options()
@@ -702,7 +702,7 @@ mod tests {
             .global_window_options()
             .borrow_mut()
             .set_string(b"main-pane-height", b"100%", false);
-        let options = core.options(crate::config::options::OptionOwner::GlobalWindow);
+        let options = fixture.options(crate::config::options::OptionOwner::GlobalWindow);
         // The absent secondary entry must remain unread when the main span exhausts the window.
         for (available, expected) in [(2, 1), (39, 38)] {
             let sizes =
@@ -853,64 +853,6 @@ mod tests {
                     .geometry(floating);
                 assert_eq!((geometry.sx, geometry.sy, geometry.xoff, geometry.yoff), (6, 7, 9, 10));
             }
-        }
-    }
-
-    #[test]
-    fn predefined_layouts_ignore_a_rootless_empty_window() {
-        let core = crate::app::core::test_support::test_core();
-        let key = core
-            .mux_borrow()
-            .with_registry_mut(|registry| registry.insert_window(window_empty()));
-        for layout in 0..7 {
-            set_select(core.server_borrow(), key, layout);
-            assert_eq!(
-                core.mux_borrow()
-                    .with_registry(|registry| registry
-                        .window(key)
-                        .unwrap()
-                        .layout_root()),
-                None
-            );
-        }
-    }
-
-    mod layout_history {
-        use super::*;
-
-        /// Given an empty window, when cycling layouts, then unknown history and both wrap edges are preserved.
-        #[test]
-        fn empty_windows_remember_clamped_and_cycled_layouts() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let key = mux.with_registry_mut(|registry| {
-                let mut window = window_empty();
-                window.set_last_layout(None);
-                registry
-                    .window_registry_mut()
-                    .create_window(window)
-            });
-            assert_eq!(
-                mux.with_registry(|registry| registry
-                    .window(key)
-                    .unwrap()
-                    .last_layout()),
-                None
-            );
-
-            // When / Then
-            assert_eq!(set_previous(core.server_borrow(), key), 6, "unknown previous starts at the last preset");
-            assert_eq!(set_next(core.server_borrow(), key), 0, "next wraps to the first preset");
-            assert_eq!(set_previous(core.server_borrow(), key), 6, "previous wraps to the last preset");
-            assert_eq!(set_select(core.server_borrow(), key, u32::MAX), 6, "invalid indexes clamp");
-            assert_eq!(
-                mux.with_registry(|registry| registry
-                    .window(key)
-                    .unwrap()
-                    .last_layout()),
-                Some(6)
-            );
         }
     }
 

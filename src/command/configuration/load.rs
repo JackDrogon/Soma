@@ -169,20 +169,19 @@ fn queue_config_commands(
 pub(crate) mod tests {
     use super::super::startup::load_cfg;
     use super::*;
-    use crate::app::core::CoreState;
     use crate::client::KeyEvent;
     use crate::command::queue::cmdq_next;
     use crate::command::table::CmdExec;
     use crate::command::target::{FindFlags, FindState};
+    use crate::command::test_support::CommandFixture;
     use crate::command::test_support::{
         config_causes as stored_causes, config_scratch_directory as scratch_directory, has_no_identity,
     };
     use crate::kernel::client_flags::ClientFlags;
     use crate::kernel::key::Key;
     use crate::kernel::queue_item::QueueFlow;
-    use crate::language::{
-        ArgumentParseSpec, CmdEntryFlags, Command, CommandId, CommandSpec, CommandTargetSpec,
-    };
+    use crate::language::test_support::command_from_spec;
+    use crate::language::{ArgumentParseSpec, CmdEntryFlags, CommandId, CommandSpec, CommandTargetSpec};
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
@@ -227,14 +226,14 @@ pub(crate) mod tests {
     /// Given a source item's expired target, both inherited and explicit currents are cleared on copying.
     #[test]
     fn queued_source_commands_revalidate_expired_current() {
-        crate::app::driver::run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
-            crate::command::test_support::initialize_options(&owner);
+        crate::command::test_support::run_role(|| async {
+            let owner = crate::command::test_support::test_core();
+            crate::command::test_support::initialize_options(owner.mux_borrow());
             let root = owner.shared_state();
             let core = root.as_ref();
             let mux = core.mux_borrow();
-            let (window, pane, _) = crate::mux::layout::test_support::split_window(core, 80, 24);
-            let session = crate::client::test_support::session(core, b"source-current");
+            let (window, pane, _) = crate::command::test_support::root::split_window(core, 80, 24);
+            let session = crate::command::test_support::root::clients::session(core, b"source-current");
             let link = crate::server::session_links::attach(core.server_borrow(), session, window, 7).unwrap();
             let mut current = FindState::default();
             mux.with_registry(|registry| current.fill_from_winlink_pane(registry, link, pane, FindFlags::QUIET));
@@ -257,7 +256,7 @@ pub(crate) mod tests {
                     .list_groups(),
                 mux.widths(),
             );
-            child.append(Command::new(&CHECK_STATE_ENTRY, Default::default(), None, 0, Default::default()));
+            child.append(command_from_spec(&CHECK_STATE_ENTRY, Default::default(), None, 0, Default::default()));
             let child = Rc::new(child);
             let snapshot = current.snapshot();
             mux.with_registry_mut(|registry| registry.detach_session_indices(session));
@@ -277,7 +276,7 @@ pub(crate) mod tests {
                         .is_some()
                 );
             }
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
             assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 3);
             driver
                 .shutdown()
@@ -294,7 +293,7 @@ pub(crate) mod tests {
         /// Given invalid config commands, when loaded, then causes retain each location in input order.
         #[test]
         fn failures_keep_source_order() {
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let item = completed_item();
             let cases: [(&[u8], &[u8]); 2] = [
                 (b"missing-\xfe", b"first-\xff.conf:1: unknown command: missing-\xfe"),
@@ -317,13 +316,13 @@ pub(crate) mod tests {
                     .is_err()
                 );
             }
-            assert_eq!(stored_causes(&core), cases.map(|(_, message)| message.to_vec()));
+            assert_eq!(stored_causes(core.client_borrow()), cases.map(|(_, message)| message.to_vec()));
         }
 
         /// Given quiet parse-only input, when syntax fails, then quiet does not suppress the diagnostic.
         #[test]
         fn quiet_parse_only_still_reports_syntax_errors() {
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let item = completed_item();
             let result = load_cfg_from_buffer(
                 core.command_borrow(),
@@ -335,20 +334,20 @@ pub(crate) mod tests {
                 CmdParseFlags::QUIET | CmdParseFlags::PARSE_ONLY,
             );
             assert!(result.is_err(), "quiet must not accept invalid syntax");
-            assert_eq!(stored_causes(&core), [b"raw\xfe.conf:1: syntax error".to_vec()]);
+            assert_eq!(stored_causes(core.client_borrow()), [b"raw\xfe.conf:1: syntax error".to_vec()]);
         }
 
         /// Given verbose parse-only input, when loaded, then source lines print without queuing commands.
         #[test]
         fn verbose_parse_only_prints_each_source_line() {
-            crate::app::driver::run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+            crate::command::test_support::run_role(|| async {
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                crate::command::test_support::initialize_options(&owner);
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                crate::command::test_support::initialize_options(owner.mux_borrow());
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 let mut io = driver.io_context();
-                let client = crate::control::test_support::queued_client(core);
+                let client = crate::command::test_support::root::control::queued_client(core);
                 core.client_borrow()
                     .with_clients_mut(|clients| {
                         clients
@@ -359,7 +358,7 @@ pub(crate) mod tests {
                 let item = core
                     .client_borrow()
                     .admission()
-                    .append(Some(client), crate::command::test_support::empty_command(core));
+                    .append(Some(client), crate::command::test_support::empty_command(core.client_borrow()));
                 let result = load_cfg_from_buffer(
                     core.command_borrow(),
                     b"send-keys first\nsend-keys second",
@@ -371,7 +370,7 @@ pub(crate) mod tests {
                 );
                 assert_eq!(result.unwrap(), None);
                 assert_eq!(
-                    crate::control::test_support::replies(core, client),
+                    crate::command::test_support::root::control::replies(core, client),
                     [b"verbose.conf:1: send-keys first".to_vec(), b"verbose.conf:2: send-keys second".to_vec()]
                 );
                 cmdq_next(core.command_borrow(), Some(client), &mut io);
@@ -386,7 +385,7 @@ pub(crate) mod tests {
         /// Given parse-only config text, when loaded, then neither assignments nor commands are committed.
         #[test]
         fn parse_only_buffer_returns_no_queued_item() {
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let item = completed_item();
             let result = load_cfg_from_buffer(
                 core.command_borrow(),
@@ -409,7 +408,7 @@ pub(crate) mod tests {
                     .find(b"PIN")
                     .is_none()
             );
-            assert!(stored_causes(&core).is_empty());
+            assert!(stored_causes(core.client_borrow()).is_empty());
         }
     }
 
@@ -421,7 +420,7 @@ pub(crate) mod tests {
     }
 
     /// Loads `path` only to parse it, so nothing reaches the command queue.
-    fn parse_only(core: &CoreState, path: &[u8], flags: CmdParseFlags) -> Result<()> {
+    fn parse_only(core: &CommandFixture, path: &[u8], flags: CmdParseFlags) -> Result<()> {
         load_cfg(core.command_borrow(), path, None, flags | CmdParseFlags::PARSE_ONLY)
     }
 
@@ -436,17 +435,20 @@ pub(crate) mod tests {
     /// A config open error preserves the raw path and strerror reason.
     #[test]
     fn an_unreadable_config_file_reports_its_path_and_reason() {
-        let core = crate::app::core::test_support::test_core();
+        let core = crate::command::test_support::test_core();
         let path = b"/nonexistent-soma-cfg/\xff.conf";
         let loaded = parse_only(&core, path, CmdParseFlags::empty());
         assert!(loaded.is_err(), "a missing config file must report failure");
-        assert_eq!(stored_causes(&core), vec![open_failure_cause(path, b"No such file or directory")]);
+        assert_eq!(
+            stored_causes(core.client_borrow()),
+            vec![open_failure_cause(path, b"No such file or directory")]
+        );
     }
 
     /// Given a raw-byte symlink loop, when opened quietly, then its libc reason is still reported.
     #[test]
     fn a_symlink_loop_reports_its_raw_path_and_reason() {
-        let core = crate::app::core::test_support::test_core();
+        let core = crate::command::test_support::test_core();
         let directory = scratch_directory("symlink-loop");
         let path = directory.join(OsStr::from_bytes(b"loop-\xff"));
         std::os::unix::fs::symlink(&path, &path).unwrap();
@@ -457,29 +459,32 @@ pub(crate) mod tests {
             .as_slice()
             .to_vec();
         expected.extend_from_slice(b": Too many levels of symbolic links");
-        assert_eq!(stored_causes(&core), vec![expected]);
+        assert_eq!(stored_causes(core.client_borrow()), vec![expected]);
         std::fs::remove_dir_all(directory).unwrap();
     }
 
     /// Quiet loading skips only missing files, retaining any other open error.
     #[test]
     fn quiet_loading_skips_only_a_missing_file() {
-        let core = crate::app::core::test_support::test_core();
+        let core = crate::command::test_support::test_core();
         let directory = scratch_directory("quiet");
         let not_a_directory = directory.join("plain");
         std::fs::write(&not_a_directory, b"").expect("failed to write plain file");
         let beneath_a_file = path_bytes(&not_a_directory.join("tmux.conf"));
         assert!(parse_only(&core, b"/nonexistent-soma-cfg/tmux.conf", CmdParseFlags::QUIET).is_ok());
-        assert!(stored_causes(&core).is_empty(), "a quiet missing file left a cause");
+        assert!(stored_causes(core.client_borrow()).is_empty(), "a quiet missing file left a cause");
         assert!(parse_only(&core, &beneath_a_file, CmdParseFlags::QUIET).is_err());
-        assert_eq!(stored_causes(&core), vec![open_failure_cause(&beneath_a_file, b"Not a directory")]);
+        assert_eq!(
+            stored_causes(core.client_borrow()),
+            vec![open_failure_cause(&beneath_a_file, b"Not a directory")]
+        );
         std::fs::remove_dir_all(&directory).expect("failed to clean cfg scratch directory");
     }
 
     /// Files read 0xff as data, unlike buffer input; the stray brace on line two remains the error.
     #[test]
     fn a_config_file_is_read_as_unsigned_bytes() {
-        let core = crate::app::core::test_support::test_core();
+        let core = crate::command::test_support::test_core();
         let directory = scratch_directory("bytes");
         let config = directory.join("high\u{e9}.conf");
         std::fs::write(&config, b"set -g @soma-cfg-test 'a\xffb'\r\n}\n").expect("failed to write config");
@@ -487,14 +492,14 @@ pub(crate) mod tests {
         assert!(parse_only(&core, &path, CmdParseFlags::empty()).is_err());
         let mut expected = path.to_vec();
         expected.extend_from_slice(b":2: syntax error");
-        assert_eq!(stored_causes(&core), vec![expected]);
+        assert_eq!(stored_causes(core.client_borrow()), vec![expected]);
         std::fs::remove_dir_all(&directory).expect("failed to clean cfg scratch directory");
     }
 
     /// As with getc, a directory's read failure is EOF and loads as empty without a cause.
     #[test]
     fn an_unreadable_open_file_loads_as_empty() {
-        let core = crate::app::core::test_support::test_core();
+        let core = crate::command::test_support::test_core();
         let directory = scratch_directory("directory");
         assert_eq!(
             std::fs::read(&directory)
@@ -503,7 +508,7 @@ pub(crate) mod tests {
             Some(rustix::io::Errno::ISDIR.raw_os_error())
         );
         assert!(parse_only(&core, &path_bytes(&directory), CmdParseFlags::empty()).is_ok());
-        assert!(stored_causes(&core).is_empty(), "an unreadable file left a cause");
+        assert!(stored_causes(core.client_borrow()).is_empty(), "an unreadable file left a cause");
         std::fs::remove_dir_all(&directory).expect("failed to clean cfg scratch directory");
     }
 }

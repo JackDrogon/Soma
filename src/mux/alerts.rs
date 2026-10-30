@@ -442,16 +442,16 @@ impl<'a> Alerts<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreState;
+    use crate::mux::test_support::MuxFixture;
 
     /// Queueing and rearming alerts reuse the role rank without allocating a second order.
     #[test]
     fn queue_rearms_with_the_cached_role_order() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let core = crate::app::core::test_support::test_core();
-        let window = crate::mux::test_support::quiet_window(&core);
-        let mux = core.mux_borrow();
+        let fixture = MuxFixture::bare();
+        let window = crate::mux::test_support::quiet_window(fixture.mux());
+        let mux = fixture.mux();
         mux.with_registry_mut(|registry| {
             registry
                 .window_mut(window)
@@ -479,16 +479,16 @@ mod tests {
 
     #[test]
     fn alert_schedule_state_is_fifo_and_role_local() {
-        let first = CoreState::new();
-        let second = CoreState::new();
+        let first = MuxFixture::bare();
+        let second = MuxFixture::bare();
         let first_window = WindowKey::from_parts(1, 1).unwrap();
         let second_window = WindowKey::from_parts(2, 1).unwrap();
         let first = first
-            .mux_borrow()
+            .mux()
             .mux()
             .alerts();
         let second = second
-            .mux_borrow()
+            .mux()
             .mux()
             .alerts();
         first

@@ -43,6 +43,8 @@ pub mod session_links;
 pub mod session_lock;
 pub(crate) mod terminal_input;
 pub mod terminal_viewport;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub(crate) mod tty_lifecycle;
 pub(crate) mod wait_events;
 pub mod wait_release;

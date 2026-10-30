@@ -461,12 +461,12 @@ fn notify_swapped_panes(ctx: &CmdCtx<'_, '_>, targets: &SwapTargets) {
 mod tests {
     #[test]
     fn floating_direction_refusals_restore_only_requested_zoom() {
-        crate::app::driver::run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
+        crate::command::test_support::run_role(|| async {
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
             let mux = core.mux_borrow();
-            crate::command::test_support::initialize_options(&core);
-            let (window, _, floating) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            crate::command::test_support::initialize_options(core.mux_borrow());
+            let (window, _, floating) = crate::command::test_support::root::split_window(&core, 81, 24);
             mux.with_registry_mut(|registry| {
                 let cell = registry
                     .pane(floating)
@@ -479,7 +479,7 @@ mod tests {
                     .layout_mut()
                     .set_floating(cell, true);
             });
-            let session = crate::client::test_support::session(&core, b"swap-error");
+            let session = crate::command::test_support::root::clients::session(&core, b"swap-error");
             let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
             mux.with_registry_mut(|registry| {
                 registry
@@ -487,8 +487,8 @@ mod tests {
                     .unwrap()
                     .set_current_key(Some(link))
             });
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            crate::config::test_support::finish_loading(&core, &mut driver.io_context());
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+            crate::command::test_support::finish_loading(core.command_borrow(), &mut driver.io_context());
             for (flags, zoomed, message) in [
                 ("-DZ", true, b"cannot swap down on floating pane".as_slice()),
                 ("-UZ", true, b"cannot swap up on floating pane".as_slice()),

@@ -26,3 +26,7 @@ pub use command_id::CommandId;
 pub use command_spec::{CmdEntryFlags, CommandSpec, CommandTargetSpec};
 pub(crate) use flag_rules::FlagRules;
 pub use list_group_issuer::ListGroupIssuer;
+
+/// Fixtures for this crate's tests and other crates' unit tests through `test-support`; absent from ordinary builds.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;

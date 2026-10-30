@@ -723,9 +723,16 @@ dependencies = [
  "signal-hook-registry",
  "smallvec",
  "soma-app",
+ "soma-command",
+ "soma-format",
+ "soma-kernel",
+ "soma-language",
+ "soma-platform",
+ "soma-queue",
  "soma-runtime",
  "soma-slots",
  "soma-terminfo",
+ "soma-test-harness",
  "soma-text",
  "soma-tmux-ipc",
  "soma-tmux-transport",
@@ -761,6 +768,7 @@ dependencies = [
  "soma-resource-probe",
  "soma-runtime",
  "soma-server",
+ "soma-test-harness",
  "soma-text",
  "soma-tmux-ipc",
  "soma-tmux-transport",
@@ -777,6 +785,7 @@ dependencies = [
  "jiff",
  "soma-kernel",
  "soma-platform",
+ "soma-test-harness",
  "soma-text",
 ]
 
@@ -797,6 +806,7 @@ dependencies = [
  "soma-process",
  "soma-queue",
  "soma-runtime",
+ "soma-test-harness",
  "soma-text",
  "soma-tmux-ipc",
  "soma-tmux-transport",
@@ -830,6 +840,7 @@ dependencies = [
  "soma-queue",
  "soma-runtime",
  "soma-server",
+ "soma-test-harness",
  "soma-text",
  "soma-tty",
  "soma-ui",
@@ -846,6 +857,7 @@ dependencies = [
  "soma-kernel",
  "soma-language",
  "soma-platform",
+ "soma-test-harness",
  "soma-text",
 ]
 
@@ -854,6 +866,7 @@ name = "soma-connection"
 version = "0.1.0"
 dependencies = [
  "bstr",
+ "rustix",
  "soma-client",
  "soma-command",
  "soma-control",
@@ -863,8 +876,10 @@ dependencies = [
  "soma-process",
  "soma-runtime",
  "soma-server",
+ "soma-test-harness",
  "soma-tmux-ipc",
  "soma-tmux-transport",
+ "tokio",
 ]
 
 [[package]]
@@ -912,6 +927,7 @@ dependencies = [
  "soma-platform",
  "soma-process",
  "soma-runtime",
+ "soma-test-harness",
  "soma-text",
  "tokio",
 ]
@@ -958,6 +974,7 @@ dependencies = [
  "soma-process",
  "soma-queue",
  "soma-runtime",
+ "soma-test-harness",
  "soma-text",
  "tokio",
 ]
@@ -983,6 +1000,7 @@ dependencies = [
  "smallvec",
  "soma-kernel",
  "soma-platform",
+ "soma-test-harness",
  "soma-text",
 ]
 
@@ -1020,6 +1038,7 @@ dependencies = [
  "soma-kernel",
  "soma-language",
  "soma-platform",
+ "soma-test-harness",
  "soma-text",
 ]
 
@@ -1035,6 +1054,7 @@ dependencies = [
  "regex",
  "rustix",
  "soma-kernel",
+ "soma-test-harness",
  "soma-text",
 ]
 
@@ -1050,6 +1070,7 @@ dependencies = [
  "soma-platform",
  "soma-resource-probe",
  "soma-runtime",
+ "soma-test-harness",
  "soma-text",
  "tokio",
 ]
@@ -1068,10 +1089,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "soma-reach"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bstr",
+ "jiff",
+ "log",
+ "nix",
+ "pure-rust-locales",
+ "regex",
+ "rustix",
+ "signal-hook-registry",
+ "smallvec",
+ "soma-runtime",
+ "soma-slots",
+ "soma-terminfo",
+ "soma-text",
+ "soma-tmux-ipc",
+ "soma-tmux-transport",
+ "tokio",
+ "usdt",
+ "xerror",
+]
+
+[[package]]
 name = "soma-resource-probe"
 version = "0.1.0"
 dependencies = [
  "soma-runtime",
+ "soma-test-harness",
 ]
 
 [[package]]
@@ -1082,6 +1129,7 @@ dependencies = [
  "rustix",
  "signal-hook-registry",
  "soma-slots",
+ "soma-test-harness",
  "tokio",
  "usdt",
 ]
@@ -1111,6 +1159,7 @@ dependencies = [
  "soma-queue",
  "soma-resource-probe",
  "soma-runtime",
+ "soma-test-harness",
  "soma-text",
  "soma-tmux-ipc",
  "soma-tmux-transport",
@@ -1161,6 +1210,7 @@ dependencies = [
  "log",
  "rustix",
  "soma-runtime",
+ "soma-test-harness",
  "soma-tmux-ipc",
  "tokio",
 ]
@@ -1181,6 +1231,7 @@ dependencies = [
  "soma-platform",
  "soma-runtime",
  "soma-terminfo",
+ "soma-test-harness",
  "soma-text",
  "tokio",
 ]
@@ -1208,34 +1259,10 @@ dependencies = [
  "soma-platform",
  "soma-queue",
  "soma-runtime",
+ "soma-test-harness",
  "soma-text",
  "soma-tty",
  "tokio",
-]
-
-[[package]]
-name = "soma-unit"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.13.2",
- "bstr",
- "jiff",
- "log",
- "nix",
- "pure-rust-locales",
- "regex",
- "rustix",
- "signal-hook-registry",
- "smallvec",
- "soma-runtime",
- "soma-slots",
- "soma-terminfo",
- "soma-text",
- "soma-tmux-ipc",
- "soma-tmux-transport",
- "tokio",
- "usdt",
- "xerror",
 ]
 
 [[package]]

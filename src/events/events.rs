@@ -1,7 +1,7 @@
 use crate::events::event_dispatch_state::EventDispatchState;
 use crate::kernel::model_key::EventSinkKey;
 
-use super::{EventDispatch, EventRegistry, Notification, SinkKind};
+use super::{EventDispatch, EventRegistry, SinkKind};
 
 /// Records a hook in the owning registry; an existing hook keeps its sink and registration order.
 pub fn register_hook(registry: &mut EventRegistry, name: &[u8]) {
@@ -124,79 +124,42 @@ impl<'a> Events<'a> {
 }
 
 /// Keeps the recipient enum identical across builds without allowing production callback registration.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 pub mod probe {
-    use super::Notification;
-
-    /// Uninhabited outside tests: production sinks cannot carry arbitrary callbacks.
+    /// Uninhabited outside test builds: production sinks cannot carry arbitrary callbacks.
     #[derive(Clone)]
     pub enum Probe {}
-
-    /// Eliminates the unreachable recipient without adding a production callback path.
-    /// Generic over the dispatcher's inputs so the production build does not name the server context above events.
-    pub fn run<Server>(_: Server, _: &Notification, probe: Probe) {
-        match probe {}
-    }
 }
 
 /// Synchronous observation seam for tests that pin dispatch timing and registry reentry.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod probe {
-    use super::{Notification, SinkKind};
-    use crate::server::ServerBorrow;
-    use std::ops::Deref;
+    use std::any::Any;
     use std::sync::Arc;
 
-    /// One synchronous notification together with its role's live server inputs.
-    /// Borrows both for one sink invocation; callbacks may re-enter dispatch because no registry borrow is held.
-    pub(crate) struct EventContext<'a> {
-        server: ServerBorrow<'a>,
-        notification: &'a Notification,
-    }
+    /// A type-erased observer. Events only stores it; the dispatcher that owns the observer's inputs recovers the
+    /// concrete callback (`server::test_support::probe`), so events does not name the server context above it.
+    #[derive(Clone)]
+    pub struct Probe(Arc<dyn Any>);
 
-    impl<'a> EventContext<'a> {
-        /// Borrows one notification and its server inputs for the duration of a callback.
-        pub(crate) fn new(server: ServerBorrow<'a>, notification: &'a Notification) -> Self {
-            Self {
-                server,
-                notification,
-            }
+    impl Probe {
+        /// Erases an observer for registration as a sink.
+        pub fn new<T: Any>(observer: T) -> Self {
+            Self(Arc::new(observer))
         }
 
-        /// Copies this invocation's borrowed inputs without retaining an owner or borrowing a store.
-        pub(crate) fn server(&self) -> ServerBorrow<'a> {
-            self.server
+        /// The observer, if it has type `T`.
+        pub fn get<T: Any>(&self) -> Option<&T> {
+            (*self.0).downcast_ref()
         }
-    }
-
-    impl Deref for EventContext<'_> {
-        type Target = Notification;
-
-        fn deref(&self) -> &Self::Target {
-            self.notification
-        }
-    }
-
-    pub(crate) type Probe = Arc<dyn for<'a> Fn(&EventContext<'a>)>;
-
-    pub fn run(server: ServerBorrow<'_>, notification: &Notification, probe: Probe) {
-        probe(&EventContext::new(server, notification));
-    }
-
-    /// Wraps a synchronous test observer as a typed event recipient.
-    pub(crate) fn sink(callback: impl for<'c> Fn(&EventContext<'c>) + 'static) -> SinkKind {
-        SinkKind::Probe(Arc::new(callback))
     }
 }
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::{Events, Notification};
-    use crate::app::core::CoreState;
-    use crate::control::ControlClients;
-    use crate::events::{NotificationData, probe};
-    use std::cell::Cell;
-    use std::rc::Rc;
+    use super::Events;
+    use crate::events::probe::Probe;
+    use crate::events::test_support::EventsFixture;
 
     fn live_sink_count(events: Events<'_>, name: &[u8]) -> usize {
         let mut dispatch = events.begin();
@@ -211,39 +174,22 @@ pub(super) mod tests {
         count
     }
 
-    pub(crate) fn assert_idle_dispatch(events: Events<'_>) {
-        let owner = Rc::new(());
-        let released = Rc::downgrade(&owner);
-        let sink = events.add_sink(
-            b"idle-dispatch-probe",
-            probe::sink(move |_| {
-                let _keep_owner = &owner;
-            }),
-        );
-        events.remove_sink(sink);
-        assert!(
-            released
-                .upgrade()
-                .is_none(),
-            "an active dispatch deferred sink destruction"
-        );
-    }
-
     /// C server.c:218 and events.c:66,94 dispatch control, builtin hooks, then later dynamic sinks.
     #[test]
     fn startup_sinks_dispatch_control_before_builtin_hooks_before_dynamic_sinks() {
         use crate::events::SinkKind;
 
-        let core = crate::app::core::test_support::test_core();
+        let fixture = EventsFixture::new();
         let events = Events::new(
-            core.events_borrow()
+            fixture
+                .borrow()
                 .dispatch(),
         );
         let name = b"session-created";
-        ControlClients::new(core.control_borrow()).build_events();
+        events.add_sink(b"session-created", SinkKind::Control);
         events.build_hooks();
         assert_eq!(live_sink_count(events, name), 2);
-        events.add_sink(name, probe::sink(|_| {}));
+        events.add_sink(name, SinkKind::Probe(Probe::new(())));
 
         let mut calls = Vec::new();
         let mut dispatch = events.begin();
@@ -259,60 +205,5 @@ pub(super) mod tests {
         events.finish();
 
         assert_eq!(calls, ["control", "builtin hook", "dynamic"]);
-    }
-
-    mod reentrancy {
-        use super::{Cell, CoreState, Events, Notification, NotificationData, Rc, assert_idle_dispatch, probe};
-
-        /// Given two roots, when a byte-named event fires recursively, then only its owning sinks run.
-        #[test]
-        fn nested_byte_events_keep_their_explicit_root() {
-            // Given
-            let first = CoreState::new();
-            let second = CoreState::new();
-            let calls = Rc::new(Cell::new(0));
-            let nested = Rc::new(Cell::new(false));
-            Events::new(
-                first
-                    .events_borrow()
-                    .dispatch(),
-            )
-            .add_sink(
-                b"root-\xff",
-                probe::sink({
-                    let calls = Rc::clone(&calls);
-                    let nested = Rc::clone(&nested);
-                    move |context| {
-                        calls.set(calls.get() + 1);
-                        if !nested.replace(true) {
-                            crate::server::event_dispatch::fire(
-                                context.server(),
-                                Notification::custom(b"root-\xff", NotificationData::new()),
-                            );
-                        }
-                    }
-                }),
-            );
-            Events::new(
-                second
-                    .events_borrow()
-                    .dispatch(),
-            )
-            .add_sink(b"root-\xff", probe::sink(|_| panic!("event crossed role roots")));
-
-            // When
-            crate::server::event_dispatch::fire(
-                first.server_borrow(),
-                Notification::custom(b"root-\xff", NotificationData::new()),
-            );
-
-            // Then
-            assert_eq!(calls.get(), 2, "nested dispatch must use the same root");
-            assert_idle_dispatch(Events::new(
-                first
-                    .events_borrow()
-                    .dispatch(),
-            ));
-        }
     }
 }

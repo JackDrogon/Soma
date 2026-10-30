@@ -190,13 +190,13 @@ mod tests {
     use tokio::time::timeout;
 
     use super::{OptionalActions, RestorePlan, TtyRestore, apply_termios, io, set_nonblocking, terminal_size};
-    use crate::app::core::CoreState;
     use crate::runtime::flow::{ResourceFlowProducer, data_entry};
     use crate::runtime::test_support;
     use crate::runtime::{
         IoResources, IoTaskKind, ObservedTaskExit, QuiesceIntent, QuiesceOutcome, ResourceLifecycle,
         TaskFailure, TaskMetadata, UnregisteredResource, build_current_thread,
     };
+    use crate::tty::test_support::TtyFixture;
 
     #[test]
     fn active_tty_panic_retains_root_for_tracked_restore() {
@@ -254,10 +254,9 @@ mod tests {
                     >= 0
             );
             let (data, _receiver) = data_entry();
-            let core = crate::app::core::test_support::test_core();
+            let fixture = TtyFixture::new();
             let restore = TtyRestore::new(
-                core.client_borrow()
-                    .tty(),
+                fixture.state(),
                 source,
                 restore_lease,
                 RestorePlan::new(saved_termios, None, Vec::new()),
@@ -280,7 +279,7 @@ mod tests {
         }));
     }
 
-    fn restore_fixture(core: &CoreState) -> (TtyRestore, OwnedFd) {
+    fn restore_fixture(fixture: &TtyFixture) -> (TtyRestore, OwnedFd) {
         let (master, slave) = open_pty(None, None)
             .expect("failed to open restore PTY")
             .into_parts();
@@ -303,8 +302,7 @@ mod tests {
             .expect("failed to lease restore PTY");
         let (data, _receiver) = data_entry();
         let restore = TtyRestore::new(
-            core.client_borrow()
-                .tty(),
+            fixture.state(),
             source,
             lease,
             RestorePlan::new(saved_termios, None, vec![b"restore-control".to_vec()]),
@@ -327,13 +325,12 @@ mod tests {
 
     mod restore_variables {
         use super::*;
-        use crate::app::core::test_support::test_core;
         use crate::tty::TtyCode;
         use crate::tty::term::TermCaps;
 
         /// A restore plan whose CSR reads and writes uppercase variables through real capability expansion.
-        fn variable_restore(core: &CoreState) -> (TtyRestore, OwnedFd) {
-            let (mut restore, master) = restore_fixture(core);
+        fn variable_restore(fixture: &TtyFixture) -> (TtyRestore, OwnedFd) {
+            let (mut restore, master) = restore_fixture(fixture);
             restore.plan = RestorePlan::new(
                 restore
                     .plan
@@ -371,15 +368,15 @@ mod tests {
         #[tokio::test(flavor = "current_thread")]
         async fn restore_shares_live_role_variables() {
             // Given
-            let core = test_core();
-            let (restore, master) = variable_restore(&core);
+            let fixture = TtyFixture::new();
+            let (restore, master) = variable_restore(&fixture);
             let mut term = TermCaps::new(b"live", None);
             term.apply(b"setaf=%p1%PA:setab=%p1%Pa%gA%d", true);
             // When
             assert!(
                 term.string_i(
-                    core.client_borrow()
-                        .tty()
+                    fixture
+                        .state()
                         .tparm_variables(),
                     TtyCode::TTYC_SETAF,
                     91
@@ -390,8 +387,8 @@ mod tests {
             // Then
             assert_eq!(
                 term.string_i(
-                    core.client_borrow()
-                        .tty()
+                    fixture
+                        .state()
                         .tparm_variables(),
                     TtyCode::TTYC_SETAB,
                     0
@@ -405,22 +402,22 @@ mod tests {
         #[tokio::test(flavor = "current_thread")]
         async fn restore_keeps_variables_after_role_shutdown() {
             // Given
-            let core = test_core();
+            let fixture = TtyFixture::new();
             let mut term = TermCaps::new(b"shutdown", None);
             term.apply(b"setaf=%p1%PA", true);
             assert!(
                 term.string_i(
-                    core.client_borrow()
-                        .tty()
+                    fixture
+                        .state()
                         .tparm_variables(),
                     TtyCode::TTYC_SETAF,
                     41
                 )
                 .is_empty()
             );
-            let (restore, master) = variable_restore(&core);
+            let (restore, master) = variable_restore(&fixture);
             // When
-            drop(core);
+            drop(fixture);
             // Then
             assert_restored_bytes(&restore, &master, b"41,0,-1").await;
         }
@@ -430,8 +427,8 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn successful_restore_keeps_control_order_bytes_and_saved_termios() {
         // Given
-        let core = crate::app::core::test_support::test_core();
-        let (mut restore, master) = restore_fixture(&core);
+        let fixture = TtyFixture::new();
+        let (mut restore, master) = restore_fixture(&fixture);
         let saved_termios = restore
             .plan
             .saved_termios
@@ -486,8 +483,8 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn saved_settings_replace_changed_modes_and_control_codes() {
         // Given
-        let core = crate::app::core::test_support::test_core();
-        let (restore, _master) = restore_fixture(&core);
+        let fixture = TtyFixture::new();
+        let (restore, _master) = restore_fixture(&fixture);
         let saved = restore
             .plan
             .saved_termios
@@ -528,8 +525,8 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn winsize_failure_returns_before_termios_controls_and_blocking() {
-        let core = crate::app::core::test_support::test_core();
-        let (restore, master) = restore_fixture(&core);
+        let fixture = TtyFixture::new();
+        let (restore, master) = restore_fixture(&fixture);
         restore
             .restore(|_| None, |_, _| panic!("winsize failure must skip tcsetattr"))
             .await;
@@ -538,8 +535,8 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn tcsetattr_failure_returns_before_controls_and_blocking() {
-        let core = crate::app::core::test_support::test_core();
-        let (restore, master) = restore_fixture(&core);
+        let fixture = TtyFixture::new();
+        let (restore, master) = restore_fixture(&fixture);
         restore
             .restore(terminal_size, |_, _| Err(io::ErrorKind::InvalidInput.into()))
             .await;

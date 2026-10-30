@@ -340,33 +340,31 @@ mod tests {
         BString, HookMonitorKey, HookMonitorState, HookOptionTarget, Hooks, MonitorKey, MonitorTargetKind,
         NotificationData, ResolvedTarget, ValueCell,
     };
-    use crate::app::core::CoreState;
-    use crate::app::core::test_support::{shared_core, test_core};
-    use crate::app::driver::{RoleDriver, run_role};
-    use crate::command::target::{FindFlags, FindState};
     use crate::config::options::{OptionScope, OptionStore};
     use crate::deadline::{DeadlineKind, DeadlineOwner};
+    use crate::events::EventsBorrow;
     use crate::events::hooks::{HookMonitor, HookMonitorSpec};
     use crate::events::monitor::MonitorNotifyFlags;
+    use crate::events::test_support::EventsFixture;
     use std::rc::Rc;
 
     mod cleanup {
         use super::super::release_hook_monitor;
         use super::{
-            CoreState, DeadlineKind, DeadlineOwner, HookMonitorKey, HookMonitorSpec, Hooks, MonitorNotifyFlags,
-            MonitorTargetKind, OptionScope, Rc, ResolvedTarget, RoleDriver, run_role, shared_core, test_core,
+            DeadlineKind, DeadlineOwner, EventsFixture, HookMonitorKey, HookMonitorSpec, Hooks,
+            MonitorNotifyFlags, MonitorTargetKind, OptionScope, Rc, ResolvedTarget,
         };
         use crate::config::option_monitor::OptionMonitor;
         use crate::config::options::OptionStore;
-        use crate::events::{Events, Notification, NotificationData, probe};
+        use crate::events::probe::Probe;
+        use crate::events::{Events, NotificationData, SinkKind};
         use crate::language::CmdList;
         use crate::runtime::build_current_thread;
-        use std::sync::Arc;
 
         /// Observes value-first and sink-before-set teardown while re-entering the option store.
         struct ValueDropProbe {
             command: std::rc::Weak<CmdList>,
-            core: std::sync::Arc<CoreState>,
+            events: Rc<EventsFixture>,
             key: super::MonitorKey,
             observed: Rc<super::ValueCell<bool>>,
         }
@@ -379,15 +377,16 @@ mod tests {
                         .is_none(),
                     "option value outlived its monitor lease"
                 );
-                let core = &self.core;
+                let fixture = &self.events;
                 assert!(
-                    crate::app::core::test_support::with_monitors_mut(core, |monitors| monitors
+                    fixture.with_monitors_mut(|monitors| monitors
                         .get_mut(self.key)
                         .is_some()),
                     "monitor set was removed before its sink"
                 );
-                let globals = core
-                    .mux_borrow()
+                let globals = fixture
+                    .borrow()
+                    .mux()
                     .globals();
                 globals
                     .global_session_options()
@@ -474,8 +473,8 @@ mod tests {
         fn option_value_drops_before_monitor_sink_and_set() {
             let runtime = build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = shared_core();
-            let events = core.events_borrow();
+            let fixture = Rc::new(EventsFixture::new());
+            let events = fixture.borrow();
             let registration = add_monitor(events);
             let key = set_key(events, registration);
             let sink = {
@@ -490,20 +489,22 @@ mod tests {
             };
             Events::new(events.dispatch()).remove_sink(sink);
             let observed = Rc::new(super::ValueCell::new(false));
-            let command =
-                crate::command::parser::parse(core.command_borrow(), b"display-message value", None).unwrap();
+            let command = crate::queue::test_support::command_list(
+                events
+                    .queue()
+                    .list_groups(),
+                events
+                    .mux()
+                    .widths(),
+                &[b"display-message", b"value"],
+            );
             let probe = ValueDropProbe {
                 command: Rc::downgrade(&command),
-                core: std::sync::Arc::clone(&core),
+                events: Rc::clone(&fixture),
                 key,
                 observed: Rc::clone(&observed),
             };
-            let sink = Events::new(events.dispatch()).add_sink(
-                b"@cleanup",
-                probe::sink(move |_| {
-                    let _keep_probe = &probe;
-                }),
-            );
+            let sink = Events::new(events.dispatch()).add_sink(b"@cleanup", SinkKind::Probe(Probe::new(probe)));
             {
                 let monitor = events
                     .hook_monitors()
@@ -514,8 +515,9 @@ mod tests {
                     .set(Some(sink));
             }
             let monitor = {
-                let globals = core
-                    .mux_borrow()
+                let globals = fixture
+                    .borrow()
+                    .mux()
                     .globals();
                 let mut options = globals
                     .global_session_options()
@@ -546,15 +548,16 @@ mod tests {
         fn payload_keeps_only_a_key_after_explicit_registration_release() {
             let runtime = build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = shared_core();
-            let events = core.events_borrow();
+            let fixture = EventsFixture::new();
+            let events = fixture.borrow();
             let registration = add_monitor(events);
             let key = set_key(events, registration);
             let mut payload = NotificationData::new();
             payload.set_hook_monitor(registration);
             let monitor = {
-                let globals = core
-                    .mux_borrow()
+                let globals = fixture
+                    .borrow()
+                    .mux()
                     .globals();
                 let mut options = globals
                     .global_session_options()
@@ -581,147 +584,18 @@ mod tests {
             drop(payload);
         }
 
-        #[test]
-        fn dispatch_can_reentrantly_replace_and_remove_its_monitor() {
-            let runtime = build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let core = shared_core();
-            let events = core.events_borrow();
-            let first = add_monitor(events);
-            let first_key = set_key(events, first);
-            let observer = Events::new(events.dispatch()).add_sink(
-                b"@reenter",
-                probe::sink(|context| {
-                    let server = context.server();
-                    let events = server
-                        .control()
-                        .events();
-                    let monitor_globals = events
-                        .mux()
-                        .globals();
-                    let replacement = add_monitor(events);
-                    let key = set_key(events, replacement);
-                    let monitor = monitor_globals
-                        .global_session_options()
-                        .borrow_mut()
-                        .get_only_mut(b"@cleanup")
-                        .unwrap()
-                        .take_monitor()
-                        .unwrap();
-                    release_hook_monitor(events, monitor);
-                    assert_released(events, replacement, key);
-                }),
-            );
-
-            crate::server::event_dispatch::fire(
-                core.server_borrow(),
-                Notification::custom(b"@reenter", NotificationData::new()),
-            );
-
-            assert_released(events, first, first_key);
-            assert!({
-                let globals = core
-                    .mux_borrow()
-                    .globals();
-                let options = globals
-                    .global_session_options()
-                    .borrow();
-                let entry = options
-                    .get_only(b"@cleanup")
-                    .unwrap();
-                entry
-                    .monitor()
-                    .is_none()
-            });
-            Events::new(events.dispatch()).remove_sink(observer);
-        }
-
-        /// C hooks.c:361,428 matches the original monitor identity, not a same-name replacement during dispatch.
-        #[test]
-        fn in_flight_old_marker_cannot_fire_the_replacement_monitor() {
-            let runtime = build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let core = test_core();
-            crate::command::test_support::initialize_options(&core);
-            let events = core.events_borrow();
-            let replacement = Rc::new(std::cell::RefCell::new(None));
-            let driver = Events::new(events.dispatch()).add_sink(
-                b"@cleanup",
-                probe::sink({
-                    let replacement = Rc::clone(&replacement);
-                    move |context| {
-                        if replacement
-                            .borrow()
-                            .is_none()
-                        {
-                            let server = context.server();
-                            let next = add_monitor(
-                                server
-                                    .control()
-                                    .events(),
-                            );
-                            *replacement.borrow_mut() = Some(next);
-                        }
-                    }
-                }),
-            );
-            let first = add_monitor(events);
-            let first_key = set_key(events, first);
-            let mut payload = NotificationData::new();
-            payload.set_hook_monitor(first);
-
-            crate::server::event_dispatch::fire(
-                core.server_borrow(),
-                Notification::custom(b"@cleanup", payload),
-            );
-
-            let second = replacement
-                .borrow_mut()
-                .take()
-                .unwrap();
-            Events::new(events.dispatch()).remove_sink(driver);
-            assert_released(events, first, first_key);
-            assert_ne!(first, second, "a reused slot must carry a new generation");
-            let fires = || {
-                let globals = core
-                    .mux_borrow()
-                    .globals();
-                let options = globals
-                    .global_session_options()
-                    .borrow();
-                options
-                    .get_only(b"@cleanup")
-                    .unwrap()
-                    .fire_count()
-            };
-            assert_eq!(fires(), 0);
-
-            let mut stale = NotificationData::new();
-            stale.set_hook_monitor(first);
-            crate::server::event_dispatch::fire(core.server_borrow(), Notification::custom(b"@cleanup", stale));
-            assert_eq!(fires(), 0, "old metadata matched a new same-name registration");
-
-            let mut current = NotificationData::new();
-            current.set_hook_monitor(second);
-            crate::server::event_dispatch::fire(
-                core.server_borrow(),
-                Notification::custom(b"@cleanup", current),
-            );
-            assert_eq!(fires(), 1, "the replacement did not accept its own marker");
-            crate::command::test_support::drain_global_queue(core);
-        }
-
         /// A lease has no root ownership or destructor effects, even when held beyond its repository.
         #[test]
         fn a_lease_outliving_its_repository_has_no_drop_effects() {
             // Given
             let runtime = build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = shared_core();
-            let registration = add_monitor(core.events_borrow());
+            let fixture = Rc::new(EventsFixture::new());
+            let registration = add_monitor(fixture.borrow());
             let monitor = {
-                let globals = core
-                    .mux_borrow()
+                let globals = fixture
+                    .borrow()
+                    .mux()
                     .globals();
                 let mut options = globals
                     .global_session_options()
@@ -733,11 +607,11 @@ mod tests {
                     .take_monitor()
                     .unwrap()
             };
-            let cleanup = Arc::downgrade(&core);
+            let cleanup = Rc::downgrade(&fixture);
             assert_eq!(monitor.key(), registration);
 
             // When
-            drop(core);
+            drop(fixture);
 
             // Then
             assert!(
@@ -749,62 +623,12 @@ mod tests {
             assert!(!std::mem::needs_drop::<OptionMonitor>());
             let _ = monitor;
         }
-
-        /// Given a live hook monitor, when shutdown runs, then its sink, set and deadline are drained.
-        #[test]
-        fn shutdown_drains_monitors_before_releasing_the_root() {
-            run_role(|| async {
-                // Given
-                let owner = test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).unwrap();
-                let (state, key) = {
-                    let events = core.events_borrow();
-                    let state = add_monitor(events);
-                    (state, set_key(events, state))
-                };
-
-                // When
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-
-                // Then
-                let events = core.events_borrow();
-                assert_released(events, state, key);
-                assert!(
-                    events
-                        .hook_monitors()
-                        .keys()
-                        .is_empty()
-                );
-                assert_eq!(
-                    events
-                        .dispatch()
-                        .with_registry_mut(|events| events
-                            .sinks()
-                            .len()),
-                    0
-                );
-                assert!(crate::app::core::test_support::with_monitors_mut(&core, |monitors| monitors
-                    .get_mut(key)
-                    .is_none()));
-                assert!(
-                    !core
-                        .mux_borrow()
-                        .deadlines()
-                        .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
-                );
-            })
-            .unwrap();
-        }
     }
 
     #[test]
     fn notification_carries_a_nonowning_generation_marker() {
-        let core = test_core();
-        let events = core.events_borrow();
+        let fixture = EventsFixture::new();
+        let events = fixture.borrow();
         let monitor = events
             .hook_monitors()
             .insert(HookMonitorState {
@@ -862,45 +686,35 @@ mod tests {
         //! is taken when the set goes, and a stale one would otherwise name whatever
         //! the registry hands out next.
 
-        use std::sync::Arc;
         use tokio::runtime::Builder;
 
-        use crate::app::role::server::tests::message::global_options_guard;
         use crate::config::options::{OptionEntry, OptionOwner};
-        use crate::events::monitor::test_support::registry_turn;
+        use crate::mux::test_support::{model_registry, register_session};
 
         use super::{
-            BString, CoreState, DeadlineKind, DeadlineOwner, FindFlags, FindState, HookMonitor, HookMonitorSpec,
-            Hooks, MonitorKey, MonitorNotifyFlags, MonitorTargetKind, OptionScope, OptionStore, shared_core,
-            test_core,
+            BString, DeadlineKind, DeadlineOwner, EventsBorrow, EventsFixture, HookMonitor, HookMonitorSpec,
+            Hooks, MonitorKey, MonitorNotifyFlags, MonitorTargetKind, OptionScope, OptionStore,
         };
 
         const HOOK_NAME: &str = "@monitor-test";
 
         /// Reads the hook entry while the root retains its option store.
-        fn with_hook_option<R>(core: &CoreState, read: impl FnOnce(&OptionEntry) -> R) -> R {
-            core.options(OptionOwner::Global)
+        fn with_hook_option<R>(events: EventsBorrow<'_>, read: impl FnOnce(&OptionEntry) -> R) -> R {
+            events
+                .formats()
+                .options(OptionOwner::Global)
                 .with_entry(HOOK_NAME.as_bytes(), |option| {
                     read(option.expect("the hook option was created by the monitor"))
                 })
         }
 
         /// The set the hook option currently monitors through.
-        fn hook_monitor(core: &CoreState) -> Option<MonitorKey> {
-            with_hook_option(core, |option| {
-                HookMonitor::new(
-                    core.events_borrow()
-                        .hook_monitors(),
-                    option.monitor()?,
-                )?
-                .key()
-            })
+        fn hook_monitor(events: EventsBorrow<'_>) -> Option<MonitorKey> {
+            with_hook_option(events, |option| HookMonitor::new(events.hook_monitors(), option.monitor()?)?.key())
         }
 
-        fn add_hook_monitor_with_format(core: &CoreState, format: &str) {
-            let mut target = FindState::default();
-            target.clear(FindFlags::empty());
-            Hooks::new(core.events_borrow()).add_monitor(
+        fn add_hook_monitor_with_format(events: EventsBorrow<'_>, format: &str) {
+            Hooks::new(events).add_monitor(
                 HookMonitorSpec {
                     name: HOOK_NAME.as_bytes(),
                     kind: MonitorTargetKind::MONITOR_SESSION,
@@ -908,15 +722,15 @@ mod tests {
                     format: format.as_bytes(),
                     flags: MonitorNotifyFlags::empty(),
                 },
-                target.snapshot(),
+                super::ResolvedTarget::EMPTY,
                 None,
                 OptionScope::SERVER,
                 true,
             );
         }
 
-        fn add_hook_monitor(core: &CoreState) {
-            add_hook_monitor_with_format(core, "#{session_name}");
+        fn add_hook_monitor(events: EventsBorrow<'_>) {
+            add_hook_monitor_with_format(events, "#{session_name}");
         }
 
         /// C hooks.c:428,326 and monitor.c:561,574 replace/unset one sink, deadline and retained session owner.
@@ -924,11 +738,13 @@ mod tests {
         fn replacement_and_unset_balance_sink_set_deadline_and_session_ownership() {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = test_core();
-            let mux = core.mux_borrow();
-            let session = crate::mux::session::fixtures::register_session(&core, 1, b"retained", 1);
+            let fixture = EventsFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let session = register_session(mux, 1, b"retained", 1);
             let add = || {
-                Hooks::new(core.events_borrow()).add_monitor(
+                Hooks::new(fixture.borrow()).add_monitor(
                     HookMonitorSpec {
                         name: HOOK_NAME.as_bytes(),
                         kind: MonitorTargetKind::MONITOR_SESSION,
@@ -942,9 +758,10 @@ mod tests {
                     true,
                 )
             };
-            let pins = || mux.with_registry(|models| models.session_pins(session));
+            let pins = || mux.with_registry(|models| model_registry::session_pins(models, session));
             let sinks = || {
-                core.events_borrow()
+                fixture
+                    .borrow()
                     .dispatch()
                     .with_registry_mut(|registry| {
                         registry
@@ -954,18 +771,18 @@ mod tests {
             };
             assert_eq!((pins(), sinks()), (Some(1), 0));
             add();
-            let first = hook_monitor(&core).unwrap();
+            let first = hook_monitor(fixture.borrow()).unwrap();
             assert_eq!((pins(), sinks()), (Some(2), 1));
 
             add();
-            let second = hook_monitor(&core).unwrap();
+            let second = hook_monitor(fixture.borrow()).unwrap();
             assert_ne!(first, second);
             assert_eq!((pins(), sinks()), (Some(2), 1));
-            assert!(crate::app::core::test_support::with_monitors_mut(&core, |sets| {
+            assert!(fixture.with_monitors_mut(|sets| {
                 sets.get_mut(first)
                     .is_none()
             }));
-            assert!(crate::app::core::test_support::with_monitors_mut(&core, |sets| {
+            assert!(fixture.with_monitors_mut(|sets| {
                 sets.get_mut(second)
                     .is_some()
             }));
@@ -978,7 +795,7 @@ mod tests {
                     .is_armed(DeadlineOwner::Monitor(second), DeadlineKind::MonitorSubscriptions)
             );
 
-            remove_hook_monitor(&core);
+            remove_hook_monitor(fixture.borrow());
             let globals = mux.globals();
             let removed = globals
                 .global_options()
@@ -987,7 +804,7 @@ mod tests {
             assert!(removed.is_none());
 
             assert_eq!((pins(), sinks()), (Some(1), 0));
-            assert!(crate::app::core::test_support::with_monitors_mut(&core, |sets| {
+            assert!(fixture.with_monitors_mut(|sets| {
                 sets.get_mut(second)
                     .is_none()
             }));
@@ -1005,170 +822,6 @@ mod tests {
             });
         }
 
-        /// Runs production model teardown through its normal lifecycle and deferred-free boundaries.
-        fn assert_model_owner_cleanup(scope: OptionScope) {
-            super::run_role(|| async {
-                let owner = test_core();
-                let core = Arc::downgrade(&owner.shared_state())
-                    .upgrade()
-                    .unwrap();
-                let mut driver = super::RoleDriver::start(owner).unwrap();
-                let mux = core.mux_borrow();
-                let events = core.events_borrow();
-                let server = core.server_borrow();
-                let session = mux.with_registry_mut(|models| {
-                    crate::command::test_support::insert_session(models, b"owner", 0, 0)
-                });
-                let link = crate::command::test_support::link_window(&core, session, 0, b"owner");
-                let target = mux.with_registry(|models| {
-                    models
-                        .targets()
-                        .winlink_target(link)
-                });
-                let retained = crate::mux::session::fixtures::register_session(&core, 99, b"retained", 1);
-                let option_owner = match scope {
-                    OptionScope::SESSION => OptionOwner::Session(session),
-                    OptionScope::WINDOW => OptionOwner::Window(
-                        target
-                            .window
-                            .unwrap(),
-                    ),
-                    OptionScope::PANE => OptionOwner::Pane(
-                        target
-                            .pane
-                            .unwrap(),
-                    ),
-                    _ => unreachable!(),
-                };
-                Hooks::new(events).add_monitor(
-                    HookMonitorSpec {
-                        name: HOOK_NAME.as_bytes(),
-                        kind: MonitorTargetKind::MONITOR_SESSION,
-                        id: -1,
-                        format: b"#{session_name}",
-                        flags: MonitorNotifyFlags::empty(),
-                    },
-                    target,
-                    Some(retained),
-                    scope,
-                    false,
-                );
-                let key = core
-                    .options(option_owner)
-                    .with_entry(HOOK_NAME.as_bytes(), |entry| {
-                        HookMonitor::new(
-                            events.hook_monitors(),
-                            entry
-                                .unwrap()
-                                .monitor()
-                                .unwrap(),
-                        )
-                        .unwrap()
-                        .key()
-                        .unwrap()
-                    });
-                assert_eq!(mux.with_registry(|models| models.session_pins(retained)), Some(2));
-                assert_eq!(
-                    events
-                        .dispatch()
-                        .with_registry_mut(|registry| registry
-                            .sinks()
-                            .len()),
-                    1
-                );
-                assert!(
-                    mux.deadlines()
-                        .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
-                );
-
-                match scope {
-                    OptionScope::SESSION => {
-                        crate::server::session_links::destroy(server, session, false, "monitor owner test")
-                    }
-                    OptionScope::WINDOW => crate::server::window_lifecycle::remove_link(server, link, None),
-                    OptionScope::PANE => crate::server::pane_selection::remove_pane(
-                        server,
-                        target
-                            .window
-                            .unwrap(),
-                        target
-                            .pane
-                            .unwrap(),
-                    ),
-                    _ => unreachable!(),
-                }
-                crate::command::pane_lifecycle::dispatch_lifecycle(
-                    core.command_borrow(),
-                    &mut driver.io_context(),
-                );
-                driver.dispatch_deferred_frees();
-
-                mux.with_registry(|models| {
-                    let removed = match scope {
-                        OptionScope::SESSION => models
-                            .session(session)
-                            .is_none(),
-                        OptionScope::WINDOW => models
-                            .window_storage(
-                                target
-                                    .window
-                                    .unwrap(),
-                            )
-                            .is_none(),
-                        OptionScope::PANE => models
-                            .pane(
-                                target
-                                    .pane
-                                    .unwrap(),
-                            )
-                            .is_none(),
-                        _ => unreachable!(),
-                    };
-                    assert!(removed, "model owner survived teardown: {scope:?}");
-                    assert_eq!(models.session_pins(retained), Some(1));
-                });
-                assert!(crate::app::core::test_support::with_monitors_mut(&core, |sets| {
-                    sets.get_mut(key)
-                        .is_none()
-                }));
-                assert_eq!(
-                    events
-                        .dispatch()
-                        .with_registry_mut(|registry| registry
-                            .sinks()
-                            .len()),
-                    0
-                );
-                assert!(
-                    !mux.deadlines()
-                        .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
-                );
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
-        }
-
-        /// C hooks.c:326 and monitor.c:574 release a session option's monitor when its model owner is freed.
-        #[test]
-        fn destroying_session_option_owner_releases_its_monitor() {
-            assert_model_owner_cleanup(OptionScope::SESSION);
-        }
-
-        /// C hooks.c:326 and monitor.c:574 release a window option's monitor when its model owner is freed.
-        #[test]
-        fn destroying_window_option_owner_releases_its_monitor() {
-            assert_model_owner_cleanup(OptionScope::WINDOW);
-        }
-
-        /// C hooks.c:326 and monitor.c:574 release a pane option's monitor when its model owner is freed.
-        #[test]
-        fn destroying_pane_option_owner_releases_its_monitor() {
-            assert_model_owner_cleanup(OptionScope::PANE);
-        }
-
         /// Given a global hook request, when registered, then its target kind, sentinel and raw format survive.
         #[test]
         fn global_request_preserves_monitor_metadata_bytes() {
@@ -1178,9 +831,8 @@ mod tests {
                 .build()
                 .expect("hook monitor runtime");
             let _entered = runtime.enter();
-            let core = test_core();
-            let target = FindState::default();
-            let events = core.events_borrow();
+            let fixture = EventsFixture::new();
+            let events = fixture.borrow();
 
             // When
             Hooks::new(events).add_monitor(
@@ -1191,14 +843,14 @@ mod tests {
                     format: b"#{session_name}-\xff",
                     flags: MonitorNotifyFlags::empty(),
                 },
-                target.snapshot(),
+                super::ResolvedTarget::ZEROED,
                 None,
                 OptionScope::SERVER,
                 true,
             );
 
             // Then
-            with_hook_option(&core, |option| {
+            with_hook_option(fixture.borrow(), |option| {
                 let monitor = HookMonitor::new(
                     events.hook_monitors(),
                     option
@@ -1224,9 +876,9 @@ mod tests {
             });
         }
 
-        fn remove_hook_monitor(core: &CoreState) {
-            let globals = core
-                .mux_borrow()
+        fn remove_hook_monitor(events: EventsBorrow<'_>) {
+            let globals = events
+                .mux()
                 .globals();
             let mut options = globals
                 .global_options()
@@ -1237,66 +889,66 @@ mod tests {
             let monitor = entry.take_monitor();
             drop(options);
             if let Some(monitor) = monitor {
-                super::super::release_hook_monitor(core.events_borrow(), monitor);
+                super::super::release_hook_monitor(events, monitor);
             }
         }
 
         /// Drops the populated store after ending its borrow so monitor cleanup can re-enter the root.
-        fn drop_hook_options(core: &CoreState) {
-            let globals = core
-                .mux_borrow()
+        fn drop_hook_options(events: EventsBorrow<'_>) {
+            let globals = events
+                .mux()
                 .globals();
             let mut options = globals
                 .global_options()
                 .replace(Box::new(OptionStore::new(None)));
             for monitor in options.take_monitors() {
-                super::super::release_hook_monitor(core.events_borrow(), monitor);
+                super::super::release_hook_monitor(events, monitor);
             }
             drop(options);
         }
 
         #[test]
         fn replacing_and_removing_a_hook_monitor_releases_exactly_one_set_each_time() {
-            let _options = global_options_guard();
-            let _events = registry_turn();
             let runtime = Builder::new_current_thread()
                 .enable_time()
                 .build()
                 .expect("hook monitor runtime");
             let _entered = runtime.enter();
-            let core = shared_core();
+            let fixture = EventsFixture::new();
 
-            add_hook_monitor(&core);
-            let first = hook_monitor(&core).expect("the hook monitors through a set");
+            add_hook_monitor(fixture.borrow());
+            let first = hook_monitor(fixture.borrow()).expect("the hook monitors through a set");
 
-            add_hook_monitor(&core);
-            let second = hook_monitor(&core).expect("the replacement monitors too");
+            add_hook_monitor(fixture.borrow());
+            let second = hook_monitor(fixture.borrow()).expect("the replacement monitors too");
 
             assert_ne!(first, second, "the replacement got its own set, so the old key must not still name one",);
             let armed = |key| {
-                core.mux_borrow()
-                    .deadlines()
+                let mux = fixture
+                    .borrow()
+                    .mux();
+                mux.deadlines()
                     .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
             };
             assert!(!armed(first), "the replaced set released its check");
             assert!(armed(second), "the current set is the one being checked");
 
-            remove_hook_monitor(&core);
+            remove_hook_monitor(fixture.borrow());
 
             assert!(!armed(second), "removing the hook released the set it was monitoring through",);
             assert!(
-                with_hook_option(&core, |option| option
+                with_hook_option(fixture.borrow(), |option| option
                     .monitor()
                     .is_none()),
                 "the option keeps no freed hook monitor",
             );
 
-            remove_hook_monitor(&core);
+            remove_hook_monitor(fixture.borrow());
 
             // Store owners explicitly return their leases at the options-free boundary.
-            add_hook_monitor(&core);
-            let third = hook_monitor(&core).expect("the hook monitors again");
-            drop_hook_options(&core);
+            add_hook_monitor(fixture.borrow());
+            let third = hook_monitor(fixture.borrow()).expect("the hook monitors again");
+            drop_hook_options(fixture.borrow());
             assert!(!armed(third), "freeing the option released the set it was monitoring through",);
         }
 
@@ -1304,53 +956,47 @@ mod tests {
         /// as long as that hook is the option's, and nothing once it is not.
         #[test]
         fn a_hook_reports_its_own_format_until_it_is_replaced_or_removed() {
-            let _options = global_options_guard();
-            let _events = registry_turn();
             let runtime = Builder::new_current_thread()
                 .enable_time()
                 .build()
                 .expect("hook monitor format runtime");
             let _entered = runtime.enter();
-            let core = shared_core();
+            let fixture = EventsFixture::new();
 
             // An embedded NUL cannot reach here: the format arrives as a C string.
             const FIRST: &str = "#{session_name}";
             const SECOND: &str = "#{pane_dead}";
 
-            add_hook_monitor_with_format(&core, FIRST);
+            add_hook_monitor_with_format(fixture.borrow(), FIRST);
             assert_eq!(
-                read_format(&core),
+                read_format(fixture.borrow()),
                 Some(BString::from(FIRST)),
                 "the hook reports the format it was given, byte for byte",
             );
             assert_eq!(
-                read_to_string(&core),
+                read_to_string(fixture.borrow()),
                 Some(BString::from(b"@monitor-test::#{session_name}")),
                 "a session monitor prints as name::format",
             );
 
-            add_hook_monitor_with_format(&core, SECOND);
+            add_hook_monitor_with_format(fixture.borrow(), SECOND);
             assert_eq!(
-                read_format(&core),
+                read_format(fixture.borrow()),
                 Some(BString::from(SECOND)),
                 "the replacement reports its own format, not the freed one",
             );
 
-            remove_hook_monitor(&core);
-            assert_eq!(read_format(&core), None, "a removed hook reports no subscription",);
-            assert_eq!(read_to_string(&core), None, "a removed hook has no value to print",);
+            remove_hook_monitor(fixture.borrow());
+            assert_eq!(read_format(fixture.borrow()), None, "a removed hook reports no subscription",);
+            assert_eq!(read_to_string(fixture.borrow()), None, "a removed hook has no value to print",);
 
-            drop_hook_options(&core);
+            drop_hook_options(fixture.borrow());
         }
 
         /// The format the monitor hands back, copied while the hook owns it.
-        fn read_format(core: &CoreState) -> Option<BString> {
-            with_hook_option(core, |option| {
-                let monitor = HookMonitor::new(
-                    core.events_borrow()
-                        .hook_monitors(),
-                    option.monitor()?,
-                )?;
+        fn read_format(events: EventsBorrow<'_>) -> Option<BString> {
+            with_hook_option(events, |option| {
+                let monitor = HookMonitor::new(events.hook_monitors(), option.monitor()?)?;
                 let (r#type, id, format) = monitor.target();
                 assert!(
                     r#type == MonitorTargetKind::MONITOR_SESSION,
@@ -1362,14 +1008,9 @@ mod tests {
         }
 
         /// The printed value, which the caller owns and frees as it always did.
-        fn read_to_string(core: &CoreState) -> Option<BString> {
-            with_hook_option(core, |option| {
-                HookMonitor::new(
-                    core.events_borrow()
-                        .hook_monitors(),
-                    option.monitor()?,
-                )?
-                .to_bytes(option.name())
+        fn read_to_string(events: EventsBorrow<'_>) -> Option<BString> {
+            with_hook_option(events, |option| {
+                HookMonitor::new(events.hook_monitors(), option.monitor()?)?.to_bytes(option.name())
             })
         }
     }

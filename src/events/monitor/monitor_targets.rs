@@ -64,6 +64,29 @@ impl MonitorTargets {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::MonitorTargets;
+
+    /// The target keys as `(id, idx)`, in storage order.
+    pub fn keys(targets: &MonitorTargets) -> Vec<(u32, u32)> {
+        targets
+            .entries
+            .iter()
+            .map(|target| {
+                (
+                    target
+                        .key
+                        .id,
+                    target
+                        .key
+                        .idx,
+                )
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::MonitorTargets;

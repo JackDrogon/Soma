@@ -1076,12 +1076,14 @@ pub(super) mod imp {
         });
     }
 
-    #[cfg(test)]
-    pub(crate) mod tests {
+    /// Arms this thread's trace for a test, here and in other crates' tests through `test-support`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub mod trace_fixture {
         use super::*;
 
-        pub(crate) fn arm_test_trace(name: &str) -> PathBuf {
-            let path = crate::test_support::repo_root()
+        /// Arms this thread's probe with a fresh trace file under `_ref/tmp`, returning its path.
+        pub fn arm_test_trace(name: &str) -> PathBuf {
+            let path = soma_test_harness::repo_root()
                 .join("_ref/tmp")
                 .join(format!("p3-io-{name}-{}.log", std::process::id()));
             STATE.with(|state| {
@@ -1093,9 +1095,16 @@ pub(super) mod imp {
             path
         }
 
-        pub(crate) fn disarm_test_trace() {
+        /// Returns this thread's probe to its disarmed default.
+        pub fn disarm_test_trace() {
             STATE.with(|state| *state.borrow_mut() = ProbeState::default());
         }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::trace_fixture::arm_test_trace;
+        use super::*;
 
         #[test]
         fn snapshot_releases_idle_ingress_before_sampling_and_other_requests_do_not() {

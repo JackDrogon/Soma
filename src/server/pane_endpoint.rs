@@ -139,3 +139,104 @@ fn write_control_output(server: ServerBorrow<'_>, pane: PaneKey) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    mod notifications {
+        use crate::control::test_support as C;
+        use crate::control::{ControlClients, ControlState};
+        use crate::events::Events;
+        use crate::kernel::client_flags::ClientFlags;
+        use crate::mux::test_support::register_session;
+        use crate::server::test_support::{ServerFixture, ServerIoFixture, refresh_settings};
+
+        /// OSC 52 eviction in one batch keeps the production control order (C `paste.c:150` fires the deleted
+        /// event, `control-notify.c:349` is its only production sink: it is not a hook name in `options-table.c`).
+        #[test]
+        fn same_batch_clipboard_eviction_preserves_control_output() {
+            use crate::runtime::NativeEndpoint;
+            use std::io::{Read, Seek};
+
+            crate::runtime::test_support::run_local(|| async {
+                let fixture = ServerFixture::new();
+                let server = fixture.borrow();
+                let mux = server.mux();
+                crate::config::test_support::install_non_command_defaults(mux.globals());
+                let session = register_session(mux, 7, b"clipboard", 1);
+                mux.with_registry_mut(|registry| assert_eq!(registry.index_session(session), None));
+                let window = crate::server::window_lifecycle::create_window(server, 20, 5, 0, 0);
+                let pane = crate::server::pane_create::add_pane(server, window, None, 0, Default::default());
+                crate::server::layout_fix::init(server, window, pane);
+                let link = crate::server::session_links::attach(server, session, window, 0).unwrap();
+                mux.with_registry_mut(|registry| registry.session_mut(session).unwrap().set_current_key(Some(link)));
+                let globals = mux.globals();
+                globals.global_options().borrow_mut().set_number(b"set-clipboard", 2);
+                globals.global_options().borrow_mut().set_number(b"buffer-limit", 1);
+                refresh_settings(server);
+                let parser = server.with_input(None, |input| crate::emulator::input::InputParserHandle::new(
+                    input, crate::emulator::input::InputOwner::Pane(pane),
+                ));
+                mux.with_registry_and_screens_mut(|_, screens| {
+                    assert!(screens.get_mut(pane).unwrap().install_input_parser(parser).is_none());
+                });
+                let events = server.events();
+                Events::new(events.dispatch()).build_hooks();
+                let controls = server.control();
+                ControlClients::new(controls).build_events();
+
+                let client = fixture.ui().client_with(
+                    b"clipboard-control", ClientFlags::CONTROL, Some(session),
+                );
+                let path = soma_test_harness::repo_root()
+                    .join(format!("_ref/tmp/clipboard-control-{}.log", std::process::id()));
+                let mut transcript = std::fs::OpenOptions::new()
+                    .create_new(true).read(true).write(true).open(&path).unwrap();
+                std::fs::remove_file(path).unwrap();
+                let mut control = ControlState::default();
+                C::control_state::install_output(&mut control, transcript.try_clone().unwrap().into());
+                C::control_store::install(controls.store(), client, control);
+                let mut io = ServerIoFixture::new();
+
+                // The endpoint path admits the pane's entire output before parsing that same batch.
+                let bytes = b"\x1b]52;c;b2xk\x1b\\\x1b]52;c;bmV3\x1b\\";
+                let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+                let mut endpoint = NativeEndpoint::create(socket.into(), false, false);
+                endpoint.restore_ingress(bytes.to_vec());
+                let source = {
+                    let mut io = io.io_context();
+                    let (resources, ready) = io.io().resources_and_endpoint_ready();
+                    endpoint.open(resources, ready);
+                    endpoint.source().unwrap()
+                };
+                let (pipe, _pipe_peer) = std::os::unix::net::UnixStream::pair().unwrap();
+                mux.with_pane_process_mut(pane, |record| {
+                    record.io_mut().install_endpoint(endpoint);
+                    record.io_mut().start_pipe(NativeEndpoint::create(pipe.into(), false, false));
+                }).unwrap();
+                let sink = Events::new(events.dispatch()).add_sink(b"pane-activity", crate::server::test_support::probe::sink(move |context| {
+let mux = context.server().mux();
+                    assert_eq!(mux.with_pane_process(pane, |record| record.io().pipe_queue()), Some(bytes.len()));
+                }));
+                crate::server::window_pane_endpoint_event(server, pane, source, &crate::runtime::EndpointEvent::Output);
+                Events::new(events.dispatch()).remove_sink(sink);
+                ControlClients::new(controls).dispatch();
+
+                transcript.rewind().unwrap();
+                let mut output = Vec::new();
+                transcript.read_to_end(&mut output).unwrap();
+                let id = mux.with_registry(|registry| registry.pane(pane).unwrap().id());
+                let expected = format!("%output {id} \\033]52;c;b2xk\\033\\134\\033]52;c;bmV3\\033\\134\n\
+                    %paste-buffer-changed buffer0\n%paste-buffer-deleted buffer0\n%paste-buffer-changed buffer1\n");
+                assert_eq!(output, expected.as_bytes());
+                let remaining = server.formats().buffers().buffers();
+                assert_eq!(remaining.len(), 1);
+                assert_eq!(remaining[0].name(), b"buffer1");
+                assert_eq!(remaining[0].data(), b"new");
+                let parser = mux.with_registry_and_screens_mut(|_, screens| {
+                    screens.get_mut(pane).unwrap().take_input_parser().unwrap()
+                });
+                server.with_input(None, |input| parser.release(input));
+            }).unwrap();
+        }
+    }
+}

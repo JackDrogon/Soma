@@ -2200,16 +2200,12 @@ mod tests {
 
     use super::super::Osc133Marks;
     use super::*;
-    use crate::app::role::server::tests::message::global_options_guard;
-    use crate::app::{
-        CoreOwner,
-        core::{CoreState, test_support::test_core},
-    };
-    use crate::config::options::{OptionDef, OptionOwner};
+    use crate::emulator::test_support::EmulatorFixture;
     use crate::emulator::test_support::grid::standalone_grid;
-    use crate::format::format_grid_word;
     use crate::kernel::colour::AnsiColour;
-    use std::sync::MutexGuard;
+
+    /// The `word-separators` option's schema default, as the word reader receives it.
+    const WORD_SEPARATORS: &[u8] = b"!\"#$%&'()*+,-./:;<=>?@[\\]^`{|}~";
 
     mod isolated_construction {
         use super::*;
@@ -2476,20 +2472,8 @@ mod tests {
     #[test]
     fn duplicate_lines_keeps_long_characters_of_one_role() {
         // Given
-        let core = crate::app::core::test_support::test_core();
-        let mut source = Grid::new(
-            Rc::clone(
-                core.mux_borrow()
-                    .widths(),
-            ),
-            Rc::clone(
-                core.format_borrow()
-                    .characters(),
-            ),
-            4,
-            1,
-            0,
-        );
+        let fixture = EmulatorFixture::new();
+        let mut source = Grid::new(Rc::clone(fixture.widths()), Rc::clone(fixture.characters()), 4, 1, 0);
         let mut target = Grid::new(Rc::clone(source.widths()), Rc::clone(source.character_table()), 4, 1, 0);
         let cell = Cell {
             character: Utf8Char::from_parts("😀".as_bytes(), 2),
@@ -2704,33 +2688,17 @@ mod tests {
         );
     }
 
-    /// Owns the grid and the role options read by the word producer.
+    /// Owns the grid and the role-local emulator resources used by its readers.
     struct GridFixture {
         grid: Grid,
-        _options: MutexGuard<'static, ()>,
-        core: CoreOwner,
+        fixture: EmulatorFixture,
     }
 
     impl GridFixture {
-        fn core(&self) -> &CoreState {
-            &self.core
-        }
-
         fn new(width: u32, height: u32) -> Self {
-            let guard = global_options_guard();
-            let core = test_core();
-            let options = core
-                .mux_borrow()
-                .globals()
-                .global_session_options();
-            let definition = OptionDef::find(b"word-separators").expect("word-separators is a known option");
-            options
-                .borrow_mut()
-                .set_default(definition, None);
             Self {
                 grid: standalone_grid(width, height, 0),
-                _options: guard,
-                core,
+                fixture: EmulatorFixture::new(),
             }
         }
 
@@ -2759,11 +2727,9 @@ mod tests {
         }
 
         fn word(&self, x: u32, y: u32) -> Option<Vec<u8>> {
-            let word_separators = self
-                .core()
-                .options(OptionOwner::GlobalSession)
-                .string(b"word-separators");
-            format_grid_word(&word_separators, &self.grid, x, y).map(Vec::from)
+            self.grid
+                .word_at(WORD_SEPARATORS, x, y)
+                .map(Vec::from)
         }
 
         fn line(&self, y: u32) -> Option<Vec<u8>> {
@@ -2870,9 +2836,8 @@ mod tests {
             let mut screen = Screen::default();
             screen.set_hyperlinks(Some(Hyperlinks::new(Rc::clone(
                 fixture
-                    .core()
-                    .ui_borrow()
-                    .hyperlinks(),
+                    .fixture
+                    .hyperlink_store(),
             ))));
 
             // When / Then
@@ -2907,8 +2872,7 @@ mod tests {
                 .insert_flags(LineFlags::WRAPPED);
             grid.scroll_history(
                 fixture
-                    .core()
-                    .ui_borrow()
+                    .fixture
                     .history_clock(),
                 Colour::Default,
             );
@@ -2922,12 +2886,8 @@ mod tests {
                 .insert_flags(LineFlags::WRAPPED);
 
             // When / Then
-            let word_separators = fixture
-                .core()
-                .options(OptionOwner::GlobalSession)
-                .string(b"word-separators");
             assert_eq!(
-                format_grid_word(&word_separators, &grid, 0, 2)
+                grid.word_at(WORD_SEPARATORS, 0, 2)
                     .unwrap()
                     .as_slice(),
                 b"abc"
@@ -3087,9 +3047,8 @@ mod tests {
         let mut grid = GridFixture::new(20, 2);
         let mut screen = Screen::default();
         screen.set_hyperlinks(Some(Hyperlinks::new(Rc::clone(
-            grid.core()
-                .ui_borrow()
-                .hyperlinks(),
+            grid.fixture
+                .hyperlink_store(),
         ))));
         let inner = screen
             .hyperlinks()
@@ -3217,9 +3176,8 @@ mod tests {
             let mut screen = Screen::default();
             let uri = vec![b'h'; URI_LEN];
             screen.set_hyperlinks(Some(Hyperlinks::new(Rc::clone(
-                grid.core()
-                    .ui_borrow()
-                    .hyperlinks(),
+                grid.fixture
+                    .hyperlink_store(),
             ))));
             let inner = screen
                 .hyperlinks()
@@ -3292,17 +3250,11 @@ mod tests {
         #[test]
         fn cell_deletion_keeps_history_and_visible_offsets_separate() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = EmulatorFixture::new();
             let mut grid = standalone_grid(5, 2, 10);
             grid.view_set_cells(0, 0, &GRID_DEFAULT_CELL, b"old");
             grid.view_set_cells(0, 1, &GRID_DEFAULT_CELL, b"abcde");
-            grid.view_scroll_region_up(
-                core.ui_borrow()
-                    .history_clock(),
-                0,
-                1,
-                Colour::Default,
-            );
+            grid.view_scroll_region_up(fixture.history_clock(), 0, 1, Colour::Default);
 
             // When
             grid.view_delete_cells(1, 0, 2, Colour::Default);
@@ -3320,17 +3272,11 @@ mod tests {
         #[test]
         fn visible_coordinates_skip_history() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = EmulatorFixture::new();
             let mut grid = standalone_grid(4, 2, 10);
             put(&mut grid, 0, 0, b'h');
             put(&mut grid, 0, 1, b'v');
-            grid.view_scroll_region_up(
-                core.ui_borrow()
-                    .history_clock(),
-                0,
-                1,
-                Colour::Default,
-            );
+            grid.view_scroll_region_up(fixture.history_clock(), 0, 1, Colour::Default);
 
             // When
             put(&mut grid, 1, 0, b'x');
@@ -3351,18 +3297,13 @@ mod tests {
 
     #[test]
     fn clear_history_keeps_lines_up_to_the_last_used_one() {
-        let _core = crate::app::core::test_support::test_core();
+        let fixture = EmulatorFixture::new();
         let mut grid = standalone_grid(4, 4, 100);
         put(&mut grid, 0, 0, b'a');
         put(&mut grid, 1, 2, b'c');
         grid.set_history_scrolled(5);
 
-        grid.view_clear_history(
-            _core
-                .ui_borrow()
-                .history_clock(),
-            Colour::Default,
-        );
+        grid.view_clear_history(fixture.history_clock(), Colour::Default);
 
         // Rows 0..=2, blank row 1 included, went to history; the screen is blank.
         assert_eq!(grid.history_size(), 3);
@@ -3384,13 +3325,9 @@ mod tests {
 
     #[test]
     fn clear_history_of_a_blank_screen_only_clears_it() {
-        let core = crate::app::core::test_support::test_core();
+        let fixture = EmulatorFixture::new();
         let mut grid = standalone_grid(4, 2, 100);
-        grid.view_clear_history(
-            core.ui_borrow()
-                .history_clock(),
-            Colour::Default,
-        );
+        grid.view_clear_history(fixture.history_clock(), Colour::Default);
         assert_eq!(grid.history_size(), 0);
     }
 
@@ -3435,7 +3372,7 @@ mod tests {
         //! representation change must leave it untouched.
 
         use super::super::*;
-        use crate::app::core::CoreState;
+        use crate::emulator::test_support::EmulatorFixture;
         use crate::emulator::test_support::grid::standalone_grid;
         use crate::kernel::colour::{AnsiColour, ThemeColour};
         use crate::kernel::link::LinkId;
@@ -3553,7 +3490,7 @@ mod tests {
             grid.height = sy;
         }
 
-        fn scenario(core: &CoreState, out: &mut String) {
+        fn scenario(fixture: &EmulatorFixture, out: &mut String) {
             let mut grid = standalone_grid(8, 4, 6);
             let plain = GRID_DEFAULT_CELL;
 
@@ -3632,11 +3569,7 @@ mod tests {
                 if grid.history_size >= grid.history_limit {
                     grid.collect_history(false);
                 }
-                grid.scroll_history(
-                    core.ui_borrow()
-                        .history_clock(),
-                    bg,
-                );
+                grid.scroll_history(fixture.history_clock(), bg);
             }
             assert_eq!((grid.history_size, grid.scroll_added, grid.scroll_collected), (6, 10, 4));
             record(out, "scrolled", &mut grid);
@@ -3645,8 +3578,7 @@ mod tests {
             let history_size = grid.history_size;
             write_text(&mut grid, 0, history_size + 1, &basic, b"region");
             grid.scroll_history_region(
-                core.ui_borrow()
-                    .history_clock(),
+                fixture.history_clock(),
                 history_size + 1,
                 history_size + 3,
                 Colour::Rgb(7, 7, 7),
@@ -3701,11 +3633,7 @@ mod tests {
             grid.set_cell(0, y, &overline);
             grid.set_cell(0, y, &plain);
             grid.set_cell(1, y, &rgb);
-            grid.scroll_history(
-                core.ui_borrow()
-                    .history_clock(),
-                Colour::Default,
-            );
+            grid.scroll_history(fixture.history_clock(), Colour::Default);
             record(out, "compacted", &mut grid);
 
             // Step 18: clear the history.
@@ -3807,7 +3735,7 @@ mod tests {
         /// Lines that exercise every reflow path: plain, wrapped chains (with an
         /// empty wrapped line inside), wide characters and tabs (extended lines),
         /// and history with a scrolled-back position.
-        fn reflow_scenario(core: &CoreState, out: &mut String) {
+        fn reflow_scenario(fixture: &EmulatorFixture, out: &mut String) {
             let mut grid = standalone_grid(10, 6, 40);
             let plain = GRID_DEFAULT_CELL;
             let wide = cell_with("世".as_bytes(), 2);
@@ -3830,11 +3758,7 @@ mod tests {
                     grid.line_mut(y)
                         .insert_flags(LineFlags::WRAPPED);
                 }
-                grid.scroll_history(
-                    core.ui_borrow()
-                        .history_clock(),
-                    Colour::Default,
-                );
+                grid.scroll_history(fixture.history_clock(), Colour::Default);
             }
             for y in 0..3 {
                 let y = grid.history_size + y;
@@ -3966,9 +3890,9 @@ mod tests {
 
         #[test]
         fn reflow_corpus_matches_the_recorded_digest() {
-            let _core = crate::app::core::test_support::test_core();
+            let fixture = EmulatorFixture::new();
             let mut out = String::new();
-            reflow_scenario(&_core, &mut out);
+            reflow_scenario(&fixture, &mut out);
             assert_eq!(sha256_hex(out.as_bytes()), REFLOW_SHA256);
         }
 
@@ -3979,9 +3903,9 @@ mod tests {
 
         #[test]
         fn storage_corpus_matches_the_c_layout_digest() {
-            let _core = crate::app::core::test_support::test_core();
+            let fixture = EmulatorFixture::new();
             let mut out = String::new();
-            scenario(&_core, &mut out);
+            scenario(&fixture, &mut out);
             // A few results spelled out, so a digest change points somewhere.
             assert!(
                 out.contains("line 0: flags=0x2 time=0 used=7 size=8 extended=1 length=7 limit=5\n"),

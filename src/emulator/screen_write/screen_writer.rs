@@ -8,7 +8,9 @@ use crate::deadline::{DeadlineKind, DeadlineOwner};
 use crate::emulator::drawing_context::DrawingContext;
 use crate::emulator::grid::{Grid, GridFlags, LineFlags};
 use crate::emulator::screen::{Screen, ScreenMode};
-use crate::emulator::screen_output::{DrawingFlags, DrawingRanges, Redraw, ScreenOutputCommand, visible_width};
+use crate::emulator::screen_output::{
+    DrawingFlags, DrawingRanges, Redraw, ScreenOutputCommand, position_is_visible, visible_width,
+};
 use crate::emulator::writer_borrow::WriterBorrow;
 use crate::emulator::writer_dispatch_state::WriterDispatchState;
 use crate::kernel::attributes::CellAttributes;
@@ -358,7 +360,7 @@ impl FlushState {
                 .expect("pane facts were supplied")
                 .overlay_scrollbar_visible();
         if pane.is_none() || count == rows || lower >= height || overlay {
-            dispatch.should_draw_lines(borrow.output(), screen, upper, rows);
+            dispatch.should_draw_lines(borrow.screens(), screen, upper, rows);
             return;
         }
         let key = pane.expect("deferred scroll has a pane");
@@ -695,7 +697,7 @@ impl FlushState {
                         .items()
                         .is_empty()
                     {
-                        dispatch.should_draw_lines(borrow.output(), screen, y, 1);
+                        dispatch.should_draw_lines(borrow.screens(), screen, y, 1);
                     }
                 }
             } else if self
@@ -1233,7 +1235,7 @@ impl<'screen> ScreenWriter<'screen> {
             .dispatch
             .should_draw_lines(
                 self.borrow
-                    .output(),
+                    .screens(),
                 &mut self.screen,
                 y,
                 count,
@@ -1401,7 +1403,7 @@ impl<'screen> ScreenWriter<'screen> {
             );
     }
 
-    /// Initializes synchronized drawing state, then executes the target's redraw route if installed.
+    /// Initializes synchronized drawing state, then executes an installed redraw route only for a pane.
     /// The output service runs with the screen released and records damage for every target row.
     pub(crate) fn request_redraw(&mut self) {
         let mut context = DrawingContext::default();
@@ -1409,6 +1411,9 @@ impl<'screen> ScreenWriter<'screen> {
         if context
             .redraw_route()
             .is_some()
+            && self
+                .pane_key()
+                .is_some()
         {
             let output = self
                 .borrow
@@ -3562,16 +3567,12 @@ impl<'screen> ScreenWriter<'screen> {
                 .grid_mut()
                 .view_set_cell(target_x, target_y, &cell);
             // Floating origins may be negative: C tests visibility after unsigned conversion.
-            if !self
-                .borrow
-                .output()
-                .position_is_visible(
-                    ranges,
-                    self.screen
-                        .cursor_x()
-                        .wrapping_add_signed(pane_x),
-                )
-            {
+            if !position_is_visible(
+                ranges,
+                self.screen
+                    .cursor_x()
+                    .wrapping_add_signed(pane_x),
+            ) {
                 break;
             }
             // Step 3: output without a grid borrow, then advance the captured and live cursors in order.
@@ -3633,251 +3634,85 @@ impl<'screen> ScreenWriter<'screen> {
         }
     }
 }
+
+/// Test hooks other crates' tests use as well; nothing here is widened for them.
+#[cfg(any(test, feature = "test-support"))]
+mod test_hooks {
+    use super::{ScreenWriter, WriterBorrow};
+
+    impl ScreenWriter<'_> {
+        /// Flushes collected row `y` through `borrow`'s output instead of this writer's own, returning the emitted span
+        /// count; lets an output fixture observe the real per-row flush boundary.
+        pub fn flush_collected_row(&mut self, borrow: WriterBorrow<'_>, y: u32) -> u32 {
+            self.state
+                .flush
+                .flush_line(
+                    borrow,
+                    &mut self.screen,
+                    &mut self
+                        .state
+                        .dispatch,
+                    y,
+                )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
-    fn obscured_collected_text_redraws_only_the_clipped_span() {
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::kernel::geometry::Point;
-
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        for (x, expected) in [(-2, b"S1;ZC1;1;2345".as_slice()), (18, b"S1;ZC1;19;01")] {
-            let fixture = PaneFixture::new(1);
-            fixture
-                .core()
-                .mux_borrow()
-                .with_registry_mut(|registry| {
-                    registry
-                        .pane_mut(fixture.pane())
-                        .unwrap()
-                        .set_position(Point {
-                            x,
-                            y: 0,
-                        });
-                });
-            fixture.parse(b"012345");
-            assert_eq!(fixture.tty_bytes(0), expected, "pane x={x}");
-        }
-    }
-
-    #[test]
-    fn insert_mode_redraws_visible_spans_without_shifting_an_obscuring_pane() {
-        use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::kernel::geometry::Size;
-        use crate::mux::spawn::SpawnFlags;
-        use crate::server::layout_fix::resize_pane;
-        use crate::tty::term::TermCaps;
-
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let fixture = PaneFixture::new(1);
-        let core = fixture.core();
-        let mux = core.mux_borrow();
-        let client = core
-            .client_borrow()
-            .with_clients(|clients| clients.client_keys()[0]);
-        core.client_borrow()
-            .with_clients_mut(|clients| {
-                let mut term = Box::new(TermCaps::new(b"test", None));
-                for capability in [b"cup=C%i%p1%d;%p2%d;".as_slice(), b"ich=INSERT%p1%d;", b"sgr0=Z"] {
-                    term.apply(capability, false);
-                }
-                clients
-                    .client_mut(client)
-                    .unwrap()
-                    .tty_mut()
-                    .install_term(term);
-            });
-        fixture.parse(b"abcdefghijklmnopqrst");
-        let before = fixture
-            .tty_bytes(0)
-            .len();
-        let window = mux.with_registry(|registry| {
-            registry
-                .pane(fixture.pane())
-                .unwrap()
-                .window_key()
-                .unwrap()
-        });
-        let floating =
-            crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, SpawnFlags::FLOATING);
-        mux.with_registry_mut(|registry| {
-            let window = registry
-                .window_mut(window)
-                .unwrap();
-            let cell = window
-                .layout_mut()
-                .create(None);
-            window
-                .layout_mut()
-                .set_floating(cell, true);
-            let pane = registry
-                .pane_mut(floating)
-                .unwrap();
-            pane.set_layout_cell(Some(cell));
-            pane.set_position(Point {
-                x: 6,
-                y: 0,
-            });
-            pane.options_mut()
-                .set_number(b"pane-border-lines", 6);
-        });
-        resize_pane(
-            core.server_borrow(),
-            floating,
-            Size {
-                width: 8,
-                height: 2,
-            },
-        );
-
-        fixture.parse(b"\x1b[1;1H\x1b[4hX\x1b[4l");
-
-        let output = fixture.tty_bytes(0);
-        let emitted = &output[before..];
-        assert!(
-            !emitted
-                .windows(6)
-                .any(|bytes| bytes == b"INSERT"),
-            "{emitted:?}"
-        );
-        assert!(
-            emitted
-                .windows(6)
-                .any(|bytes| bytes == b"Xabcde"),
-            "{emitted:?}"
-        );
-        assert!(
-            emitted
-                .windows(6)
-                .any(|bytes| bytes == b"nopqrs"),
-            "{emitted:?}"
-        );
-        mux.with_registry_and_screens(|_, screens| {
-            let pane = screens
-                .get(fixture.pane())
-                .unwrap();
-            assert_eq!(
-                pane.base()
-                    .grid()
-                    .view_string_cells(0, 0, 20),
-                b"Xabcdefghijklmnopqrs"
-            );
-        });
-    }
-
-    #[test]
-    fn alternate_entry_delivers_preexisting_pending_resize() {
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::process::PaneResize;
-        use crate::runtime::test_support::pending_endpoint;
-        use rustix::termios::{Winsize, tcgetwinsize};
-
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let fixture = PaneFixture::new(0);
-        let core = fixture.core();
-        let mux = core.mux_borrow();
-        let pty = crate::platform::pty::open_pty(
-            None,
-            Some(Winsize {
-                ws_col: 80,
-                ws_row: 24,
-                ws_xpixel: 0,
-                ws_ypixel: 0,
-            }),
-        )
-        .unwrap();
-        let (master, slave) = pty.into_parts();
-        mux.with_pane_process_mut(fixture.pane(), |record| {
-            let io = record.io_mut();
-            io.install_endpoint(*pending_endpoint(master, true, true));
-            io.queue_resize(PaneResize::new(20, 5, 80, 24));
-        });
-
-        fixture.parse(b"\x1b[?1049h");
-
-        let size = tcgetwinsize(&slave).unwrap();
-        assert_eq!((size.ws_col, size.ws_row), (20, 5));
-        assert_eq!(
-            mux.with_pane_process(fixture.pane(), |record| record
-                .io()
-                .has_pending_resizes()),
-            Some(false)
-        );
-        assert!(
-            !mux.deadlines()
-                .is_armed(
-                    crate::deadline::DeadlineOwner::Pane(fixture.pane()),
-                    crate::deadline::DeadlineKind::PaneResize
-                )
-        );
-    }
-
-    #[test]
     fn nowrap_collects_before_the_right_margin_and_overwrites_the_last_cell() {
         use super::*;
-        use crate::emulator::test_support::screen_write::ScreenOptions;
 
-        let options = ScreenOptions::install();
-        let core = options.core();
+        let fixture = EmulatorFixture::new();
         for width in [2, 5] {
             let mut screen = Screen::default();
-            screen.init(
-                core.ui_borrow()
-                    .screen_resources(),
-                width,
-                2,
-                0,
-            );
-            core.ui_borrow()
-                .with_writer(|borrow| {
-                    let mut writer = ScreenWriter::start(borrow, &mut screen);
+            screen.init(fixture.screen_resources(), width, 2, 0);
+            fixture.with_writer(|borrow| {
+                let mut writer = ScreenWriter::start(borrow, &mut screen);
+                writer
+                    .screen_mut()
+                    .remove_mode(ScreenMode::WRAP);
+                let mut cell = GRID_DEFAULT_CELL;
+                for _ in 0..width - 1 {
+                    cell.character = Utf8Char::from_byte(b'A');
+                    writer.collect_add(&cell);
+                }
+                assert_eq!(
                     writer
-                        .screen_mut()
-                        .remove_mode(ScreenMode::WRAP);
-                    let mut cell = GRID_DEFAULT_CELL;
-                    for _ in 0..width - 1 {
-                        cell.character = Utf8Char::from_byte(b'A');
-                        writer.collect_add(&cell);
-                    }
+                        .state
+                        .collect
+                        .pending_width(),
+                    width - 1
+                );
+                assert_eq!(
+                    writer
+                        .screen()
+                        .cursor_x(),
+                    0
+                );
+                for byte in b"BC" {
+                    cell.character = Utf8Char::from_byte(*byte);
+                    writer.collect_add(&cell);
                     assert_eq!(
                         writer
                             .state
                             .collect
                             .pending_width(),
-                        width - 1
+                        0
                     );
                     assert_eq!(
                         writer
                             .screen()
-                            .cursor_x(),
-                        0
+                            .cursor(),
+                        Point {
+                            x: width - 1,
+                            y: 0
+                        }
                     );
-                    for byte in b"BC" {
-                        cell.character = Utf8Char::from_byte(*byte);
-                        writer.collect_add(&cell);
-                        assert_eq!(
-                            writer
-                                .state
-                                .collect
-                                .pending_width(),
-                            0
-                        );
-                        assert_eq!(
-                            writer
-                                .screen()
-                                .cursor(),
-                            Point {
-                                x: width - 1,
-                                y: 0
-                            }
-                        );
-                    }
-                    writer.finish();
-                });
+                }
+                writer.finish();
+            });
             assert_eq!(
                 screen
                     .grid()
@@ -3896,502 +3731,6 @@ mod tests {
                     b"A"
                 );
             }
-        }
-    }
-
-    mod collect_buffer {
-        //! Collected commands are pinned through their written terminal bytes and final grid.
-
-        use super::super::{Colour, Point, Screen};
-        use crate::app::core::CoreState;
-        use crate::emulator::drawing_context::DrawingContext;
-        use crate::emulator::screen_output::{DrawingRanges, Redraw, ScreenOutput, ScreenOutputCommand};
-        use crate::emulator::screen_write::WriterScreen;
-        use crate::emulator::screen_write::{ScreenWriter, WriterTarget};
-        use crate::emulator::writer_dispatch_state::WriterDispatchState;
-        use crate::kernel::cell::Cell;
-        use crate::kernel::cell::GRID_DEFAULT_CELL;
-        use crate::kernel::colour::AnsiColour;
-        use crate::text::utf8::Utf8Char;
-        use crate::tty::term::TermCaps;
-        use std::io::Write;
-
-        fn record_cell(out: &mut Vec<u8>, cell: &Cell) -> std::io::Result<()> {
-            out.extend_from_slice(
-                cell.character
-                    .as_bytes(),
-            );
-            write!(
-                out,
-                "/{:x}/{:x}/{:?}/{:?}",
-                cell.attributes
-                    .bits(),
-                cell.flags
-                    .bits(),
-                cell.foreground,
-                cell.background
-            )
-        }
-
-        /// Observes reply ordering at the actual flush initializer, forwarding all emission unchanged.
-        struct ReplyOrderedOutput<'a> {
-            core: &'a CoreState,
-            dispatch: crate::ui::screen_dispatch::ScreenDispatch<'a>,
-            initializations: std::cell::Cell<usize>,
-        }
-
-        impl ScreenOutput for ReplyOrderedOutput<'_> {
-            fn initialize(
-                &self,
-                state: &mut WriterDispatchState,
-                screen: &mut WriterScreen<'_>,
-                context: &mut DrawingContext,
-                is_sync: bool,
-                check_obscured: bool,
-            ) {
-                self.core
-                    .mux_borrow()
-                    .with_registry_and_pane_process(|registry, processes| {
-                        let pane = registry
-                            .pane_keys()
-                            .next()
-                            .expect("reply pane is registered");
-                        let record = processes
-                            .get(pane)
-                            .unwrap();
-                        let endpoint = record
-                            .io()
-                            .endpoint()
-                            .unwrap();
-                        assert_eq!(endpoint.pending_write_bytes(), b"\x1b[1;2R".len(), "reply was overtaken");
-                    });
-                self.initializations
-                    .set(
-                        self.initializations
-                            .get()
-                            + 1,
-                    );
-                ScreenOutput::initialize(&self.dispatch, state, screen, context, is_sync, check_obscured);
-            }
-            fn send(
-                &self,
-                state: &mut WriterDispatchState,
-                screen: &mut WriterScreen<'_>,
-                command: ScreenOutputCommand<'_>,
-                context: &mut DrawingContext,
-            ) {
-                ScreenOutput::send(&self.dispatch, state, screen, command, context);
-            }
-            fn redraw_line(
-                &self,
-                state: &mut WriterDispatchState,
-                screen: &mut WriterScreen<'_>,
-                context: &mut DrawingContext,
-                y: u32,
-            ) {
-                ScreenOutput::redraw_line(&self.dispatch, state, screen, context, y);
-            }
-            fn redraw_pane(
-                &self,
-                state: &mut WriterDispatchState,
-                screen: &mut WriterScreen<'_>,
-                context: &mut DrawingContext,
-            ) {
-                ScreenOutput::redraw_pane(&self.dispatch, state, screen, context);
-            }
-            fn dispatch_or_redraw(
-                &self,
-                state: &mut WriterDispatchState,
-                screen: &mut WriterScreen<'_>,
-                context: &mut DrawingContext,
-                command: ScreenOutputCommand<'_>,
-                redraw: Redraw,
-            ) {
-                ScreenOutput::dispatch_or_redraw(&self.dispatch, state, screen, context, command, redraw);
-            }
-            fn redraw(&self, context: &DrawingContext, row: u32, count: u32) {
-                ScreenOutput::redraw(&self.dispatch, context, row, count);
-            }
-            fn pane_is_obscured(&self, state: &mut WriterDispatchState) -> bool {
-                ScreenOutput::pane_is_obscured(&self.dispatch, state)
-            }
-            fn uncovered_ranges(
-                &self,
-                state: &WriterDispatchState,
-                screen: &mut WriterScreen<'_>,
-                x: i32,
-                y: i32,
-                width: u32,
-            ) -> DrawingRanges {
-                ScreenOutput::uncovered_ranges(&self.dispatch, state, screen, x, y, width)
-            }
-            fn position_is_visible(&self, ranges: &[std::ops::Range<u32>], x: u32) -> bool {
-                ScreenOutput::position_is_visible(&self.dispatch, ranges, x)
-            }
-            fn pane_offset(&self, state: &WriterDispatchState) -> Point<i32> {
-                ScreenOutput::pane_offset(&self.dispatch, state)
-            }
-            fn should_draw_lines(
-                &self,
-                state: &WriterDispatchState,
-                screen: &mut WriterScreen<'_>,
-                y: u32,
-                count: u32,
-            ) -> bool {
-                ScreenOutput::should_draw_lines(&self.dispatch, state, screen, y, count)
-            }
-            fn set_cursor(
-                &self,
-                state: &WriterDispatchState,
-                screen: &mut WriterScreen<'_>,
-                x: Option<u32>,
-                y: Option<u32>,
-            ) {
-                ScreenOutput::set_cursor(&self.dispatch, state, screen, x, y);
-            }
-            fn send_sync_scroll(
-                &self,
-                state: &mut WriterDispatchState,
-                screen: &mut WriterScreen<'_>,
-                context: &mut DrawingContext,
-                count: u32,
-            ) {
-                ScreenOutput::send_sync_scroll(&self.dispatch, state, screen, context, count);
-            }
-        }
-
-        /// Exercises overlapping runs, wraps, wide cells, edits, region scrolls,
-        /// oversized scroll counts and text still pending at finish.
-        fn drive(writer: &mut ScreenWriter<'_>) {
-            let plain = GRID_DEFAULT_CELL;
-            let mut red = plain;
-            red.foreground = Colour::Basic(AnsiColour::Red);
-            let blue = Colour::Basic(AnsiColour::Blue);
-            type_ascii(writer, b"hello world", &plain);
-            writer.collect_end();
-            writer.cursor_move(Some(2), Some(0), false);
-            type_ascii(writer, b"XY", &red);
-            writer.collect_end();
-            writer.cursor_move(Some(0), Some(0), false);
-            type_ascii(writer, b"ab", &plain);
-            writer.collect_end();
-            writer.cursor_move(Some(9), Some(0), false);
-            type_ascii(writer, b"Z", &red);
-            writer.collect_end();
-            writer.cursor_move(Some(7), Some(0), false);
-            writer.clear_end_of_line(blue);
-            writer.cursor_move(Some(1), Some(0), false);
-            writer.clear_start_of_line(Colour::Default);
-
-            writer.cursor_move(Some(6), Some(1), false);
-            type_ascii(writer, b"wrapping-run", &plain);
-            writer.collect_end();
-            writer.nputs(-1, &plain, |out| out.bytes("\u{4e16}a".as_bytes()));
-
-            writer.cursor_move(Some(0), Some(3), false);
-            type_ascii(writer, b"line3", &plain);
-            writer.collect_end();
-            writer.insert_line(1, Colour::Default);
-            writer.cursor_move(Some(4), Some(3), false);
-            type_ascii(writer, b"mid", &red);
-            writer.collect_end();
-            writer.insert_character(2, blue);
-            writer.delete_character(1, Colour::Default);
-            writer.clear_character(2, blue);
-            writer.delete_line(1, Colour::Default);
-
-            writer.scroll_region(1, 4);
-            writer.cursor_move(Some(0), Some(4), false);
-            for text in [&b"one"[..], b"two", b"three"] {
-                type_ascii(writer, text, &plain);
-                writer.collect_end();
-                writer.carriage_return();
-                writer.linefeed(false, Colour::Default);
-            }
-            writer.scroll_up(2, blue);
-            type_ascii(writer, b"after", &red);
-            writer.collect_end();
-            writer.linefeed(false, blue);
-            writer.scroll_up(9, Colour::Default);
-            type_ascii(writer, b"kept", &plain);
-            writer.collect_end();
-
-            writer.scroll_region(0, 5);
-            writer.cursor_move(Some(3), Some(5), false);
-            type_ascii(writer, b"tail", &red);
-            writer.collect_end();
-            writer.clear_line(blue);
-            writer.cursor_move(Some(2), Some(2), false);
-            type_ascii(writer, b"pending", &plain);
-        }
-
-        fn type_ascii(writer: &mut ScreenWriter<'_>, text: &[u8], template: &Cell) {
-            for &byte in text {
-                let mut cell = *template;
-                cell.character = Utf8Char::from_byte(byte);
-                writer.collect_add(&cell);
-            }
-        }
-
-        fn fnv1a(bytes: &[u8]) -> u64 {
-            bytes
-                .iter()
-                .fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
-                    // Wraps like C: FNV-1a multiplies modulo 2^64.
-                    (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-                })
-        }
-
-        /// Given collected edits, wraps and scrolls, when dispatched, then the terminal and final grid stay pinned.
-        #[test]
-        fn collected_bytes_and_grid_keep_order_and_clipping() {
-            use crate::kernel::geometry::Size;
-            use crate::tty::test_support::tty_bytes;
-
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = crate::emulator::test_support::input::PaneFixture::new(1);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            let client = core
-                .client_borrow()
-                .with_clients(|clients| clients.client_keys()[0]);
-            mux.with_registry_mut(|registry| {
-                let pane = registry
-                    .pane(fixture.pane())
-                    .unwrap();
-                let window = pane
-                    .window_key()
-                    .unwrap();
-                registry
-                    .window_mut(window)
-                    .unwrap()
-                    .set_size(Size {
-                        width: 12,
-                        height: 6,
-                    });
-            });
-            crate::server::layout_fix::resize_pane(
-                core.server_borrow(),
-                fixture.pane(),
-                Size {
-                    width: 12,
-                    height: 6,
-                },
-            );
-            mux.with_registry_mut(|registry| {
-                registry
-                    .pane_mut(fixture.pane())
-                    .unwrap()
-                    .id();
-                mux.screens()
-                    .remove_flags(fixture.pane(), crate::emulator::pane_screens::ScreenFlags::REDRAW);
-            });
-            let mut term = Box::new(TermCaps::new(b"test", None));
-            for capability in [
-                b"cup=C%i%p1%d;%p2%d;".as_slice(),
-                b"sgr0=Z",
-                b"setaf=F%p1%d;",
-                b"setab=B%p1%d;",
-                b"colors=8",
-                b"bce=1",
-                b"el=E",
-                b"el1=L",
-                b"ech=X%p1%d;",
-                b"ich=I%p1%d;",
-                b"dch=D%p1%d;",
-                b"il=A%p1%d;",
-                b"il1=A",
-                b"dl=Q%p1%d;",
-                b"dl1=Q",
-                b"csr=R%p1%d;%p2%d;",
-                b"indn=N%p1%d;",
-                b"ri=U",
-                b"clear=K",
-            ] {
-                term.apply(capability, false);
-            }
-            core.client_borrow()
-                .with_clients_mut(|clients| {
-                    let client = clients
-                        .client_mut(client)
-                        .unwrap();
-                    client.mark_utf8();
-                    let tty = client.tty_mut();
-                    tty.install_term(term);
-                    tty.set_size(
-                        Size {
-                            width: 12,
-                            height: 6,
-                        },
-                        Size::default(),
-                    );
-                });
-            let mut screen = Screen::default();
-            screen.init(
-                core.ui_borrow()
-                    .screen_resources(),
-                12,
-                6,
-                0,
-            );
-
-            // When
-            core.ui_borrow()
-                .with_pane_writer(fixture.pane(), |borrow| {
-                    let mut writer = ScreenWriter::start_pane(borrow, fixture.pane(), &mut screen);
-                    drive(&mut writer);
-                    writer.finish();
-                });
-
-            // Then
-            let output = tty_bytes(core, client);
-            let mut grid = Vec::new();
-            let cursor = screen.cursor();
-            let (upper, lower) = screen.scroll_region();
-            writeln!(grid, "cursor {},{} region {}-{}", cursor.x, cursor.y, upper, lower).unwrap();
-            for y in 0..6 {
-                for x in 0..12 {
-                    let cell = screen
-                        .grid()
-                        .view_cell(x, y);
-                    record_cell(&mut grid, &cell).unwrap();
-                    grid.push(b' ');
-                }
-                grid.push(b'\n');
-            }
-            assert_eq!(
-                output,
-                b"C3;7;Z\xe4\xb8\x96aC1;2;LC1;3;F1;XYZo wB4;EC2;7;Zwrapping-run\r\nline3R0;5;C4;6;A1;C4;5;F1;midZB4;I2;ZD1;B4;X2;ZQ1;C1;1;R1;4;C1;1;N3;B4;N3;ZN4;\r\nE\r\nE\r\nEC5;5;LC5;6;keptEC3;3;pendingB4;C6;1;E",
-                "collected output order or clipping changed",
-            );
-            assert_eq!(fnv1a(&grid), 14_634_537_783_506_196_108, "grid: {}", String::from_utf8_lossy(&grid));
-        }
-
-        /// Given collected text around a query, when parsed, then the reply precedes all TTY commands.
-        #[test]
-        fn reply_precedes_collected_output() {
-            use crate::emulator::input::{InputOwner, InputParserHandle, input_parse_screen};
-            use crate::emulator::test_support::input::PaneFixture;
-            use crate::runtime::NativeEndpoint;
-            use crate::tty::test_support::tty_bytes;
-
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let ui = core.ui_borrow();
-            let server = core.server_borrow();
-            let (stream, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-            let endpoint = NativeEndpoint::create(stream.into(), true, true);
-            core.mux_borrow()
-                .with_pane_process_mut(fixture.pane(), |record| {
-                    record
-                        .io_mut()
-                        .install_endpoint(endpoint)
-                })
-                .unwrap();
-            let parser =
-                server.with_input(None, |input| InputParserHandle::new(input, InputOwner::Pane(fixture.pane())));
-            let mut screen = Screen::default();
-            screen.init(ui.screen_resources(), 80, 24, 0);
-            let client = core
-                .client_borrow()
-                .with_clients(|clients| clients.client_keys()[0]);
-            core.client_borrow()
-                .with_clients_mut(|clients| {
-                    let client = clients
-                        .client_mut(client)
-                        .unwrap();
-                    let tty = client.tty_mut();
-                    let mut term = Box::new(TermCaps::new(b"test", None));
-                    term.apply(b"cup=C%i%p1%d;%p2%d;", false);
-                    term.apply(b"sgr0=Z", false);
-                    tty.install_term(term);
-                });
-            // When
-            ui.emulator()
-                .with_input_parser(parser.owner(), |parser| {
-                    ui.with_pane_writer(fixture.pane(), |borrow| {
-                        let mut writer = ScreenWriter::start_pane(borrow, fixture.pane(), &mut screen);
-                        server.with_input(None, |input| {
-                            crate::emulator::test_support::input::PendingInput::parse_collecting(
-                                parser,
-                                input,
-                                &mut writer,
-                                b"A\x1b[6nB",
-                            )
-                        });
-                        writer.collect_end();
-                        assert!(tty_bytes(core, client).is_empty(), "text escaped before the observed flush");
-                        let output = ReplyOrderedOutput {
-                            core,
-                            dispatch: crate::ui::screen_dispatch::ScreenDispatch::new(ui),
-                            initializations: std::cell::Cell::new(0),
-                        };
-                        for row in 0..24 {
-                            ui.with_pane_writer(fixture.pane(), |borrow| {
-                                writer
-                                    .state
-                                    .flush
-                                    .flush_line(
-                                        crate::emulator::writer_borrow::WriterBorrow::new(
-                                            borrow.screens(),
-                                            borrow.emulator(),
-                                            borrow.deadlines(),
-                                            &output,
-                                            borrow.history(),
-                                            borrow.pane(),
-                                        ),
-                                        &mut writer.screen,
-                                        &mut writer
-                                            .state
-                                            .dispatch,
-                                        row,
-                                    );
-                            });
-                        }
-                        assert!(
-                            output
-                                .initializations
-                                .get()
-                                > 0,
-                            "initialization boundary was not exercised"
-                        );
-                        writer.finish();
-                    });
-                })
-                .unwrap();
-            // Then
-            let output = tty_bytes(core, client);
-            assert_eq!(output, b"C1;1;ZAB", "collected bytes changed");
-            // The byte oracle uses the production capture constructor, not a reply recorder on the live parser.
-            let captured = crate::emulator::test_support::input::reply_parser(core, InputOwner::default());
-            screen.set_cursor(Point::default());
-            ui.emulator()
-                .with_input_parser(captured.owner(), |parser| {
-                    server.with_input(None, |input| {
-                        input_parse_screen(
-                            input,
-                            parser,
-                            &mut screen,
-                            None,
-                            WriterTarget::Detached,
-                            b"A\x1b[6nB",
-                        )
-                    });
-                    assert_eq!(
-                        crate::emulator::test_support::input::ReplyCapture::take_replies(parser),
-                        b"\x1b[1;2R",
-                        "reply bytes changed"
-                    );
-                })
-                .unwrap();
-            server.with_input(None, |input| captured.release(input));
-            server.with_input(None, |input| parser.release(input));
-            assert_eq!(crate::emulator::test_support::input::registered_parser_count(core), 1);
         }
     }
 
@@ -4507,44 +3846,32 @@ mod tests {
 
     mod flush_state {
         use super::super::{FlushState, intersect_columns, mem};
-        use crate::kernel::geometry::Point;
 
         #[test]
         fn empty_collected_lines_do_not_query_visibility() {
             use crate::emulator::screen::Screen;
             use crate::emulator::screen_write::WriterScreen;
-            use crate::emulator::test_support::input::PaneFixture;
+            use crate::emulator::test_support::EmulatorFixture;
             use crate::emulator::writer_dispatch_state::WriterDispatchState;
 
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
+            let fixture = EmulatorFixture::new();
+            let key = fixture.register_pane();
             let mut screen = Screen::default();
-            screen.init(
-                core.ui_borrow()
-                    .screen_resources(),
-                20,
-                5,
-                0,
-            );
+            screen.init(fixture.screen_resources(), 20, 5, 0);
             screen.reset_write_lines();
             let mut screen = WriterScreen::from(&mut screen);
-            let mut dispatch = WriterDispatchState::for_pane(fixture.pane());
+            let mut dispatch = WriterDispatchState::for_pane(key);
             let mut flush = FlushState::default();
-            core.mux_borrow()
-                .with_registry_mut(|_| {
-                    for row in 0..5 {
-                        assert_eq!(
-                            core.ui_borrow()
-                                .with_writer(|borrow| flush.flush_line(borrow, &mut screen, &mut dispatch, row)),
-                            0
-                        );
-                    }
-                });
+            fixture.with_writer(|borrow| {
+                for row in 0..5 {
+                    assert_eq!(flush.flush_line(borrow, &mut screen, &mut dispatch, row), 0);
+                }
+            });
         }
 
         mod collected_scroll {
             use super::super::super::{CollectedScroll, Screen};
-            use crate::emulator::test_support::screen_write::ScreenOptions;
+            use crate::emulator::test_support::EmulatorFixture;
 
             mod scroll_limits {
                 use super::*;
@@ -4553,17 +3880,9 @@ mod tests {
                 #[test]
                 fn collected_scroll_uses_the_screens_region() {
                     // Given
-                    let options = ScreenOptions::install();
+                    let fixture = EmulatorFixture::new();
                     let mut screen = Screen::default();
-                    screen.init(
-                        options
-                            .core()
-                            .ui_borrow()
-                            .screen_resources(),
-                        8,
-                        5,
-                        0,
-                    );
+                    screen.init(fixture.screen_resources(), 8, 5, 0);
                     screen.set_scroll_region(1, 3);
                     let mut scroll = CollectedScroll::default();
                     scroll.add(7);
@@ -4581,7 +3900,6 @@ mod tests {
 
         mod collected_columns {
             use super::*;
-            use crate::emulator::test_support::input::PaneFixture;
 
             /// Given half-open spans, when clipped at signed pane offsets, then only collected columns survive.
             #[test]
@@ -4604,71 +3922,6 @@ mod tests {
                     // When / Then
                     assert_eq!(intersect_columns(item, visible, pane_x), expected, "pane x={pane_x}");
                 }
-            }
-
-            /// Given a collected run, when flushed at a pane offset, then clipping preserves its visible bytes.
-            #[test]
-            fn pane_offsets_clip_runs_without_a_missing_cursor_column() {
-                // Given
-                for (x, expected) in
-                    // A pane crossing the window edge is obscured, so its run is redrawn as a line (attributes
-                    // reset before the cursor moves) rather than written as cells.
-                    [(0, b"S1;C1;1;Z012345".as_slice()), (-2, b"S1;ZC1;1;2345"), (18, b"S1;ZC1;19;01")]
-                {
-                    let runtime = crate::runtime::build_current_thread().unwrap();
-                    let _entered = runtime.enter();
-                    let fixture = PaneFixture::new(1);
-                    fixture
-                        .core()
-                        .mux_borrow()
-                        .with_registry_mut(|registry| {
-                            registry
-                                .pane_mut(fixture.pane())
-                                .unwrap()
-                                .set_position(Point {
-                                    x,
-                                    y: 0,
-                                });
-                        });
-
-                    // When
-                    fixture.parse(b"012345");
-
-                    // Then
-                    assert_eq!(fixture.tty_bytes(0), expected, "pane x={x}");
-                }
-            }
-
-            /// Given a collected run outside the window rows, when flushed, then no terminal bytes are emitted.
-            #[test]
-            fn rows_outside_the_window_emit_nothing() {
-                // Given
-                let runtime = crate::runtime::build_current_thread().unwrap();
-                let _entered = runtime.enter();
-                let fixture = PaneFixture::new(1);
-                fixture
-                    .core()
-                    .mux_borrow()
-                    .with_registry_mut(|registry| {
-                        registry
-                            .pane_mut(fixture.pane())
-                            .unwrap()
-                            .set_position(Point {
-                                x: 0,
-                                y: 5,
-                            });
-                    });
-
-                // When
-                fixture.parse(b"hidden");
-
-                // Then
-                assert!(
-                    fixture
-                        .tty_bytes(0)
-                        .is_empty(),
-                    "hidden row emitted terminal bytes"
-                );
             }
         }
 
@@ -4698,7 +3951,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::emulator::test_support::screen_write::ScreenOptions;
+    use crate::emulator::test_support::EmulatorFixture;
 
     mod border_lines {
         use super::*;
@@ -4857,182 +4110,33 @@ mod tests {
         }
     }
 
-    mod boxes {
-        use super::*;
-        use crate::emulator::test_support::screen_write::{render_with_core, row_bytes};
-        use crate::format::FormatDrawInputs;
-        use crate::format::box_drawing::BoxDrawing;
-
-        #[test]
-        fn a_title_wider_than_a_narrow_box_lands_where_c_puts_it() {
-            // A box narrower than 4 hands `format_draw` an available width of
-            // `width - 4`, which wraps to UINT_MAX in C. The title then starts two
-            // columns in and runs past the box, and a right-aligned title wraps its
-            // column to the left of the box. Debug builds used to panic here.
-            let draw = |title: &str| {
-                let rows = render_with_core(20, 4, |core, writer| {
-                    writer.cursor_move(Some(8), Some(0), false);
-                    BoxDrawing::draw_box(
-                        &FormatDrawInputs {
-                            style_links: core
-                                .format_borrow()
-                                .style_links(),
-                            screen_resources: core
-                                .ui_borrow()
-                                .screen_resources(),
-                        },
-                        writer,
-                        3,
-                        3,
-                        BoxLines::BOX_LINES_DEFAULT,
-                        None,
-                        Some(title.as_bytes()),
-                    );
-                });
-                rows[0].clone()
-            };
-            let default_aligned = draw("pop");
-            assert_eq!(row_bytes(&default_aligned[10..13]), b"pop");
-            let right_aligned = draw("#[align=right]pop");
-            assert_eq!(row_bytes(&right_aligned[6..9]), b"pop");
-        }
-
-        /// Given each border style and a minimum-sized box, when drawn, then corners, sides and style match.
-        #[test]
-        fn all_border_styles_keep_the_interior_and_cursor() {
-            // Given
-            let template = Cell {
-                attributes: CellAttributes::BRIGHT,
-                foreground: Colour::Palette(2),
-                ..Cell::default()
-            };
-            let cases = [
-                (BoxLines::BOX_LINES_DEFAULT, ["l", "q", "k", "x", "m", "j"]),
-                (BoxLines::BOX_LINES_SINGLE, ["l", "q", "k", "x", "m", "j"]),
-                (BoxLines::BOX_LINES_SIMPLE, ["+", "-", "+", "|", "+", "+"]),
-                (BoxLines::BOX_LINES_DOUBLE, ["╔", "═", "╗", "║", "╚", "╝"]),
-                (BoxLines::BOX_LINES_HEAVY, ["┏", "━", "┓", "┃", "┗", "┛"]),
-                (BoxLines::BOX_LINES_ROUNDED, ["╭", "─", "╮", "│", "╰", "╯"]),
-                (BoxLines::BOX_LINES_PADDED, [" ", " ", " ", " ", " ", " "]),
-            ];
-            for (lines, glyphs) in cases {
-                for (width, height) in [(2, 2), (6, 4)] {
-                    let rows = render_with_core(10, 6, |core, writer| {
-                        writer.cursor_move(Some(2), Some(1), false);
-
-                        // When
-                        BoxDrawing::draw_box(
-                            &FormatDrawInputs {
-                                style_links: core
-                                    .format_borrow()
-                                    .style_links(),
-                                screen_resources: core
-                                    .ui_borrow()
-                                    .screen_resources(),
-                            },
-                            writer,
-                            width,
-                            height,
-                            lines,
-                            Some(&template),
-                            None,
-                        );
-
-                        // Then
-                        assert_eq!(
-                            writer
-                                .screen()
-                                .cursor(),
-                            Point {
-                                x: 2,
-                                y: 1
-                            }
-                        );
-                    });
-                    for y in 0..height as usize {
-                        for x in 0..width as usize {
-                            let glyph = match (x, y) {
-                                (0, 0) => glyphs[0],
-                                (x, 0) if x == width as usize - 1 => glyphs[2],
-                                (_, 0) => glyphs[1],
-                                (0, y) if y == height as usize - 1 => glyphs[4],
-                                (x, y) if x == width as usize - 1 && y == height as usize - 1 => glyphs[5],
-                                (_, y) if y == height as usize - 1 => glyphs[1],
-                                (0, _) => glyphs[3],
-                                (x, _) if x == width as usize - 1 => glyphs[3],
-                                _ => {
-                                    assert_eq!(rows[y + 1][x + 2], GRID_DEFAULT_CELL);
-                                    continue;
-                                }
-                            };
-                            let cell = &rows[y + 1][x + 2];
-                            assert_eq!(
-                                cell.character
-                                    .as_bytes(),
-                                glyph.as_bytes()
-                            );
-                            assert_eq!(cell.foreground, template.foreground);
-                            assert!(
-                                cell.attributes
-                                    .contains(CellAttributes::BRIGHT)
-                            );
-                            assert!(
-                                cell.flags
-                                    .contains(CellFlags::NO_PALETTE)
-                            );
-                            let charset =
-                                matches!(lines, BoxLines::BOX_LINES_DEFAULT | BoxLines::BOX_LINES_SINGLE);
-                            assert_eq!(
-                                cell.attributes
-                                    .contains(CellAttributes::CHARSET),
-                                charset
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     mod screen_access {
         use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
 
         /// Given a borrowed screen, when its cursor is changed through the writer, then writing uses that screen.
         #[test]
         fn borrowed_screen_changes_survive_finish() {
             // Given
-            let options = ScreenOptions::install();
+            let fixture = EmulatorFixture::new();
             let mut screen = Screen::default();
-            screen.init(
-                options
-                    .core()
-                    .ui_borrow()
-                    .screen_resources(),
-                8,
-                2,
-                0,
-            );
-            options
-                .core()
-                .ui_borrow()
-                .with_writer(|borrow| {
-                    let mut writer = ScreenWriter::start(borrow, &mut screen);
+            screen.init(fixture.screen_resources(), 8, 2, 0);
+            fixture.with_writer(|borrow| {
+                let mut writer = ScreenWriter::start(borrow, &mut screen);
 
-                    // When
+                // When
+                writer
+                    .screen_mut()
+                    .set_cursor_x(2);
+                writer.put_char(&GRID_DEFAULT_CELL, b'B');
+                assert_eq!(
                     writer
-                        .screen_mut()
-                        .set_cursor_x(2);
-                    writer.put_char(&GRID_DEFAULT_CELL, b'B');
-                    assert_eq!(
-                        writer
-                            .screen()
-                            .cursor_x(),
-                        3,
-                        "writer did not use the changed cursor"
-                    );
-                    writer.finish();
-                });
+                        .screen()
+                        .cursor_x(),
+                    3,
+                    "writer did not use the changed cursor"
+                );
+                writer.finish();
+            });
 
             // Then
             assert_eq!(screen.cursor_x(), 3, "finish lost the cursor change");
@@ -5047,184 +4151,19 @@ mod tests {
             );
             screen.free();
         }
-
-        /// Given a moved pane screen, when changed through the writer, then finish restores those changes.
-        #[test]
-        fn moved_screen_changes_return_to_the_pane() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            core.ui_borrow()
-                .with_pane_writer(fixture.pane(), |borrow| {
-                    let mut writer = ScreenWriter::start_moved(borrow, fixture.pane());
-
-                    // When
-                    writer
-                        .screen_mut()
-                        .set_cursor_x(2);
-                    writer.put_char(&GRID_DEFAULT_CELL, b'M');
-                    assert_eq!(
-                        writer
-                            .screen()
-                            .cursor_x(),
-                        3,
-                        "moved writer did not use the changed cursor"
-                    );
-                    writer.finish();
-                });
-
-            // Then
-            core.mux_borrow()
-                .with_registry_and_screens(|_, screens| {
-                    let pane = screens
-                        .get(fixture.pane())
-                        .unwrap();
-                    let screen = pane.base();
-                    assert_eq!(screen.cursor_x(), 3, "restored screen lost the cursor change");
-                    let cell = screen
-                        .grid()
-                        .view_cell(2, 0);
-                    assert_eq!(
-                        cell.character
-                            .as_bytes(),
-                        b"M",
-                        "pane lost the write"
-                    );
-                });
-        }
     }
 
     mod pane_boundaries {
         use super::*;
         use crate::emulator::pane_screens::ScreenFlags;
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::kernel::client_flags::ClientFlags;
-        use crate::tty::test_support::tty_bytes;
-
-        /// A redraw raised during writing must suppress that batch's later collected output.
-        #[test]
-        fn redraw_is_visible_before_the_same_writer_finishes() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            let key = fixture.pane();
-            core.ui_borrow()
-                .with_pane_writer(key, |borrow| {
-                    let mut writer = ScreenWriter::start_moved(borrow, key);
-                    let mut cell = GRID_DEFAULT_CELL;
-                    cell.character = Utf8Char::from_byte(b'A');
-                    writer.collect_add(&cell);
-                    writer.released(|| {
-                        assert!(
-                            !mux.screens()
-                                .drawing_suppressed(key)
-                        );
-                        mux.screens()
-                            .mark_redraw(key);
-                        assert!(
-                            mux.screens()
-                                .drawing_suppressed(key)
-                        );
-                        assert!(
-                            mux.screens()
-                                .pane_redraw_pending(key)
-                        );
-                    });
-                    writer.finish();
-                });
-            assert!(
-                fixture
-                    .tty_bytes(0)
-                    .is_empty()
-            );
-            mux.screens()
-                .with_pane(key, |screens| {
-                    assert_eq!(
-                        screens
-                            .base()
-                            .grid()
-                            .view_cell(0, 0)
-                            .character
-                            .as_bytes(),
-                        b"A"
-                    );
-                })
-                .unwrap();
-        }
-
-        /// DROP suppresses emission, not screen mutation, and clearing it admits subsequent output.
-        #[test]
-        fn dropped_output_updates_the_grid_without_requesting_redraw() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(2);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            let key = fixture.pane();
-            mux.screens()
-                .insert_flags(key, ScreenFlags::DROP);
-            assert!(
-                mux.screens()
-                    .drawing_suppressed(key)
-            );
-            assert!(
-                !mux.screens()
-                    .pane_redraw_pending(key)
-            );
-            fixture.parse(b"A");
-            for index in 0..2 {
-                assert!(
-                    fixture
-                        .tty_bytes(index)
-                        .is_empty()
-                );
-            }
-            mux.screens()
-                .with_pane(key, |screens| {
-                    assert_eq!(
-                        screens
-                            .base()
-                            .grid()
-                            .view_cell(0, 0)
-                            .character
-                            .as_bytes(),
-                        b"A"
-                    );
-                })
-                .unwrap();
-            mux.screens()
-                .remove_flags(key, ScreenFlags::DROP);
-            fixture.parse(b"B");
-            for index in 0..2 {
-                assert!(
-                    fixture
-                        .tty_bytes(index)
-                        .contains(&b'B')
-                );
-            }
-        }
 
         /// Taking/clearing theme change is idempotent and does not consume style or redraw state.
         #[test]
         fn theme_change_take_and_clear_preserve_other_dirty_state() {
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let key = fixture.pane();
-            let id = core
-                .mux_borrow()
-                .with_registry(|registry| {
-                    registry
-                        .pane(key)
-                        .unwrap()
-                        .id()
-                });
-            let screens = core
-                .mux_borrow()
-                .screens();
+            let fixture = EmulatorFixture::new();
+            let key = fixture.register_pane();
+            let id = crate::kernel::pane_id::PaneId::new(1);
+            let screens = fixture.screens();
             screens.mark_redraw(key);
             screens.mark_style_changed(key, true);
             screens.mark_style_changed(key, false);
@@ -5246,129 +4185,6 @@ mod tests {
                     .contains(ScreenFlags::THEMECHANGED)
             );
         }
-
-        /// Given two attached clients, when a pane needs redraw, then neither receives incremental output.
-        #[test]
-        fn pane_redraw_stops_dispatch_at_first_client() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            {
-                // Given
-                let fixture = PaneFixture::new(2);
-                let core = fixture.core();
-                core.mux_borrow()
-                    .screens()
-                    .mark_redraw(fixture.pane());
-
-                // When
-                fixture.parse(b"A");
-
-                // Then
-                for index in 0..2 {
-                    assert!(
-                        fixture
-                            .tty_bytes(index)
-                            .is_empty(),
-                        "client {index} received incremental output"
-                    );
-                }
-                core.mux_borrow()
-                    .with_registry_and_screens(|registry, screens| {
-                        let pane = registry
-                            .pane(fixture.pane())
-                            .unwrap();
-                        let cell = screens
-                            .get(fixture.pane())
-                            .unwrap()
-                            .base()
-                            .grid()
-                            .view_cell(0, 0);
-                        assert_eq!(
-                            cell.character
-                                .as_bytes(),
-                            b"A",
-                            "redraw discarded the screen update"
-                        );
-                        assert!(
-                            screens
-                                .get(pane.model_key())
-                                .unwrap()
-                                .flags()
-                                .contains(ScreenFlags::REDRAW),
-                            "redraw flag was cleared"
-                        );
-                    });
-            }
-            {
-                // Given: a client awaiting full redraw is skipped before the pane callback runs.
-                let fixture = PaneFixture::new(2);
-                let core = fixture.core();
-                let client_keys = core
-                    .client_borrow()
-                    .with_clients(|clients| clients.client_keys());
-                core.client_borrow()
-                    .with_clients_mut(|clients| {
-                        clients
-                            .client_mut(client_keys[0])
-                            .unwrap()
-                            .request_redraw_of(ClientFlags::REDRAW_WINDOW);
-                    });
-
-                // When
-                fixture.parse(b"A");
-
-                // Then
-                assert!(tty_bytes(core, client_keys[0]).is_empty(), "redraw client was not skipped");
-                assert!(tty_bytes(core, client_keys[1]).contains(&b'A'), "other client did not receive A");
-            }
-        }
-
-        /// Given a cursor-dependent style, when a run flushes, then expansion sees its start cursor.
-        #[test]
-        fn style_format_sees_cursor_at_flush_start() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            mux.with_registry_mut(|registry| {
-                let pane = registry
-                    .pane_mut(fixture.pane())
-                    .unwrap();
-                pane.options_mut()
-                    .set_string(b"window-style", b"fg=#{?#{==:#{cursor_x},1},colour2,colour1}", false);
-                mux.screens()
-                    .mark_style_changed(pane.model_key(), false);
-            });
-
-            // When
-            fixture.parse(b"A");
-
-            // Then
-            mux.screens()
-                .with_pane(fixture.pane(), |screens| {
-                    assert_eq!(
-                        screens
-                            .cached_window_cell(false)
-                            .0
-                            .foreground,
-                        Colour::Palette(1),
-                        "style did not see the run's start"
-                    );
-                });
-            mux.with_registry_and_screens(|_, screens| {
-                let pane = screens
-                    .get(fixture.pane())
-                    .unwrap();
-                assert_eq!(
-                    pane.base()
-                        .cursor_x(),
-                    1,
-                    "flush did not restore the final cursor"
-                );
-            });
-        }
     }
 
     mod cells {
@@ -5378,44 +4194,33 @@ mod tests {
         #[test]
         fn padding_cells_do_not_advance_the_cursor() {
             // Given
-            let _options = ScreenOptions::install();
+            let fixture = EmulatorFixture::new();
             let mut screen = Screen::default();
-            screen.init(
-                _options
-                    .core()
-                    .ui_borrow()
-                    .screen_resources(),
-                4,
-                2,
-                0,
-            );
-            _options
-                .core()
-                .ui_borrow()
-                .with_writer(|borrow| {
-                    let mut writer = ScreenWriter::resume(borrow, &mut screen, WriterState::default());
-                    let mut cell = GRID_DEFAULT_CELL;
-                    cell.flags
-                        .insert(CellFlags::PADDING);
-                    // When
-                    writer.write_cell(&cell);
-                    // Then
-                    assert_eq!(
-                        writer
-                            .screen()
-                            .cursor(),
-                        Point::default(),
-                        "padding moved the cursor"
-                    );
-                    assert_eq!(
-                        writer
-                            .screen
-                            .grid()
-                            .view_cell(0, 0),
-                        GRID_DEFAULT_CELL,
-                        "padding changed the grid"
-                    );
-                });
+            screen.init(fixture.screen_resources(), 4, 2, 0);
+            fixture.with_writer(|borrow| {
+                let mut writer = ScreenWriter::resume(borrow, &mut screen, WriterState::default());
+                let mut cell = GRID_DEFAULT_CELL;
+                cell.flags
+                    .insert(CellFlags::PADDING);
+                // When
+                writer.write_cell(&cell);
+                // Then
+                assert_eq!(
+                    writer
+                        .screen()
+                        .cursor(),
+                    Point::default(),
+                    "padding moved the cursor"
+                );
+                assert_eq!(
+                    writer
+                        .screen
+                        .grid()
+                        .view_cell(0, 0),
+                    GRID_DEFAULT_CELL,
+                    "padding changed the grid"
+                );
+            });
         }
     }
 
@@ -5426,97 +4231,75 @@ mod tests {
         #[test]
         fn cursor_clamps_and_keeps_unrequested_axes() {
             // Given
-            let options = ScreenOptions::install();
+            let fixture = EmulatorFixture::new();
             let mut screen = Screen::default();
-            screen.init(
-                options
-                    .core()
-                    .ui_borrow()
-                    .screen_resources(),
-                8,
-                6,
-                0,
-            );
-            options
-                .core()
-                .ui_borrow()
-                .with_writer(|borrow| {
-                    let mut writer = ScreenWriter::start(borrow, &mut screen);
+            screen.init(fixture.screen_resources(), 8, 6, 0);
+            fixture.with_writer(|borrow| {
+                let mut writer = ScreenWriter::start(borrow, &mut screen);
 
-                    // When / Then
-                    writer.cursor_move(Some(20), Some(20), false);
-                    assert_eq!(
-                        writer
-                            .screen()
-                            .cursor(),
-                        Point {
-                            x: 7,
-                            y: 5
-                        },
-                        "cursor escaped the screen"
-                    );
-                    writer.cursor_move(None, Some(2), false);
-                    assert_eq!(
-                        writer
-                            .screen()
-                            .cursor(),
-                        Point {
-                            x: 7,
-                            y: 2
-                        },
-                        "kept column changed"
-                    );
-                    writer.carriage_return();
-                    assert_eq!(
-                        writer
-                            .screen()
-                            .cursor(),
-                        Point {
-                            x: 0,
-                            y: 2
-                        },
-                        "carriage return changed the row"
-                    );
-                    writer.finish();
-                });
+                // When / Then
+                writer.cursor_move(Some(20), Some(20), false);
+                assert_eq!(
+                    writer
+                        .screen()
+                        .cursor(),
+                    Point {
+                        x: 7,
+                        y: 5
+                    },
+                    "cursor escaped the screen"
+                );
+                writer.cursor_move(None, Some(2), false);
+                assert_eq!(
+                    writer
+                        .screen()
+                        .cursor(),
+                    Point {
+                        x: 7,
+                        y: 2
+                    },
+                    "kept column changed"
+                );
+                writer.carriage_return();
+                assert_eq!(
+                    writer
+                        .screen()
+                        .cursor(),
+                    Point {
+                        x: 0,
+                        y: 2
+                    },
+                    "carriage return changed the row"
+                );
+                writer.finish();
+            });
         }
 
         /// Given origin mode and a limited region, when moving beyond it, then the cursor stops at its bottom.
         #[test]
         fn origin_motion_clamps_to_the_scroll_region() {
             // Given
-            let _options = ScreenOptions::install();
+            let fixture = EmulatorFixture::new();
             let mut screen = Screen::default();
-            screen.init(
-                _options
-                    .core()
-                    .ui_borrow()
-                    .screen_resources(),
-                8,
-                6,
-                0,
-            );
+            screen.init(fixture.screen_resources(), 8, 6, 0);
             screen.set_scroll_region(2, 4);
             screen.insert_mode(ScreenMode::ORIGIN);
-            _options
-                .core()
-                .ui_borrow()
-                .with_writer(|borrow| {
-                    let mut writer = ScreenWriter::resume(borrow, &mut screen, WriterState::default());
-                    // When
-                    writer.cursor_move(Some(20), Some(20), true);
-                    // Then
-                    assert_eq!(
-                        writer
-                            .screen()
-                            .cursor(),
-                        Point {
-                            x: 7,
-                            y: 4
-                        },
-                        "origin bounds changed"
-                    );
-                });
+            fixture.with_writer(|borrow| {
+                let mut writer = ScreenWriter::resume(borrow, &mut screen, WriterState::default());
+                // When
+                writer.cursor_move(Some(20), Some(20), true);
+                // Then
+                assert_eq!(
+                    writer
+                        .screen()
+                        .cursor(),
+                    Point {
+                        x: 7,
+                        y: 4
+                    },
+                    "origin bounds changed"
+                );
+            });
         }
     }
 
@@ -5527,61 +4310,42 @@ mod tests {
         #[test]
         fn edits_at_the_wrap_column_are_ignored() {
             // Given
-            let _options = ScreenOptions::install();
+            let fixture = EmulatorFixture::new();
             let mut screen = Screen::default();
-            screen.init(
-                _options
-                    .core()
-                    .ui_borrow()
-                    .screen_resources(),
-                4,
-                2,
-                0,
-            );
+            screen.init(fixture.screen_resources(), 4, 2, 0);
             screen.set_cursor_x(4);
-            _options
-                .core()
-                .ui_borrow()
-                .with_writer(|borrow| {
-                    let mut writer = ScreenWriter::resume(borrow, &mut screen, WriterState::default());
-                    // When
-                    writer.insert_character(9, Colour::Default);
-                    writer.delete_character(9, Colour::Default);
-                    writer.clear_character(9, Colour::Default);
-                    // Then
-                    assert_eq!(
-                        writer
-                            .screen
-                            .cursor_x(),
-                        4,
-                        "editing changed the wrap-pending cursor"
-                    );
-                    assert_eq!(
-                        writer
-                            .screen
-                            .grid()
-                            .view_cell(0, 0),
-                        GRID_DEFAULT_CELL,
-                        "editing changed the line"
-                    );
-                });
+            fixture.with_writer(|borrow| {
+                let mut writer = ScreenWriter::resume(borrow, &mut screen, WriterState::default());
+                // When
+                writer.insert_character(9, Colour::Default);
+                writer.delete_character(9, Colour::Default);
+                writer.clear_character(9, Colour::Default);
+                // Then
+                assert_eq!(
+                    writer
+                        .screen
+                        .cursor_x(),
+                    4,
+                    "editing changed the wrap-pending cursor"
+                );
+                assert_eq!(
+                    writer
+                        .screen
+                        .grid()
+                        .view_cell(0, 0),
+                    GRID_DEFAULT_CELL,
+                    "editing changed the line"
+                );
+            });
         }
 
         /// Given text and a shell mark, when clearing its line, then the text goes but the mark remains.
         #[test]
         fn line_clear_preserves_shell_marks() {
             // Given
-            let _options = ScreenOptions::install();
+            let fixture = EmulatorFixture::new();
             let mut screen = Screen::default();
-            screen.init(
-                _options
-                    .core()
-                    .ui_borrow()
-                    .screen_resources(),
-                4,
-                2,
-                0,
-            );
+            screen.init(fixture.screen_resources(), 4, 2, 0);
             let mut cell = GRID_DEFAULT_CELL;
             cell.character = Utf8Char::from_byte(b'x');
             screen
@@ -5591,32 +4355,29 @@ mod tests {
                 .grid_mut()
                 .line_mut(0)
                 .insert_flags(LineFlags::OSC133);
-            _options
-                .core()
-                .ui_borrow()
-                .with_writer(|borrow| {
-                    let mut writer = ScreenWriter::resume(borrow, &mut screen, WriterState::default());
-                    // When
-                    writer.clear_line(Colour::Default);
-                    // Then
-                    assert_eq!(
-                        writer
-                            .screen
-                            .grid()
-                            .view_cell(0, 0),
-                        GRID_DEFAULT_CELL,
-                        "clear retained text"
-                    );
-                    assert!(
-                        writer
-                            .screen
-                            .grid()
-                            .line(0)
-                            .flags()
-                            .contains(LineFlags::OSC133),
-                        "clear lost the shell mark"
-                    );
-                });
+            fixture.with_writer(|borrow| {
+                let mut writer = ScreenWriter::resume(borrow, &mut screen, WriterState::default());
+                // When
+                writer.clear_line(Colour::Default);
+                // Then
+                assert_eq!(
+                    writer
+                        .screen
+                        .grid()
+                        .view_cell(0, 0),
+                    GRID_DEFAULT_CELL,
+                    "clear retained text"
+                );
+                assert!(
+                    writer
+                        .screen
+                        .grid()
+                        .line(0)
+                        .flags()
+                        .contains(LineFlags::OSC133),
+                    "clear lost the shell mark"
+                );
+            });
         }
     }
 
@@ -5627,55 +4388,40 @@ mod tests {
         #[test]
         fn detached_output_captures_state_and_starts_sync_once() {
             // Given
-            let _options = ScreenOptions::install();
+            let fixture = EmulatorFixture::new();
             let mut screen = Screen::default();
-            screen.init(
-                _options
-                    .core()
-                    .ui_borrow()
-                    .screen_resources(),
-                8,
-                6,
-                0,
-            );
+            screen.init(fixture.screen_resources(), 8, 6, 0);
             screen.set_cursor(Point {
                 x: 3,
                 y: 2,
             });
             screen.set_scroll_region(1, 4);
-            _options
-                .core()
-                .ui_borrow()
-                .with_writer(|borrow| {
-                    let mut writer = ScreenWriter::resume(borrow, &mut screen, WriterState::default());
-                    let mut context = DrawingContext::default();
-                    assert_eq!(*context.defaults(), Cell::ZEROED, "empty context must keep C zeroed defaults");
-                    // When
-                    writer.init_tty_context(&mut context, true, true);
-                    // Then
-                    assert_eq!(
-                        context.cursor(),
-                        Point {
-                            x: 3,
-                            y: 2
-                        },
-                        "context lost the cursor"
-                    );
-                    assert_eq!(
-                        (context.scroll_upper(), context.scroll_lower()),
-                        (1, 4),
-                        "context lost the region"
-                    );
-                    assert_eq!(*context.defaults(), GRID_DEFAULT_CELL, "writer defaults were not installed");
-                    assert_eq!(context.flags(), DrawingFlags::SYNC, "first command was not synchronized");
-                    writer.init_tty_context(&mut context, true, false);
-                    assert!(
-                        context
-                            .flags()
-                            .is_empty(),
-                        "synchronization restarted"
-                    );
-                });
+            fixture.with_writer(|borrow| {
+                let mut writer = ScreenWriter::resume(borrow, &mut screen, WriterState::default());
+                let mut context = DrawingContext::default();
+                assert_eq!(*context.defaults(), Cell::ZEROED, "empty context must keep C zeroed defaults");
+                // When
+                writer.init_tty_context(&mut context, true, true);
+                // Then
+                assert_eq!(
+                    context.cursor(),
+                    Point {
+                        x: 3,
+                        y: 2
+                    },
+                    "context lost the cursor"
+                );
+                assert_eq!((context.scroll_upper(), context.scroll_lower()), (1, 4), "context lost the region");
+                assert_eq!(*context.defaults(), GRID_DEFAULT_CELL, "writer defaults were not installed");
+                assert_eq!(context.flags(), DrawingFlags::SYNC, "first command was not synchronized");
+                writer.init_tty_context(&mut context, true, false);
+                assert!(
+                    context
+                        .flags()
+                        .is_empty(),
+                    "synchronization restarted"
+                );
+            });
         }
     }
 
@@ -5686,16 +4432,13 @@ mod tests {
         #[test]
         fn keep_axis_and_empty_preview_without_highlight_preserve_cursor() {
             // Given
-            let _options = ScreenOptions::install();
-            let ui = _options
-                .core()
-                .ui_borrow();
+            let fixture = EmulatorFixture::new();
             let mut screen = Screen::default();
             let mut source = Screen::default();
-            screen.init(ui.screen_resources(), 12, 4, 0);
-            source.init(ui.screen_resources(), 12, 4, 0);
+            screen.init(fixture.screen_resources(), 12, 4, 0);
+            source.init(fixture.screen_resources(), 12, 4, 0);
             source.remove_mode(ScreenMode::CURSOR);
-            ui.with_writer(|borrow| {
+            fixture.with_writer(|borrow| {
                 let mut writer = ScreenWriter::resume(borrow, &mut screen, WriterState::default());
                 // When / Then
                 writer.cursor_move(Some(5), Some(2), false);
@@ -5747,36 +4490,25 @@ mod tests {
         #[test]
         fn region_scroll_preserves_outer_rows_and_flush_cursor() {
             // Given
-            let options = ScreenOptions::install();
+            let fixture = EmulatorFixture::new();
             let mut screen = Screen::default();
-            screen.init(
-                options
-                    .core()
-                    .ui_borrow()
-                    .screen_resources(),
-                4,
-                4,
-                8,
-            );
-            options
-                .core()
-                .ui_borrow()
-                .with_writer(|borrow| {
-                    let mut writer = ScreenWriter::start(borrow, &mut screen);
-                    for (y, byte) in b"ABCD"
-                        .iter()
-                        .enumerate()
-                    {
-                        writer.cursor_move(Some(0), Some(y as u32), false);
-                        writer.put_char(&GRID_DEFAULT_CELL, *byte);
-                    }
-                    writer.scroll_region(1, 2);
-                    writer.cursor_move(Some(2), Some(2), false);
+            screen.init(fixture.screen_resources(), 4, 4, 8);
+            fixture.with_writer(|borrow| {
+                let mut writer = ScreenWriter::start(borrow, &mut screen);
+                for (y, byte) in b"ABCD"
+                    .iter()
+                    .enumerate()
+                {
+                    writer.cursor_move(Some(0), Some(y as u32), false);
+                    writer.put_char(&GRID_DEFAULT_CELL, *byte);
+                }
+                writer.scroll_region(1, 2);
+                writer.cursor_move(Some(2), Some(2), false);
 
-                    // When
-                    writer.linefeed(false, Colour::Default);
-                    writer.finish();
-                });
+                // When
+                writer.linefeed(false, Colour::Default);
+                writer.finish();
+            });
 
             // Then
             assert_eq!(screen.scroll_region(), (1, 2), "scroll region changed");
@@ -5834,35 +4566,24 @@ mod tests {
         #[test]
         fn empty_screen_has_no_scroll_or_clear_rows() {
             // Given
-            let _options = ScreenOptions::install();
+            let fixture = EmulatorFixture::new();
             let mut screen = Screen::default();
-            screen.init(
-                _options
-                    .core()
-                    .ui_borrow()
-                    .screen_resources(),
-                0,
-                0,
-                0,
-            );
-            _options
-                .core()
-                .ui_borrow()
-                .with_writer(|borrow| {
-                    let mut writer = ScreenWriter::resume(borrow, &mut screen, WriterState::default());
-                    assert_eq!(
-                        writer
-                            .screen
-                            .scroll_region_rows(),
-                        0,
-                        "empty region has rows"
-                    );
-                    // When
-                    writer.scroll_up(9, Colour::Default);
-                    writer.clear_end_of_screen(Colour::Default);
-                    writer.clear_start_of_screen(Colour::Default);
-                    writer.finish();
-                });
+            screen.init(fixture.screen_resources(), 0, 0, 0);
+            fixture.with_writer(|borrow| {
+                let mut writer = ScreenWriter::resume(borrow, &mut screen, WriterState::default());
+                assert_eq!(
+                    writer
+                        .screen
+                        .scroll_region_rows(),
+                    0,
+                    "empty region has rows"
+                );
+                // When
+                writer.scroll_up(9, Colour::Default);
+                writer.clear_end_of_screen(Colour::Default);
+                writer.clear_start_of_screen(Colour::Default);
+                writer.finish();
+            });
             // Then
             assert_eq!(screen.cursor(), Point::default(), "empty screen cursor changed");
             screen.free();
@@ -5876,72 +4597,61 @@ mod tests {
         #[test]
         fn mode_edits_preserve_bits_and_reset_replaces_them() {
             // Given
-            let options = ScreenOptions::install();
+            let fixture = EmulatorFixture::new();
             let mut screen = Screen::default();
-            screen.init(
-                options
-                    .core()
-                    .ui_borrow()
-                    .screen_resources(),
-                8,
-                6,
-                0,
-            );
-            options
-                .core()
-                .ui_borrow()
-                .with_writer(|borrow| {
-                    let mut writer = ScreenWriter::start(borrow, &mut screen);
-                    let initial = writer
-                        .screen()
-                        .mode();
+            screen.init(fixture.screen_resources(), 8, 6, 0);
+            fixture.with_writer(|borrow| {
+                let mut writer = ScreenWriter::start(borrow, &mut screen);
+                let initial = writer
+                    .screen()
+                    .mode();
 
-                    // When / Then
-                    writer.mode_set(ScreenMode::ORIGIN | ScreenMode::INSERT);
-                    assert_eq!(
-                        writer
-                            .screen()
-                            .mode(),
-                        initial | ScreenMode::ORIGIN | ScreenMode::INSERT
-                    );
-                    writer.mode_clear(ScreenMode::INSERT);
-                    assert_eq!(
-                        writer
-                            .screen()
-                            .mode(),
-                        initial | ScreenMode::ORIGIN
-                    );
-                    writer.scroll_region(1, 4);
-                    writer.cursor_move(Some(3), Some(2), false);
-                    writer.reset(false);
-                    assert_eq!(
-                        writer
-                            .screen()
-                            .mode(),
-                        ScreenMode::CURSOR | ScreenMode::WRAP
-                    );
-                    assert_eq!(
-                        writer
-                            .screen()
-                            .scroll_region(),
-                        (0, 5)
-                    );
-                    assert_eq!(
-                        writer
-                            .screen()
-                            .cursor(),
-                        Point::default()
-                    );
-                    writer.mode_set(ScreenMode::ORIGIN | ScreenMode::EXTENDED_KEY_MODES);
-                    writer.reset(true);
-                    assert_eq!(
-                        writer
-                            .screen()
-                            .mode(),
-                        ScreenMode::CURSOR | ScreenMode::WRAP | ScreenMode::EXTENDED_KEYS
-                    );
-                    writer.finish();
-                });
+                // When / Then
+                writer.mode_set(ScreenMode::ORIGIN | ScreenMode::INSERT);
+                assert_eq!(
+                    writer
+                        .screen()
+                        .mode(),
+                    initial | ScreenMode::ORIGIN | ScreenMode::INSERT
+                );
+                writer.mode_clear(ScreenMode::INSERT);
+                assert_eq!(
+                    writer
+                        .screen()
+                        .mode(),
+                    initial | ScreenMode::ORIGIN
+                );
+                writer.scroll_region(1, 4);
+                writer.cursor_move(Some(3), Some(2), false);
+                writer.reset(false);
+                assert_eq!(
+                    writer
+                        .screen()
+                        .mode(),
+                    ScreenMode::CURSOR | ScreenMode::WRAP
+                );
+                assert_eq!(
+                    writer
+                        .screen()
+                        .scroll_region(),
+                    (0, 5)
+                );
+                assert_eq!(
+                    writer
+                        .screen()
+                        .cursor(),
+                    Point::default()
+                );
+                writer.mode_set(ScreenMode::ORIGIN | ScreenMode::EXTENDED_KEY_MODES);
+                writer.reset(true);
+                assert_eq!(
+                    writer
+                        .screen()
+                        .mode(),
+                    ScreenMode::CURSOR | ScreenMode::WRAP | ScreenMode::EXTENDED_KEYS
+                );
+                writer.finish();
+            });
         }
     }
 }

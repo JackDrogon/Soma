@@ -231,7 +231,7 @@ pub fn deliver_write_progress(command: CommandBorrow<'_>, key: ClientFileKey, by
 }
 
 /// Keeps operation storage identical across builds without production callback registration.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) mod probe {
     use super::*;
 
@@ -250,13 +250,15 @@ pub(crate) mod probe {
 }
 
 /// Synchronous observers for witnesses that must run inside the real delivery stack.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod probe {
     use super::*;
 
-    pub(crate) type FileProbe =
+    /// A test observer called with each file event in place of a business continuation; returns bytes consumed.
+    pub type FileProbe =
         Box<dyn for<'a, 'b> FnMut(CommandBorrow<'a>, Option<ClientKey>, ClientFileEvent<'b>) -> usize>;
 
+    /// Runs the observer for one file event.
     pub(super) fn run(
         command: CommandBorrow<'_>,
         client: Option<ClientKey>,
@@ -267,7 +269,7 @@ pub(crate) mod probe {
     }
 
     /// Registers a stack observer through the same operation admission as business continuations.
-    pub(crate) fn register(
+    pub fn register(
         command: CommandBorrow<'_>,
         file: ClientFileKey,
         callback: impl for<'a, 'b> FnMut(CommandBorrow<'a>, Option<ClientKey>, ClientFileEvent<'b>) -> usize
@@ -281,5 +283,75 @@ pub(crate) mod probe {
                 cancellable: false,
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    mod ownership {
+        use crate::client::file::ClientFiles;
+        use crate::client::test_support as C;
+        use crate::command::test_support::CommandFixture;
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        #[test]
+        fn a_removed_files_callback_capture_drops_without_a_registry_borrow() {
+            struct Capture {
+                core: std::rc::Weak<CommandFixture>,
+                dropped: Rc<Cell<bool>>,
+            }
+            impl Drop for Capture {
+                fn drop(&mut self) {
+                    let core = self
+                        .core
+                        .upgrade()
+                        .expect("test owner disappeared before its callback");
+                    core.mux_borrow()
+                        .with_registry(|_| {
+                            self.dropped
+                                .set(true)
+                        });
+                    core.client_borrow()
+                        .files()
+                        .with_registry(|_| ());
+                }
+            }
+
+            let owner = crate::command::test_support::test_core();
+            let current = Rc::new(Cell::new(None));
+            let callback_key = current.clone();
+            let dropped = Rc::new(Cell::new(false));
+            let capture = Capture {
+                core: std::rc::Rc::downgrade(&owner.shared_state()),
+                dropped: dropped.clone(),
+            };
+            let key = C::client_files::create_without_peer(&ClientFiles::new(owner.client_borrow()), 3, true);
+            crate::command::file_operations::probe::register(
+                owner.command_borrow(),
+                key,
+                move |command, _, _| {
+                    let _ = &capture;
+                    let file = C::client_file_owners::with_registry_mut(
+                        command
+                            .clients()
+                            .files(),
+                        |registry| {
+                            C::client_file_registry::remove_client_file(
+                                registry,
+                                callback_key
+                                    .get()
+                                    .unwrap(),
+                            )
+                        },
+                    );
+                    drop(file);
+                    0
+                },
+            );
+            current.set(Some(key));
+            crate::command::file_operations::deliver_data(owner.command_borrow(), key);
+            assert!(dropped.get());
+        }
     }
 }

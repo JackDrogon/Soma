@@ -222,7 +222,8 @@ mod tests {
     use super::*;
     use crate::platform::time::{ctime, gmtime, localtime};
     use pure_rust_locales::Locale;
-    use std::process::Command;
+    use soma_test_harness::ChildTest;
+    use std::time::Duration;
 
     #[test]
     fn extended_utc_calendar_preserves_glibc_year_and_iso_fields() {
@@ -276,20 +277,10 @@ mod tests {
             "platform::calendar::tests::extended_local_calendar_keeps_future_rules_and_historical_offsets";
         let Ok(zone) = std::env::var("SOMA_EXTENDED_TIME_ZONE") else {
             for zone in ["UTC", "America/New_York", "EST5EDT,M3.2.0/2,M11.1.0/2"] {
-                let output = Command::new("/usr/bin/timeout")
-                    .args([
-                        "10",
-                        std::env::current_exe()
-                            .unwrap()
-                            .to_str()
-                            .unwrap(),
-                        "--exact",
-                        TEST,
-                    ])
+                let output = ChildTest::new(TEST)
                     .env("TZ", zone)
                     .env("SOMA_EXTENDED_TIME_ZONE", zone)
-                    .output()
-                    .unwrap();
+                    .output();
                 assert!(
                     output
                         .status
@@ -298,7 +289,6 @@ mod tests {
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
                 );
-                assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"));
             }
             return;
         };
@@ -425,19 +415,13 @@ mod tests {
                         .iter()
                         .enumerate()
                     {
-                        let output = Command::new("/usr/bin/timeout")
-                            .arg("20")
-                            .arg(std::env::current_exe().unwrap())
-                            .args([
-                                "--exact",
-                                "platform::calendar::tests::glibc_contract::locale_timezone_corpus",
-                                "--nocapture",
-                            ])
-                            .env("SOMA_TIME_CASE", format!("{locale_index}:{zone_index}"))
-                            .env("LC_ALL", locale)
-                            .env("TZ", zone)
-                            .output()
-                            .unwrap();
+                        let output =
+                            ChildTest::new("platform::calendar::tests::glibc_contract::locale_timezone_corpus")
+                                .env("SOMA_TIME_CASE", format!("{locale_index}:{zone_index}"))
+                                .env("LC_ALL", locale)
+                                .env("TZ", zone)
+                                .timeout(Duration::from_secs(20))
+                                .output();
                         assert!(
                             output
                                 .status
@@ -446,7 +430,6 @@ mod tests {
                             String::from_utf8_lossy(&output.stdout),
                             String::from_utf8_lossy(&output.stderr)
                         );
-                        assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"));
                     }
                 }
                 return;

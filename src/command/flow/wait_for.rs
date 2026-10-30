@@ -260,28 +260,28 @@ fn cmd_wait_for_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
 #[cfg(test)]
 mod tests {
     mod event_output {
-        use crate::app::core::CoreState;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support::register_test_client_with_session;
         use crate::command::queue::cmdq_next;
+        use crate::command::test_support::CommandFixture;
+        use crate::command::test_support::root::clients::register_test_client_with_session;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::command::test_support::{config_cause_target, initialize_options, waiting_command};
-        use crate::events::{Events, Notification, NotificationData, probe};
+        use crate::events::{Events, Notification, NotificationData};
         use crate::kernel::client_flags::ClientFlags;
         use crate::kernel::model_key::{ClientKey, PaneKey};
         use crate::kernel::queue_item::QueueItemId;
         use crate::queue::{ItemLifecycle, cmdq_get_command};
         use crate::server::event_dispatch::fire;
         use crate::server::pane_mode::reset_pane;
+        use crate::server::test_support::probe;
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
-        use std::sync::Arc;
 
-        fn with_client(run: impl FnOnce(&CoreState, ClientKey, PaneKey, &mut RoleDriver)) {
+        fn with_client(run: impl FnOnce(&CommandFixture, ClientKey, PaneKey, &mut IoFixture)) {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
-                initialize_options(&core);
-                let (session, pane) = config_cause_target(&core, b"event-output");
+                initialize_options(core.mux_borrow());
+                let (session, pane) = config_cause_target(core.server_borrow(), b"event-output");
                 let window = core
                     .mux_borrow()
                     .with_registry(|models| {
@@ -293,7 +293,7 @@ mod tests {
                     });
                 crate::server::layout_fix::init(core.server_borrow(), window, pane);
                 let client = register_test_client_with_session(&core, b"event-client", session);
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 run(&core, client, pane, &mut driver);
                 crate::server::wait_release::flush(core.server_borrow());
                 cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context());
@@ -306,7 +306,12 @@ mod tests {
             .unwrap();
         }
 
-        fn wait(core: &CoreState, client: ClientKey, driver: &mut RoleDriver, command: &[u8]) -> QueueItemId {
+        fn wait(
+            core: &CommandFixture,
+            client: ClientKey,
+            driver: &mut IoFixture,
+            command: &[u8],
+        ) -> QueueItemId {
             let commands = crate::command::parser::parse(core.command_borrow(), command, None).unwrap();
             let item = core
                 .client_borrow()
@@ -389,8 +394,8 @@ mod tests {
 
         #[test]
         fn nested_view_entry_finishes_before_the_next_field_filter_and_sink() {
+            use crate::command::test_support::root::registered_parser_count;
             use crate::emulator::pane_screens::ScreenFlags;
-            use crate::emulator::test_support::input::registered_parser_count;
             use crate::mux::window::PaneFlags;
             use crate::ui::mode::copy::WINDOW_VIEW_MODE;
 
@@ -675,7 +680,7 @@ mod tests {
                 let command = core.command_borrow();
                 let clients = core.client_borrow();
                 let ui = core.ui_borrow();
-                crate::client::test_support::install_status_deadline_orders(core, client);
+                crate::command::test_support::root::clients::install_status_deadline_orders(core, client);
                 let list = crate::command::parser::parse(command, b"display-panes -Z -d 0", None).unwrap();
                 clients
                     .admission()
@@ -754,7 +759,7 @@ mod tests {
         #[test]
         fn waking_takes_waiter_then_continues_item_then_removes_sink_once() {
             struct Released {
-                core: Arc<CoreState>,
+                core: std::rc::Rc<CommandFixture>,
                 item: QueueItemId,
                 drops: Rc<Cell<usize>>,
             }
@@ -787,22 +792,23 @@ mod tests {
                 }
             }
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let command = core.command_borrow();
                 let server = core.server_borrow();
                 let events = core.events_borrow();
-                let client = crate::client::test_support::register_test_client(&core, b"wake-once");
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let client =
+                    crate::command::test_support::root::clients::register_test_client(&core, b"wake-once");
+                let mut driver = IoFixture::start(owner).unwrap();
                 let item = core
                     .client_borrow()
                     .admission()
-                    .append(Some(client), waiting_command(&core));
+                    .append(Some(client), waiting_command(core.client_borrow()));
                 assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
                 let drops = Rc::new(Cell::new(0));
                 let calls = Rc::new(Cell::new(0));
                 let released = Released {
-                    core: Arc::clone(&core),
+                    core: std::rc::Rc::clone(&core),
                     item,
                     drops: Rc::clone(&drops),
                 };
@@ -812,7 +818,7 @@ mod tests {
                     probe::sink(move |event| {
                         let _keep = &released;
                         invoked.set(invoked.get() + 1);
-                        crate::server::wait_events::handle(event.server(), event, item);
+                        crate::server::test_support::wait_events::handle(event.server(), event, item);
                     }),
                 );
                 server
@@ -854,11 +860,11 @@ mod tests {
     }
 
     mod wait_command {
-        use crate::app::core::test_support::test_core;
-        use crate::app::driver::{RoleDriver, run_role};
         use crate::command::queue::cmdq_next;
+        use crate::command::test_support::finish_loading;
         use crate::command::test_support::initialize_options;
-        use crate::config::test_support::finish_loading;
+        use crate::command::test_support::test_core;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::kernel::queue_item::QueueFlow;
         use crate::queue::cmdq_get_command;
 
@@ -876,9 +882,9 @@ mod tests {
                 let message_log = core
                     .ui_borrow()
                     .message_log();
-                initialize_options(core);
-                let mut driver = RoleDriver::start(owner).unwrap();
-                finish_loading(core, &mut driver.io_context());
+                initialize_options(core.mux_borrow());
+                let mut driver = IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 for &(command, expected_error, expected_signal) in cases {
                     // Given a same-group successor, an error must prune it while Normal runs it.
                     let mut source = command.to_vec();
@@ -909,7 +915,7 @@ mod tests {
                     // A live waiting callback reveals whether the selected branch left a signal.
                     let probe = clients
                         .admission()
-                        .append(None, crate::command::test_support::waiting_command(core));
+                        .append(None, crate::command::test_support::waiting_command(core.client_borrow()));
                     assert_eq!(cmdq_next(commands, None, &mut driver.io_context()), 0);
                     let flow = core
                         .server_borrow()
@@ -962,6 +968,273 @@ mod tests {
                 (b"wait-for -U @event", Some(b"channel @event not locked"), false),
                 (b"wait-for @event", Some(b"not able to wait"), false),
             ]);
+        }
+    }
+
+    use crate::command::queue::cmdq_next;
+    use crate::command::test_support::root::clients::register_test_client;
+    use crate::events::Events;
+    use crate::server::test_support::probe;
+    use crate::server::wait_release::flush;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    #[test]
+    fn client_loss_resumes_its_waits_and_releases_only_its_event_sink() {
+        crate::command::test_support::run_role(|| async {
+            let owner = crate::command::test_support::test_core();
+            let root = owner.shared_state();
+            let core = root.as_ref();
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+            let lost = register_test_client(core, b"lost");
+            let live = register_test_client(core, b"live");
+            let clients = core.client_borrow();
+            let lost_item = clients
+                .admission()
+                .append(Some(lost), crate::command::test_support::waiting_command(core.client_borrow()));
+            let live_item = clients
+                .admission()
+                .append(Some(live), crate::command::test_support::waiting_command(core.client_borrow()));
+            let command = core.command_borrow();
+            for client in [lost, live] {
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+            }
+            let calls = Rc::new(Cell::new(0));
+            let server = core.server_borrow();
+            for item in [lost_item, live_item] {
+                let calls = Rc::clone(&calls);
+                let sink = Events::new(
+                    core.events_borrow()
+                        .dispatch(),
+                )
+                .add_sink(
+                    b"client-closed",
+                    probe::sink(move |_| {
+                        calls.set(calls.get() + 1);
+                    }),
+                );
+                server
+                    .wait()
+                    .with_records_mut(|state| {
+                        state.push_event_waiter(
+                            item,
+                            sink,
+                            b"client-closed"
+                                .as_slice()
+                                .into(),
+                            None,
+                            false,
+                        );
+                        state.wait(b"channel", item);
+                    });
+            }
+
+            crate::server::test_support::wait_release::client_lost(server, lost);
+            crate::server::test_support::wait_release::client_lost(server, lost);
+
+            assert_eq!(
+                clients
+                    .queue()
+                    .running(crate::queue::QueueOwner::Client(lost)),
+                Some(lost_item)
+            );
+            assert_eq!(
+                clients
+                    .queue()
+                    .running(crate::queue::QueueOwner::Client(live)),
+                None
+            );
+            server
+                .wait()
+                .with_records_mut(|state| {
+                    assert_eq!(
+                        state
+                            .event_waiters(b"client-closed")
+                            .as_slice(),
+                        [live_item]
+                    );
+                    assert_eq!(
+                        state
+                            .waiting_items(b"channel")
+                            .as_slice(),
+                        [live_item]
+                    );
+                });
+            let target = crate::client::ClientView::new(clients, lost).notification_target();
+            crate::server::event_dispatch::fire(
+                server,
+                crate::events::Notification::ClientClosed(crate::events::NotificationData::for_client(
+                    core.events_borrow(),
+                    lost,
+                    target,
+                )),
+            );
+            assert_eq!(calls.get(), 1, "lost event sink remained registered");
+            assert_eq!(cmdq_next(command, Some(lost), &mut driver.io_context()), 0);
+            flush(server);
+            assert_eq!(cmdq_next(command, Some(live), &mut driver.io_context()), 0);
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    }
+
+    mod flushing {
+        use super::*;
+        use crate::command::queue::cmdq_next;
+        use crate::kernel::queue_item::QueueFlow;
+        use bstr::BString;
+
+        /// Given channel waiters or lockers, when flushed, then their queues resume and channel state is gone.
+        #[test]
+        fn flush_resumes_channel_waiters_and_lockers() {
+            crate::command::test_support::run_role(|| async {
+                let owner = crate::command::test_support::test_core();
+                let root = owner.shared_state();
+                let core = root.as_ref();
+                let clients = core.client_borrow();
+                let server = core.server_borrow();
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                for locked in [false, true] {
+                    // Given
+                    let item = clients
+                        .admission()
+                        .append(None, crate::command::test_support::waiting_command(core.client_borrow()));
+                    assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
+                    server
+                        .wait()
+                        .with_records_mut(|state| {
+                            if locked {
+                                assert_eq!(state.lock(b"channel-\xff", item), QueueFlow::Normal);
+                                assert_eq!(state.lock(b"channel-\xff", item), QueueFlow::Wait);
+                            } else {
+                                assert_eq!(state.wait(b"channel-\xff", item), QueueFlow::Wait);
+                            }
+                        });
+
+                    // When
+                    crate::server::wait_release::flush(server);
+
+                    // Then
+                    assert_eq!(
+                        clients
+                            .queue()
+                            .running(crate::queue::QueueOwner::Global),
+                        Some(item),
+                        "queue was not continued"
+                    );
+                    assert!(
+                        server
+                            .wait()
+                            .with_records_mut(|state| state
+                                .take_channels()
+                                .is_empty()),
+                        "flush retained a channel"
+                    );
+                    assert_eq!(
+                        cmdq_next(core.command_borrow(), None, &mut driver.io_context()),
+                        0,
+                        "continued callback ran twice"
+                    );
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// A witness held by a real event sink until its registration is released.
+        struct SinkDrop(std::rc::Rc<std::cell::Cell<bool>>);
+
+        impl Drop for SinkDrop {
+            fn drop(&mut self) {
+                self.0
+                    .set(true);
+            }
+        }
+
+        /// Given a waiting event queue and a live sink, when woken or flushed, then both are released once.
+        #[test]
+        fn wake_and_flush_resume_event_waiters_and_release_their_sinks() {
+            crate::command::test_support::run_role(|| async {
+                let owner = crate::command::test_support::test_core();
+                let root = owner.shared_state();
+                let core = root.as_ref();
+                let clients = core.client_borrow();
+                let server = core.server_borrow();
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                for flush in [false, true] {
+                    // Given
+                    let item = clients
+                        .admission()
+                        .append(None, crate::command::test_support::waiting_command(core.client_borrow()));
+                    assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
+                    let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
+                    let witness = SinkDrop(std::rc::Rc::clone(&dropped));
+                    let sink = Events::new(
+                        core.events_borrow()
+                            .dispatch(),
+                    )
+                    .add_sink(
+                        b"event-\xff",
+                        probe::sink(move |_| {
+                            let _ = &witness;
+                        }),
+                    );
+                    server
+                        .wait()
+                        .with_records_mut(|state| {
+                            state.push_event_waiter(
+                                item,
+                                sink,
+                                BString::from(b"event-\xff".as_slice()),
+                                None,
+                                false,
+                            )
+                        });
+
+                    // When
+                    if flush {
+                        crate::server::wait_release::flush(server);
+                    } else {
+                        crate::server::wait_release::wake_event_waiter(server, item);
+                    }
+                    crate::server::wait_release::wake_event_waiter(server, item);
+                    crate::server::wait_release::flush(server);
+
+                    // Then
+                    assert!(dropped.get(), "event sink outlived its waiter");
+                    assert!(
+                        server
+                            .wait()
+                            .with_records_mut(|state| state
+                                .take_event_waiters()
+                                .is_empty()),
+                        "event waiter remained"
+                    );
+                    assert_eq!(
+                        clients
+                            .queue()
+                            .running(crate::queue::QueueOwner::Global),
+                        Some(item),
+                        "event queue was not continued"
+                    );
+                    assert_eq!(
+                        cmdq_next(core.command_borrow(), None, &mut driver.io_context()),
+                        0,
+                        "continued callback ran twice"
+                    );
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
         }
     }
 }

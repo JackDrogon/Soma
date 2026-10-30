@@ -38,7 +38,7 @@ Soma 是基于固定 tmux 基线 C2Rust 翻译的终端复用器，长期方向�
 | 关注点                                                                                                    | 位置                                                                               |
 | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | 入口                                                                                                      | `src/main.rs` → `soma_app::app::main::main`（`src/app/main.rs`）                   |
-| crate 划分：每个上下文一个 package `soma-<ctx>`（`src/<ctx>/{Cargo.toml,lib.rs}`，根 `#[path = "mod.rs"] pub mod <ctx>;` 加依赖上下文的 `use soma_<dep>::<dep>;`）；单元测试在 `soma-unit`（`tests/unit/`，crate 根 `src/unit.rs`，整棵源码编成一个 crate）；结构体字段不跨 crate，项只在被别的 crate 使用时才 `pub` | `Cargo.toml` workspace；设计 `_ref/progress/ddd-architecture/design/p4-crates.md` |
+| crate 划分：每个上下文一个 package `soma-<ctx>`（`src/<ctx>/{Cargo.toml,lib.rs}`，根 `#[path = "mod.rs"] pub mod <ctx>;` 加依赖上下文的 `use soma_<dep>::<dep>;`）；单元测试在被测代码所在的 crate 运行（[测试归位设计](docs/test-placement-design.md)）；结构体字段不跨 crate，项只在被别的 crate 使用时才 `pub`（整树死代码检查 `soma-reach`，`tests/reach/`，crate 根 `src/reach.rs`） | `Cargo.toml` workspace；设计 `_ref/progress/ddd-architecture/design/p4-crates.md` |
 | 根状态与角色循环                                                                                          | `CoreState`（`src/app/core.rs`）；`RoleDriver`、`run_role`（`src/app/driver.rs`）  |
 | client/server 进程角色                                                                                    | `src/app/role/`                                                                    |
 | server 级应用服务                                                                                         | `src/server/`，见 [server 指南](src/server/AGENTS.md)                              |
@@ -54,14 +54,15 @@ Soma 是基于固定 tmux 基线 C2Rust 翻译的终端复用器，长期方向�
 | session/window/pane 与布局                                                                                | `src/mux/`，数据借用包 `MuxBorrow`（`src/mux/mux_borrow.rs`，根唯一装配）；模型 registry 为 `ModelRegistry`（`src/mux/model_registry.rs`，只存 mux 实体；client/file/monitor/run-shell/format-job 各有自己上下文的 registry） |
 | hook/通知事件                                                                                             | `src/events/`                                                                      |
 | 共享内核：几何、错误、颜色/样式/属性、命名规则、按键名、packed 字符身份、环境变量、theme、typed 模型 key 与 event sink 身份、client wire flags、目标与按键事件纯值；静态 UTF-8 诊断 | `src/kernel/`，字符编码在 `packed_char.rs`，key 在 `model_key.rs`，flags 在 `client_flags.rs`，目标与事件在 `target.rs`、`key_event.rs`；见 [kernel 指南](src/kernel/AGENTS.md) |
-| 纯文本工具：UTF-8 编解码、宽度表与文本处理、vis/unvis、strtonum、C 空白判断                               | `src/text/`，见 [text 指南](src/text/AGENTS.md)                                    |
+| 纯文本工具：UTF-8 编解码、宽度表与文本处理、vis/unvis、strtonum、C 空白判断                               | 独立 crate `crates/soma-text/`，见 [text 指南](crates/soma-text/AGENTS.md)          |
 | 进程/PTY/job、control mode                                                                                | `src/process/`、`src/control/`                                                     |
 | 每个 client 连接的入站协议分发（server 侧一帧一个 `match`：解码 → 调 client/server/command 操作 → 回包；协议错误判定） | `src/connection/`（`soma-connection`），见 [connection 指南](src/connection/AGENTS.md) |
 | tmux 私有协议的传输（imsg 帧编解码、peer 表 `Peers` 与链路、监听 socket 与接纳；只有两端依赖）：独立 crate，使用方 crate 根 `use soma_tmux_transport as tmux_transport;` | `crates/soma-tmux-transport/`，设计见 `docs/transport-extraction-design.md` |
 | tmux 私有协议的无状态规则（消息类型号、协议版本、帧头布局与上限、每种消息的载荷编解码 `message::*` 与 `Outgoing`；只有传输与两端依赖）；其他协议（如 web）另建自己的 crate | `crates/soma-tmux-ipc/`，设计见 `docs/tmux-ipc-design.md`；边界检查 `just ipc-boundary` |
 | 代际 slot 存储与它的 key（kernel 经 `kernel::slots` 重导出；runtime 直接依赖） | `crates/soma-slots/`；依赖边见 `tests/source/check.py` 的 `STANDALONE_PACKAGES` |
+| 测试进程工具（只作开发依赖，任何 crate 的测试可用）：仓库根、在子进程或沙箱里单独重跑一个测试、fork 子进程所有权与信号屏蔽、分配计数与 fork 后分配陷阱 | `crates/soma-test-harness/`，见其 [README](crates/soma-test-harness/README.md)；只进测试构建由 `check.py` 的 `harness-edge` 保证 |
 | 终端输入、屏幕                                                                                            | `src/emulator/`                                                                    |
-| TTY、terminfo                                                                                             | `src/tty/`，terminfo 在 `src/tty/terminfo/`                                        |
+| TTY、terminfo                                                                                             | `src/tty/`；terminfo 为独立 crate `crates/soma-terminfo/`，见其 [README](crates/soma-terminfo/README.md) |
 | 窗口模式与状态栏                                                                                          | `src/ui/`                                                                          |
 | OS 适配、BSD compat、日志、shell/path 与信号名                                                            | `src/platform/`                                                                    |
 | 测试                                                                                                      | `tests/AGENTS.md`、`tests/README.md`；e2e `tests/e2e/`，上游回归 `tests/upstream/` |
@@ -75,8 +76,8 @@ Soma 是基于固定 tmux 基线 C2Rust 翻译的终端复用器，长期方向�
   `627cc9f96f8c8b1754acca77c43024497bd36e5a`；本阶段验收平台为 Linux x86_64，生成代码使用
   `edition 2024`， 首次翻译用 `nightly-2026-03-03`；当前构建工具链以 `rust-toolchain.toml`
   为准（`nightly-2026-09-24`，含 `rust-analyzer`、`rust-src` 组件）。crate
-  布局以固定生成器的实际输出为起点，现按上下文拆成 23 个 crate（2026-10-21 加入 `connection`，2026-10-22 加入 `deadline`、`resource_probe`，runtime 外提为
-`crates/soma-runtime`，tmux 传输外提为 `crates/soma-tmux-transport`）；`rustc-check-cfg` 由 `[workspace.lints]` 声明；
+布局以固定生成器的实际输出为起点，现按上下文拆成 22 个 crate（2026-10-21 加入 `connection`，2026-10-22 加入 `deadline`、`resource_probe`，runtime 外提为
+`crates/soma-runtime`，tmux 传输外提为 `crates/soma-tmux-transport`，2026-10-24 text 与 terminfo 分别外提为 `crates/soma-text`、`crates/soma-terminfo`）；`rustc-check-cfg` 由 `[workspace.lints]` 声明；
   不设 `build.rs`，不添加原生链接；不使用原 tmux C core 补洞。
 - 需要时再明确做出这些决定，并把已采纳的决定记录到长期维护的项目文档中。不要把当前主机平台或参考检出说成产品层面的支持承诺。
 - 参考检出里的上游构建命令和指引针对的是 tmux，不是 Soma。

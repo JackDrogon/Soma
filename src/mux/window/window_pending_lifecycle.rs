@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 /// Owned pane action or later window respawn serialized behind a window's active barrier.
 /// Pane keys do not pin storage; request payloads keep their own cleanup/completion obligations.
-pub(super) enum WindowQueuedAction {
+pub enum WindowQueuedAction {
     Pane {
         pane: PaneKey,
         action: PaneCloseAction,
@@ -27,7 +27,7 @@ pub enum WindowLifecycleStep {
 /// Window-owned respawn barrier and FIFO of actions deferred behind it.
 /// Root orchestration holds one temporary window pin for the lifetime of this state,
 /// independently of session links; the request remains visible while endpoints close.
-pub(super) struct WindowPendingLifecycle {
+pub struct WindowPendingLifecycle {
     window: WindowKey,
     close: Option<WindowCloseSet>,
     respawn: Option<OwnedRespawnRequest>,
@@ -94,5 +94,33 @@ impl WindowPendingLifecycle {
         self.respawn
             .take()
             .expect("completed window lifecycle lost its respawn request")
+    }
+}
+
+/// Test hooks other crates' tests use as well; nothing here is widened for them.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{WindowPendingLifecycle, WindowQueuedAction};
+    use crate::kernel::model_key::WindowKey;
+    use crate::mux::spawn::OwnedRespawnRequest;
+
+    /// A window lifecycle owning `respawn`, with no captured barrier and an empty FIFO.
+    pub fn new(window: WindowKey, respawn: Option<OwnedRespawnRequest>) -> WindowPendingLifecycle {
+        WindowPendingLifecycle::new(window, respawn)
+    }
+
+    /// Appends a later action at the FIFO tail without advancing the barrier.
+    pub fn enqueue(pending: &mut WindowPendingLifecycle, action: WindowQueuedAction) {
+        pending.enqueue(action);
+    }
+
+    /// Transfers the oldest deferred action without executing it.
+    pub fn next_action(pending: &mut WindowPendingLifecycle) -> Option<WindowQueuedAction> {
+        pending.next_action()
+    }
+
+    /// Whether the current barrier still owns a respawn request.
+    pub fn has_respawn(pending: &WindowPendingLifecycle) -> bool {
+        pending.has_respawn()
     }
 }

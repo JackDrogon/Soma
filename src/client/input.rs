@@ -329,6 +329,7 @@ mod tests {
     mod client_paste {
         use super::super::{ClientFlags, ClientPaste, Key, Timestamp};
         use crate::client::Client;
+        use crate::client::test_support::ClientFixture;
 
         mod assume_interval {
             use super::*;
@@ -371,19 +372,19 @@ mod tests {
             #[test]
             fn delimiters_toggle_paste_without_becoming_contents() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
+                let fixture = ClientFixture::new();
                 let mut client = Client::empty();
                 // When / Then
                 assert!(
-                    !client.is_bracket_paste(core.client_borrow(), Key::PASTE_START),
+                    !client.is_bracket_paste(fixture.borrow(), Key::PASTE_START),
                     "start delimiter counted as contents"
                 );
                 assert!(
-                    client.is_bracket_paste(core.client_borrow(), Key::from_char('x')),
+                    client.is_bracket_paste(fixture.borrow(), Key::from_char('x')),
                     "bracket contents not recognized"
                 );
                 assert!(
-                    !client.is_bracket_paste(core.client_borrow(), Key::PASTE_END),
+                    !client.is_bracket_paste(fixture.borrow(), Key::PASTE_END),
                     "end delimiter counted as contents"
                 );
                 assert!(
@@ -393,7 +394,7 @@ mod tests {
                     "end did not clear paste flag"
                 );
                 assert!(
-                    !client.is_bracket_paste(core.client_borrow(), Key::from_char('x')),
+                    !client.is_bracket_paste(fixture.borrow(), Key::from_char('x')),
                     "paste remained active after end"
                 );
             }

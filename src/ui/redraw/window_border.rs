@@ -437,22 +437,38 @@ impl<'a> WindowBorder<'a> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{ClientKey, PaneKey, RedrawSpan, WindowBorder};
+
+    /// Rebuilds a pane's border status and reports visible cell changes.
+    pub fn make_pane_status(
+        border: &WindowBorder<'_>,
+        pane_key: PaneKey,
+        client_key: ClientKey,
+        width: u32,
+        spans: &[RedrawSpan],
+    ) -> bool {
+        border.make_pane_status(pane_key, client_key, width, spans)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::kernel::colour::Colour;
     use crate::text::utf8::Utf8Char;
+    use crate::ui::test_support::{PaneFixture, UiFixture};
 
     mod cached_styles {
         use super::*;
-        use crate::client::test_support::register_test_client;
 
         /// Given a cached inactive border, when drawn without a session, then the cache bypasses format expansion.
         #[test]
         fn an_inactive_cache_hit_keeps_the_complete_cell() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = register_test_client(&core, b"border-cache");
+            let fixture = UiFixture::new();
+            let client = fixture.client(b"border-cache");
             let cell = Cell {
                 foreground: Colour::Palette(3),
                 background: Colour::Palette(4),
@@ -460,12 +476,13 @@ mod tests {
                 character: Utf8Char::from_byte(b'!'),
                 ..GRID_DEFAULT_CELL
             };
-            let pane = crate::mux::window::test_support::pane(&core, Default::default());
-            core.ui_borrow()
+            let pane = crate::ui::test_support::pane(fixture.borrow(), Default::default());
+            fixture
+                .borrow()
                 .with_pane_ui_mut(pane, |ui| ui.cache_border_cell(false, cell));
 
             // When
-            let drawn = WindowBorder::new(core.ui_borrow()).pane_border_style(pane, client);
+            let drawn = WindowBorder::new(fixture.borrow()).pane_border_style(pane, client);
 
             // Then
             assert_eq!(drawn, cell, "a cached cell must not be recomputed or partially copied");
@@ -557,16 +574,17 @@ mod tests {
 
     mod fill_cells {
         use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
 
         /// Given a double-width fill character, when drawn into one cell, then both sides contain its clipped space.
         #[test]
         fn wide_fill_characters_leave_a_clipped_space() {
             // Given
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let window = core
-                .mux_borrow()
+            let ui = fixture
+                .ui()
+                .borrow();
+            let window = ui
+                .mux()
                 .with_registry(|registry| {
                     registry
                         .pane(fixture.pane())
@@ -574,18 +592,17 @@ mod tests {
                         .window_key()
                         .unwrap()
                 });
-            let globals = core
-                .mux_borrow()
+            let globals = ui
+                .mux()
                 .globals();
             globals
                 .global_window_options()
                 .borrow_mut()
                 .set_string(b"fill-character", "界".as_bytes(), false);
             // When
-            WindowBorder::new(core.ui_borrow()).set_fill_cells(window);
+            WindowBorder::new(ui).set_fill_cells(window);
             // Then
-            let (inside, outside) = core
-                .ui_borrow()
+            let (inside, outside) = ui
                 .with_window_ui(window, |ui| ui.border_cells())
                 .unwrap();
             for cell in [inside, outside] {
@@ -605,7 +622,6 @@ mod tests {
 
     mod border_status {
         use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
         use crate::kernel::geometry::Point;
         use crate::mux::window::{PaneFlags, PaneStatus};
         use crate::ui::mode::WindowModeEntry;
@@ -615,18 +631,19 @@ mod tests {
         #[test]
         fn no_pane_does_not_query_options_models_or_presentation() {
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let mux = core
-                .mux_borrow()
+            let ui = fixture
+                .ui()
+                .borrow();
+            let mux = ui
+                .mux()
                 .mux();
             let _registry = mux
                 .registry()
                 .borrow_mut();
-            core.ui_borrow()
-                .with_pane_ui_mut(fixture.pane(), |_| {
-                    assert_eq!(window_pane_status_get_range(core.ui_borrow(), None, 0, 0), None);
-                })
-                .unwrap();
+            ui.with_pane_ui_mut(fixture.pane(), |_| {
+                assert_eq!(window_pane_status_get_range(ui, None, 0, 0), None);
+            })
+            .unwrap();
         }
 
         #[test]
@@ -634,9 +651,10 @@ mod tests {
             static MODE: ModeFixture =
                 ModeFixture::new(&MODE, "hidden-status", WindowPanesFlags::HIDE_PANE_STATUS, |_, ()| {});
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let ui = core.ui_borrow();
-            let mux = core.mux_borrow();
+            let ui = fixture
+                .ui()
+                .borrow();
+            let mux = ui.mux();
             let key = fixture.pane();
             let entry = mux.with_registry_mut(|registry| {
                 let pane = registry
@@ -651,8 +669,10 @@ mod tests {
             });
             ui.with_pane_ui_mut(key, |ui| ui.insert_mode_entry(0, entry))
                 .unwrap();
-            let no_options = crate::app::core::test_support::test_core();
-            let no_option_mux = no_options.mux_borrow();
+            let no_options = UiFixture::new();
+            let no_option_mux = no_options
+                .borrow()
+                .mux();
             let _models = no_option_mux
                 .mux()
                 .registry()
@@ -664,9 +684,11 @@ mod tests {
             assert_eq!(
                 PaneStatus::for_pane(
                     mux.mux(),
-                    no_options.option_views(),
+                    no_options
+                        .mux_fixture()
+                        .option_views(),
                     key,
-                    core.format_borrow()
+                    ui.formats()
                         .pane_mode_facts(key)
                         .unwrap(),
                 ),
@@ -682,9 +704,11 @@ mod tests {
         #[test]
         fn a_different_row_returns_no_cached_range() {
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
+            let ui = fixture
+                .ui()
+                .borrow();
             let key = fixture.pane();
-            core.mux_borrow()
+            ui.mux()
                 .with_registry_mut(|registry| {
                     registry
                         .pane_mut(key)
@@ -694,14 +718,14 @@ mod tests {
                             y: 5,
                         });
                 });
-            let globals = core
-                .mux_borrow()
+            let globals = ui
+                .mux()
                 .globals();
             globals
                 .global_window_options()
                 .borrow_mut()
                 .set_number(b"pane-border-status", 1);
-            assert_eq!(window_pane_status_get_range(core.ui_borrow(), Some(key), 6, 5), None);
+            assert_eq!(window_pane_status_get_range(ui, Some(key), 6, 5), None);
         }
     }
 

@@ -20,7 +20,7 @@ async/actor 最佳实践改造仍按授权延期，历史性能 FAIL 不改写�
 ## 工程布局
 
 ```text
-Cargo.toml                 workspace（23 个上下文 crate、soma-unit 与 crates/ 下的 soma-runtime、soma-tmux-ipc、soma-tmux-transport、soma-slots）与根 soma package（tmux binary、集成测试、parser bench）
+Cargo.toml                 workspace（22 个上下文 crate、soma-reach 与 crates/ 下的 soma-runtime、soma-tmux-ipc、soma-tmux-transport、soma-slots、soma-text、soma-terminfo、soma-test-harness）与根 soma package（tmux binary、集成测试、parser bench）
 crates/soma-tmux-ipc/      tmux 私有 client/server 协议的无状态规则（消息类型号、协议版本、帧头布局、每种消息的载荷编解码），只用 std，只有传输与两端依赖它
 crates/soma-tmux-transport/ tmux 私有协议的传输（imsg 分帧、描述符传递、peer 表与发送能力、监听 socket），只依赖 soma-runtime、soma-tmux-ipc 与外部库，只有两端依赖它
 crates/soma-slots/         代际 slot 存储与它的 key（`key_type!`、`SlotMap`、`CompanionSlots`），只用 std，只有 kernel 与 runtime 依赖它
@@ -28,10 +28,10 @@ Cargo.lock                 已锁定的生成代码依赖
 rust-toolchain.toml         nightly-2026-09-24，default profile 加 rust-analyzer、rust-src
 src/<ctx>/{Cargo.toml,lib.rs}
                            上下文 crate soma-<ctx>：lib.rs 以 #[path = "mod.rs"] pub mod <ctx>; 包装模块树
-src/unit.rs                soma-unit（tests/unit/）的 crate 根：整棵源码编成一个 crate 跑单元测试
+src/reach.rs               soma-reach（tests/reach/）的 crate 根：整棵源码编成一个 crate 只做 check，多余的 pub 以死代码告警暴露
 src/main.rs                tmux 薄入口，调用 soma_app::app::main::main
 src/kernel/                共享内核
-src/text/                  纯文本工具：vis/unvis、strtonum 与 C 空白字节分类
+crates/soma-text/          纯文本工具：UTF-8 编解码、宽度表、vis/unvis、base64、strtonum 与 C 空白字节分类
 src/app/                   组合根：入口、client/server 进程角色、driver 与 CoreState
 src/server/                server 级应用服务：ACL、socket、查询、维护与选项传播
 src/client/                server 侧 Client 会话与 file/ 文件传输
@@ -42,7 +42,8 @@ src/platform/compat/       当前 C 配置选中的 compat 能力的 Rust 实现
 crates/soma-runtime/       唯一的事件后端：Tokio 资源表、流控、deadline 表机制、信号唤醒与缓冲；独立 crate，只依赖外部库与 soma-slots
 src/deadline/              角色定时器的领域 owner 与 kind（DeadlineOwner、DeadlineKind、DeadlineState）
 src/resource_probe/        内部资源探针的场景记录器（仅 probe cfg 下记录）
-src/tty/terminfo/     client 侧 terminfo 查找、typed capability 查询与 ncurses 语义的 tparm
+crates/soma-terminfo/      client 侧 terminfo 查找、typed capability 查询与 ncurses 语义的 tparm
+crates/soma-test-harness/  测试进程工具（子进程重跑单个测试、仓库根、fork 子进程与分配器陷阱），只作开发依赖，普通构建不含它
 tests/                     Cargo、隔离 e2e 与固定上游回归入口
 scripts/perf/              PID-scoped 观测入口（USDT、PTY/BCC），不属于产品运行路径
 docs/devguide.md           开发方法、工程约定与性能分析流程
@@ -51,7 +52,8 @@ DIFF.md                    已授权的用户可见行为差异及适用边界
 
 `crates/` 下的独立 crate 各有自己的 README：[`soma-runtime`](crates/soma-runtime/README.md)、
 [`soma-slots`](crates/soma-slots/README.md)、[`soma-tmux-ipc`](crates/soma-tmux-ipc/README.md)、
-[`soma-tmux-transport`](crates/soma-tmux-transport/README.md)；`src/` 下各上下文 crate 的
+[`soma-tmux-transport`](crates/soma-tmux-transport/README.md)、[`soma-text`](crates/soma-text/README.md)、
+[`soma-terminfo`](crates/soma-terminfo/README.md)、[`soma-test-harness`](crates/soma-test-harness/README.md)；`src/` 下各上下文 crate 的
 职责与约束在各自目录的 `AGENTS.md`。
 
 ## 来源

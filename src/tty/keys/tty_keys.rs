@@ -12,10 +12,10 @@ use crate::kernel::geometry::Size;
 use crate::kernel::key::{C0Control, Key, KeyModifiers};
 use crate::kernel::mouse::mouse_button::{BUTTON_MASK, WHEEL_DOWN, WHEEL_UP};
 use crate::kernel::mouse::{MOUSE_PARAM_BTN_OFF, MOUSE_PARAM_POS_OFF, MouseEvent};
-use crate::text::base64::b64_pton;
 use crate::platform::log::LogBytes;
 use crate::platform::text_diagnostics::{LoggedCharacterTable, Utf8CharExt};
 use crate::platform::x11_colour::X11ColourExt;
+use crate::text::base64::b64_pton;
 use crate::text::c_string_bytes;
 use crate::text::is_c_space;
 use crate::text::number::decimal_value;
@@ -1667,785 +1667,42 @@ mod tests {
         }
     }
 
-    use super::super::key_trie::tests::register_test_client;
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::app::test_support::terminal_input_next;
-    use crate::kernel::model_key::ClientKey;
-    use crate::server::client_terminal;
 
     mod input_dispatch {
         use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::events::{Events, probe};
-        use crate::kernel::client_flags::ClientFlags;
-        use crate::mux::window::PaneFlags;
-        use crate::runtime::test_support;
-        use crate::tty::keys::key_trie::KeyTrie;
-        use crate::tty::test_support::Fixture;
-        use std::cell::{Cell, RefCell};
-        use std::rc::Rc;
-
-        fn install_decoder(core: &CoreState, key: ClientKey) {
-            core.client_borrow()
-                .with_clients_mut(|clients| {
-                    let tty = clients
-                        .client_mut(key)
-                        .unwrap()
-                        .tty_mut();
-                    let globals = core
-                        .mux_borrow()
-                        .globals();
-                    let user_keys = globals
-                        .global_options()
-                        .borrow()
-                        .array_items(b"user-keys");
-                    tty.replace_key_trie(KeyTrie::for_terminal(
-                        core.format_borrow()
-                            .characters(),
-                        user_keys,
-                        tty.term(),
-                    ));
-                    let resource = test_support::resource(1);
-                    tty.native_mut()
-                        .register(
-                            test_support::resource_epoch(resource, test_support::INITIAL_EPOCH),
-                            Rc::new(crate::runtime::flow::TransportProgress::default()),
-                        );
-                });
-        }
-
-        /// C tty-keys.c:978–1006: focus-out updates the window before notice; focus-in does so after notice.
-        #[test]
-        fn focus_notices_keep_their_asymmetric_order_before_input_drain() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let owner = crate::app::core::test_support::test_core();
-            let state = owner.shared_state();
-            let core = state.as_ref();
-            let clients = core.client_borrow();
-            let server = core.server_borrow();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            // Keep the fixture root in the driver so queued key callbacks can finish before client teardown.
-            let window = crate::command::test_support::window(
-                core,
-                crate::kernel::geometry::Size {
-                    width: 20,
-                    height: 5,
-                },
-            );
-            let pane = crate::server::pane_create::add_pane(server, window, None, 0, Default::default());
-            crate::server::layout_fix::init(server, window, pane);
-            let session = core
-                .mux_borrow()
-                .with_registry_mut(|models| {
-                    crate::command::test_support::insert_session(models, b"focus-notices", 0, 0)
-                });
-            let link = crate::server::session_links::attach(server, session, window, 0).unwrap();
-            core.mux_borrow()
-                .with_registry_mut(|models| {
-                    models
-                        .session_mut(session)
-                        .unwrap()
-                        .set_current_key(Some(link));
-                });
-            let client = crate::client::test_support::register_test_client_with_flags_and_session(
-                core,
-                b"focus-notices",
-                ClientFlags::TERMINAL,
-                Some(session),
-            );
-            clients.with_clients_mut(|clients| {
-                let tty = clients
-                    .client_mut(client)
-                    .unwrap()
-                    .tty_mut();
-                tty.install_term(Box::new(crate::tty::term::TermCaps::new(b"test", None)));
-            });
-            install_decoder(core, client);
-            clients.with_registry_and_clients_mut(|models, clients| {
-                let session = clients
-                    .client(client)
-                    .unwrap()
-                    .session_key()
-                    .unwrap();
-                models
-                    .session_mut(session)
-                    .unwrap()
-                    .note_attached_client();
-                let window = models
-                    .pane(pane)
-                    .unwrap()
-                    .window_key()
-                    .unwrap();
-                models
-                    .window_mut(window)
-                    .unwrap()
-                    .set_active_key(Some(pane));
-                models
-                    .pane_mut(pane)
-                    .unwrap()
-                    .insert_flags(PaneFlags::FOCUSED);
-                clients
-                    .client_mut(client)
-                    .unwrap()
-                    .set_focused(true);
-                clients
-                    .client_mut(client)
-                    .unwrap()
-                    .tty_mut()
-                    .feed_input(b"\x1b[O\x1b[I");
-            });
-            let trace = Rc::new(RefCell::new(Vec::new()));
-            let mut sinks = Vec::new();
-            for (name, label, focused, pane_focused, input) in [
-                (b"pane-focus-out".as_slice(), "pane-out", false, true, b"\x1b[O\x1b[I".as_slice()),
-                (b"client-focus-out", "client-out", false, false, b"\x1b[O\x1b[I"),
-                (b"client-focus-in", "client-in", true, false, b"\x1b[I"),
-                (b"pane-focus-in", "pane-in", true, false, b"\x1b[I"),
-            ] {
-                let trace = Rc::clone(&trace);
-                sinks.push(
-                    Events::new(
-                        core.events_borrow()
-                            .dispatch(),
-                    )
-                    .add_sink(
-                        name,
-                        probe::sink(move |event| {
-                            let clients = event
-                                .server()
-                                .clients();
-                            clients.with_registry_and_clients(|models, clients| {
-                                let client = clients
-                                    .client(client)
-                                    .unwrap();
-                                assert_eq!(
-                                    client
-                                        .flags()
-                                        .contains(ClientFlags::FOCUSED),
-                                    focused
-                                );
-                                assert_eq!(
-                                    models
-                                        .pane(pane)
-                                        .unwrap()
-                                        .flags()
-                                        .contains(PaneFlags::FOCUSED),
-                                    pane_focused,
-                                    "{label}"
-                                );
-                                assert_eq!(
-                                    client
-                                        .tty()
-                                        .input(),
-                                    input
-                                );
-                                assert!(
-                                    !client
-                                        .tty()
-                                        .flags()
-                                        .contains(TtyFlags::KEY_TIMER)
-                                );
-                            });
-                            trace
-                                .borrow_mut()
-                                .push(label);
-                        }),
-                    ),
-                );
-            }
-            assert!(terminal_input_next(core, client));
-            assert!(terminal_input_next(core, client));
-            assert_eq!(*trace.borrow(), ["pane-out", "client-out", "client-in", "pane-in"]);
-            assert!(clients.with_clients(|clients| {
-                clients
-                    .client(client)
-                    .unwrap()
-                    .tty()
-                    .input()
-                    .is_empty()
-            }));
-            for sink in sinks {
-                Events::new(
-                    core.events_borrow()
-                        .dispatch(),
-                )
-                .remove_sink(sink);
-            }
-            clients.with_clients_mut(|clients| {
-                clients
-                    .client_mut(client)
-                    .unwrap()
-                    .set_session(None);
-            });
-            assert_eq!(
-                crate::command::queue::cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()),
-                2
-            );
-            let owner = clients.with_clients_mut(|clients| {
-                assert!(clients.detach_client(client));
-                assert_eq!(clients.unpin_client(client), Ok(0));
-                clients
-                    .remove_client(client)
-                    .unwrap()
-            });
-            drop(owner);
-            clients
-                .queue()
-                .remove_client_queue(client);
-            runtime
-                .block_on(driver.shutdown())
-                .unwrap();
-        }
-
-        /// C tty-keys.c:964–1006: production key dispatch sees the complete input after key-timer cancellation.
-        #[test]
-        fn prompt_key_callback_runs_before_the_decoded_bytes_are_drained() {
-            use crate::ui::prompt::options::PromptOptions;
-            use crate::ui::prompt::{Prompt, PromptFlags, PromptResult, continuation::probe};
-
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let client = core
-                .client_borrow()
-                .with_clients(|clients| clients.client_keys()[0]);
-            install_decoder(core, client);
-            let called = Rc::new(Cell::new(false));
-            let observed = Rc::clone(&called);
-            let prompt = Prompt::new(
-                core.ui_borrow()
-                    .prompt(),
-                PromptOptions {
-                    flags: PromptFlags::KEY | PromptFlags::NO_FORMAT,
-                    continuation: Some(probe::input(move |command, _, key, _| {
-                        assert_eq!(key, Some(b"x".as_slice()));
-                        command
-                            .clients()
-                            .with_clients(|clients| {
-                                let tty = clients
-                                    .client(client)
-                                    .unwrap()
-                                    .tty();
-                                assert_eq!(tty.input(), b"xtail");
-                                assert!(
-                                    !tty.flags()
-                                        .contains(TtyFlags::KEY_TIMER)
-                                );
-                                assert!(
-                                    !command
-                                        .mux()
-                                        .deadlines()
-                                        .is_armed(
-                                            tty.native()
-                                                .deadline_owner()
-                                                .unwrap(),
-                                            DeadlineKind::TtyKey
-                                        )
-                                );
-                            });
-                        observed.set(true);
-                        PromptResult::PROMPT_CLOSE
-                    })),
-                    ..PromptOptions::default()
-                },
-            );
-            core.ui_borrow()
-                .with_client_and_view_mut(client, |client, view| {
-                    view.install_prompt(prompt);
-                    let tty = client.tty_mut();
-                    tty.feed_input(b"xtail");
-                    tty.insert_flags(TtyFlags::KEY_TIMER);
-                    tty.arm_deadline(
-                        core.mux_borrow()
-                            .deadlines(),
-                        DeadlineKind::TtyKey,
-                        std::time::Duration::from_secs(1),
-                    );
-                })
-                .unwrap();
-            assert!(terminal_input_next(core, client));
-            assert!(called.get());
-            core.client_borrow()
-                .with_clients(|clients| {
-                    assert_eq!(
-                        clients
-                            .client(client)
-                            .unwrap()
-                            .tty()
-                            .input(),
-                        b"tail"
-                    )
-                });
-        }
-
-        /// C tty-keys.c:1387–1394: request callbacks precede the live query re-check, buffer add and cancellation.
-        #[test]
-        fn clipboard_request_notification_can_change_whether_the_query_is_completed() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            for queried_after_callback in [false, true] {
-                let fixture = PaneFixture::new(1);
-                let core = fixture.core();
-                let clients = core.client_borrow();
-                let mux = core.mux_borrow();
-                let globals = mux.globals();
-                let client = clients.with_clients(|clients| clients.client_keys()[0]);
-                install_decoder(core, client);
-                globals
-                    .global_options()
-                    .borrow_mut()
-                    .set_number(b"set-clipboard", 2);
-                globals
-                    .global_options()
-                    .borrow_mut()
-                    .set_number(b"get-clipboard", 3);
-                crate::emulator::test_support::input::refresh_settings(core);
-                clients.with_clients_mut(|clients| {
-                    let tty = clients
-                        .client_mut(client)
-                        .unwrap()
-                        .tty_mut();
-                    tty.insert_flags(TtyFlags::STARTED);
-                    tty.term_mut()
-                        .apply(b"Ms=M%p1%s;%p2%s;", false);
-                });
-                fixture.parse(b"\x1b]52;c;?\x07");
-                // A pane request and the user's paste-buffer query have independent lifetimes.
-                client_terminal::clipboard_query(core.server_borrow(), client);
-                let owner = clients.with_clients_mut(|clients| {
-                    let tty = clients
-                        .client_mut(client)
-                        .unwrap()
-                        .tty_mut();
-                    if queried_after_callback {
-                        tty.remove_flags(TtyFlags::OSC52_QUERY);
-                    }
-                    tty.insert_flags(TtyFlags::KEY_TIMER);
-                    tty.feed_input(b"\x1b]52;c;eA==\x07tail");
-                    tty.native()
-                        .deadline_owner()
-                        .unwrap()
-                });
-                assert!(
-                    mux.deadlines()
-                        .is_armed(owner, DeadlineKind::TtyClipboard)
-                );
-                let calls = Rc::new(Cell::new(0));
-                let observed = Rc::clone(&calls);
-                let sink = Events::new(
-                    core.events_borrow()
-                        .dispatch(),
-                )
-                .add_sink(
-                    b"paste-buffer-changed",
-                    probe::sink(move |event| {
-                        let server = event.server();
-                        let clients = server.clients();
-                        let mux = server.mux();
-                        let deadlines = mux
-                            .deadlines()
-                            .records();
-                        let call = observed.get();
-                        observed.set(call + 1);
-                        clients.with_clients_mut(|clients| {
-                            let client = clients
-                                .client_mut(client)
-                                .unwrap();
-                            assert!(
-                                client
-                                    .input_requests()
-                                    .is_empty(),
-                                "request unlinked before its reply callback"
-                            );
-                            let tty = client.tty_mut();
-                            assert_eq!(tty.input(), b"\x1b]52;c;eA==\x07tail");
-                            assert!(
-                                !tty.flags()
-                                    .contains(TtyFlags::KEY_TIMER)
-                            );
-                            assert!(
-                                deadlines
-                                    .borrow()
-                                    .is_armed(owner, DeadlineKind::TtyClipboard)
-                            );
-                            if call == 0 {
-                                assert_eq!(
-                                    tty.flags()
-                                        .contains(TtyFlags::OSC52_QUERY),
-                                    !queried_after_callback
-                                );
-                                if queried_after_callback {
-                                    tty.insert_flags(TtyFlags::OSC52_QUERY);
-                                } else {
-                                    tty.remove_flags(TtyFlags::OSC52_QUERY);
-                                }
-                            }
-                        });
-                    }),
-                );
-                assert!(terminal_input_next(core, client));
-                assert_eq!(calls.get(), if queried_after_callback { 2 } else { 1 });
-                let formats = core.format_borrow();
-                assert_eq!(
-                    formats
-                        .buffers()
-                        .buffers()
-                        .len(),
-                    calls.get()
-                );
-                assert_eq!(fixture.replies(), b"\x1b]52;c;eA==\x07");
-                assert_eq!(
-                    mux.deadlines()
-                        .is_armed(owner, DeadlineKind::TtyClipboard),
-                    !queried_after_callback
-                );
-                clients.with_clients(|clients| {
-                    let tty = clients
-                        .client(client)
-                        .unwrap()
-                        .tty();
-                    assert!(
-                        !tty.flags()
-                            .contains(TtyFlags::OSC52_QUERY)
-                    );
-                    assert_eq!(tty.input(), b"tail");
-                });
-                Events::new(
-                    core.events_borrow()
-                        .dispatch(),
-                )
-                .remove_sink(sink);
-            }
-        }
-
-        /// C tty-keys.c:1387–1394,1006: a reentrant removal must not cancel or drain a replacement client.
-        #[test]
-        fn clipboard_callback_removal_does_not_commit_to_a_reused_client_slot() {
-            let fixture = Fixture::new();
-            let core = fixture.core();
-            let clients = core.client_borrow();
-            let globals = core
-                .mux_borrow()
-                .globals();
-            for name in [b"buffer-limit".as_slice(), b"theme"] {
-                globals
-                    .global_options()
-                    .borrow_mut()
-                    .set_default(crate::config::options::OptionDef::find(name).unwrap(), None);
-            }
-            let client = fixture.client_key();
-            let session = crate::client::test_support::session(core, b"clipboard-removal");
-            clients.with_registry_and_clients_mut(|models, clients| {
-                clients
-                    .client_mut(client)
-                    .unwrap()
-                    .set_session(models.session(session));
-            });
-            fixture.with_registered_tty(|tty| {
-                tty.insert_flags(TtyFlags::OSC52_QUERY | TtyFlags::KEY_TIMER);
-                tty.feed_input(b"\x1b]52;c;eA==\x07");
-            });
-            let replacement = Rc::new(Cell::new(None));
-            let installed = Rc::clone(&replacement);
-            let sink = Events::new(
-                core.events_borrow()
-                    .dispatch(),
-            )
-            .add_sink(
-                b"paste-buffer-changed",
-                probe::sink(move |event| {
-                    let server = event.server();
-                    let clients = server.clients();
-                    let owner = clients.with_clients_mut(|clients| {
-                        let tty = clients
-                            .client(client)
-                            .unwrap()
-                            .tty();
-                        assert_eq!(tty.input(), b"\x1b]52;c;eA==\x07");
-                        assert!(
-                            tty.flags()
-                                .contains(TtyFlags::OSC52_QUERY)
-                        );
-                        assert!(clients.detach_client(client));
-                        assert_eq!(clients.unpin_client(client), Ok(0));
-                        clients
-                            .remove_client(client)
-                            .unwrap()
-                    });
-                    drop(owner);
-                    drop(
-                        server
-                            .ui()
-                            .views()
-                            .take(client),
-                    );
-                    let new = crate::client::test_support::register_client(
-                        server.ui(),
-                        b"replacement",
-                        ClientFlags::empty(),
-                        None,
-                    );
-                    clients.with_clients_mut(|clients| {
-                        let tty = clients
-                            .client_mut(new)
-                            .unwrap()
-                            .tty_mut();
-                        tty.insert_flags(TtyFlags::OSC52_QUERY | TtyFlags::KEY_TIMER);
-                        tty.feed_input(b"replacement-input");
-                    });
-                    installed.set(Some(new));
-                }),
-            );
-            assert!(terminal_input_next(core, client));
-            assert!(!terminal_input_next(core, client));
-            let replacement = replacement
-                .get()
-                .unwrap();
-            assert_ne!(replacement, client);
-            clients.with_clients(|clients| {
-                assert!(
-                    clients
-                        .client(client)
-                        .is_none()
-                );
-                let tty = clients
-                    .client(replacement)
-                    .unwrap()
-                    .tty();
-                assert_eq!(tty.input(), b"replacement-input");
-                assert!(
-                    tty.flags()
-                        .contains(TtyFlags::OSC52_QUERY | TtyFlags::KEY_TIMER)
-                );
-            });
-            Events::new(
-                core.events_borrow()
-                    .dispatch(),
-            )
-            .remove_sink(sink);
-        }
-
-        /// C tty-keys.c:1480–1481,1529–1532: feature bytes are queued before HAVE_DA/HAVE_SYNC is committed.
-        #[test]
-        fn feature_output_precedes_received_flags_at_the_real_output_boundary() {
-            use std::panic::{AssertUnwindSafe, catch_unwind};
-
-            for (wire, received) in
-                [(b"\x1b[?64;52c".as_slice(), TtyFlags::HAVE_DA), (b"\x1b[?2026;2$y", TtyFlags::HAVE_SYNC)]
-            {
-                let fixture = PaneFixture::new(1);
-                let core = fixture.core();
-                let clients = core.client_borrow();
-                let client = clients.with_clients(|clients| clients.client_keys()[0]);
-                install_decoder(core, client);
-                clients.with_clients_mut(|clients| {
-                    let tty = clients
-                        .client_mut(client)
-                        .unwrap()
-                        .tty_mut();
-                    tty.term_mut()
-                        .apply(b"Enesc=feature-output", false);
-                    tty.feed_input(wire);
-                });
-                // The existing log cell is a failpoint after queueing bytes, with no fake output host.
-                let tty_log = clients
-                    .tty()
-                    .tty_log();
-                let log = tty_log.borrow_mut();
-                assert!(catch_unwind(AssertUnwindSafe(|| terminal_input_next(core, client))).is_err());
-                drop(log);
-                clients.with_clients(|clients| {
-                    let tty = clients
-                        .client(client)
-                        .unwrap()
-                        .tty();
-                    assert_eq!(tty.output_len(), b"feature-output".len());
-                    assert!(
-                        !tty.flags()
-                            .contains(received)
-                    );
-                    assert_eq!(tty.input(), wire);
-                });
-                assert_eq!(crate::tty::test_support::tty_bytes(core, client), b"feature-output");
-                assert!(terminal_input_next(core, client));
-                clients.with_clients(|clients| {
-                    let client = clients
-                        .client(client)
-                        .unwrap();
-                    assert!(
-                        client
-                            .tty()
-                            .flags()
-                            .contains(received)
-                    );
-                    assert!(
-                        client
-                            .flags()
-                            .contains(ClientFlags::ALL_REDRAW)
-                    );
-                    assert!(
-                        client
-                            .tty()
-                            .input()
-                            .is_empty()
-                    );
-                });
-            }
-        }
-
-        /// C tty-keys.c:1787–1788: even an unchanged valid colour reply propagates the session theme.
-        #[test]
-        fn unchanged_colour_reply_still_marks_the_session_panes_for_theme_update() {
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            let clients = core.client_borrow();
-            let client = clients.with_clients(|clients| clients.client_keys()[0]);
-            install_decoder(core, client);
-            clients.with_clients_mut(|clients| {
-                let tty = clients
-                    .client_mut(client)
-                    .unwrap()
-                    .tty_mut();
-                let _ = tty.record_colours(TtyFlags::empty(), Some(Colour::Rgb(0x11, 0x22, 0x33)), None);
-                tty.insert_flags(TtyFlags::WAIT_FOREGROUND);
-                tty.feed_input(b"\x1b]10;#112233\x07");
-            });
-            mux.screens()
-                .remove_flags(fixture.pane(), crate::emulator::pane_screens::ScreenFlags::THEMECHANGED);
-
-            assert!(terminal_input_next(core, client));
-
-            assert!(
-                mux.screens()
-                    .flags(fixture.pane())
-                    .contains(crate::emulator::pane_screens::ScreenFlags::THEMECHANGED)
-            );
-            clients.with_clients(|clients| {
-                let tty = clients
-                    .client(client)
-                    .unwrap()
-                    .tty();
-                assert_eq!(tty.reported_colours(), (Some(Colour::Rgb(0x11, 0x22, 0x33)), None));
-                assert!(
-                    !tty.flags()
-                        .contains(TtyFlags::WAIT_FOREGROUND)
-                );
-                assert!(
-                    tty.input()
-                        .is_empty()
-                );
-            });
-        }
-
-        #[test]
-        fn no_session_discards_all_input_without_applying_replies() {
-            let fixture = Fixture::new();
-            let flags = TtyFlags::KEY_TIMER | TtyFlags::WINSIZE_QUERY;
-            fixture.with_registered_tty(|tty| {
-                tty.insert_flags(flags);
-                tty.feed_input(b"\x1b[8;17;61t\x1b[Oremaining");
-            });
-            assert!(terminal_input_next(fixture.core(), fixture.client_key()));
-            fixture.with_registered_tty(|tty| {
-                assert!(
-                    tty.input()
-                        .is_empty()
-                );
-                assert_eq!(tty.flags(), TtyFlags::WINSIZE_QUERY);
-                assert_eq!(
-                    tty.size(),
-                    Size {
-                        width: 80,
-                        height: 24
-                    }
-                );
-            });
-            assert!(!terminal_input_next(fixture.core(), fixture.client_key()));
-        }
+        use crate::tty::test_support::TtyFixture;
 
         /// Given an unknown decoded key, when dispatched, then no client action consumes it.
         #[test]
         fn unknown_keys_leave_terminal_input_untouched() {
             // Given
-            let fixture = Fixture::new();
-            fixture.with_registered_tty(|tty| tty.feed_input(b"pending"));
+            let fixture = TtyFixture::new();
+            fixture.with_tty(|tty| tty.feed_input(b"pending"));
             // When
-            fixture
-                .core()
-                .server_borrow()
-                .with_terminal_input(fixture.client_key(), |input| {
-                    fixture.with_registered_tty(|tty| {
-                        let prepared = PreparedTerminalKey {
-                            next: NextKey::key(0, Key::UNKNOWN),
-                            reply: ReplyAction::None,
-                        };
-                        let step = input
-                            .keys()
-                            .take_key(tty, prepared, b"unknown");
-                        assert!(
-                            step.event
-                                .is_none()
-                        );
-                    });
-                });
+            fixture.with_tty(|tty| {
+                let prepared = PreparedTerminalKey {
+                    next: NextKey::key(0, Key::UNKNOWN),
+                    reply: ReplyAction::None,
+                };
+                let step = fixture
+                    .keys()
+                    .take_key(tty, prepared, b"unknown");
+                assert!(
+                    step.event
+                        .is_none()
+                );
+            });
             // Then
-            fixture.with_registered_tty(|tty| assert_eq!(tty.input(), b"pending"));
-        }
-
-        /// Given sequential colour replies, when committed, then flags and colours follow each complete snapshot.
-        #[test]
-        fn colour_replies_commit_foreground_background_and_wait_flags_together() {
-            // Given
-            let fixture = Fixture::new();
-            let core = fixture.core();
-            let theme = crate::config::options::OPTIONS_TABLE
-                .iter()
-                .find(|entry| entry.name == "theme")
-                .unwrap();
-            let globals = core
-                .mux_borrow()
-                .globals();
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_default(theme, None);
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_number(b"theme", 1);
-            let foreground = Some(Colour::Rgb(0x12, 0x34, 0x56));
-            let background = Some(Colour::Rgb(0x65, 0x43, 0x21));
-            // When / Then
-            for (flags, fg, bg) in [
-                (TtyFlags::WAIT_BACKGROUND | TtyFlags::HAVE_DA, foreground, None),
-                (TtyFlags::HAVE_DA, foreground, background),
-                (TtyFlags::HAVE_DA | TtyFlags::HAVE_SYNC, None, background),
-            ] {
-                core.server_borrow()
-                    .with_terminal_input(fixture.client_key(), |input| {
-                        input.reply(ReplyAction::Colours {
-                            flags,
-                            foreground: fg,
-                            background: bg,
-                        });
-                    });
-                fixture.with_registered_tty(|tty| {
-                    assert_eq!(tty.flags(), flags, "reply flags {flags:?}");
-                    assert_eq!(tty.reported_colours(), (fg, bg), "reply colours {fg:?}, {bg:?}");
-                });
-            }
+            fixture.with_tty(|tty| assert_eq!(tty.input(), b"pending"));
         }
 
         /// Given a queued clipboard query, when invalid base64 arrives, then the query remains outstanding.
         #[test]
         fn malformed_clipboard_keeps_the_query_pending() {
             // Given
-            let fixture = Fixture::new();
-            fixture.with_registered_tty(|tty| tty.insert_flags(TtyFlags::OSC52_QUERY));
+            let fixture = TtyFixture::new();
+            fixture.with_tty(|tty| tty.insert_flags(TtyFlags::OSC52_QUERY));
             // When
             let parsed = tty_keys_clipboard(b"\x1b]52;c;!\x07");
             // Then
@@ -2455,97 +1712,28 @@ mod tests {
                 "complete malformed reply is consumed"
             );
             assert!(
-                fixture.with_registered_tty(|tty| tty
+                fixture.with_tty(|tty| tty
                     .flags()
                     .contains(TtyFlags::OSC52_QUERY)),
                 "invalid base64 cannot finish the query"
             );
         }
-
-        /// Given two size replies, when one key is consumed, then the second reply and the input allocation survive.
-        #[test]
-        fn consuming_a_reply_preserves_the_remaining_input_and_capacity() {
-            // Given
-            let fixture = Fixture::new();
-            let core = fixture.core();
-            let session = crate::client::test_support::session(core, b"size-replies");
-            core.client_borrow()
-                .with_registry_and_clients_mut(|models, clients| {
-                    clients
-                        .client_mut(fixture.client_key())
-                        .unwrap()
-                        .set_session(models.session(session));
-                });
-            let capacity = fixture.with_registered_tty(|tty| {
-                tty.insert_flags(TtyFlags::WINSIZE_QUERY);
-                tty.feed_input(b"\x1b[8;24;80t\x1b[4;480;640t");
-                let (_, _, _, input) = tty.key_decoder_parts();
-                input.capacity()
-            });
-            // When
-            let consumed = terminal_input_next(core, fixture.client_key());
-            // Then
-            assert!(consumed, "complete character size reply");
-            fixture.with_registered_tty(|tty| {
-                assert_eq!(tty.input(), b"\x1b[4;480;640t", "only the first reply is drained");
-                let (_, _, _, input) = tty.key_decoder_parts();
-                assert_eq!(input.capacity(), capacity, "input capacity is reused");
-                assert_eq!(
-                    tty.size(),
-                    Size {
-                        width: 80,
-                        height: 24
-                    },
-                    "reported size committed"
-                );
-            });
-
-            // A new transport epoch on the same client must not consume the old decoder's drain authority.
-            core.client_borrow()
-                .with_clients_mut(|clients| {
-                    clients
-                        .client_mut(fixture.client_key())
-                        .unwrap()
-                        .set_session(None);
-                });
-            let step = core
-                .server_borrow()
-                .with_terminal_input(fixture.client_key(), |input| input.prepare())
-                .unwrap();
-            fixture.with_registered_tty(|tty| {
-                let resource = test_support::resource(2);
-                let source = test_support::resource_epoch(resource, test_support::INITIAL_EPOCH);
-                tty.native_mut()
-                    .register(source, Rc::new(crate::runtime::flow::TransportProgress::default()));
-                tty.feed_input(b"replacement");
-            });
-            let (_event, drain) = step.into_parts();
-            core.server_borrow()
-                .with_terminal_input(fixture.client_key(), |input| input.finish(drain));
-            fixture.with_registered_tty(|tty| {
-                assert_eq!(tty.input(), b"\x1b[4;480;640treplacement", "a replaced terminal is not drained");
-            });
-        }
     }
 
     mod escape_sequences {
         use super::{NextKey, ReplyAction, ReplyKind, tty_keys_decode};
-        use crate::app::core::test_support::test_core;
-        use crate::app::test_support::terminal_input_next;
         use crate::kernel::colour::Colour;
-        use crate::kernel::geometry::Size;
         use crate::kernel::key::{Key, KeyModifiers};
-        use crate::runtime::test_support;
         use crate::tty::keys::key_trie::KeyTrie;
         use crate::tty::term::TermCaps;
-        use crate::tty::test_support::Fixture;
+        use crate::tty::test_support::TtyFixture;
         use crate::tty::{Tty, TtyFlags};
 
         #[test]
         fn reports_keep_their_escape_at_every_split() {
-            let core = test_core();
-            let mux = core.mux_borrow();
-            let formats = core.format_borrow();
+            let fixture = TtyFixture::new();
+            let mux = fixture.mux();
+            let emulator = fixture.emulator();
             let term = TermCaps::new(b"replies", None);
             let mut tty = Tty::new();
             let globals = mux.globals();
@@ -2553,7 +1741,7 @@ mod tests {
                 .global_options()
                 .borrow()
                 .array_items(b"user-keys");
-            tty.replace_key_trie(KeyTrie::for_terminal(formats.characters(), user_keys, &term));
+            tty.replace_key_trie(KeyTrie::for_terminal(emulator.characters(), user_keys, &term));
             let flags = TtyFlags::WINSIZE_QUERY | TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND;
             tty.insert_flags(flags);
             tty.record_mouse(4, 7, 1);
@@ -2600,7 +1788,7 @@ mod tests {
                             .clear();
                         tty.feed_input(&wire[..cut]);
                         let (next, action) =
-                            tty_keys_decode((mux.widths(), formats.characters()), &mut tty, false, b"split");
+                            tty_keys_decode((mux.widths(), emulator.characters()), &mut tty, false, b"split");
                         assert!(matches!(next, NextKey::Partial), "{wire:?} split at {cut}: {next:?}");
                         assert!(matches!(action, ReplyAction::None), "partial effect at {cut}");
                         assert_eq!(tty.flags(), flags);
@@ -2613,7 +1801,7 @@ mod tests {
                     tty.feed_input(&wire);
                     if prefixed {
                         let (next, action) =
-                            tty_keys_decode((mux.widths(), formats.characters()), &mut tty, false, b"escape");
+                            tty_keys_decode((mux.widths(), emulator.characters()), &mut tty, false, b"escape");
                         assert!(
                             matches!(next, NextKey::Complete { size: 1, key, .. } if key == Key::from_char('\u{1b}')),
                             "{wire:?}: {next:?}"
@@ -2625,7 +1813,7 @@ mod tests {
                     }
                     for expired in [false, true] {
                         let (next, _) = tty_keys_decode(
-                            (mux.widths(), formats.characters()),
+                            (mux.widths(), emulator.characters()),
                             &mut tty,
                             expired,
                             b"complete",
@@ -2644,9 +1832,9 @@ mod tests {
 
         #[test]
         fn ordinary_meta_keys_and_expired_prefixes_keep_the_c_fallback() {
-            let core = test_core();
-            let mux = core.mux_borrow();
-            let formats = core.format_borrow();
+            let fixture = TtyFixture::new();
+            let mux = fixture.mux();
+            let emulator = fixture.emulator();
             let mut term = TermCaps::new(b"keys", None);
             term.apply(b"kdch1=\\E[3~", true);
             let mut tty = Tty::new();
@@ -2655,7 +1843,7 @@ mod tests {
                 .global_options()
                 .borrow()
                 .array_items(b"user-keys");
-            tty.replace_key_trie(KeyTrie::for_terminal(formats.characters(), user_keys, &term));
+            tty.replace_key_trie(KeyTrie::for_terminal(emulator.characters(), user_keys, &term));
             for (wire, size, key) in [
                 (b"\x1b\x1b".as_slice(), 2, Key::from_char('\u{1b}') | KeyModifiers::META),
                 (b"\x1b]", 2, Key::from_char(']') | KeyModifiers::META),
@@ -2672,7 +1860,7 @@ mod tests {
                     .clear();
                 tty.feed_input(wire);
                 let (next, action) =
-                    tty_keys_decode((mux.widths(), formats.characters()), &mut tty, true, b"expired");
+                    tty_keys_decode((mux.widths(), emulator.characters()), &mut tty, true, b"expired");
                 assert!(
                     matches!(next, NextKey::Complete { size: actual_size, key: actual_key, .. } if actual_size == size && actual_key == key),
                     "{wire:?}: {next:?}"
@@ -2684,13 +1872,13 @@ mod tests {
                 .global_options()
                 .borrow()
                 .array_items(b"user-keys");
-            tty.replace_key_trie(KeyTrie::for_terminal(formats.characters(), user_keys, &term));
+            tty.replace_key_trie(KeyTrie::for_terminal(emulator.characters(), user_keys, &term));
             tty.key_decoder_parts()
                 .3
                 .clear();
             tty.feed_input(b"\x1b\x1b[3~");
             let (next, action) =
-                tty_keys_decode((mux.widths(), formats.characters()), &mut tty, true, b"missing");
+                tty_keys_decode((mux.widths(), emulator.characters()), &mut tty, true, b"missing");
             assert!(
                 matches!(next, NextKey::Complete { size: 2, key, .. } if key == Key::from_char('\u{1b}') | KeyModifiers::META)
             );
@@ -2699,9 +1887,9 @@ mod tests {
 
         #[test]
         fn discarded_mouse_reports_preserve_escape_and_mouse_history() {
-            let core = test_core();
-            let mux = core.mux_borrow();
-            let formats = core.format_borrow();
+            let fixture = TtyFixture::new();
+            let mux = fixture.mux();
+            let emulator = fixture.emulator();
             let term = TermCaps::new(b"mouse", None);
             let mut tty = Tty::new();
             let globals = mux.globals();
@@ -2709,7 +1897,7 @@ mod tests {
                 .global_options()
                 .borrow()
                 .array_items(b"user-keys");
-            tty.replace_key_trie(KeyTrie::for_terminal(formats.characters(), user_keys, &term));
+            tty.replace_key_trie(KeyTrie::for_terminal(emulator.characters(), user_keys, &term));
             tty.record_mouse(4, 7, 1);
             for report in [b"\x1b[<35;0;3M".as_slice(), b"\x1b[<64;3;3m"] {
                 tty.key_decoder_parts()
@@ -2717,7 +1905,7 @@ mod tests {
                     .clear();
                 tty.feed_input(&[b"\x1b".as_slice(), report].concat());
                 let (next, action) =
-                    tty_keys_decode((mux.widths(), formats.characters()), &mut tty, false, b"ignored");
+                    tty_keys_decode((mux.widths(), emulator.characters()), &mut tty, false, b"ignored");
                 assert!(
                     matches!(next, NextKey::Complete { size: 1, key, .. } if key == Key::from_char('\u{1b}'))
                 );
@@ -2726,120 +1914,17 @@ mod tests {
                     .3
                     .drain(..1);
                 let (next, _) =
-                    tty_keys_decode((mux.widths(), formats.characters()), &mut tty, false, b"ignored");
+                    tty_keys_decode((mux.widths(), emulator.characters()), &mut tty, false, b"ignored");
                 assert!(matches!(next, NextKey::Discard { size } if size == report.len()));
                 assert_eq!(tty.last_mouse(), (4, 7, 1));
             }
         }
 
         #[test]
-        fn complete_mouse_and_paste_sequences_commit_only_after_the_preceding_escape() {
-            crate::app::driver::run_role(|| async {
-                let owner = test_core();
-                let core = owner.shared_state();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                let core = core.as_ref();
-                let clients = core.client_borrow();
-                let client = crate::client::test_support::register_test_client(core, b"input-state");
-                let with_tty = |use_tty: &mut dyn FnMut(&mut Tty)| {
-                    clients.with_clients_mut(|clients| {
-                        use_tty(
-                            clients
-                                .client_mut(client)
-                                .unwrap()
-                                .tty_mut(),
-                        )
-                    });
-                };
-                let session = crate::client::test_support::session(core, b"input-state");
-                let term = TermCaps::new(b"input-state", None);
-                with_tty(&mut |tty| {
-                    let resource = test_support::resource(1);
-                    let source = test_support::resource_epoch(resource, test_support::INITIAL_EPOCH);
-                    tty.native_mut()
-                        .register(source, std::rc::Rc::new(crate::runtime::flow::TransportProgress::default()));
-                    let globals = core
-                        .mux_borrow()
-                        .globals();
-                    let user_keys = globals
-                        .global_options()
-                        .borrow()
-                        .array_items(b"user-keys");
-                    tty.replace_key_trie(KeyTrie::for_terminal(
-                        core.format_borrow()
-                            .characters(),
-                        user_keys,
-                        &term,
-                    ));
-                });
-                for (report, expected_mouse, expected_paste) in [
-                    (b"\x1b[<35;3;3M".as_slice(), (2, 2, 35), false),
-                    (b"\x1b[<64;3;3m", (4, 7, 1), false),
-                    (b"\x1b[200~", (4, 7, 1), true),
-                ] {
-                    clients.with_registry_and_clients_mut(|models, clients| {
-                        clients
-                            .client_mut(client)
-                            .unwrap()
-                            .set_session(models.session(session));
-                    });
-                    with_tty(&mut |tty| {
-                        tty.record_mouse(4, 7, 1);
-                        tty.insert_flags(TtyFlags::KEY_TIMER);
-                        tty.feed_input(&[b"\x1b".as_slice(), report].concat());
-                    });
-                    assert!(terminal_input_next(core, client));
-                    with_tty(&mut |tty| {
-                        assert_eq!(tty.input(), report);
-                        assert_eq!(tty.last_mouse(), (4, 7, 1));
-                        assert!(
-                            !tty.flags()
-                                .contains(TtyFlags::BRACKET_PASTE)
-                        );
-                        tty.insert_flags(TtyFlags::KEY_TIMER);
-                    });
-                    assert!(terminal_input_next(core, client));
-                    with_tty(&mut |tty| {
-                        assert!(
-                            tty.input()
-                                .is_empty()
-                        );
-                        assert_eq!(tty.last_mouse(), expected_mouse);
-                        assert_eq!(
-                            tty.flags()
-                                .contains(TtyFlags::BRACKET_PASTE),
-                            expected_paste
-                        );
-                        assert!(
-                            !tty.flags()
-                                .contains(TtyFlags::KEY_TIMER)
-                        );
-                    });
-                    clients.with_clients_mut(|clients| {
-                        clients
-                            .client_mut(client)
-                            .unwrap()
-                            .set_session(None)
-                    });
-                    crate::command::queue::cmdq_next(
-                        core.command_borrow(),
-                        Some(client),
-                        &mut driver.io_context(),
-                    );
-                }
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
-        }
-
-        #[test]
         fn reply_payloads_are_owned_without_committing_terminal_state() {
-            let core = test_core();
-            let mux = core.mux_borrow();
-            let formats = core.format_borrow();
+            let fixture = TtyFixture::new();
+            let mux = fixture.mux();
+            let emulator = fixture.emulator();
             let mut tty = Tty::new();
             for (wire, kind) in [
                 (b"\x1b[?65;4;21;28;52c".as_slice(), ReplyKind::Primary),
@@ -2852,7 +1937,7 @@ mod tests {
                     .clear();
                 tty.feed_input(wire);
                 let (_, action) =
-                    tty_keys_decode((mux.widths(), formats.characters()), &mut tty, false, b"payload");
+                    tty_keys_decode((mux.widths(), emulator.characters()), &mut tty, false, b"payload");
                 let ReplyAction::Sequence {
                     kind: actual,
                     bytes,
@@ -2873,7 +1958,7 @@ mod tests {
                 .clear();
             tty.feed_input(b"\x1b]52;c;dGVzdA==\x07");
             let (_, action) =
-                tty_keys_decode((mux.widths(), formats.characters()), &mut tty, false, b"clipboard");
+                tty_keys_decode((mux.widths(), emulator.characters()), &mut tty, false, b"clipboard");
             let ReplyAction::Clipboard {
                 bytes,
                 selection,
@@ -2887,7 +1972,8 @@ mod tests {
                 .3
                 .clear();
             tty.feed_input(b"\x1b]4;1;rgb:ffff/0000/0000\x1b\\");
-            let (_, action) = tty_keys_decode((mux.widths(), formats.characters()), &mut tty, false, b"palette");
+            let (_, action) =
+                tty_keys_decode((mux.widths(), emulator.characters()), &mut tty, false, b"palette");
             assert!(matches!(
                 action,
                 ReplyAction::Palette {
@@ -2895,60 +1981,6 @@ mod tests {
                     colour: Colour::Rgb(255, 0, 0)
                 }
             ));
-        }
-
-        #[test]
-        fn colour_commit_cancels_the_timer_and_partial_input_does_not_apply() {
-            let fixture = Fixture::new();
-            let core = fixture.core();
-            let escape_time = crate::config::options::OptionDef::find(b"escape-time").unwrap();
-            let globals = core
-                .mux_borrow()
-                .globals();
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_default(escape_time, None);
-            let session = crate::client::test_support::session(core, b"colours");
-            core.client_borrow()
-                .with_registry_and_clients_mut(|models, clients| {
-                    clients
-                        .client_mut(fixture.client_key())
-                        .unwrap()
-                        .set_session(models.session(session));
-                });
-            fixture.with_registered_tty(|tty| {
-                tty.insert_flags(TtyFlags::WAIT_FOREGROUND | TtyFlags::KEY_TIMER);
-                tty.feed_input(b"\x1b]10;rgb:0000/0000/0000");
-            });
-            assert!(!terminal_input_next(core, fixture.client_key()));
-            fixture.with_registered_tty(|tty| {
-                assert_eq!(tty.reported_colours(), (None, None));
-                assert!(
-                    tty.flags()
-                        .contains(TtyFlags::WAIT_FOREGROUND | TtyFlags::KEY_TIMER)
-                );
-                tty.feed_input(b"\x07");
-            });
-            assert!(terminal_input_next(core, fixture.client_key()));
-            fixture.with_registered_tty(|tty| {
-                assert!(
-                    tty.input()
-                        .is_empty()
-                );
-                assert_eq!(tty.reported_colours(), (Some(Colour::Rgb(0, 0, 0)), None));
-                assert!(
-                    !tty.flags()
-                        .intersects(TtyFlags::KEY_TIMER | TtyFlags::WAIT_FOREGROUND)
-                );
-                assert_eq!(
-                    tty.size(),
-                    Size {
-                        width: 80,
-                        height: 24
-                    }
-                );
-            });
         }
     }
 
@@ -3020,27 +2052,6 @@ mod tests {
                 assert_eq!(flags, TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND);
             }
         }
-    }
-
-    #[test]
-    fn key_event_keeps_its_own_terminal_bytes() {
-        let mut terminal_input = vec![0x1b, b'[', b'A'];
-        let event = crate::client::from_terminal(TerminalKeyInput::new(
-            Key::NONE,
-            MouseEvent::default(),
-            terminal_input
-                .as_slice()
-                .into(),
-        ));
-
-        terminal_input.fill(0);
-
-        assert_eq!(
-            event
-                .bytes
-                .as_ref(),
-            b"\x1b[A"
-        );
     }
 
     mod feature_replies {
@@ -3229,7 +2240,7 @@ mod tests {
         //! recorded, and on hostile input.
 
         use super::super::*;
-        use crate::app::core::test_support::test_core;
+        use crate::tty::test_support::TtyFixture;
 
         /// Every truncation of each prefix, and each prefix followed by every
         /// string of up to `tail` bytes of `alphabet`.
@@ -3311,15 +2322,15 @@ mod tests {
         #[test]
         fn extended_unicode_key_matches_its_name() {
             // Given
-            let ctype = test_core();
+            let fixture = TtyFixture::new();
 
             // When
             let key = extended_key(
-                ctype
-                    .mux_borrow()
+                fixture
+                    .mux()
                     .widths(),
-                ctype
-                    .format_borrow()
+                fixture
+                    .emulator()
                     .characters(),
                 0x1f600,
                 1,
@@ -3330,11 +2341,11 @@ mod tests {
             assert_eq!(
                 key,
                 Key::from_name(
-                    ctype
-                        .mux_borrow()
+                    fixture
+                        .mux()
                         .widths(),
-                    ctype
-                        .format_borrow()
+                    fixture
+                        .emulator()
                         .characters(),
                     "😀".as_bytes()
                 )
@@ -3344,13 +2355,13 @@ mod tests {
 
         #[test]
         fn extended_keys_keep_the_c_rules() {
-            let core = crate::app::core::test_support::test_core();
+            let fixture = TtyFixture::new();
             let control_a = Key::from_char('a') | KeyModifiers::CTRL;
-            let widths = core
-                .mux_borrow()
+            let widths = fixture
+                .mux()
                 .widths();
-            let characters = core
-                .format_borrow()
+            let characters = fixture
+                .emulator()
                 .characters();
             assert_eq!(extended_key(widths, characters, 97, 5, None), Some(control_a));
             assert_eq!(extended_key(widths, characters, 9, 2, None), Some(Key::BTAB));
@@ -3360,7 +2371,7 @@ mod tests {
             // character `F4 90 80 80`, as the C build gives under its UTF-8 LC_CTYPE.
             assert_eq!(extended_key(widths, characters, 0x11_0000, 1, None), Some(Key::from(1_140_850_688_u64)));
             let mut terminal = Tty::new();
-            super::register_test_client(&mut terminal, &core, b"extended");
+            fixture.identify(&mut terminal);
             // The key number keeps its low 32 bits: 2^32 + 97 is `a`.
             assert_eq!(
                 tty_keys_extended_key(widths, characters, &terminal, b"\x1b[27;5;4294967393~", b"extended"),

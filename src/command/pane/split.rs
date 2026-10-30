@@ -875,19 +875,19 @@ mod tests {
 
     mod spawn_targets {
         use super::*;
-        use crate::client::test_support;
+        use crate::command::test_support::root::clients as test_support;
         use crate::kernel::target::ResolvedTarget;
 
         /// Given registered targets, when preparing a spawn, then their keys survive the borrow and empty targets clear them.
         #[test]
         fn registry_targets_preserve_and_clear_spawn_keys() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let mux = core.mux_borrow();
-            let (window, pane, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            let (window, pane, _) = crate::command::test_support::root::split_window(&core, 81, 24);
             let session = test_support::session(&core, b"split");
             let winlink = mux.with_registry_mut(|registry| {
-                crate::mux::window::WinLinksMut::new(registry)
+                crate::mux::test_support::win_links_mut::new(registry)
                     .add_winlink(session, 0)
                     .unwrap()
             });
@@ -929,13 +929,13 @@ mod tests {
 
     mod mouse_targets {
         use super::*;
-        use crate::client::test_support::register_test_client;
+        use crate::command::test_support::root::clients::register_test_client;
 
         /// Given no drag pane, when a split drag continues, then the installed handler is left unchanged.
         #[test]
         fn an_unset_pane_keeps_the_drag_handler() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let client = register_test_client(&core, b"split");
             core.client_borrow()
                 .with_clients_mut(|clients| {
@@ -969,8 +969,8 @@ mod tests {
         #[test]
         fn tiled_panes_stop_floating_drags_without_changing_geometry() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let (_, pane, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            let core = crate::command::test_support::test_core();
+            let (_, pane, _) = crate::command::test_support::root::split_window(&core, 81, 24);
             let client = register_test_client(&core, b"split");
             let (id, size, position) = core
                 .mux_borrow()
@@ -987,7 +987,7 @@ mod tests {
                 });
             core.client_borrow()
                 .with_registry_and_clients_mut(|models, clients| {
-                    let _ = models.index_pane(pane);
+                    let _ = crate::mux::test_support::model_registry::index_pane(models, pane);
                     let tty = clients
                         .client_mut(client)
                         .unwrap()
@@ -1022,7 +1022,7 @@ mod tests {
         #[test]
         fn missing_panes_stop_floating_drags() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let client = register_test_client(&core, b"split");
             core.client_borrow()
                 .with_clients_mut(|clients| {

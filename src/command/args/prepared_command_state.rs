@@ -220,12 +220,13 @@ pub(crate) mod tests {
 
     pub(crate) mod preparation {
         use super::*;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support::{register_test_client_with_session, session};
         use crate::command::queue::queues::CommandQueues;
         use crate::command::queue::{CmdCtx, cmdq_next};
         use crate::command::table::{CmdExec, CmdResult};
+        use crate::command::test_support::root::clients::{register_test_client_with_session, session};
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::kernel::queue_item::QueueFlow;
+        use crate::language::test_support::command_from_spec;
         use crate::language::{ArgString, ArgValue, ArgumentParseKind, ArgumentParseSpec};
         use crate::language::{CmdEntryFlags, CmdList, Command, CommandId, CommandSpec, CommandTargetSpec};
         use crate::queue::cmdq_get_command;
@@ -399,12 +400,12 @@ pub(crate) mod tests {
         #[test]
         fn block_early_return_and_text_pin_lifetimes_follow_the_preparation_trace() {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let clients = core.client_borrow();
-                crate::command::test_support::initialize_options(&core);
+                crate::command::test_support::initialize_options(core.mux_borrow());
                 let session = session(&core, b"prepared-session");
-                crate::command::test_support::link_window(&core, session, 0, b"prepared-window");
+                crate::command::test_support::link_window(core.server_borrow(), session, 0, b"prepared-window");
                 let client = register_test_client_with_session(&core, b"prepared-trace", session);
                 let block = crate::command::parser::parse(core.command_borrow(), b"display-message block", None)
                     .unwrap();
@@ -430,7 +431,7 @@ pub(crate) mod tests {
                     core.mux_borrow()
                         .widths(),
                 );
-                list.append(Command::new(
+                list.append(command_from_spec(
                     &PREPARE_TRACE_ENTRY,
                     args,
                     Some(std::rc::Rc::from(b"prepare-source".as_slice())),
@@ -440,7 +441,7 @@ pub(crate) mod tests {
                 let item = clients
                     .admission()
                     .append(Some(client), cmdq_get_command(std::rc::Rc::new(list), None));
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 assert_eq!(
                     cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()),
                     0,
@@ -472,7 +473,7 @@ pub(crate) mod tests {
         use crate::kernel::error::Message;
         use crate::language::{CmdListPrint, CmdParseFlags};
 
-        let core = crate::app::core::test_support::test_core();
+        let core = crate::command::test_support::test_core();
         let mut prepared = PreparedCommand::default();
         prepared
             .origin_mut()

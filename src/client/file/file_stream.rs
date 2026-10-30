@@ -63,9 +63,9 @@ impl FileStream {
 mod tests {
     mod wire {
         use super::super::FileStream;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::app::test_support::connect_client;
+        use crate::client::test_support::ClientFixture;
         use crate::client::{Client, ClientView};
+        use crate::runtime::test_support::run_local;
         use soma_tmux_ipc::{MessageType, WIRE_HEADER_LEN, message};
         use std::io::{self, Read};
         use std::os::unix::net::UnixStream;
@@ -74,16 +74,15 @@ mod tests {
         /// Read data at the wire limit keeps the stream and every raw byte across two frames.
         #[test]
         fn read_data_frames_split_at_the_data_limit() {
-            run_role(|| async {
+            run_local(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
                 let (socket, mut peer) = UnixStream::pair().unwrap();
                 peer.set_nonblocking(true)
                     .unwrap();
-                let client = connect_client(&core, &mut driver, socket.into());
-                let sender = ClientView::new(core.client_borrow(), client)
+                let client = transport.connect(clients, socket.into());
+                let sender = ClientView::new(clients, client)
                     .read(Client::peer_sender)
                     .unwrap();
                 assert_eq!(message::MAX_DATA_LEN, 16_364);
@@ -93,7 +92,7 @@ mod tests {
 
                 // When
                 FileStream::new(23).send_read(Some(&sender), &bytes);
-                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(sender.id()))
+                tokio::time::timeout(Duration::from_secs(2), transport.flush_outbound(sender.id()))
                     .await
                     .unwrap()
                     .unwrap();
@@ -137,10 +136,6 @@ mod tests {
                         .kind(),
                     io::ErrorKind::WouldBlock
                 );
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
         }

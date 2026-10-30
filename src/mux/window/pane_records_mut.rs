@@ -245,9 +245,30 @@ impl<'a> PaneRecordsMut<'a> {
     }
 }
 
+/// Test hooks other crates' tests use as well, so they sit outside `mod tests`; nothing here is widened for them.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::PaneRecordsMut;
+    use crate::kernel::model_key::{PaneKey, WindowKey};
+    use crate::mux::ModelRegistry;
+    use crate::mux::spawn::SpawnFlags;
+
+    /// Inserts a registered pane into the window's pane order and stacking, without assigning a layout.
+    pub fn insert_pane_order(
+        registry: &mut ModelRegistry,
+        window: WindowKey,
+        pane: PaneKey,
+        other: Option<PaneKey>,
+        flags: SpawnFlags,
+    ) {
+        PaneRecordsMut::new(registry).insert_pane_order(window, pane, other, flags);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mux::test_support::MuxFixture;
 
     mod lost_selection {
         use super::*;
@@ -256,9 +277,10 @@ mod tests {
         #[test]
         fn losing_the_modal_pane_restores_the_previous_selection() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let (window, left, right) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-            core.mux_borrow()
+            let fixture = MuxFixture::new();
+            let (window, left, right) = fixture.split_window(81, 24);
+            fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     let owner = registry
                         .window_mut(window)
@@ -292,9 +314,10 @@ mod tests {
         #[test]
         fn losing_the_remembered_pane_clears_the_modal_fallback() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let (window, left, right) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-            core.mux_borrow()
+            let fixture = MuxFixture::new();
+            let (window, left, right) = fixture.split_window(81, 24);
+            fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     let owner = registry
                         .window_mut(window)

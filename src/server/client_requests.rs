@@ -116,9 +116,10 @@ pub fn server_client_command_done(server: ServerBorrow<'_>, client_key: ClientKe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::test_support::test_core;
-    use crate::events::{Events, probe};
+    use crate::events::Events;
     use crate::kernel::geometry::Size;
+    use crate::server::test_support::ServerFixture;
+    use crate::server::test_support::probe;
 
     /// Given a registered client, when a resize is published, then old and new sizes are retained
     /// and the subscriber can re-enter the registry without a live sender borrow.
@@ -129,10 +130,13 @@ mod tests {
         use std::rc::Rc;
 
         // Given
-        let core = test_core();
-        let key = crate::client::test_support::register_test_client(&core, b"resized");
-        let client = core
-            .client_borrow()
+        let fixture = ServerFixture::new();
+        let server = fixture.borrow();
+        let key = fixture
+            .ui()
+            .client(b"resized");
+        let client = server
+            .clients()
             .with_clients_mut(|clients| {
                 let client = clients
                     .client_mut(key)
@@ -150,7 +154,8 @@ mod tests {
         let values = Rc::new(RefCell::new(BTreeMap::new()));
         let received = Rc::clone(&values);
         let sink = Events::new(
-            core.events_borrow()
+            server
+                .events()
                 .dispatch(),
         )
         .add_sink(
@@ -193,7 +198,7 @@ mod tests {
         );
 
         // When
-        fire_resized(core.server_borrow(), client, 80, 24);
+        fire_resized(server, client, 80, 24);
 
         // Then
         let values = values.borrow();
@@ -212,12 +217,13 @@ mod tests {
             );
         }
         Events::new(
-            core.events_borrow()
+            server
+                .events()
                 .dispatch(),
         )
         .remove_sink(sink);
-        let client = core
-            .client_borrow()
+        let client = server
+            .clients()
             .with_clients_mut(|clients| {
                 assert_eq!(clients.client_pins(client), Some(1), "payload retained a client pin");
                 assert!(
@@ -228,7 +234,7 @@ mod tests {
                         .contains(ClientFlags::FOCUSED)
                 );
                 assert!(clients.detach_client(client));
-                assert_eq!(clients.unpin_client(client), Ok(0));
+                assert_eq!(crate::client::test_support::client_registry::unpin_client(clients, client), Ok(0));
                 clients
                     .remove_client(client)
                     .unwrap()

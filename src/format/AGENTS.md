@@ -58,7 +58,7 @@
 - config list 测试在 `callbacks/server.rs`；start-command list 测试在 `callbacks/pane.rs`；logging 与
   fixed-float 对照在 `callbacks/format_table.rs`，其中 logging 测试覆盖 `expander.rs` 的日志兼容入口。
 - 跨测试文件复用的 fixture 只放在 `test_support.rs`。子进程过滤路径必须跟随测试的最终模块路径，
-  父测试使用 `assert_child_started` 检查子输出确实包含 `running 1 test`，不能只检查退出码。
+  子进程统一经 `soma_test_harness::ChildTest` 启动，它会确认子进程恰好跑了 1 个测试，不能只检查退出码。
 
 ## 局部约束
 

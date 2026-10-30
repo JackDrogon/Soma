@@ -473,13 +473,14 @@ impl<'a> ClientView<'a> {
 mod tests {
     mod state_borrows {
         use super::super::ClientView;
+        use super::ClientFixture;
         use std::panic::{AssertUnwindSafe, catch_unwind};
 
         #[test]
         fn shared_state_access_keeps_root_nested_read_assertions() {
-            let core = crate::app::core::test_support::test_core();
-            let key = crate::control::test_support::queued_client(&core);
-            let clients = core.client_borrow();
+            let fixture = ClientFixture::new();
+            let key = fixture.client(b"control-ordering");
+            let clients = fixture.borrow();
             clients.with_clients(|_| {
                 let view = ClientView::new(clients, key);
                 let root_read = catch_unwind(AssertUnwindSafe(|| clients.with_clients(|_| ())));
@@ -492,9 +493,9 @@ mod tests {
 
         #[test]
         fn exclusive_state_access_keeps_root_conflicts_and_drop_points() {
-            let core = crate::app::core::test_support::test_core();
-            let key = crate::control::test_support::queued_client(&core);
-            let client_pack = core.client_borrow();
+            let fixture = ClientFixture::new();
+            let key = fixture.client(b"control-ordering");
+            let client_pack = fixture.borrow();
             let view = ClientView::new(client_pack, key);
             client_pack.with_clients(|_| {
                 let root_write = catch_unwind(AssertUnwindSafe(|| client_pack.with_clients_mut(|_| ())));
@@ -517,114 +518,41 @@ mod tests {
 
     use super::ClientView;
     use crate::client::Client;
-    use crate::client::test_support;
+    use crate::client::test_support::ClientFixture;
     use crate::kernel::client_flags::ClientFlags;
-    use crate::kernel::error::{ClientError, Code};
     use bstr::BString;
 
-    mod opening {
-        use super::{BString, Client, ClientFlags};
-        use crate::kernel::error::Message;
-
-        /// Given a control client without a terminal, when opened, then no terminal is required.
-        #[test]
-        fn control_clients_skip_terminal_open() {
-            // Given
-            let mut client = Client::empty();
-            client.apply_flags(ClientFlags::CONTROL, ClientFlags::empty());
-            let core = crate::app::core::test_support::test_core();
-            let key = core
-                .client_borrow()
-                .with_clients_mut(|clients| clients.insert_client(client));
-
-            // When / Then
-            crate::server::client_terminal::open(core.server_borrow(), key).unwrap();
-        }
-
-        /// Given the server's controlling-terminal path, when opened, then the exact rejection bytes survive.
-        #[test]
-        fn server_terminal_refused() {
-            // Given
-            let mut client = Client::empty();
-            client
-                .terminal_mut()
-                .set_ttyname(BString::from("/dev/tty"));
-            let core = crate::app::core::test_support::test_core();
-            let key = core
-                .client_borrow()
-                .with_clients_mut(|clients| clients.insert_client(client));
-
-            // When / Then
-            let error = crate::server::client_terminal::open(core.server_borrow(), key).unwrap_err();
-            assert_eq!(error.message(), b"can't use /dev/tty");
-        }
-    }
-
     mod references {
-        use super::{Client, ClientFlags, ClientView};
-        use crate::app::core::CoreState;
-        use crate::kernel::DeferredFree;
+        use super::{Client, ClientFixture, ClientFlags};
         use crate::kernel::model_key::ClientKey;
 
         /// A detached client with the active-list owner's initial pin and no I/O resources.
-        fn retained_client(core: &CoreState) -> ClientKey {
-            let key = core
-                .client_borrow()
-                .with_clients_mut(|clients| {
-                    let key = clients.insert_client(Client::empty());
-                    let client = clients
-                        .client_mut(key)
-                        .expect("new client disappeared");
-                    client.set_registry_identity(core.handle(), key);
-                    assert!(clients.detach_client(key), "new client was not active");
-                    key
-                });
-            core.ui_borrow()
-                .views()
-                .register(key);
-            key
-        }
-
-        /// Given a retained client, when its final pin is released, then storage stays live until deferred free.
-        #[test]
-        fn final_release_queues_reclaim_without_removing_storage() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = retained_client(&core);
-            let clients = core.client_borrow();
-            ClientView::new(clients, key).retain();
-
-            // When / Then
-            ClientView::new(clients, key).release();
-            assert_eq!(core.deferred_free_turn_cutoff(64), 0, "nonfinal release queued reclaim");
-            ClientView::new(clients, key).release();
-            assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(0));
-            assert!(
-                clients.with_clients(|clients| clients
-                    .client(key)
-                    .is_some()),
-                "storage vanished early"
-            );
-            let mut cutoff = core.deferred_free_turn_cutoff(64);
-            assert_eq!(core.pop_deferred_free(&mut cutoff), Some(DeferredFree::Client(key)));
-            assert_eq!(core.pop_deferred_free(&mut cutoff), None, "reclaim was queued twice");
-
-            crate::server::client_lifecycle::free_deferred(core.server_borrow(), key);
-            assert!(
-                clients.with_clients(|clients| clients
-                    .client(key)
-                    .is_none()),
-                "reclaim kept storage"
-            );
+        fn retained_client(fixture: &ClientFixture) -> ClientKey {
+            let clients = fixture.borrow();
+            clients.with_clients_mut(|clients| {
+                let key = clients.insert_client(Client::empty());
+                let client = clients
+                    .client_mut(key)
+                    .expect("new client disappeared");
+                client.set_registry_identity(
+                    fixture
+                        .borrow()
+                        .root(),
+                    key,
+                );
+                assert!(clients.detach_client(key), "new client was not active");
+                key
+            })
         }
 
         /// Given a joined control close barrier, when completed, then exactly its owner pin is released.
         #[test]
         fn control_close_releases_only_the_barrier_pin() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = retained_client(&core);
-            core.client_borrow()
+            let fixture = ClientFixture::new();
+            let key = retained_client(&fixture);
+            fixture
+                .borrow()
                 .with_clients_mut(|clients| {
                     clients
                         .pin_client(key)
@@ -639,104 +567,43 @@ mod tests {
                 });
 
             // When
-            core.client_borrow()
+            fixture
+                .borrow()
                 .pins()
                 .release_closed_control(key);
 
             // Then
             assert_eq!(
-                core.client_borrow()
+                fixture
+                    .borrow()
                     .with_clients(|clients| clients.client_pins(key)),
                 Some(1)
             );
-            assert_eq!(core.deferred_free_turn_cutoff(64), 0, "barrier release reclaimed a retained client");
-        }
-
-        /// Given a detached client, when deferred free runs, then client storage is gone and both stores are usable.
-        #[test]
-        fn deferred_free_reclaims_client_and_leaves_model_registry_usable() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = retained_client(&core);
-            ClientView::new(core.client_borrow(), key).release();
-            let mut cutoff = core.deferred_free_turn_cutoff(64);
-            assert_eq!(core.pop_deferred_free(&mut cutoff), Some(DeferredFree::Client(key)));
-
-            // When
-            crate::server::client_lifecycle::free_deferred(core.server_borrow(), key);
-
-            // Then
-            assert!(
-                core.client_borrow()
-                    .with_clients(|clients| clients
-                        .client(key)
-                        .is_none()),
-                "reclaim kept storage"
-            );
-            assert!(
-                core.mux_borrow()
-                    .with_registry(|models| {
-                        models
-                            .first_session_key()
-                            .is_none()
-                    })
+            assert_eq!(
+                fixture
+                    .mux()
+                    .deferred_frees()
+                    .turn_cutoff(64),
+                0,
+                "barrier release reclaimed a retained client"
             );
         }
-    }
-
-    /// Given a peerless non-control client, when named flags toggle, then read-only remains sticky.
-    #[test]
-    fn set_flags_keeps_read_only_and_toggles_named_flags() {
-        // Given
-        let core = crate::app::core::test_support::shared_core();
-        let key = test_support::register_test_client(&core, b"flags");
-
-        // When
-        crate::server::client_flags::set_flags(core.server_borrow(), key, b"read-only,ignore-size,bogus");
-        // Then
-        assert_eq!(
-            core.client_borrow()
-                .with_clients(|clients| clients
-                    .client(key)
-                    .unwrap()
-                    .flags()),
-            ClientFlags::READ_ONLY | ClientFlags::IGNORE_SIZE,
-            "unknown flags must not affect a non-control client"
-        );
-
-        // When
-        crate::server::client_flags::set_flags(
-            core.server_borrow(),
-            key,
-            b"!read-only,!ignore-size,no-detach-on-destroy",
-        );
-        // Then
-        assert_eq!(
-            core.client_borrow()
-                .with_clients(|clients| clients
-                    .client(key)
-                    .unwrap()
-                    .flags()),
-            ClientFlags::READ_ONLY | ClientFlags::NO_DETACH_ON_DESTROY,
-            "read-only cannot be cleared once set"
-        );
     }
 
     mod peer_send {
-        use super::ClientView;
-        use crate::client::test_support::register_test_client;
+        use super::{ClientFixture, ClientView};
         use soma_tmux_ipc::message;
 
         /// Given a registered client without a peer, when a frame is sent, then sending fails.
         #[test]
         fn missing_peer_refused() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = register_test_client(&core, b"no-peer");
+            let fixture = ClientFixture::new();
+            let client = fixture.client(b"no-peer");
 
             // When / Then
             assert!(
-                ClientView::new(core.client_borrow(), client)
+                ClientView::new(fixture.borrow(), client)
                     .send(&message::Ready.encode())
                     .is_err()
             );
@@ -744,9 +611,15 @@ mod tests {
     }
 
     mod nesting {
-        use super::{BString, ClientView};
-        use crate::client::test_support::identify_environment;
+        use super::{BString, ClientFixture, ClientView};
+        use crate::client::{ClientBorrow, ClientIdentify};
         use crate::kernel::geometry::Size;
+        use crate::kernel::model_key::ClientKey;
+
+        fn identify_environment(clients: ClientBorrow<'_>, key: ClientKey, entry: &[u8]) {
+            let field = soma_tmux_ipc::message::IdentifyEnviron::decode(entry).unwrap();
+            ClientIdentify::new(clients, key).environ(field.entry);
+        }
 
         /// Given a raw-byte tty shared with a pane, when nesting is checked, then only indexed panes count.
         #[test]
@@ -754,18 +627,17 @@ mod tests {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            let key = crate::control::test_support::queued_client(&core);
-            let client = ClientView::new(core.client_borrow(), key);
+            let fixture = ClientFixture::new();
+            let key = fixture.client(b"control-ordering");
+            let client = ClientView::new(fixture.borrow(), key);
             client.update(|client| {
                 client
                     .terminal_mut()
                     .set_ttyname(BString::from(b"/dev/pts/\xff"))
             });
-            let pane = crate::mux::window::test_support::pane(&core, Size::default());
-            core.mux_borrow()
+            let pane = crate::mux::test_support::model_pane(fixture.mux(), Size::default());
+            fixture
+                .mux()
                 .with_pane_process_mut(pane, |record| {
                     record
                         .process_mut()
@@ -775,13 +647,16 @@ mod tests {
 
             // When / Then
             assert!(!client.is_nested(), "matching tty without TMUX was nested");
-            identify_environment(&core, &mut driver, key, b"TMUX=socket,42,0\0");
+            identify_environment(fixture.borrow(), key, b"TMUX=socket,42,0\0");
             assert!(client.is_nested(), "matching raw tty was not nested");
-            identify_environment(&core, &mut driver, key, b"TMUX=\0");
+            identify_environment(fixture.borrow(), key, b"TMUX=\0");
             assert!(!client.is_nested(), "empty TMUX was nested");
-            identify_environment(&core, &mut driver, key, b"TMUX=socket,42,0\0");
-            core.mux_borrow()
-                .with_registry_mut(|registry| registry.detach_pane_index(pane));
+            identify_environment(fixture.borrow(), key, b"TMUX=socket,42,0\0");
+            fixture
+                .mux()
+                .with_registry_mut(|registry| {
+                    crate::mux::test_support::model_registry::detach_pane_index(registry, pane)
+                });
             assert!(!client.is_nested(), "detached pane storage was nested");
         }
 
@@ -791,11 +666,9 @@ mod tests {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            let key = crate::control::test_support::queued_client(&core);
-            let client = ClientView::new(core.client_borrow(), key);
+            let fixture = ClientFixture::new();
+            let key = fixture.client(b"control-ordering");
+            let client = ClientView::new(fixture.borrow(), key);
             client.update(|client| {
                 client
                     .terminal_mut()
@@ -812,24 +685,23 @@ mod tests {
             });
             assert!(!client.is_nested(), "cleared TMUX was nested");
             for entry in [b"TMUX=\0".as_slice(), b"TMUX=socket,42,0\0"] {
-                identify_environment(&core, &mut driver, key, entry);
+                identify_environment(fixture.borrow(), key, entry);
                 assert!(!client.is_nested(), "TMUX {entry:?} was nested without a pane");
             }
         }
     }
 
     mod key_tables {
-        use super::{Client, ClientView};
+        use super::{Client, ClientFixture, ClientFlags, ClientView};
         use crate::client::remove_key_table;
-        use crate::client::test_support::{self, register_test_client};
 
         /// C server-client.c:118,136–147: an unattached client's default is root, without invalidating a retained table.
         #[test]
         fn default_table_returns_to_root_without_invalidating_the_previous_table() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = register_test_client(&core, b"keys");
-            let client = ClientView::new(core.client_borrow(), key);
+            let fixture = ClientFixture::new();
+            let key = fixture.client(b"keys");
+            let client = ClientView::new(fixture.borrow(), key);
             client.set_key_table(Some(b"custom-\xff"));
             let previous = client
                 .read(Client::key_table_ref)
@@ -869,17 +741,17 @@ mod tests {
         #[test]
         fn session_default_preserves_non_utf8_bytes_and_empty_means_root() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = test_support::session(&core, b"keys");
-            let globals = core
-                .mux_borrow()
+            let fixture = ClientFixture::new();
+            let session = fixture.session(b"keys");
+            let globals = fixture
+                .mux()
                 .globals();
             globals
                 .global_session_options()
                 .borrow_mut()
                 .set_default(crate::config::options::OptionDef::find(b"key-table").unwrap(), None);
-            let key = test_support::register_test_client_with_session(&core, b"keys", session);
-            let client = ClientView::new(core.client_borrow(), key);
+            let key = fixture.client_with(b"keys", ClientFlags::empty(), Some(session));
+            let client = ClientView::new(fixture.borrow(), key);
             for (name, expected) in [(b"default-\xff".as_slice(), b"default-\xff".as_slice()), (b"", b"root")] {
                 globals
                     .global_session_options()
@@ -904,11 +776,11 @@ mod tests {
         /// C key-bindings.c:328–340: whole-table removal resets only active users and may recreate their default name.
         #[test]
         fn removing_a_table_resets_only_active_users_and_can_recreate_its_default() {
-            let core = crate::app::core::test_support::test_core();
-            let clients = core.client_borrow();
-            let session = test_support::session(&core, b"keys");
-            let globals = core
-                .mux_borrow()
+            let fixture = ClientFixture::new();
+            let clients = fixture.borrow();
+            let session = fixture.session(b"keys");
+            let globals = fixture
+                .mux()
                 .globals();
             globals
                 .global_session_options()
@@ -918,10 +790,10 @@ mod tests {
                 .global_session_options()
                 .borrow_mut()
                 .set_string(b"key-table", b"removed-\xff", false);
-            let attached = test_support::register_test_client_with_session(&core, b"attached", session);
-            let root = register_test_client(&core, b"root");
-            let other = register_test_client(&core, b"other");
-            let detached = register_test_client(&core, b"detached");
+            let attached = fixture.client_with(b"attached", ClientFlags::empty(), Some(session));
+            let root = fixture.client(b"root");
+            let other = fixture.client(b"other");
+            let detached = fixture.client(b"detached");
             for key in [attached, root, detached] {
                 ClientView::new(clients, key).set_key_table(Some(b"removed-\xff"));
             }
@@ -985,30 +857,31 @@ mod tests {
         fn removing_the_last_binding_keeps_clients_on_the_unlisted_table() {
             use crate::config::key_bindings::KeyTableRef;
             use crate::kernel::key::Key;
-            use crate::language::CmdList;
-            use std::rc::Rc;
+            use crate::queue::test_support::empty_command_list;
 
-            let core = crate::app::core::test_support::test_core();
-            let clients = core.client_borrow();
-            let client_key = register_test_client(&core, b"single-key");
+            let fixture = ClientFixture::new();
+            let clients = fixture.borrow();
+            let client_key = fixture.client(b"single-key");
             let client = ClientView::new(clients, client_key);
             let key = Key::from_char('x');
             clients
                 .bindings()
                 .add(
-                    core.format_borrow()
+                    fixture
+                        .emulator()
                         .characters(),
                     b"single-key",
                     key,
                     None,
                     false,
-                    Some(Rc::new(CmdList::new(
+                    Some(empty_command_list(
                         clients
                             .queue()
                             .list_groups(),
-                        core.mux_borrow()
+                        fixture
+                            .mux()
                             .widths(),
-                    ))),
+                    )),
                 );
             client.set_key_table(Some(b"single-key"));
             let previous = client
@@ -1018,7 +891,8 @@ mod tests {
             clients
                 .bindings()
                 .remove_binding(
-                    core.format_borrow()
+                    fixture
+                        .emulator()
                         .characters(),
                     b"single-key",
                     key,
@@ -1062,21 +936,21 @@ mod tests {
         /// C key-bindings.c:337: a retained removed allocation must not reset a client using its same-name replacement.
         #[test]
         fn resetting_removed_table_users_compares_allocation_not_name() {
-            let core = crate::app::core::test_support::test_core();
-            let key = register_test_client(&core, b"same-name");
-            let client = ClientView::new(core.client_borrow(), key);
+            let fixture = ClientFixture::new();
+            let key = fixture.client(b"same-name");
+            let client = ClientView::new(fixture.borrow(), key);
             client.set_key_table(Some(b"same-name"));
             let removed = client
                 .read(Client::key_table_ref)
                 .unwrap();
-            remove_key_table(core.client_borrow(), b"same-name");
+            remove_key_table(fixture.borrow(), b"same-name");
             client.set_key_table(Some(b"same-name"));
             let recreated = client
                 .read(Client::key_table_ref)
                 .unwrap();
             assert!(!recreated.ptr_eq(&removed));
 
-            ClientView::reset_key_table_users(core.client_borrow(), &removed);
+            ClientView::reset_key_table_users(fixture.borrow(), &removed);
 
             assert!(
                 client
@@ -1085,106 +959,5 @@ mod tests {
                     .ptr_eq(&recreated)
             );
         }
-
-        /// C server-client.c:118,431 and key-bindings.c:173: switching/freeing releases the client owner, not snapshots.
-        #[test]
-        fn switching_and_freeing_release_client_table_owners_before_the_last_snapshot() {
-            use crate::kernel::key::Key;
-            use crate::language::CmdList;
-            use std::rc::Rc;
-
-            let core = crate::app::core::test_support::test_core();
-            let clients = core.client_borrow();
-            for free_client in [false, true] {
-                let key = register_test_client(&core, b"release");
-                let client = ClientView::new(clients, key);
-                let commands = Rc::new(CmdList::new(
-                    clients
-                        .queue()
-                        .list_groups(),
-                    core.mux_borrow()
-                        .widths(),
-                ));
-                let retained_commands = Rc::downgrade(&commands);
-                clients
-                    .bindings()
-                    .add(
-                        core.format_borrow()
-                            .characters(),
-                        b"release",
-                        Key::from_char('x'),
-                        None,
-                        false,
-                        Some(commands),
-                    );
-                client.set_key_table(Some(b"release"));
-                let snapshot = client
-                    .read(Client::key_table_ref)
-                    .unwrap();
-                assert!(clients.with_clients_mut(|clients| clients.detach_client(key)));
-                remove_key_table(clients, b"release");
-
-                if free_client {
-                    client.release();
-                    crate::server::client_lifecycle::free_deferred(core.server_borrow(), key);
-                    assert!(clients.with_clients(|clients| {
-                        clients
-                            .client(key)
-                            .is_none()
-                    }));
-                } else {
-                    client.set_key_table(None);
-                }
-
-                assert!(
-                    snapshot
-                        .table()
-                        .binding_cloned(Key::from_char('x'))
-                        .is_some()
-                );
-                assert_eq!(retained_commands.strong_count(), 1);
-                drop(snapshot);
-                assert!(
-                    retained_commands
-                        .upgrade()
-                        .is_none(),
-                    "the client leaked its retired table owner"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn terminal_required() {
-        use crate::kernel::error::Message;
-        let core = crate::app::core::test_support::test_core();
-        let key = core
-            .client_borrow()
-            .with_clients_mut(|clients| clients.insert_client(Client::empty()));
-
-        let error = crate::server::client_terminal::open(core.server_borrow(), key)
-            .expect_err("non-terminal client opened");
-
-        assert!(matches!(error.code(), Code::Client(ClientError::ConnectionTerminalRequired)));
-        assert_eq!(error.message(), b"not a terminal");
-    }
-
-    /// Given the server's controlling terminal, when opened, then rejection precedes terminal flags.
-    #[test]
-    fn server_terminal_refused() {
-        use crate::kernel::error::Message;
-        let core = crate::app::core::test_support::test_core();
-        let mut client = Client::empty();
-        client
-            .terminal_mut()
-            .set_ttyname(BString::from("/dev/tty"));
-        let key = core
-            .client_borrow()
-            .with_clients_mut(|clients| clients.insert_client(client));
-
-        let error = crate::server::client_terminal::open(core.server_borrow(), key).unwrap_err();
-
-        assert!(matches!(error.code(), Code::Client(ClientError::ConnectionTerminalInUse { .. })));
-        assert_eq!(error.message(), b"can't use /dev/tty");
     }
 }

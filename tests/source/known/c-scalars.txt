@@ -41,6 +41,8 @@ src/process/pane/pane_process.rs	int-enum status #3
 src/process/job.rs	int-enum status #1
 src/process/job.rs	int-enum status #2
 src/process/exec.rs	int-enum status #1
+# The test harness's copy of `_exit` for forked test children: the same OS exit status at the same C boundary.
+crates/soma-test-harness/src/fork.rs	int-enum status #1
 src/process/job_registry.rs	int-enum status #1
 src/command/flow/if_shell.rs	int-enum status #1
 # USDT probe arguments: fixed-width values read by external tracing scripts (`scripts/perf/`).
@@ -49,11 +51,14 @@ crates/soma-runtime/src/trace.rs	int-enum kind #1
 crates/soma-runtime/src/trace.rs	int-enum kind #2
 # tmux colour encoding: -1 is the user-visible "default" value stored in options and formats.
 src/kernel/colour/colour.rs	sentinel const ENCODED_UNSET: i32 = -1; #1
-# OSC 133 command exit byte, as the terminal program reports it.
+# OSC 133 command exit byte, as the terminal program reports it; the test-support forwarder repeats `Line::end_output`'s
+# signature for other crates' tests.
 src/emulator/grid/line.rs	int-enum exit_status #1
 src/emulator/grid/line.rs	int-enum status #1
-# ncurses `tparm` semantics: the popped value is a number, not a status code.
-src/tty/terminfo/tparm.rs	int-status pop_number #1
+src/emulator/test_support.rs	int-enum status #1
+# ncurses `tparm` semantics: the popped value is a number, not a status code (moved with terminfo to its own crate,
+# 2026-10-24 LIA-176).
+crates/soma-terminfo/src/tparm.rs	int-status pop_number #1
 # Mode-tree `tag: u64` row keys in customize mode (option, key and environment rows).
 src/ui/mode/customize/customize_mode_state.rs	int-enum tag #1
 src/ui/mode/customize/customize_options.rs	int-enum tag #1

@@ -77,9 +77,7 @@ impl KeyTableId {
 #[cfg(test)]
 mod tests {
     use super::{KeyBindings, KeyTableRef, Rc};
-    use crate::app::core::test_support::test_core;
-    use crate::client::remove_key_table;
-    use crate::config::key_bindings::key_bindings::tests::{bind, read_binding, table};
+    use crate::config::key_bindings::key_bindings::tests::{BindingFixture, read_binding};
     use crate::config::key_bindings::save_binding_defaults;
     use crate::kernel::key::Key;
     use bstr::BStr;
@@ -144,14 +142,12 @@ mod tests {
     /// C key-bindings.c:173,328: the transferred map owner pins both binding sets until explicit release.
     #[test]
     fn removed_table_lease_preserves_bindings_and_identity_until_its_release() {
-        let core = test_core();
-        let bindings = core
-            .client_borrow()
-            .bindings();
+        let fixture = BindingFixture::new();
+        let bindings = fixture.bindings();
         let key = Key::from_char('x');
-        let default = bind(&core, b"removed-lease", key, None, false);
+        let default = fixture.bind(b"removed-lease", key, None, false);
         save_binding_defaults(bindings);
-        let current = bind(&core, b"removed-lease", key, None, true);
+        let current = fixture.bind(b"removed-lease", key, None, true);
         let lease = bindings
             .acquire(b"removed-lease", false)
             .unwrap();
@@ -253,12 +249,11 @@ mod tests {
     /// C key-bindings.c:154,173,328: removal releases the name-map owner, not another table user's bindings.
     #[test]
     fn referenced_table_outlives_its_removal() {
-        let _core = test_core();
-        let clients = _core.client_borrow();
+        let fixture = BindingFixture::new();
         {
             let name = b"kbt-refs";
             let reference =
-                KeyTableRef::lookup(clients.bindings(), name, true).expect("table should be created");
+                KeyTableRef::lookup(fixture.bindings(), name, true).expect("table should be created");
             assert_eq!(Rc::strong_count(&reference.table), 2, "the list and handle each own a reference");
             assert!(
                 reference
@@ -266,14 +261,19 @@ mod tests {
                     .is_empty()
             );
             assert!(
-                KeyTableRef::lookup(clients.bindings(), name, true)
+                KeyTableRef::lookup(fixture.bindings(), name, true)
                     .expect("table exists")
                     .ptr_eq(&reference)
             );
 
-            let list = bind(&_core, name, Key::from_char('r'), None, false);
-            remove_key_table(clients, name);
-            assert!(table(&_core, name).is_none(), "the table left the list");
+            let list = fixture.bind(name, Key::from_char('r'), None, false);
+            fixture.remove_table(name);
+            assert!(
+                fixture
+                    .table(name)
+                    .is_none(),
+                "the table left the list"
+            );
             assert_eq!(Rc::strong_count(&reference.table), 1);
             assert!(
                 reference
@@ -284,32 +284,39 @@ mod tests {
             );
             assert_eq!(Rc::strong_count(&list), 2);
 
-            let recreated = KeyTableRef::lookup(clients.bindings(), name, true).expect("table recreated");
+            let recreated = KeyTableRef::lookup(fixture.bindings(), name, true).expect("table recreated");
             assert!(!recreated.ptr_eq(&reference), "the name is free for a new table");
 
             drop(reference);
             assert_eq!(Rc::strong_count(&list), 1, "the last reference freed the bindings");
-            remove_key_table(clients, name);
-            assert!(table(&_core, name).is_none());
+            fixture.remove_table(name);
+            assert!(
+                fixture
+                    .table(name)
+                    .is_none()
+            );
         }
     }
 
     /// C key-bindings.c:154,173: a retained traversal keeps current and default bindings until its last release.
     #[test]
     fn table_snapshot_pins_current_and_default_bindings_until_released() {
-        let core = test_core();
-        let clients = core.client_borrow();
+        let fixture = BindingFixture::new();
         let key = Key::from_char('x');
-        let default = bind(&core, b"snapshot-pin", key, None, false);
-        save_binding_defaults(clients.bindings());
-        let current = bind(&core, b"snapshot-pin", key, None, true);
-        let snapshot = KeyTableRef::all(clients.bindings());
+        let default = fixture.bind(b"snapshot-pin", key, None, false);
+        save_binding_defaults(fixture.bindings());
+        let current = fixture.bind(b"snapshot-pin", key, None, true);
+        let snapshot = KeyTableRef::all(fixture.bindings());
         assert_eq!(snapshot.len(), 1);
         let allocation = Rc::downgrade(&snapshot[0].table);
 
-        remove_key_table(clients, b"snapshot-pin");
+        fixture.remove_table(b"snapshot-pin");
 
-        assert!(table(&core, b"snapshot-pin").is_none());
+        assert!(
+            fixture
+                .table(b"snapshot-pin")
+                .is_none()
+        );
         assert_eq!(allocation.strong_count(), 1, "only the traversal retains the table");
         read_binding(snapshot[0].table(), key, |binding| {
             assert!(Rc::ptr_eq(binding.command_list(), &current));

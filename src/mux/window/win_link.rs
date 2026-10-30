@@ -202,31 +202,8 @@ impl WinLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::app::core::test_support::test_core;
-    use crate::mux::session::fixtures::register_session;
-    use crate::mux::window::test_support::window_empty;
-
-    /// A registered link to an empty window, with no pane or client callbacks.
-    fn linked_window(core: &CoreState, session: SessionKey, index: i32) -> WinLinkKey {
-        let window = core
-            .mux_borrow()
-            .with_registry_mut(|registry| {
-                registry
-                    .window_registry_mut()
-                    .create_window(window_empty())
-            });
-        let key = core
-            .mux_borrow()
-            .with_registry_mut(|registry| {
-                registry
-                    .winlinks_mut()
-                    .add_winlink(session, index)
-                    .unwrap()
-            });
-        crate::server::window_lifecycle::set_link_window(core.server_borrow(), key, window);
-        key
-    }
+    use crate::mux::test_support::MuxFixture;
+    use crate::mux::test_support::register_session;
 
     mod alerts {
         use super::*;
@@ -235,10 +212,11 @@ mod tests {
         #[test]
         fn adding_masks_source_bits_and_clearing_preserves_other_state() {
             // Given
-            let core = test_core();
-            let session = register_session(&core, 0, b"mask", 0);
-            let key = linked_window(&core, session, 0);
-            core.mux_borrow()
+            let fixture = MuxFixture::bare();
+            let session = register_session(fixture.mux(), 0, b"mask", 0);
+            let key = crate::mux::test_support::linked_window(fixture.mux(), session, 0);
+            fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     let link = registry
                         .winlink_mut(key)
@@ -261,48 +239,6 @@ mod tests {
                     }
                 });
         }
-
-        /// Given alerts and a visit, when renumbered, then only alerts transfer to the replacement.
-        #[test]
-        fn renumbering_copies_only_alert_bits() {
-            // Given
-            let core = test_core();
-            let mux = core.mux_borrow();
-            let options = mux
-                .globals()
-                .global_session_options();
-            options
-                .borrow_mut()
-                .set_default(crate::config::options::OptionDef::find(b"base-index").unwrap(), None);
-            let session = register_session(&core, 0, b"alerts", 0);
-            let link = linked_window(&core, session, 3);
-            mux.with_registry_mut(|registry| {
-                registry
-                    .winlink_mut(link)
-                    .unwrap()
-                    .flags = WinLinkFlags::ALERTS | WinLinkFlags::VISITED;
-            });
-
-            // When
-            crate::server::session_links::renumber_windows(core.server_borrow(), session);
-
-            // Then
-            mux.with_registry(|registry| {
-                let owner = registry
-                    .session(session)
-                    .unwrap();
-                let replacement = owner
-                    .winlink_keys()
-                    .next()
-                    .unwrap();
-                assert_ne!(replacement, link, "renumbering replaces the link");
-                let flags = registry
-                    .winlink(replacement)
-                    .unwrap()
-                    .flags;
-                assert_eq!(flags, WinLinkFlags::ALERTS, "visits must not transfer: {flags:?}");
-            });
-        }
     }
 
     mod history {
@@ -312,11 +248,12 @@ mod tests {
         #[test]
         fn visiting_and_removing_preserve_alerts_without_duplicate_history() {
             // Given
-            let core = test_core();
-            let session = register_session(&core, 0, b"history", 0);
-            let key = linked_window(&core, session, 0);
+            let fixture = MuxFixture::bare();
+            let session = register_session(fixture.mux(), 0, b"history", 0);
+            let key = crate::mux::test_support::linked_window(fixture.mux(), session, 0);
             let mut stack = WinLinkStack::new();
-            core.mux_borrow()
+            fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     let link = registry
                         .winlink_mut(key)
@@ -346,12 +283,13 @@ mod tests {
         #[test]
         fn swapping_windows_keeps_link_identity_and_alerts() {
             // Given
-            let core = test_core();
-            let first_session = register_session(&core, 0, b"first", 0);
-            let second_session = register_session(&core, 1, b"second", 0);
-            let first = linked_window(&core, first_session, 2);
-            let second = linked_window(&core, second_session, 5);
-            core.mux_borrow()
+            let fixture = MuxFixture::bare();
+            let first_session = register_session(fixture.mux(), 0, b"first", 0);
+            let second_session = register_session(fixture.mux(), 1, b"second", 0);
+            let first = crate::mux::test_support::linked_window(fixture.mux(), first_session, 2);
+            let second = crate::mux::test_support::linked_window(fixture.mux(), second_session, 5);
+            fixture
+                .mux()
                 .with_registry_mut(|registry| {
                     registry
                         .winlink_mut(first)

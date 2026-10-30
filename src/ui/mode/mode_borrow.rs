@@ -144,13 +144,13 @@ impl<'a> ModeBorrow<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::core::test_support::test_core;
+    use crate::ui::test_support::UiFixture;
 
     #[test]
     fn prompt_inputs_share_owners_without_borrowing_live_stores() {
-        let core = test_core();
-        let direct = core
-            .ui_borrow()
+        let fixture = UiFixture::new();
+        let direct = fixture
+            .borrow()
             .prompt();
         let _options = direct
             .globals()
@@ -165,7 +165,8 @@ mod tests {
             .records()
             .borrow_mut();
 
-        core.ui_borrow()
+        fixture
+            .borrow()
             .with_mode(|modes| {
                 let input = modes.prompt_borrow();
 

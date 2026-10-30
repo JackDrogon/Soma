@@ -32,13 +32,13 @@ use crate::runtime::census::{OwnerFamily, ResourceCensus};
 use crate::runtime::flow::{ResourceEpoch, TransportProgress};
 use crate::runtime::identity::ResourceId;
 use crate::runtime::{DeadlineDispatchOrder, QuiesceIntent};
+use crate::terminfo::tparm::{Param, Variables};
 use crate::text::utf8::Utf8Char;
 use crate::tty::TtyCode;
 use crate::tty::acs::{AcsDrawing, tty_acs_get, tty_acs_reverse_get};
 use crate::tty::driver::{RestorePlan, TtyOutputSender};
 use crate::tty::keys::KeyTrie;
 use crate::tty::term::{TermCaps, TermFlags};
-use crate::terminfo::tparm::{Param, Variables};
 use crate::{fatalx, log_debug};
 use rustix::termios::{Termios, tcgetattr};
 use std::io::{self, IsTerminal};
@@ -3633,108 +3633,149 @@ fn clearable_cells(cell: &Cell, last: &Cell, available: u32) -> u32 {
     }
 }
 
+/// Test hooks other crates' tests use as well, so they sit outside `mod tests`; nothing here is widened for them.
+/// Each forwards to one private field or module-private step of the terminal owner.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{Tty, TtyNative, TtyNativeLifecycle};
+    use crate::kernel::cell::Cell;
+    use crate::runtime::DeadlineDispatchOrder;
+    use crate::runtime::flow::TransportProgress;
+    use crate::tty::driver::TtyOutputSender;
+    use std::rc::Rc;
+
+    /// The outer-terminal row-unknown sentinel the cursor motion rules use.
+    pub const UNKNOWN_ROW: u32 = super::UNKNOWN_ROW;
+
+    /// `TtyCursor::row` of the terminal's cursor.
+    pub fn cursor_row(tty: &Tty) -> Option<u32> {
+        tty.cursor
+            .row()
+    }
+
+    /// `TtyCursor::set_row` of the terminal's cursor.
+    pub fn set_cursor_row(tty: &mut Tty, row: Option<u32>) {
+        tty.cursor
+            .set_row(row);
+    }
+
+    /// The upper bound of `TtyCursor::region`.
+    pub fn region_upper(tty: &Tty) -> u32 {
+        tty.cursor
+            .region()
+            .upper
+    }
+
+    /// `TtyCursor::set_region` of the terminal's cursor.
+    pub fn set_region(tty: &mut Tty, upper: u32, lower: u32) {
+        tty.cursor
+            .set_region(upper, lower);
+    }
+
+    /// Writes the terminal's private width.
+    pub fn set_width(tty: &mut Tty, width: u32) {
+        tty.width = width;
+    }
+
+    /// `TtyOutput::queue` of the terminal's output.
+    pub fn queue_output(tty: &mut Tty, bytes: &[u8], blocked: bool) -> bool {
+        tty.output
+            .queue(bytes, blocked)
+    }
+
+    /// `TtyOutput::clear` of the terminal's output.
+    pub fn clear_output(tty: &mut Tty) -> usize {
+        tty.output
+            .clear()
+    }
+
+    /// `TtyAttributes::current` of the terminal's attributes.
+    pub fn current_attributes(tty: &Tty) -> &Cell {
+        tty.attributes
+            .current()
+    }
+
+    /// `TtyAttributes::invalidate` of the terminal's attributes.
+    pub fn invalidate_attributes(tty: &mut Tty) {
+        tty.attributes
+            .invalidate();
+    }
+
+    /// The dispatch ranks the terminal's deadlines were allocated, if any.
+    pub fn deadline_orders(tty: &Tty) -> Option<[DeadlineDispatchOrder; 4]> {
+        tty.deadlines
+            .orders
+    }
+
+    /// The terminal's private undecoded input buffer.
+    pub fn input_mut(tty: &mut Tty) -> &mut Vec<u8> {
+        &mut tty.input
+    }
+
+    /// `Tty::new`: an unopened terminal.
+    pub fn new() -> Tty {
+        Tty::new()
+    }
+
+    /// `Tty::input`: the bytes still awaiting key decoding.
+    pub fn input(tty: &Tty) -> &[u8] {
+        tty.input()
+    }
+
+    /// `Tty::last_mouse`: the most recent mouse report.
+    pub fn last_mouse(tty: &Tty) -> (u32, u32, u32) {
+        tty.last_mouse()
+    }
+
+    /// `Tty::cursor_column`: the cached outer-terminal cursor column.
+    pub fn cursor_column(tty: &Tty) -> Option<u32> {
+        tty.cursor_column()
+    }
+
+    /// `Tty::set_cursor_x`: records or forgets the known cursor column.
+    pub fn set_cursor_x(tty: &mut Tty, cursor_x: Option<u32>) {
+        tty.set_cursor_x(cursor_x);
+    }
+
+    /// `Tty::last_column`: the rightmost terminal column.
+    pub fn last_column(tty: &Tty) -> Option<u32> {
+        tty.last_column()
+    }
+
+    /// `Tty::last_row`: the bottom terminal row.
+    pub fn last_row(tty: &Tty) -> Option<u32> {
+        tty.last_row()
+    }
+
+    /// `Tty::set_pending_requests`: whether terminal queries remain pending.
+    pub fn set_pending_requests(tty: &mut Tty, pending_requests: bool) {
+        tty.set_pending_requests(pending_requests);
+    }
+
+    /// `Tty::last_requests`: when the last query batch was accepted.
+    pub fn last_requests(tty: &Tty) -> i64 {
+        tty.last_requests()
+    }
+
+    /// `TtyNative::lifecycle`: the native transport's lifecycle state.
+    pub fn lifecycle(native: &TtyNative) -> TtyNativeLifecycle {
+        native.lifecycle()
+    }
+
+    /// `TtyNative::key_expired`: whether a pending key prefix may fall back to Escape/meta.
+    pub fn key_expired(native: &TtyNative) -> bool {
+        native.key_expired()
+    }
+
+    /// `TtyNative::connect_output`: installs the driver's sender and progress owner without starting a task.
+    pub fn connect_output(native: &mut TtyNative, output: TtyOutputSender, progress: Rc<TransportProgress>) {
+        native.connect_output(output, progress);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     mod tty_cursor {
-        use crate::server::client_terminal::create_term;
-        use crate::tty::TtyOutputCommand;
-        use crate::tty::test_support::{Fixture, tty_bytes};
-
-        #[test]
-        fn unknown_cursor_uses_absolute_position_and_zero_width_has_no_last_column() {
-            use crate::app::role::server::tests::message::global_options_guard;
-            use crate::config::options::OptionDef;
-
-            let _guard = global_options_guard();
-            let fixture = Fixture::new();
-            let clients = fixture
-                .core()
-                .client_borrow();
-            {
-                let globals = fixture
-                    .core()
-                    .mux_borrow()
-                    .globals();
-                let mut global_options = globals
-                    .global_options()
-                    .borrow_mut();
-                for name in ["terminal-overrides", "terminal-features"] {
-                    let definition = OptionDef::find(name.as_bytes()).expect("terminal option is in the schema");
-                    global_options.set_default(definition, None);
-                }
-            }
-            let caps =
-                [bstr::BString::from(b"clear=\x1B[H\x1B[2J"), bstr::BString::from(b"cup=\x1B[%i%p1%d;%p2%dH")];
-            let core = &**fixture.core();
-            let term = create_term(core.server_borrow(), fixture.client_key(), b"test", &caps)
-                .expect("test terminal has clear and cup");
-            fixture.with_registered_tty(|terminal| {
-                terminal.install_term(term);
-                terminal.set_cursor_x(None);
-                terminal
-                    .cursor_mut()
-                    .set_row(None);
-            });
-            clients
-                .output()
-                .send(fixture.client_key(), TtyOutputCommand::Cursor(3, 4));
-            assert_eq!(tty_bytes(fixture.core(), fixture.client_key()), b"\x1B[5;4H");
-            fixture.with_registered_tty(|terminal| {
-                assert_eq!(
-                    (
-                        terminal.cursor_column(),
-                        terminal
-                            .cursor()
-                            .row()
-                    ),
-                    (Some(3), Some(4))
-                );
-
-                terminal
-                    .output
-                    .clear();
-                terminal.set_cursor_x(Some(3));
-                terminal
-                    .cursor_mut()
-                    .set_row(None);
-                let cursor = terminal.cursor_mut();
-                cursor.set_region(
-                    cursor
-                        .region()
-                        .upper,
-                    23,
-                );
-            });
-            clients
-                .output()
-                .send(fixture.client_key(), TtyOutputCommand::Cursor(0, 0));
-            assert_eq!(tty_bytes(fixture.core(), fixture.client_key()), b"\r\n");
-            fixture.with_registered_tty(|terminal| {
-                assert_eq!(
-                    (
-                        terminal.cursor_column(),
-                        terminal
-                            .cursor()
-                            .row()
-                    ),
-                    (Some(0), Some(0))
-                );
-
-                terminal.width = 0;
-                assert_eq!(terminal.last_column(), None);
-                assert_eq!(terminal.last_row(), Some(23));
-                terminal
-                    .output
-                    .clear();
-            });
-            clients
-                .output()
-                .send(fixture.client_key(), TtyOutputCommand::Cursor(0, 0));
-            assert!(tty_bytes(fixture.core(), fixture.client_key()).is_empty());
-            let term = fixture.with_registered_tty(|terminal| terminal.take_term());
-            drop(term);
-        }
-
         mod motion_choices {
             use super::super::super::{TtyCursor, TtyRegion};
 
@@ -3763,77 +3804,25 @@ mod tests {
         }
     }
 
-    mod raw_output {
-        use super::super::{GRID_DEFAULT_CELL, TermCaps, TtyFlags};
-        use crate::emulator::drawing_context::DrawingContext;
-        use crate::emulator::screen_output::ScreenOutputCommand;
-        use crate::tty::TtyOutputCommand;
-        use crate::tty::test_support::{Fixture, tty_bytes};
-
-        /// A live, unopened terminal with a registered client, without terminal capabilities.
-        fn execute_raw(fixture: &Fixture, bytes: &[u8]) {
-            fixture
-                .core()
-                .client_borrow()
-                .output()
-                .send(
-                    fixture.client_key(),
-                    TtyOutputCommand::Command(ScreenOutputCommand::RawString(bytes), &DrawingContext::default()),
-                );
-        }
-
-        /// Given raw non-UTF-8 bytes, when sent, then output preserves every byte and invalidates drawing state.
-        #[test]
-        fn raw_bytes_keep_order_and_invalidate_the_terminal() {
-            // Given
-            let fixture = Fixture::new();
-            fixture.with_registered_tty(|tty| {
-                tty.install_term(Box::new(TermCaps::new(b"test", None)));
-                tty.set_cursor_x(Some(3));
-            });
-            // When
-            execute_raw(&fixture, b"first\0\xff");
-            execute_raw(&fixture, b"second");
-            // Then
-            let output = tty_bytes(fixture.core(), fixture.client_key());
-            assert_eq!(output, b"first\0\xffsecond", "raw output {output:?}");
-            fixture.with_registered_tty(|tty| {
-                assert_eq!(tty.cursor_column(), None, "raw output must forget the cursor");
-                assert_eq!(
-                    *tty.attributes
-                        .current(),
-                    GRID_DEFAULT_CELL,
-                    "raw output must forget attributes"
-                );
-                assert!(
-                    tty.flags()
-                        .contains(TtyFlags::NO_BLOCK),
-                    "raw output must not be discarded later"
-                );
-            });
-        }
-    }
-
     mod tty_output {
         use super::super::{Tty, TtyFlags};
         use crate::kernel::client_flags::ClientFlags;
         use crate::kernel::colour::{Colour, ThemeColour};
         use crate::kernel::theme::ClientTheme;
+        use crate::tty::test_support::TtyFixture;
         use crate::tty::{TtyOutputContext, TtyOutputOptions};
 
         /// Given blocked safe output and an already borrowed log, when bytes arrive, then the log is untouched.
         #[test]
         fn blocked_safe_output_does_not_borrow_the_log() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = TtyFixture::new();
             let mut tty = Tty::new();
             tty.insert_flags(TtyFlags::BLOCK);
             let mut written = 0;
             let mut discarded = 0;
             let colours = [Colour::Default; ThemeColour::COUNT];
-            let tty_state = core
-                .client_borrow()
-                .tty();
+            let tty_state = fixture.state();
             let _held_log = tty_state
                 .tty_log()
                 .borrow_mut();
@@ -3906,32 +3895,28 @@ mod tests {
 
         mod close_request {
             use super::*;
+            use crate::tty::test_support::TtyFixture;
 
             /// C tty.c:453-519,523-546 stops without freeing capabilities; only final close releases terminal storage.
             #[test]
             fn stop_and_close_request_keep_term_and_buffers_until_final_cleanup() {
                 use crate::platform::pty::open_pty;
-                use crate::server::client_terminal::create_term;
                 use crate::tty::TtyFlags;
-                use crate::tty::test_support::Fixture;
                 use bstr::BString;
                 use std::os::fd::AsFd;
 
-                let mut fixture = Fixture::new();
+                let fixture = TtyFixture::new();
                 let (_master, slave) = open_pty(None, None)
                     .unwrap()
                     .into_parts();
-                let client = fixture.client_key();
-                let id = fixture.with_tty(|core, tty| {
+                fixture.with_tty(|tty| {
                     tty.initialize_from_fd(slave.as_fd())
                         .unwrap();
-                    let term = create_term(
-                        core.server_borrow(),
-                        client,
-                        b"stop-close",
-                        &[BString::from(b"clear=clear"), BString::from(b"cup=cursor")],
-                    )
+                });
+                let term = fixture
+                    .create_term(b"stop-close", &[BString::from(b"clear=clear"), BString::from(b"cup=cursor")])
                     .unwrap();
+                let id = fixture.with_tty(|tty| {
                     let id = term
                         .term_id()
                         .unwrap();
@@ -3946,10 +3931,11 @@ mod tests {
                         .insert(TtyFlags::BLOCK);
 
                     tty.stop(
-                        core.mux_borrow()
+                        fixture
+                            .mux()
                             .deadlines(),
-                        core.client_borrow()
-                            .tty()
+                        fixture
+                            .state()
                             .tparm_variables(),
                         false,
                         ClientFlags::empty(),
@@ -3980,10 +3966,11 @@ mod tests {
                     assert_eq!(tty.output_len(), b"pending-output".len());
 
                     tty.request_close(
-                        core.mux_borrow()
+                        fixture
+                            .mux()
                             .deadlines(),
-                        core.client_borrow()
-                            .tty()
+                        fixture
+                            .state()
                             .tparm_variables(),
                         false,
                         ClientFlags::empty(),
@@ -4015,32 +4002,22 @@ mod tests {
                     assert_eq!(tty.output_len(), b"pending-output".len());
                     id
                 });
-                let tty_state = fixture
-                    .core()
-                    .client_borrow()
-                    .tty();
+                let tty_state = fixture.state();
                 assert_eq!(tty_state.terms_newest_first(), [id]);
 
-                let term = fixture.with_tty(|core, tty| {
+                let term = fixture.with_tty(|tty| {
                     tty.take_close_term(
-                        core.mux_borrow()
+                        fixture
+                            .mux()
                             .deadlines(),
                     )
                 });
                 term.unwrap()
-                    .release(
-                        fixture
-                            .core()
-                            .client_borrow()
-                            .tty(),
-                    );
+                    .release(fixture.state());
                 fixture
                     .tty_mut()
                     .finish_close();
-                let tty_state = fixture
-                    .core()
-                    .client_borrow()
-                    .tty();
+                let tty_state = fixture.state();
                 assert!(
                     tty_state
                         .terms_newest_first()
@@ -4080,12 +4057,13 @@ mod tests {
                     .native_mut()
                     .lifecycle = TtyNativeLifecycle::Closed;
                 // When
-                let core = crate::app::core::test_support::test_core();
+                let fixture = TtyFixture::new();
                 terminal.request_close(
-                    core.mux_borrow()
+                    fixture
+                        .mux()
                         .deadlines(),
-                    core.client_borrow()
-                        .tty()
+                    fixture
+                        .state()
                         .tparm_variables(),
                     false,
                     ClientFlags::empty(),
@@ -4161,16 +4139,13 @@ mod tests {
 
     mod tty_deadlines {
         use super::super::{DeadlineDispatchOrder, DeadlineKind, TtyDeadlines};
-        use crate::deadline::DueDeadline;
         use crate::kernel::client_flags::ClientFlags;
         use crate::runtime::flow::TransportProgress;
         use crate::runtime::test_support;
-        use crate::server::client_terminal;
-        use crate::tty::test_support::Fixture;
+        use crate::tty::test_support::TtyFixture;
         use crate::tty::{Tty, TtyFlags};
         use std::rc::Rc;
         use std::time::Duration;
-        use tokio::time::Instant;
 
         mod dispatch_orders {
             use super::*;
@@ -4217,147 +4192,14 @@ mod tests {
             }
         }
 
-        mod clipboard_timeout {
-            use super::*;
-
-            /// Given an outstanding clipboard and size query, when the clipboard deadline expires, then only it ends.
-            #[test]
-            fn expiration_keeps_other_queries_pending() {
-                // Given
-                let runtime = crate::runtime::build_current_thread().unwrap();
-                let _entered = runtime.enter();
-                let fixture = Fixture::new();
-                fixture.with_registered_tty(|tty| {
-                    tty.flags
-                        .insert(TtyFlags::OSC52_QUERY | TtyFlags::WINSIZE_QUERY)
-                });
-                let owner = fixture.owner();
-                let mux = fixture
-                    .core()
-                    .mux_borrow();
-                let revision = mux
-                    .deadlines()
-                    .arm(
-                        owner,
-                        DeadlineKind::TtyClipboard,
-                        DeadlineDispatchOrder::new(99).unwrap(),
-                        Instant::now(),
-                    );
-                let due = DueDeadline {
-                    owner,
-                    kind: DeadlineKind::TtyClipboard,
-                    revision,
-                };
-                // When
-                client_terminal::handle_deadline(
-                    fixture
-                        .core()
-                        .server_borrow(),
-                    fixture.client_key(),
-                    due,
-                );
-                // Then
-                let flags = fixture.with_registered_tty(|tty| tty.flags);
-                assert!(!flags.contains(TtyFlags::OSC52_QUERY), "clipboard wait ended");
-                assert!(flags.contains(TtyFlags::WINSIZE_QUERY), "size wait remains");
-            }
-        }
-
-        #[test]
-        fn callback_rearm_and_cancel_are_immediate() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let mut fixture = Fixture::new();
-            let owner = fixture.owner();
-            fixture.with_tty(|core, tty| {
-                tty.arm_deadline(
-                    core.mux_borrow()
-                        .deadlines(),
-                    DeadlineKind::TtyBlock,
-                    Duration::from_secs(1),
-                )
-            });
-            let orders = fixture
-                .tty()
-                .deadlines
-                .orders;
-            let mux = fixture
-                .core()
-                .mux_borrow();
-            assert!(
-                mux.deadlines()
-                    .is_armed(owner, DeadlineKind::TtyBlock),
-                "initial block deadline"
-            );
-            assert!(
-                mux.deadlines()
-                    .disarm(owner, DeadlineKind::TtyBlock),
-                "initial disarm"
-            );
-            let revision = mux
-                .deadlines()
-                .arm(owner, DeadlineKind::TtyBlock, DeadlineDispatchOrder::new(99).unwrap(), Instant::now());
-            assert!(
-                mux.deadlines()
-                    .disarm(owner, DeadlineKind::TtyBlock),
-                "due block deadline disarm"
-            );
-            fixture.with_registered_tty(|tty| {
-                tty.output
-                    .queue(&[0; 300], true);
-            });
-            client_terminal::handle_deadline(
-                fixture
-                    .core()
-                    .server_borrow(),
-                fixture.client_key(),
-                DueDeadline {
-                    owner,
-                    kind: DeadlineKind::TtyBlock,
-                    revision,
-                },
-            );
-            let mux = fixture
-                .core()
-                .mux_borrow();
-            assert!(
-                mux.deadlines()
-                    .is_armed(owner, DeadlineKind::TtyBlock),
-                "callback rearm"
-            );
-            fixture.with_tty(|core, tty| {
-                tty.cancel_deadline(
-                    core.mux_borrow()
-                        .deadlines(),
-                    DeadlineKind::TtyBlock,
-                )
-            });
-            assert_eq!(
-                fixture
-                    .tty()
-                    .deadlines
-                    .orders,
-                orders,
-                "disarm retains dispatch ranks"
-            );
-            let mux = fixture
-                .core()
-                .mux_borrow();
-            assert!(
-                !mux.deadlines()
-                    .is_armed(owner, DeadlineKind::TtyBlock),
-                "callback cancel"
-            );
-        }
-
         #[test]
         fn stop_resume_and_free_retire_each_epoch_owner() {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let mut fixture = Fixture::new();
+            let fixture = TtyFixture::new();
             let first_owner = fixture.owner();
-            let orders = fixture.with_tty(|core, tty| {
-                let mux = core.mux_borrow();
+            let orders = fixture.with_tty(|tty| {
+                let mux = fixture.mux();
                 tty.flags
                     .insert(TtyFlags::STARTED);
                 tty.arm_deadline(mux.deadlines(), DeadlineKind::TtyKey, Duration::from_secs(1));
@@ -4369,8 +4211,8 @@ mod tests {
                     .orders;
                 tty.stop(
                     mux.deadlines(),
-                    core.client_borrow()
-                        .tty()
+                    fixture
+                        .state()
                         .tparm_variables(),
                     false,
                     ClientFlags::empty(),
@@ -4383,9 +4225,7 @@ mod tests {
                 );
                 orders
             });
-            let mux = fixture
-                .core()
-                .mux_borrow();
+            let mux = fixture.mux();
             // C `tty_stop_tty` deletes the start, clipboard and block timers but leaves the key timer: a buffered
             // partial key still expires (and is dropped by the suspended client) instead of joining the next key.
             assert!(
@@ -4417,9 +4257,10 @@ mod tests {
                 );
             let resumed_owner = fixture.owner();
             // Resuming changes the epoch; the escape timer keeps running, as the C timer does across stop/start.
-            fixture.with_tty(|core, tty| {
+            fixture.with_tty(|tty| {
                 tty.carry_deadlines(
-                    core.mux_borrow()
+                    fixture
+                        .mux()
                         .deadlines(),
                     Some(first_owner),
                 )
@@ -4432,9 +4273,7 @@ mod tests {
                 orders,
                 "new epoch retains dispatch ranks"
             );
-            let mux = fixture
-                .core()
-                .mux_borrow();
+            let mux = fixture.mux();
             assert!(
                 mux.deadlines()
                     .is_armed(resumed_owner, DeadlineKind::TtyKey),
@@ -4446,21 +4285,20 @@ mod tests {
                 "carried away from the old epoch"
             );
             // C `tty_close` deletes the key timer after stopping.
-            fixture.with_tty(|core, tty| {
+            fixture.with_tty(|tty| {
                 tty.request_close(
-                    core.mux_borrow()
+                    fixture
+                        .mux()
                         .deadlines(),
-                    core.client_borrow()
-                        .tty()
+                    fixture
+                        .state()
                         .tparm_variables(),
                     false,
                     ClientFlags::empty(),
                     false,
                 );
             });
-            let mux = fixture
-                .core()
-                .mux_borrow();
+            let mux = fixture.mux();
             assert!(
                 !mux.deadlines()
                     .is_armed(resumed_owner, DeadlineKind::TtyKey),
@@ -4472,23 +4310,21 @@ mod tests {
         fn stop_of_an_unstarted_terminal_changes_nothing() {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let mut fixture = Fixture::new();
+            let fixture = TtyFixture::new();
             let owner = fixture.owner();
-            fixture.with_tty(|core, tty| {
-                let mux = core.mux_borrow();
+            fixture.with_tty(|tty| {
+                let mux = fixture.mux();
                 tty.arm_deadline(mux.deadlines(), DeadlineKind::TtyKey, Duration::from_secs(1));
                 tty.stop(
                     mux.deadlines(),
-                    core.client_borrow()
-                        .tty()
+                    fixture
+                        .state()
                         .tparm_variables(),
                     false,
                     ClientFlags::empty(),
                 );
             });
-            let mux = fixture
-                .core()
-                .mux_borrow();
+            let mux = fixture.mux();
             // C `tty_stop_tty` returns before touching any timer when the terminal never started.
             assert!(
                 mux.deadlines()
@@ -4514,10 +4350,11 @@ mod tests {
         fn arm_before_resource_registration_is_not_silently_discarded() {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
+            let fixture = TtyFixture::new();
             let mut tty = Tty::new();
             tty.arm_deadline(
-                core.mux_borrow()
+                fixture
+                    .mux()
                     .deadlines(),
                 DeadlineKind::TtyKey,
                 Duration::from_secs(1),
@@ -4526,323 +4363,6 @@ mod tests {
     }
 
     use super::*;
-
-    mod drawing_output {
-        use super::*;
-        use crate::emulator::screen::Screen;
-        use crate::tty::test_support::{Fixture, tty_bytes};
-
-        fn underline_fixture() -> Fixture {
-            let fixture = Fixture::new();
-            let core = fixture.core();
-            let extended_keys = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
-            let globals = core
-                .mux_borrow()
-                .globals();
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_default(extended_keys, None);
-            fixture.with_registered_tty(|tty| {
-                let mut term = Box::new(TermCaps::new(b"underline", None));
-                for capability in [
-                    b"colors=256".as_slice(),
-                    b"AX",
-                    b"setaf=\\E[3%p1%dm",
-                    b"setab=\\E[4%p1%dm",
-                    b"Setulc1=\\E[58::5::%p1%dm",
-                    b"Setulc=\\E[58::2::%p1%{65536}%/%d::%p1%{256}%/%{255}%&%d::%p1%{255}%&%d%;m",
-                    b"ol=\\E[59m",
-                    b"bold=\\E[1m",
-                    b"sgr0=\\E[m\\017",
-                    b"cup=\\E[%i%p1%d;%p2%dH",
-                    b"ech=\\E[%p1%dX",
-                ] {
-                    term.apply(capability, true);
-                }
-                tty.install_term(term);
-                tty.set_size(
-                    Size {
-                        width: 24,
-                        height: 5,
-                    },
-                    Size::default(),
-                );
-                tty.attributes
-                    .invalidate();
-                tty.cursor_x = Some(0);
-                tty.cursor
-                    .set_row(Some(0));
-            });
-            fixture
-        }
-
-        fn underline_cell(byte: u8, colour: Colour) -> Cell {
-            Cell {
-                character: Utf8Char::from_byte(byte),
-                underline_colour: colour,
-                ..GRID_DEFAULT_CELL
-            }
-        }
-
-        fn emit_cell(fixture: &Fixture, cell: &Cell) {
-            let clients = fixture
-                .core()
-                .client_borrow();
-            clients
-                .output()
-                .send(fixture.client_key(), TtyOutputCommand::Cell(cell, CellStyle::default()));
-        }
-
-        fn emit_line(fixture: &Fixture, cells: &[Cell]) {
-            let core = fixture.core();
-            let mut screen = Screen::default();
-            screen.init(
-                core.ui_borrow()
-                    .screen_resources(),
-                24,
-                1,
-                0,
-            );
-            for (x, cell) in cells
-                .iter()
-                .enumerate()
-            {
-                screen
-                    .grid_mut()
-                    .view_set_cell(x as u32, 0, cell);
-            }
-            core.client_borrow()
-                .output()
-                .send(
-                    fixture.client_key(),
-                    TtyOutputCommand::DrawLine {
-                        screen: &screen,
-                        source: Point {
-                            x: 0,
-                            y: 0,
-                        },
-                        count: cells.len() as u32,
-                        destination: Point {
-                            x: 0,
-                            y: 0,
-                        },
-                        style: None,
-                    },
-                );
-        }
-
-        #[test]
-        fn palette_underline_is_reset_between_output_batches() {
-            let fixture = underline_fixture();
-            emit_cell(&fixture, &underline_cell(b'A', Colour::Palette(9)));
-            let clients = fixture
-                .core()
-                .client_borrow();
-            clients
-                .output()
-                .send(fixture.client_key(), TtyOutputCommand::Reset);
-            emit_cell(&fixture, &underline_cell(b'B', Colour::Default));
-            assert_eq!(tty_bytes(fixture.core(), fixture.client_key()), b"\x1b[58:5:9mA\x1b[m\x0fB");
-        }
-
-        #[test]
-        fn palette_underline_is_cleared_within_one_output_batch() {
-            let fixture = underline_fixture();
-            emit_cell(&fixture, &underline_cell(b'A', Colour::Palette(9)));
-            emit_cell(&fixture, &underline_cell(b'B', Colour::Default));
-            assert_eq!(tty_bytes(fixture.core(), fixture.client_key()), b"\x1b[58:5:9mA\x1b[59mB");
-        }
-
-        #[test]
-        fn rgb_underline_is_reset_between_output_batches() {
-            let fixture = underline_fixture();
-            emit_cell(&fixture, &underline_cell(b'A', Colour::Rgb(255, 0, 0)));
-            let clients = fixture
-                .core()
-                .client_borrow();
-            clients
-                .output()
-                .send(fixture.client_key(), TtyOutputCommand::Reset);
-            emit_cell(&fixture, &underline_cell(b'B', Colour::Default));
-            assert_eq!(tty_bytes(fixture.core(), fixture.client_key()), b"\x1b[58:2:255:0:0mA\x1b[m\x0fB");
-        }
-
-        #[test]
-        fn foreground_changes_do_not_repeat_palette_underline() {
-            let fixture = underline_fixture();
-            let mut cell = underline_cell(b'A', Colour::Palette(9));
-            cell.foreground = Colour::Basic(AnsiColour::Black);
-            emit_cell(&fixture, &cell);
-            cell.character = Utf8Char::from_byte(b'B');
-            cell.foreground = Colour::Basic(AnsiColour::Red);
-            emit_cell(&fixture, &cell);
-            let clients = fixture
-                .core()
-                .client_borrow();
-            clients
-                .output()
-                .send(fixture.client_key(), TtyOutputCommand::Reset);
-            assert_eq!(
-                tty_bytes(fixture.core(), fixture.client_key()),
-                b"\x1b[30m\x1b[58:5:9mA\x1b[31mB\x1b[m\x0f"
-            );
-        }
-
-        #[test]
-        fn removing_bold_still_resets_underline_colour() {
-            let fixture = underline_fixture();
-            let mut cell = underline_cell(b'A', Colour::Palette(9));
-            cell.attributes = CellAttributes::BRIGHT;
-            emit_cell(&fixture, &cell);
-            emit_cell(&fixture, &underline_cell(b'B', Colour::Default));
-            assert_eq!(tty_bytes(fixture.core(), fixture.client_key()), b"\x1b[58:5:9m\x1b[1mA\x1b[m\x0fB");
-        }
-
-        #[test]
-        fn full_line_runs_preserve_changes_only_in_underline_colour() {
-            for (colour, prefix) in [
-                (Colour::Palette(9), b"\x1b[58:5:9m".as_slice()),
-                (Colour::Rgb(255, 0, 0), b"\x1b[58:2:255:0:0m".as_slice()),
-            ] {
-                let fixture = underline_fixture();
-                emit_line(&fixture, &[underline_cell(b'A', colour), underline_cell(b'B', Colour::Default)]);
-                let expected = [prefix, b"A\x1b[59mB"].concat();
-                assert_eq!(tty_bytes(fixture.core(), fixture.client_key()), expected, "{colour:?}");
-            }
-        }
-
-        #[test]
-        fn blank_erase_runs_stop_at_underline_colour_changes() {
-            for (colour, prefix) in [
-                (Colour::Palette(9), b"\x1b[58:5:9m".as_slice()),
-                (Colour::Rgb(255, 0, 0), b"\x1b[58:2:255:0:0m".as_slice()),
-            ] {
-                let fixture = underline_fixture();
-                let mut cells = [GRID_DEFAULT_CELL; 24];
-                cells[..12].fill(underline_cell(b' ', colour));
-                emit_line(&fixture, &cells);
-                let expected = [prefix, b" \x1b[11X\x1b[59m\x1b[1;13H \x1b[11X"].concat();
-                assert_eq!(tty_bytes(fixture.core(), fixture.client_key()), expected, "{colour:?}");
-            }
-        }
-
-        #[test]
-        fn black_underline_reset_sentinel_keeps_the_requested_colour() {
-            let fixture = underline_fixture();
-            emit_cell(&fixture, &underline_cell(b'A', Colour::Rgb(255, 0, 0)));
-            emit_cell(&fixture, &underline_cell(b'B', Colour::Basic(AnsiColour::Black)));
-            emit_cell(&fixture, &underline_cell(b'C', Colour::Default));
-            assert_eq!(
-                tty_bytes(fixture.core(), fixture.client_key()),
-                b"\x1b[58:2:255:0:0mA\x1b[m\x0f\x1b[58:5:0mB\x1b[59mC",
-            );
-        }
-
-        #[test]
-        fn wrapped_line_requires_the_cursor_on_the_preceding_terminal_row() {
-            for row in [None, Some(UNKNOWN_ROW), Some(0), Some(3), Some(4), Some(5)] {
-                let fixture = Fixture::new();
-                let core = fixture.core();
-                let definition =
-                    crate::config::options::OptionDef::find(b"extended-keys").expect("extended-keys option");
-                let globals = core
-                    .mux_borrow()
-                    .globals();
-                globals
-                    .global_options()
-                    .borrow_mut()
-                    .set_default(definition, None);
-                let mut screen = Screen::default();
-                screen.init(
-                    core.ui_borrow()
-                        .screen_resources(),
-                    20,
-                    2,
-                    0,
-                );
-                screen
-                    .grid_mut()
-                    .view_set_cells(0, 1, &GRID_DEFAULT_CELL, b"AAAAAAAAAAAAAAAAAAAA");
-                screen
-                    .grid_mut()
-                    .line_mut(0)
-                    .insert_flags(LineFlags::WRAPPED);
-                fixture.with_registered_tty(|tty| {
-                    let mut term = Box::new(TermCaps::new(b"wrap", None));
-                    term.apply(b"cup=\\E[%i%p1%d;%p2%dH", true);
-                    tty.install_term(term);
-                    tty.set_size(
-                        Size {
-                            width: 20,
-                            height: 10,
-                        },
-                        Size::default(),
-                    );
-                    tty.attributes
-                        .invalidate();
-                    tty.cursor_x = Some(20);
-                    tty.cursor
-                        .set_row(row);
-                });
-                core.client_borrow()
-                    .output()
-                    .send(
-                        fixture.client_key(),
-                        TtyOutputCommand::DrawLine {
-                            screen: &screen,
-                            source: Point {
-                                x: 0,
-                                y: 1,
-                            },
-                            count: 20,
-                            destination: Point {
-                                x: 0,
-                                y: 5,
-                            },
-                            style: None,
-                        },
-                    );
-                let bytes = tty_bytes(core, fixture.client_key());
-                let expected = if row == Some(4) {
-                    b"AAAAAAAAAAAAAAAAAAAA".as_slice()
-                } else {
-                    b"\x1b[6;1HAAAAAAAAAAAAAAAAAAAA".as_slice()
-                };
-                assert_eq!(bytes, expected, "cursor row {row:?}");
-            }
-        }
-
-        #[test]
-        fn application_escape_output_uses_only_the_terminal_capability() {
-            for capability in [b"".as_slice(), b"Enesc=\\E[?7727h"] {
-                let fixture = Fixture::new();
-                fixture.with_registered_tty(|tty| {
-                    let mut term = Box::new(TermCaps::new(b"appesc", None));
-                    term.apply(capability, true);
-                    tty.install_term(term);
-                });
-                let clients = fixture
-                    .core()
-                    .client_borrow();
-                clients
-                    .output()
-                    .send(
-                        fixture.client_key(),
-                        TtyOutputCommand::Features {
-                            extended_keys: false,
-                            focus_events: false,
-                        },
-                    );
-                let expected = if capability.is_empty() {
-                    b"".as_slice()
-                } else {
-                    b"\x1b[?7727h"
-                };
-                assert_eq!(tty_bytes(fixture.core(), fixture.client_key()), expected);
-            }
-        }
-    }
 
     mod background_erase {
         use super::*;
@@ -4897,111 +4417,6 @@ mod tests {
                 Colour::Palette(42),
                 "explicit colours stay unchanged"
             );
-        }
-    }
-
-    #[cfg(soma_internal_resource_probe)]
-    mod resource_census {
-        use crate::app::test_support::io_state;
-        use crate::client::test_support::register_test_client;
-        use crate::runtime::flow::TransportProgress;
-        use crate::tty::driver::tty_output_channel;
-        use std::mem;
-        use std::rc::Rc;
-
-        /// Given terminal-owned payload, when collected and released, then bytes and storage return to baseline.
-        #[test]
-        fn input_native_and_output_payload_are_counted_without_retaining_storage() {
-            // Given
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let state = io_state(owner);
-            let clients = core.client_borrow();
-            let key = register_test_client(&core, b"census");
-            let progress = Rc::new(TransportProgress::default());
-            let (sender, _receiver) = tty_output_channel();
-            clients.with_clients_mut(|clients| {
-                let client = clients
-                    .client_mut(key)
-                    .unwrap();
-                client
-                    .tty_mut()
-                    .native_mut()
-                    .connect_output(sender, Rc::clone(&progress));
-            });
-            let baseline = state.resource_snapshot();
-            // Without an installed process role, only the peer family is deliberately unreported.
-            assert!(
-                baseline
-                    .fields()
-                    .contains("coverage=peer faults=0"),
-                "{}",
-                baseline.fields()
-            );
-
-            // When
-            let input = b"input-\xff";
-            let output = b"output-\xfe";
-            let mut lock = Vec::with_capacity(32);
-            lock.extend_from_slice(b"lock-\xfd");
-            let lock_bytes = lock.len();
-            let lock_storage = lock.capacity();
-            let input_storage = clients.with_clients_mut(|clients| {
-                let client = clients
-                    .client_mut(key)
-                    .unwrap();
-                let tty = client.tty_mut();
-                tty.feed_input(input);
-                tty.input
-                    .reserve(32);
-                tty.native_mut()
-                    .defer_lock(lock);
-                assert!(
-                    tty.output
-                        .queue(output, false)
-                );
-                tty.input
-                    .capacity()
-            });
-            let sequence = progress
-                .submit(13)
-                .unwrap();
-            let snapshot = state.resource_snapshot();
-
-            // Then
-            assert_eq!(
-                snapshot.payload_bytes - baseline.payload_bytes,
-                input.len() + lock_bytes + output.len() + 13
-            );
-            assert_eq!(
-                snapshot.payload_storage - baseline.payload_storage,
-                input_storage + lock_storage + output.len()
-            );
-            assert!(
-                snapshot
-                    .fields()
-                    .contains("coverage=peer faults=0"),
-                "{}",
-                snapshot.fields()
-            );
-            clients.with_clients_mut(|clients| {
-                let client = clients
-                    .client_mut(key)
-                    .unwrap();
-                let tty = client.tty_mut();
-                drop(mem::take(&mut tty.input));
-                drop(
-                    tty.native_mut()
-                        .take_lock_command(),
-                );
-                assert_eq!(
-                    tty.output
-                        .clear(),
-                    output.len()
-                );
-            });
-            progress.retire(sequence);
-            assert_eq!(state.resource_snapshot(), baseline);
         }
     }
 

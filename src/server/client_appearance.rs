@@ -148,49 +148,62 @@ pub(crate) fn update_theme_colours(borrow: FormatBorrow<'_>, key: ClientKey) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::test_support::with_appearance;
-    use crate::events::{Events, probe};
+    use crate::client::test_support::client;
+    use crate::events::Events;
     use crate::kernel::{
         client_flags::ClientFlags,
         colour::{Colour, ThemeColour},
     };
+    use crate::server::test_support::{self as S, probe};
+    use crate::tty::test_support::{client_terminal as terminal_hooks, term_caps};
+    use crate::ui::test_support as U;
     use bstr::BStr;
 
     /// C format.c:1699 prints raw identify features even when tty-features.c:437 records an explicit exclusion.
     #[test]
     fn raw_feature_formats_do_not_apply_the_terminal_exclusion_mask() {
-        use crate::client::test_support::register_test_client;
         use crate::format::{FormatFlags, FormatTag, FormatTree};
         use crate::tty::features::{TerminalFeatures, tty_parse_features};
 
-        let core = crate::app::core::test_support::test_core();
-        let key = register_test_client(&core, b"excluded-feature");
+        let fixture = S::ServerFixture::new();
+        let key = fixture
+            .ui()
+            .client(b"excluded-feature");
         let mut rgb = TerminalFeatures::empty();
         tty_parse_features(b"RGB", b",", &mut rgb, None);
-        core.client_borrow()
+        fixture
+            .borrow()
+            .clients()
             .with_clients_mut(|clients| {
                 let client = clients
                     .client_mut(key)
                     .unwrap();
-                client
-                    .terminal_mut()
-                    .add_terminal_features(b"RGB@", b",");
+                terminal_hooks::add_terminal_features(client.terminal_mut(), b"RGB@", b",");
                 client
                     .terminal_mut()
                     .add_features(rgb);
-                assert_eq!(client.term_features(), rgb);
+                assert_eq!(client::term_features(client), rgb);
                 assert_eq!(client.effective_features(), TerminalFeatures::empty());
             });
-        let mut tree =
-            FormatTree::new_no_jobs(core.format_borrow(), None, None, FormatTag::None, FormatFlags::NO_JOBS);
+        let mut tree = FormatTree::new_no_jobs(
+            fixture
+                .borrow()
+                .formats(),
+            None,
+            None,
+            FormatTag::None,
+            FormatFlags::NO_JOBS,
+        );
         tree.defaults_by_key(Some(key), None, None, None);
         assert_eq!(tree.expand(b"#{client_termfeatures}|#{I/f:RGB}"), b"RGB|");
-        core.client_borrow()
+        fixture
+            .borrow()
+            .clients()
             .with_clients_mut(|clients| {
                 let client = clients
                     .client_mut(key)
                     .unwrap();
-                let mut term = Box::new(crate::tty::term::TermCaps::new(b"excluded", None));
+                let mut term = Box::new(term_caps::unregistered(b"excluded"));
                 term.apply_features(client.effective_features());
                 client
                     .tty_mut()
@@ -202,20 +215,28 @@ mod tests {
     /// C server-client.c:2508-2519 commits and emits the cached title; formatting needs no client pin.
     #[test]
     fn title_output_and_cache_leave_client_pins_unchanged() {
-        use crate::client::test_support::register_test_client_with_session;
-        use crate::command::test_support::{initialize_options, insert_session};
         use crate::format::FormatTree;
-        use crate::tty::term::TermCaps;
-        use crate::tty::test_support::tty_bytes;
+        use crate::mux::test_support::indexed_session;
+        use crate::server::test_support::client_tty::tty_bytes;
 
-        let core = crate::app::core::test_support::test_core();
-        initialize_options(&core);
-        let session = core
-            .mux_borrow()
-            .with_registry_mut(|registry| insert_session(registry, b"title", 0, 0));
-        let key = register_test_client_with_session(&core, b"client-\xff", session);
+        let fixture = S::ServerFixture::new();
+        crate::config::test_support::install_non_command_defaults(
+            fixture
+                .borrow()
+                .mux()
+                .globals(),
+        );
+        let session = fixture
+            .borrow()
+            .mux()
+            .with_registry_mut(|registry| indexed_session(registry, b"title", 0, 0));
+        let key = fixture
+            .ui()
+            .client_with(b"client-\xff", ClientFlags::empty(), Some(session));
         let template = b"title-#{client_name}";
-        core.mux_borrow()
+        fixture
+            .borrow()
+            .mux()
             .with_registry_mut(|registry| {
                 registry
                     .session_mut(session)
@@ -223,9 +244,11 @@ mod tests {
                     .options_mut()
                     .set_string(b"set-titles-string", template, false);
             });
-        let clients = core.client_borrow();
+        let clients = fixture
+            .borrow()
+            .clients();
         clients.with_clients_mut(|clients| {
-            let mut term = Box::new(TermCaps::new(b"title", None));
+            let mut term = Box::new(term_caps::unregistered(b"title"));
             term.apply(b"tsl=[:fsl=]", false);
             clients
                 .client_mut(key)
@@ -233,30 +256,45 @@ mod tests {
                 .tty_mut()
                 .install_term(term);
         });
-        set_title(core.server_borrow(), key);
-        assert_eq!(tty_bytes(&core, key), b"[title-client-\xff]");
+        set_title(fixture.borrow(), key);
+        assert_eq!(tty_bytes(clients, key), b"[title-client-\xff]");
         assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
 
-        FormatTree::with_client_title(core.format_borrow(), key, template, |expanded| {
-            assert_eq!(expanded, b"title-client-\xff");
-            assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
-            let title = with_appearance(&core, key, |appearance| {
-                let title = appearance.set_title(expanded);
-                BString::from(c_string_bytes(title))
-            });
-            clients
-                .output()
-                .send(key, TtyOutputCommand::Status(TtyCode::TTYC_TSL, &title));
-            assert_eq!(tty_bytes(&core, key), b"[title-client-\xff]");
-            clients.with_clients(|clients| {
-                assert_eq!(clients.client_pins(key), Some(1));
-            });
-            with_appearance(&core, key, |appearance| {
-                assert_eq!(appearance.title(), Some(BStr::new(b"title-client-\xff")));
-            });
-        });
+        FormatTree::with_client_title(
+            fixture
+                .borrow()
+                .formats(),
+            key,
+            template,
+            |expanded| {
+                assert_eq!(expanded, b"title-client-\xff");
+                assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
+                let title = fixture
+                    .borrow()
+                    .ui()
+                    .with_client_view_mut(key, |appearance| {
+                        let title = U::client_view::set_title(appearance, expanded);
+                        BString::from(c_string_bytes(title))
+                    })
+                    .expect("fixture client view is registered");
+                clients
+                    .output()
+                    .send(key, TtyOutputCommand::Status(TtyCode::TTYC_TSL, &title));
+                assert_eq!(tty_bytes(clients, key), b"[title-client-\xff]");
+                clients.with_clients(|clients| {
+                    assert_eq!(clients.client_pins(key), Some(1));
+                });
+                fixture
+                    .borrow()
+                    .ui()
+                    .with_client_view_mut(key, |appearance| {
+                        assert_eq!(U::client_view::title(appearance), Some(BStr::new(b"title-client-\xff")));
+                    })
+                    .expect("fixture client view is registered");
+            },
+        );
         assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
-        set_title(core.server_borrow(), key);
+        set_title(fixture.borrow(), key);
         assert_eq!(
             clients.with_clients(|clients| clients
                 .client(key)
@@ -270,26 +308,34 @@ mod tests {
     /// C server-client.c:1193-1204 resets each colour before expansion and commits it before the next colour.
     #[test]
     fn theme_colour_expansion_observes_the_incremental_palette() {
-        use crate::client::test_support::register_test_client;
-        use crate::command::test_support::initialize_options;
         use crate::kernel::colour::AnsiColour;
 
-        let core = crate::app::core::test_support::test_core();
-        initialize_options(&core);
-        let key = register_test_client(&core, b"theme-order");
-        let globals = core
-            .mux_borrow()
+        let fixture = S::ServerFixture::new();
+        crate::config::test_support::install_non_command_defaults(
+            fixture
+                .borrow()
+                .mux()
+                .globals(),
+        );
+        let key = fixture
+            .ui()
+            .client(b"theme-order");
+        let globals = fixture
+            .borrow()
+            .mux()
             .globals();
         globals
             .global_options()
             .borrow_mut()
             .set_number(b"theme", 3);
-        let clients = core.client_borrow();
+        let clients = fixture
+            .borrow()
+            .clients();
         clients.with_clients_mut(|clients| {
-            clients
+            let client = clients
                 .client_mut(key)
-                .unwrap()
-                .set_theme_colours([Colour::Basic(AnsiColour::Red); ThemeColour::COUNT]);
+                .unwrap();
+            client::set_theme_colours(client, [Colour::Basic(AnsiColour::Red); ThemeColour::COUNT]);
         });
         let palette_reads: String = ThemeColour::ALL
             .into_iter()
@@ -321,12 +367,19 @@ mod tests {
                     false,
                 );
         }
-        update_theme_colours(core.format_borrow(), key);
+        update_theme_colours(
+            fixture
+                .borrow()
+                .formats(),
+            key,
+        );
         assert_eq!(
-            clients.with_clients(|clients| *clients
-                .client(key)
-                .unwrap()
-                .theme_colours()),
+            clients.with_clients(|clients| {
+                let client = clients
+                    .client(key)
+                    .unwrap();
+                *client::theme_colours(client)
+            }),
             [Colour::Basic(AnsiColour::Green); ThemeColour::COUNT]
         );
 
@@ -347,17 +400,24 @@ mod tests {
                     false,
                 );
         }
-        update_theme_colours(core.format_borrow(), key);
+        update_theme_colours(
+            fixture
+                .borrow()
+                .formats(),
+            key,
+        );
         clients.with_clients(|clients| {
-            let colours = clients
+            let client = clients
                 .client(key)
-                .unwrap()
-                .theme_colours();
+                .unwrap();
+            let colours = client::theme_colours(client);
             assert_eq!(colours[ThemeColour::Black.index()], Colour::Default);
             assert_eq!(colours[ThemeColour::White.index()], Colour::Default);
         });
         assert_eq!(
-            core.format_borrow()
+            fixture
+                .borrow()
+                .formats()
                 .jobs()
                 .with_registry(|jobs| jobs
                     .format_job_keys_all()
@@ -368,7 +428,7 @@ mod tests {
 
     mod reports {
         use super::*;
-        use crate::command::test_support::drain_global_queue;
+        use crate::queue::test_support::discard_global_queue;
 
         /// C server-client.c:3169 publishes every repeated theme report before deciding not to redraw.
         #[test]
@@ -376,18 +436,22 @@ mod tests {
             use std::cell::Cell;
             use std::rc::Rc;
 
-            let core = crate::app::core::test_support::test_core();
-            let key = crate::control::test_support::queued_client(&core);
-            core.client_borrow()
+            let fixture = S::ServerFixture::new();
+            let key = S::control::queued_client(fixture.borrow());
+            fixture
+                .borrow()
+                .clients()
                 .with_clients_mut(|clients| {
-                    clients
+                    let client = clients
                         .client_mut(key)
-                        .unwrap()
-                        .set_theme(ClientTheme::THEME_LIGHT);
+                        .unwrap();
+                    client::set_theme(client, ClientTheme::THEME_LIGHT);
                 });
             let notices = Rc::new(Cell::new(0));
             let sink = Events::new(
-                core.events_borrow()
+                fixture
+                    .borrow()
+                    .events()
                     .dispatch(),
             )
             .add_sink(
@@ -414,9 +478,11 @@ mod tests {
                 }),
             );
             for expected in 1..=2 {
-                report_theme(core.server_borrow(), key, ClientTheme::THEME_LIGHT);
+                report_theme(fixture.borrow(), key, ClientTheme::THEME_LIGHT);
                 assert_eq!(notices.get(), expected);
-                core.client_borrow()
+                fixture
+                    .borrow()
+                    .clients()
                     .with_clients(|clients| {
                         assert!(
                             !clients
@@ -428,22 +494,30 @@ mod tests {
                     });
             }
             Events::new(
-                core.events_borrow()
+                fixture
+                    .borrow()
+                    .events()
                     .dispatch(),
             )
             .remove_sink(sink);
-            drain_global_queue(core);
+            discard_global_queue(
+                fixture
+                    .borrow()
+                    .clients()
+                    .queue(),
+            );
         }
 
         /// Given the terminal theme option, when refreshed, then all theme colours use their terminal slots.
         #[test]
         fn terminal_theme_selects_basic_colours() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = crate::control::test_support::queued_client(&core);
+            let fixture = S::ServerFixture::new();
+            let key = S::control::queued_client(fixture.borrow());
             let definition = crate::config::options::OptionDef::find(b"theme").unwrap();
-            let globals = core
-                .mux_borrow()
+            let globals = fixture
+                .borrow()
+                .mux()
                 .globals();
             globals
                 .global_options()
@@ -454,16 +528,23 @@ mod tests {
                 .borrow_mut()
                 .set_number(b"theme", 1);
             // When
-            update_theme_colours(core.format_borrow(), key);
+            update_theme_colours(
+                fixture
+                    .borrow()
+                    .formats(),
+                key,
+            );
             // Then
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .with_clients(|clients| {
                     let client = clients
                         .client(key)
                         .unwrap();
                     for colour in ThemeColour::ALL {
                         assert_eq!(
-                            client.theme_colours()[colour.index()],
+                            client::theme_colours(client)[colour.index()],
                             Colour::Basic(colour.terminal_colour())
                         );
                     }
@@ -474,29 +555,33 @@ mod tests {
         #[test]
         fn repeated_theme_keeps_existing_colours_and_redraw_flags() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = crate::control::test_support::queued_client(&core);
-            core.client_borrow()
+            let fixture = S::ServerFixture::new();
+            let key = S::control::queued_client(fixture.borrow());
+            fixture
+                .borrow()
+                .clients()
                 .with_clients_mut(|clients| {
                     let client = clients
                         .client_mut(key)
                         .unwrap();
-                    client.set_theme(ClientTheme::THEME_LIGHT);
-                    client.set_theme_colours([Colour::Theme(ThemeColour::ALL[0]); ThemeColour::COUNT]);
+                    client::set_theme(client, ClientTheme::THEME_LIGHT);
+                    client::set_theme_colours(client, [Colour::Theme(ThemeColour::ALL[0]); ThemeColour::COUNT]);
                 });
 
             // When
-            report_theme(core.server_borrow(), key, ClientTheme::THEME_LIGHT);
+            report_theme(fixture.borrow(), key, ClientTheme::THEME_LIGHT);
 
             // Then
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .with_clients(|clients| {
                     let client = clients
                         .client(key)
                         .unwrap();
                     assert_eq!(client.theme(), ClientTheme::THEME_LIGHT);
                     assert_eq!(
-                        client.theme_colours(),
+                        client::theme_colours(client),
                         &[Colour::Theme(ThemeColour::ALL[0]); ThemeColour::COUNT]
                     );
                     assert!(
@@ -506,7 +591,12 @@ mod tests {
                         "repeated report requested redraw"
                     );
                 });
-            drain_global_queue(core);
+            discard_global_queue(
+                fixture
+                    .borrow()
+                    .clients()
+                    .queue(),
+            );
         }
     }
 }

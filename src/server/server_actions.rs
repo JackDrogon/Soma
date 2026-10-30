@@ -1380,19 +1380,469 @@ impl<'a> ServerActions<'a> {
 
 #[cfg(test)]
 mod tests {
+    mod moved {
+        use crate::emulator::screen::ScreenMode;
+        use crate::server::ServerActions;
+        use crate::server::test_support::PaneFixture;
+
+        /// Given a dead pane with a cursor format, when retained on exit, then expansion sees the exit-message row.
+        #[test]
+        fn remain_on_exit_expands_the_cursor_after_scrolling() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(1);
+            let server = fixture
+                .fixture()
+                .borrow();
+            let pane = fixture.pane();
+            server
+                .mux()
+                .with_registry_and_pane_process_mut(|registry, processes| {
+                    let process = processes
+                        .get_mut(pane)
+                        .unwrap()
+                        .process_mut();
+                    let pane = registry
+                        .pane_mut(pane)
+                        .unwrap();
+                    pane.record_exit_status(process, 7 << 8);
+                    pane.options_mut()
+                        .set_number(b"remain-on-exit", 1);
+                    pane.options_mut()
+                        .set_string(b"remain-on-exit-format", b"cursor=#{cursor_x},#{cursor_y}", false);
+                });
+
+            // When
+            ServerActions::new(server).destroy_pane_after_close(pane, false);
+
+            // Then
+            server
+                .mux()
+                .with_registry_and_screens(|_, screens| {
+                    let pane = screens
+                        .get(pane)
+                        .unwrap();
+                    let screen = pane.base();
+                    let grid = screen.grid();
+                    let message: Vec<_> = (0..10)
+                        .map(|x| {
+                            grid.view_cell(x, 4)
+                                .character
+                                .first_byte()
+                        })
+                        .collect();
+                    assert_eq!(message, b"cursor=0,4", "exit format did not see the writer's cursor");
+                    assert!(
+                        !screen
+                            .mode()
+                            .contains(ScreenMode::CURSOR),
+                        "dead pane kept its cursor"
+                    );
+                });
+        }
+    }
+
+    /// Production payloads are built and fired at once, and `fire` drops them before returning.
+    /// These pin what that gives every reader: the named objects outlive dispatch on their own,
+    /// and dispatch leaves no reference count different from before.
+    mod dispatch_witnesses {
+        use crate::events::Events;
+        use crate::kernel::client_flags::ClientFlags;
+        use crate::kernel::model_key::WindowKey;
+        use crate::server::test_support as S;
+        use crate::server::test_support::probe;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        /// The two linked three-pane windows of a session with an attached client.
+        struct Model {
+            windows: [WindowKey; 2],
+        }
+
+        fn model(fixture: &S::ServerFixture) -> Model {
+            let server = fixture.borrow();
+            crate::config::test_support::install_non_command_defaults(
+                server
+                    .mux()
+                    .globals(),
+            );
+            let session = crate::server::session_lifecycle::create_session(
+                server,
+                crate::mux::test_support::session_init(),
+            );
+            let links =
+                [S::link_window(server, session, 0, b"first"), S::link_window(server, session, 1, b"second")];
+            let windows = links.map(|link| {
+                server
+                    .mux()
+                    .with_registry(|registry| {
+                        registry
+                            .winlink(link)
+                            .and_then(|link| link.window_key())
+                            .unwrap()
+                    })
+            });
+            fixture
+                .ui()
+                .client_with(b"client", ClientFlags::empty(), Some(session));
+            Model {
+                windows,
+            }
+        }
+
+        /// Killing a once-linked window announces the unlink, then the close, then destroys it
+        /// (server-fn.c::server_kill_window; window.c::window_remove_ref).
+        #[test]
+        fn kill_window_unlinks_then_closes_then_destroys() {
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = S::ServerFixture::new();
+            let model = model(&fixture);
+            let killed = model.windows[1];
+            let trace = Rc::new(RefCell::new(Vec::new()));
+            for name in [b"window-unlinked".as_slice(), b"window-closed"] {
+                let trace = Rc::clone(&trace);
+                Events::new(
+                    fixture
+                        .borrow()
+                        .events()
+                        .dispatch(),
+                )
+                .add_sink(
+                    name,
+                    probe::sink(move |context| {
+                        let mux = context
+                            .server()
+                            .mux();
+                        assert_eq!(
+                            context
+                                .data()
+                                .window_key(b"window"),
+                            Some(killed)
+                        );
+                        let destroyed = mux.with_registry(|registry| {
+                            registry
+                                .window_storage(killed)
+                                .unwrap()
+                                .destroyed()
+                        });
+                        trace
+                            .borrow_mut()
+                            .push((name, destroyed));
+                    }),
+                );
+            }
+
+            crate::server::ServerActions::new(fixture.borrow()).kill_window(killed, false);
+
+            let expected: [(&[u8], bool); 2] = [(b"window-unlinked", false), (b"window-closed", false)];
+            assert_eq!(*trace.borrow(), expected);
+            let destroyed = fixture
+                .borrow()
+                .mux()
+                .with_registry(|registry| {
+                    registry
+                        .window_storage(killed)
+                        .is_none_or(|window| window.destroyed())
+                });
+            assert!(destroyed);
+        }
+    }
+
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::client::test_support;
+    use crate::client::test_support::client_registry;
     use crate::kernel::error::Message;
     use crate::kernel::mux_id::WindowId;
     use crate::mux::session::SessionTime;
-    use crate::mux::session::fixtures::register_session;
-    use crate::mux::window::test_support::window_empty;
+    use crate::mux::test_support::{model_registry, register_session, session, win_link, window, window_empty};
+    use crate::server::test_support as S;
+
+    mod attachment_behaviour {
+        use crate::client::test_support as C;
+        use crate::kernel::client_flags::ClientFlags;
+        use crate::server::ServerActions;
+        use crate::server::test_support as S;
+
+        /// Given only detached clients, when counted, then there are no live attachments.
+        #[test]
+        fn detached_clients_do_not_count() {
+            // Given
+            let fixture = S::ServerFixture::new();
+            S::control::queued_client(fixture.borrow());
+            // When / Then
+            assert_eq!(
+                ServerActions::new(fixture.borrow()).attached_client_count(),
+                0,
+                "detached client contributed"
+            );
+        }
+
+        /// Given attached, unattached and stale sessions, when counted, then only a live attachment contributes.
+        #[test]
+        fn unattached_and_stale_sessions_do_not_count() {
+            // Given
+            let fixture = S::ServerFixture::new();
+            let session = S::session(fixture.borrow(), b"count");
+            let attached = S::control::queued_client(fixture.borrow());
+            let unattached = S::control::queued_client(fixture.borrow());
+            fixture
+                .borrow()
+                .clients()
+                .with_clients_mut(|clients| {
+                    *C::client::session_mut(
+                        clients
+                            .client_mut(attached)
+                            .unwrap(),
+                    ) = Some(session);
+                    let client = clients
+                        .client_mut(unattached)
+                        .unwrap();
+                    *C::client::session_mut(client) = Some(session);
+                    C::client::flags_mut(client).insert(ClientFlags::UNATTACHED);
+                });
+
+            // When / Then
+            assert_eq!(
+                ServerActions::new(fixture.borrow()).attached_client_count(),
+                1,
+                "unattached client contributed"
+            );
+            fixture
+                .borrow()
+                .mux()
+                .with_registry_mut(|registry| {
+                    crate::mux::test_support::model_registry::remove_session(registry, session)
+                })
+                .unwrap();
+            assert_eq!(
+                ServerActions::new(fixture.borrow()).attached_client_count(),
+                0,
+                "stale session contributed"
+            );
+        }
+    }
+
+    mod detachment {
+        use crate::client::test_support::client_registry;
+        use crate::client::{DetachMode, ExitReply};
+        use crate::kernel::client_flags::ClientFlags;
+        use crate::server::ServerActions;
+        use crate::server::test_support as S;
+        use bstr::BString;
+
+        /// Given an attached client with a byte session name, when detaching, then the message and name are retained.
+        #[test]
+        fn detach_keeps_message_type_and_raw_session_name_until_exit() {
+            // Given
+            let fixture = S::ServerFixture::new();
+            let session = S::session(fixture.borrow(), b"work-\xff");
+            let key = fixture
+                .ui()
+                .client_with(b"attached", ClientFlags::empty(), Some(session));
+            // When
+            ServerActions::new(fixture.borrow()).detach_client(key, DetachMode::KillParent);
+            let client = fixture
+                .borrow()
+                .clients()
+                .with_clients_mut(|clients| {
+                    assert!(clients.detach_client(key));
+                    assert_eq!(client_registry::unpin_client(clients, key), Ok(0));
+                    clients
+                        .remove_client(key)
+                        .expect("detached client fixture")
+                });
+            // Then
+            assert!(
+                client
+                    .flags()
+                    .contains(ClientFlags::EXIT),
+                "detach did not request exit"
+            );
+            assert_eq!(
+                client.exit_reply(),
+                &ExitReply::Detach {
+                    mode: DetachMode::KillParent,
+                    session: BString::from(b"work-\xff")
+                },
+                "exit kind or session name changed"
+            );
+            assert!(
+                client
+                    .session_key()
+                    .is_some(),
+                "detach cleared attachment before exit"
+            );
+        }
+
+        /// Given a client already exiting, when a second detach arrives, then its existing exit is not replaced.
+        #[test]
+        fn repeated_detach_does_not_replace_the_pending_exit() {
+            // Given
+            let fixture = S::ServerFixture::new();
+            let session = S::session(fixture.borrow(), b"work");
+            let key = fixture
+                .ui()
+                .client_with(b"exiting", ClientFlags::EXIT, Some(session));
+            // When
+            ServerActions::new(fixture.borrow()).detach_client(key, DetachMode::KillParent);
+            let client = fixture
+                .borrow()
+                .clients()
+                .with_clients_mut(|clients| {
+                    assert!(clients.detach_client(key));
+                    assert_eq!(client_registry::unpin_client(clients, key), Ok(0));
+                    clients
+                        .remove_client(key)
+                        .expect("detached client fixture")
+                });
+            // Then
+            assert_eq!(
+                client.exit_reply(),
+                &ExitReply::default(),
+                "second detach replaced the pending exit or stored a session name"
+            );
+        }
+    }
+
+    fn remove_test_client(server: ServerBorrow<'_>, key: ClientKey) {
+        let owner = server
+            .clients()
+            .with_clients_mut(|clients| {
+                assert!(clients.detach_client(key));
+                assert_eq!(client_registry::unpin_client(clients, key), Ok(0));
+                clients
+                    .remove_client(key)
+                    .expect("detached test client was not removed")
+            });
+        drop(owner);
+    }
+
+    #[test]
+    fn client_iteration_rechecks_removal_and_keeps_acceptance_order() {
+        let fixture = S::ServerFixture::new();
+        let first = fixture
+            .ui()
+            .client(b"first");
+        let removed = fixture
+            .ui()
+            .client(b"removed");
+        let third = fixture
+            .ui()
+            .client(b"third");
+        let fourth = fixture
+            .ui()
+            .client(b"fourth");
+        let mut events = Vec::new();
+
+        for key in ServerActions::new(fixture.borrow()).active_clients() {
+            let name = fixture
+                .borrow()
+                .clients()
+                .with_clients(|clients| {
+                    clients
+                        .client(key)
+                        .unwrap()
+                        .name()
+                        .to_vec()
+                });
+            events.push(name.clone());
+            if name == b"first" {
+                remove_test_client(fixture.borrow(), removed);
+                events.push(b"removed-second".to_vec());
+            }
+        }
+
+        assert_eq!(
+            events,
+            [b"first".to_vec(), b"removed-second".to_vec(), b"third".to_vec(), b"fourth".to_vec(),],
+        );
+        assert!({
+            fixture
+                .borrow()
+                .clients()
+                .with_clients(|clients| {
+                    clients
+                        .client(removed)
+                        .is_none()
+                })
+        });
+
+        for key in [first, third, fourth] {
+            remove_test_client(fixture.borrow(), key);
+        }
+    }
+
+    /// Given accepted clients, when the first detaches the second and removes the third,
+    /// then iteration skips both while retaining acceptance order.
+    #[test]
+    fn active_client_iteration_skips_clients_detached_or_removed_mid_loop() {
+        // Given
+        let fixture = S::ServerFixture::new();
+        let clients = fixture
+            .borrow()
+            .clients();
+        let first = fixture
+            .ui()
+            .client(b"first");
+        let second = fixture
+            .ui()
+            .client(b"second");
+        let third = fixture
+            .ui()
+            .client(b"third");
+        let fourth = fixture
+            .ui()
+            .client(b"fourth");
+        let mut visited = Vec::new();
+
+        // When
+        for key in ServerActions::new(fixture.borrow()).active_clients() {
+            let name = clients.with_clients(|clients| {
+                let client = clients
+                    .client(key)
+                    .unwrap();
+                client
+                    .name()
+                    .to_vec()
+            });
+            if name == b"first" {
+                clients.with_clients_mut(|clients| assert!(clients.detach_client(second)));
+                remove_test_client(fixture.borrow(), third);
+            }
+            visited.push(name);
+        }
+
+        // Then
+        assert_eq!(visited, [b"first".to_vec(), b"fourth".to_vec()]);
+        assert!(clients.with_clients(|clients| {
+            clients
+                .client(second)
+                .is_some()
+        }));
+        assert!(clients.with_clients(|clients| {
+            clients
+                .client(third)
+                .is_none()
+        }));
+
+        let detached = clients.with_clients_mut(|clients| {
+            assert_eq!(client_registry::unpin_client(clients, second), Ok(0));
+            clients
+                .remove_client(second)
+                .expect("detached second client")
+        });
+        drop(detached);
+        for key in [first, fourth] {
+            remove_test_client(fixture.borrow(), key);
+        }
+    }
 
     /// An indexed session with no windows, owned by this test root.
-    fn session_fixture(core: &CoreState, id: u32, name: &[u8]) -> SessionKey {
-        let key = register_session(core, id, name, 0);
-        core.mux_borrow()
+    fn session_fixture(server: ServerBorrow<'_>, id: u32, name: &[u8]) -> SessionKey {
+        let key = register_session(server.mux(), id, name, 0);
+        server
+            .mux()
             .with_registry_mut(|registry| assert_eq!(registry.index_session(key), None));
         key
     }
@@ -1404,10 +1854,12 @@ mod tests {
 
         let flags = [ClientFlags::EXIT, ClientFlags::DEAD];
         let terminal_states = flags.map(|flag| {
-            let fixture = crate::emulator::test_support::input::PaneFixture::new(1);
-            let core = fixture.core();
-            let key = core
-                .client_borrow()
+            let fixture = S::PaneFixture::new(1);
+            let server = fixture
+                .fixture()
+                .borrow();
+            let key = server
+                .clients()
                 .with_clients_mut(|clients| {
                     let key = clients.client_keys()[0];
                     let client = clients
@@ -1427,8 +1879,9 @@ mod tests {
                     );
                     key
                 });
-            ServerActions::new(core.server_borrow()).suspend_client(key);
-            core.client_borrow()
+            ServerActions::new(server).suspend_client(key);
+            server
+                .clients()
                 .with_clients(|clients| {
                     let client = clients
                         .client(key)
@@ -1457,11 +1910,13 @@ mod tests {
         /// Shared model operations retain the root helpers' debug-only reentry checks.
         #[test]
         fn model_snapshots_reject_nested_shared_access() {
-            let core = crate::app::core::test_support::test_core();
-            let session = session_fixture(&core, 0, b"borrowed");
-            core.mux_borrow()
+            let fixture = S::ServerFixture::new();
+            let session = session_fixture(fixture.borrow(), 0, b"borrowed");
+            fixture
+                .borrow()
+                .mux()
                 .with_registry(|_| {
-                    let actions = ServerActions::new(core.server_borrow());
+                    let actions = ServerActions::new(fixture.borrow());
                     let results = [
                         catch_unwind(AssertUnwindSafe(|| actions.attached_client_count())).is_err(),
                         catch_unwind(AssertUnwindSafe(|| {
@@ -1477,16 +1932,15 @@ mod tests {
         /// Client snapshots check both initial selection and lazy activity rechecks after effects.
         #[test]
         fn client_snapshots_reject_nested_shared_access_at_each_read() {
-            let core = crate::app::core::test_support::test_core();
-            test_support::register_test_client_with_flags_and_session(
-                &core,
-                b"borrowed",
-                ClientFlags::empty(),
-                None,
-            );
-            let actions = ServerActions::new(core.server_borrow());
+            let fixture = S::ServerFixture::new();
+            fixture
+                .ui()
+                .client_with(b"borrowed", ClientFlags::empty(), None);
+            let actions = ServerActions::new(fixture.borrow());
             let mut snapshot = actions.active_clients();
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .with_clients(|_| {
                     assert_eq!(
                         catch_unwind(AssertUnwindSafe(|| actions
@@ -1514,9 +1968,11 @@ mod tests {
         #[test]
         fn remaining_pane_is_marked_once_and_loses_its_cursor() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let (_, key, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-            let mux = core.mux_borrow();
+            let fixture = S::ServerFixture::new();
+            let (_, key, _) = S::split_window(fixture.borrow(), 81, 24);
+            let mux = fixture
+                .borrow()
+                .mux();
             mux.with_registry_and_pane_process_mut(|registry, processes| {
                 let pane = registry
                     .pane_mut(key)
@@ -1533,7 +1989,7 @@ mod tests {
                 pane.options_mut()
                     .set_string(b"remain-on-exit-format", b"", false);
             });
-            let actions = ServerActions::new(core.server_borrow());
+            let actions = ServerActions::new(fixture.borrow());
 
             // When
             actions.destroy_pane_after_close(key, false);
@@ -1590,38 +2046,48 @@ mod tests {
         #[test]
         fn redraw_selects_current_windows_but_status_selects_every_containing_session() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let first = session_fixture(&core, 0, b"first");
-            let second = session_fixture(&core, 1, b"second");
-            let windows = core
-                .mux_borrow()
+            let fixture = S::ServerFixture::new();
+            let first = session_fixture(fixture.borrow(), 0, b"first");
+            let second = session_fixture(fixture.borrow(), 1, b"second");
+            let windows = fixture
+                .borrow()
+                .mux()
                 .with_registry_mut(|registry| {
                     [0, 1].map(|_| {
-                        let key = registry.insert_window(window_empty());
-                        registry
-                            .window_mut(key)
-                            .unwrap()
-                            .bind(WindowId::new(0), key);
+                        let key = model_registry::insert_window(registry, window_empty());
+                        window::bind(
+                            registry
+                                .window_mut(key)
+                                .unwrap(),
+                            WindowId::new(0),
+                            key,
+                        );
                         key
                     })
                 });
             for (session, index, window, current) in
                 [(first, 0, windows[0], true), (second, 0, windows[0], false), (second, 1, windows[1], true)]
             {
-                core.mux_borrow()
+                fixture
+                    .borrow()
+                    .mux()
                     .with_registry_mut(|registry| {
                         let link = registry
                             .winlinks_mut()
                             .add_winlink(session, index)
                             .expect("link fixture");
-                        registry
-                            .winlink_mut(link)
-                            .unwrap()
-                            .link_window(window);
-                        registry
-                            .window_mut(window)
-                            .unwrap()
-                            .add_winlink_key(link);
+                        win_link::link_window(
+                            registry
+                                .winlink_mut(link)
+                                .unwrap(),
+                            window,
+                        );
+                        window::add_winlink_key(
+                            registry
+                                .window_mut(window)
+                                .unwrap(),
+                            link,
+                        );
                         if current {
                             registry
                                 .session_mut(session)
@@ -1633,24 +2099,25 @@ mod tests {
             let clients: Vec<_> = [Some(first), Some(second), None, Some(first)]
                 .into_iter()
                 .map(|session| {
-                    test_support::register_test_client_with_flags_and_session(
-                        &core,
-                        b"refresh",
-                        ClientFlags::empty(),
-                        session,
-                    )
+                    fixture
+                        .ui()
+                        .client_with(b"refresh", ClientFlags::empty(), session)
                 })
                 .collect();
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .with_clients_mut(|c| assert!(c.detach_client(clients[3])));
             let target = windows[0];
-            let actions = ServerActions::new(core.server_borrow());
+            let actions = ServerActions::new(fixture.borrow());
             // When
             actions.refresh_window(target, ClientFlags::REDRAW_BORDERS);
             actions.status_window(target);
             actions.refresh_session_group(first, ClientFlags::REDRAW_MENU);
             // Then
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .with_clients(|c| {
                     let flags: Vec<_> = clients
                         .iter()
@@ -1680,33 +2147,41 @@ mod tests {
         #[test]
         fn replacement_keeps_name_order_for_equal_activity_and_filters_attached_sessions() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let excluded = session_fixture(&core, 0, b"excluded");
-            let first = session_fixture(&core, 1, b"alpha");
-            let second = session_fixture(&core, 2, b"beta");
-            core.mux_borrow()
+            let fixture = S::ServerFixture::new();
+            let excluded = session_fixture(fixture.borrow(), 0, b"excluded");
+            let first = session_fixture(fixture.borrow(), 1, b"alpha");
+            let second = session_fixture(fixture.borrow(), 2, b"beta");
+            fixture
+                .borrow()
+                .mux()
                 .with_registry_mut(|registry| {
                     for key in [first, second] {
-                        registry
-                            .session_mut(key)
-                            .unwrap()
-                            .touch_activity(SessionTime::new(10, 1_000).unwrap());
+                        session::touch_activity(
+                            registry
+                                .session_mut(key)
+                                .unwrap(),
+                            SessionTime::new(10, 1_000).unwrap(),
+                        );
                     }
                     registry
                         .session_mut(first)
                         .unwrap()
                         .note_attached_client();
                 });
-            let actions = ServerActions::new(core.server_borrow());
+            let actions = ServerActions::new(fixture.borrow());
             // When / Then
             assert_eq!(actions.replacement_session(excluded, false), Some(first));
             assert_eq!(actions.replacement_session(excluded, true), Some(second));
-            core.mux_borrow()
+            fixture
+                .borrow()
+                .mux()
                 .with_registry_mut(|registry| {
-                    registry
-                        .session_mut(second)
-                        .unwrap()
-                        .touch_activity(SessionTime::new(10, 2_000).unwrap())
+                    session::touch_activity(
+                        registry
+                            .session_mut(second)
+                            .unwrap(),
+                        SessionTime::new(10, 2_000).unwrap(),
+                    )
                 });
             assert_eq!(actions.replacement_session(excluded, false), Some(second));
         }
@@ -1715,9 +2190,9 @@ mod tests {
         #[test]
         fn excluded_session_is_never_its_own_replacement() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let excluded = session_fixture(&core, 0, b"only");
-            let actions = ServerActions::new(core.server_borrow());
+            let fixture = S::ServerFixture::new();
+            let excluded = session_fixture(fixture.borrow(), 0, b"only");
+            let actions = ServerActions::new(fixture.borrow());
             // When / Then
             assert_eq!(actions.replacement_session(excluded, false), None, "excluded {excluded:?}");
             assert_eq!(actions.replacement_session(excluded, true), None, "excluded {excluded:?}");
@@ -1731,35 +2206,35 @@ mod tests {
         #[test]
         fn same_index_keeps_link() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = session_fixture(&core, 0, b"linked");
-            let link = core
-                .mux_borrow()
+            let fixture = S::ServerFixture::new();
+            let session = session_fixture(fixture.borrow(), 0, b"linked");
+            let link = fixture
+                .borrow()
+                .mux()
                 .with_registry_mut(|registry| {
-                    let window = registry.insert_window(window_empty());
-                    registry
-                        .window_mut(window)
-                        .unwrap()
-                        .bind(WindowId::new(0), window);
+                    let window = model_registry::insert_window(registry, window_empty());
+                    window::bind(
+                        registry
+                            .window_mut(window)
+                            .unwrap(),
+                        WindowId::new(0),
+                        window,
+                    );
                     let link = registry
                         .winlinks_mut()
                         .add_winlink(session, 3)
                         .expect("link fixture");
-                    registry
-                        .winlink_mut(link)
-                        .unwrap()
-                        .link_window(window);
+                    win_link::link_window(
+                        registry
+                            .winlink_mut(link)
+                            .unwrap(),
+                        window,
+                    );
                     link
                 });
             // When
-            let result = ServerActions::new(core.server_borrow()).link_window(
-                session,
-                link,
-                session,
-                Some(3),
-                true,
-                true,
-            );
+            let result =
+                ServerActions::new(fixture.borrow()).link_window(session, link, session, Some(3), true, true);
             // Then
             assert_eq!(
                 result
@@ -1768,7 +2243,9 @@ mod tests {
                 b"same index: 3",
                 "same-window replacement"
             );
-            core.mux_borrow()
+            fixture
+                .borrow()
+                .mux()
                 .with_registry(|registry| {
                     assert_eq!(
                         registry

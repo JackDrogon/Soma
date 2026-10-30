@@ -373,14 +373,14 @@ fn existing_window_by_name(ctx: &CmdCtx<'_, '_>, window_name: &BString) -> Resul
 #[cfg(test)]
 mod tests {
     mod error_exits {
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::app::test_support::connect_client;
-        use crate::client::test_support;
         use crate::command::queue::cmdq_next;
         use crate::command::target::FindFlags;
         use crate::command::target::FindState;
+        use crate::command::test_support::finish_loading;
         use crate::command::test_support::parse_command;
-        use crate::config::test_support::finish_loading;
+        use crate::command::test_support::root::clients as test_support;
+        use crate::command::test_support::root::connect_client;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::kernel::geometry::Size;
         use crate::language::{ArgString, ArgValue, CmdList};
         use crate::queue::cmdq_get_command;
@@ -391,15 +391,15 @@ mod tests {
         /// An attached client and three equally named windows, reached through production operations.
         fn assert_reports(cases: &[(&[&[u8]], &[u8])]) {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let ui = core.ui_borrow();
                 let mux = core.mux_borrow();
                 let clients = core.client_borrow();
-                crate::command::test_support::initialize_options(core);
-                let mut driver = RoleDriver::start(owner).unwrap();
-                finish_loading(core, &mut driver.io_context());
+                crate::command::test_support::initialize_options(core.mux_borrow());
+                let mut driver = IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 let session = test_support::session(core, b"errors");
                 let mut target = FindState::default();
                 for index in 0..3 {
@@ -583,16 +583,16 @@ mod tests {
     }
 
     mod selection {
-        use crate::app::core::test_support::test_core;
-        use crate::app::driver::{RoleDriver, run_role};
         use crate::client::ClientView;
-        use crate::client::test_support::session;
         use crate::command::queue::cmdq_next;
         use crate::command::target::{FindFlags, FindState};
         use crate::command::test_support::initialize_options;
-        use crate::control::test_support::{queued_client, replies};
+        use crate::command::test_support::root::clients::session;
+        use crate::command::test_support::root::control::{queued_client, replies};
+        use crate::command::test_support::root::split_window;
+        use crate::command::test_support::test_core;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::kernel::client_flags::ClientFlags;
-        use crate::mux::layout::test_support::split_window;
         use crate::queue::cmdq_get_command;
         use crate::queue::{QueueState, QueueStateFlags};
         use crate::server::set_client_session;
@@ -607,8 +607,8 @@ mod tests {
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let mux = core.mux_borrow();
-                initialize_options(core);
-                let mut driver = RoleDriver::start(owner).unwrap();
+                initialize_options(core.mux_borrow());
+                let mut driver = IoFixture::start(owner).unwrap();
                 let session = session(core, b"select");
                 let mut target = FindState::default();
                 for (index, name) in [b"zero".as_slice(), b"duplicate", b"duplicate", b"select"]

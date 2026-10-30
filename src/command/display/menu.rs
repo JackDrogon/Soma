@@ -988,7 +988,7 @@ mod tests {
         #[test]
         fn legacy_borders_map_to_pane_choices_and_removed_flag_is_rejected() {
             use super::{PaneBorderLines, popup_border_lines};
-            use crate::language::catalogue::display::CMD_DISPLAY_POPUP_ENTRY;
+            use crate::language::test_support::CMD_DISPLAY_POPUP_ENTRY;
             for (value, expected) in [
                 (None, PaneBorderLines::PANE_LINES_SINGLE),
                 (Some(b"rounded".as_slice()), PaneBorderLines::PANE_LINES_SINGLE),
@@ -1006,13 +1006,13 @@ mod tests {
                     .contains(&b'N')
             );
         }
-        use crate::app::core::test_support::test_core;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support as client_support;
         use crate::command::queue::cmdq_next;
         use crate::command::target::{FindFlags, FindState};
+        use crate::command::test_support::finish_loading;
         use crate::command::test_support::link_window;
-        use crate::config::test_support::finish_loading;
+        use crate::command::test_support::root::clients as client_support;
+        use crate::command::test_support::test_core;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::kernel::client_flags::ClientFlags;
         use crate::kernel::geometry::Size;
         use crate::queue::cmdq_get_command;
@@ -1029,9 +1029,9 @@ mod tests {
                 let mux = core.mux_borrow();
                 let clients = core.client_borrow();
                 let session = client_support::session(&core, b"popup-errors");
-                let link = link_window(&core, session, 0, b"popup");
-                let mut driver = RoleDriver::start(owner).unwrap();
-                finish_loading(&core, &mut driver.io_context());
+                let link = link_window(core.server_borrow(), session, 0, b"popup");
+                let mut driver = IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 // A detached invoker records raw errors without needing an attached status deadline.
                 let invoking = client_support::register_test_client(&core, b"popup-invoker");
                 let client = client_support::register_test_client_with_session(&core, b"popup-client", session);
@@ -1131,24 +1131,25 @@ mod tests {
 
     mod menu_arguments {
         use super::{FindFlags, FindState, Point, Rect, Size};
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support;
         use crate::command::queue::cmdq_next;
         use crate::command::test_support::link_window;
+        use crate::command::test_support::root::clients as test_support;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::queue::cmdq_get_command;
         use crate::queue::{QueueState, QueueStateFlags};
         use crate::server::window_menu::close_menu as menu_close;
+        use crate::ui::test_support as U;
         use std::rc::Rc;
 
         #[test]
         fn border_choice_precedes_position_and_uses_the_target_window_option() {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let mux = core.mux_borrow();
                 let session = test_support::session(&core, b"menu-target");
-                link_window(&core, session, 0, b"current");
-                let link = link_window(&core, session, 1, b"target");
+                link_window(core.server_borrow(), session, 0, b"current");
+                let link = link_window(core.server_borrow(), session, 1, b"target");
                 let client = test_support::register_test_client_with_session(&core, b"menu-client", session);
                 core.client_borrow().with_clients_mut(|clients| {
                     clients.client_mut(client).unwrap().tty_mut().set_size(Size { width: 80, height: 24 }, Size::default());
@@ -1159,7 +1160,7 @@ mod tests {
                 mux.with_registry_mut(|models| {
                     models.window_mut(window).unwrap().options_mut().set_number(b"menu-border-lines", 6);
                 });
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 for (flag, expected) in [
                     ("", Rect { origin: Point { x: 36, y: 10 }, size: Size { width: 6, height: 1 } }),
                     ("-b none", Rect { origin: Point { x: 36, y: 10 }, size: Size { width: 6, height: 1 } }),
@@ -1172,7 +1173,7 @@ mod tests {
                     }));
                     core.client_borrow().admission().append(Some(client), cmdq_get_command(list, Some(state)));
                 assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
-                    assert_eq!(core.ui_borrow().with_window_ui(window, |ui| ui.menu().unwrap().area()).unwrap(), expected, "{flag}");
+                    assert_eq!(core.ui_borrow().with_window_ui(window, |ui| U::menu_state::area(ui.menu().unwrap())).unwrap(), expected, "{flag}");
                 }
 menu_close(core.server_borrow(), window);
                 driver.shutdown().await.unwrap();
@@ -1182,15 +1183,16 @@ menu_close(core.server_borrow(), window);
 
     mod status_position {
         use super::*;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support;
         use crate::command::queue::cmdq_next;
         use crate::command::target::FindState;
+        use crate::command::test_support::root::clients as test_support;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::config::options::{OPTIONS_TABLE, OptionScope};
         use crate::kernel::client_flags::ClientFlags;
         use crate::queue::cmdq_get_command;
         use crate::queue::{QueueState, QueueStateFlags};
         use crate::server::window_menu::close_menu as menu_close;
+        use crate::ui::test_support as U;
         use std::rc::Rc;
 
         /// Given absent, top and bottom status lines, when a menu expands their row, then the position keeps tmux's values.
@@ -1198,11 +1200,11 @@ menu_close(core.server_borrow(), window);
         fn status_row_alias_distinguishes_absent_top_and_bottom() {
             run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let mux = core.mux_borrow();
                 let globals = mux.globals();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 for definition in OPTIONS_TABLE {
                     if definition
                         .kind
@@ -1323,7 +1325,7 @@ menu_close(core.server_borrow(), window);
                     let area = ui
                         .with_window_ui(window, |ui| {
                             ui.menu()
-                                .map(|menu| menu.area())
+                                .map(U::menu_state::area)
                         })
                         .flatten()
                         .unwrap();

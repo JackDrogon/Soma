@@ -1382,6 +1382,7 @@ mod tests {
 
     mod initial_command {
         use super::*;
+        use soma_test_harness::ChildTest;
         use std::io::Read;
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
@@ -1421,32 +1422,23 @@ mod tests {
         #[test]
         fn payload_limits_preserve_send_results_and_stderr() {
             // Given
-            let root = crate::app::test_support::new_run_root("initial-command");
+            let root = soma_test_harness::new_run_root("initial-command");
             for (size, stderr) in [
                 (16_368, b"".as_slice()),
                 (16_369, b"failed to send command\n"),
                 (16_384, b"failed to send command\n"),
                 (16_385, b"command too long\n"),
             ] {
-                let mut child = std::process::Command::new("/usr/bin/timeout");
-                child
-                    .args(["--kill-after=1s", "8s"])
-                    .arg(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        "app::role::client::client_role::tests::initial_command::payload_limit_child",
-                        "--nocapture",
-                        "--test-threads=1",
-                    ]);
-                child
-                    .env("SOMA_INITIAL_COMMAND_PAYLOAD", size.to_string())
-                    .env("LC_ALL", "C")
-                    .current_dir(&root);
+                let child = ChildTest::new(
+                    "app::role::client::client_role::tests::initial_command::payload_limit_child",
+                )
+                .env("SOMA_INITIAL_COMMAND_PAYLOAD", size.to_string())
+                .env("LC_ALL", "C")
+                .current_dir(&root)
+                .timeout(Duration::from_secs(8));
 
                 // When
-                let output = child
-                    .output()
-                    .unwrap();
+                let output = child.output();
 
                 // Then
                 assert!(
@@ -1457,7 +1449,6 @@ mod tests {
                     output.status,
                     String::from_utf8_lossy(&output.stderr)
                 );
-                assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "child did not run");
                 assert_eq!(output.stderr, stderr, "payload {size} diagnostic");
             }
             std::fs::remove_dir_all(root).unwrap();
@@ -1547,33 +1538,28 @@ mod tests {
         mod connecting {
             use super::*;
             use crate::app::core::test_support::test_core;
-            use crate::app::test_support::new_run_root;
             use crate::platform::log::{log_add_level, log_close, log_open};
             use bstr::BString;
+            use soma_test_harness::ChildTest;
+            use soma_test_harness::new_run_root;
             use std::os::unix::ffi::OsStrExt;
             use std::os::unix::net::UnixListener;
+            use std::time::Duration;
 
             /// Given a held startup lock, when another client contends, then it waits and retries with exact log text.
             #[test]
             fn connect_and_lock_errors_keep_verbose_text_and_retry_policy() {
                 // Given
                 let root = new_run_root("client-errors");
-                let mut child = std::process::Command::new("/usr/bin/timeout");
-                child
-                    .args(["--kill-after=1s", "8s"])
-                    .arg(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        "app::role::client::client_role::tests::server_start_mode::connecting::error_text_child",
-                        "--nocapture",
-                    ])
-                    .env("SOMA_CLIENT_ERROR_TEXT_CHILD", "1")
-                    .env("LC_ALL", "C")
-                    .current_dir(&root);
+                let child = ChildTest::new(
+                    "app::role::client::client_role::tests::server_start_mode::connecting::error_text_child",
+                )
+                .env("SOMA_CLIENT_ERROR_TEXT_CHILD", "1")
+                .env("LC_ALL", "C")
+                .current_dir(&root)
+                .timeout(Duration::from_secs(8));
                 // When
-                let output = child
-                    .output()
-                    .unwrap();
+                let output = child.output();
                 // Then
                 assert!(
                     output
@@ -1694,7 +1680,7 @@ mod tests {
 
             impl ConnectFixture {
                 fn new() -> Self {
-                    let path = crate::test_support::repo_root()
+                    let path = soma_test_harness::repo_root()
                         .join("_ref/tmp")
                         .join(format!("app-connect-{}", std::process::id()));
                     std::fs::create_dir_all(&path).expect("connect fixture directory");
@@ -1852,8 +1838,8 @@ mod tests {
         fn attached_signals_send_exact_empty_frames() {
             const ENV: &str = "SOMA_CLIENT_SIGNAL_FRAMES";
             if std::env::var_os(ENV).is_none() {
-                let root = crate::app::test_support::new_run_root("client-signal-frames");
-                let output = crate::app::test_support::run_child(
+                let root = soma_test_harness::new_run_root("client-signal-frames");
+                let output = soma_test_harness::run_child(
                     &root,
                     ENV,
                     "app::role::client::client_role::tests::signals::attached_signals_send_exact_empty_frames",
@@ -1983,6 +1969,7 @@ mod tests {
     mod control_terminal {
         use super::*;
         use rustix::termios::{ControlModes, InputModes, OutputModes, SpecialCodeIndex, tcgetattr};
+        use soma_test_harness::ChildTest;
         use std::io::{Read, Write};
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::net::UnixListener;
@@ -1994,34 +1981,24 @@ mod tests {
         fn identify_sequence_has_exact_payloads() {
             const ENV: &str = "SOMA_IDENTIFY_FRAME_CHILD";
             if std::env::var_os(ENV).is_none() {
-                let root = crate::app::test_support::new_run_root("identify-frames");
-                let mut command = Command::new("/usr/bin/timeout");
-                command.args(["--kill-after=1s", "8s"]);
-                command.arg(std::env::current_exe().unwrap());
-                command.args([
-                    "--exact",
+                let root = soma_test_harness::new_run_root("identify-frames");
+                let output = ChildTest::new(
                     "app::role::client::client_role::tests::control_terminal::identify_sequence_has_exact_payloads",
-                    "--nocapture",
-                    "--test-threads=1",
-                ]);
-                command.env_clear();
-                command
+                )
+                    .env_clear()
                     .env(ENV, "1")
-                    .env("EMPTY", "");
-                command.env("RAW", std::ffi::OsStr::from_bytes(b"value-\xff"));
-                command
+                    .env("EMPTY", "")
+                    .env("RAW", std::ffi::OsStr::from_bytes(b"value-\xff"))
                     .env("TERM", "screen")
-                    .current_dir(&root);
-                let output = command
-                    .output()
-                    .unwrap();
+                    .current_dir(&root)
+                    .timeout(Duration::from_secs(8))
+                    .output();
                 assert!(
                     output
                         .status
                         .success(),
                     "identify child: {output:?}"
                 );
-                assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "child did not run");
                 std::fs::remove_dir_all(root).unwrap();
                 return;
             }
@@ -2102,7 +2079,7 @@ mod tests {
         #[test]
         fn control_control_preserves_zero_based_raw_mode_and_restores_the_terminal() {
             // Given
-            let root = crate::app::test_support::new_run_root("client-terminal");
+            let root = soma_test_harness::new_run_root("client-terminal");
             let path = root.join("socket");
             let listener = UnixListener::bind(&path).unwrap();
             listener

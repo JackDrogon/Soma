@@ -8,6 +8,12 @@ mod file_protocol;
 mod file_stream;
 mod file_transport;
 
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    pub use super::client_file_registry::test_hooks::remove_client_file;
+    pub use super::client_files::test_hooks::{create_with_client, create_without_peer};
+}
+
 pub(crate) use client_file::ClientFile;
 pub use client_file::ClientFileEvent;
 pub use client_file_registry::ClientFileRegistry;

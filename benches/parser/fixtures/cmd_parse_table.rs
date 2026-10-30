@@ -1,8 +1,8 @@
-use crate::app::core::CoreState;
 use crate::command::queue::queues::CommandQueues;
 use crate::command::table::cmd_get_alias;
 use crate::command::target::FindFlags;
 pub use crate::command::target::FindState;
+use crate::command::test_support::CommandFixture as CoreState;
 use crate::format::{FormatFlags, FormatTag, FormatTree, format_true};
 use crate::kernel::error::{CommandError, Error, Message};
 use crate::kernel::model_key::ClientKey;
@@ -273,19 +273,19 @@ impl ParserInput<'_> {
             return;
         }
         let printed = list.print(CmdListPrint::empty());
-        CommandQueues::new(
+        crate::command::test_support::queues::print_item(
             self.core()
                 .command_borrow(),
-        )
-        .item(item)
-        .print_fmt(|message| {
-            if let Some(file) = self.file {
-                message.bytes(file);
-                message.bytes(b":");
-            }
-            write!(message, "{}: ", self.line);
-            message.bytes(c_string_bytes(&printed));
-        });
+            item,
+            |message| {
+                if let Some(file) = self.file {
+                    message.bytes(file);
+                    message.bytes(b":");
+                }
+                write!(message, "{}: ", self.line);
+                message.bytes(c_string_bytes(&printed));
+            },
+        );
     }
 }
 pub const YYFINAL: i32 = 20;
@@ -1284,14 +1284,21 @@ impl<'a, 'input> ParseContext<'a, 'input> {
         let input_target = &self
             .input
             .target;
-        let target = if input_target.is_valid(core.command_borrow()) {
+        let target = if crate::command::test_support::find_state::is_valid(input_target, core.command_borrow()) {
             input_target
         } else {
             core.mux_borrow()
                 .with_registry_and_pane_process(|models, processes| {
                     core.client_borrow()
                         .with_clients(|clients| {
-                            found.fill_from_client(models, processes, clients, client, FindFlags::empty())
+                            crate::command::test_support::find_state::fill_from_client(
+                                &mut found,
+                                models,
+                                processes,
+                                clients,
+                                client,
+                                FindFlags::empty(),
+                            )
                         })
                 });
             &found
@@ -1311,7 +1318,8 @@ impl<'a, 'input> ParseContext<'a, 'input> {
                 FormatFlags::NO_JOBS,
             ),
         };
-        tree.defaults(client, target.session_key(), target.winlink_key(), target.pane_key());
+        let target = crate::command::test_support::find_state::snapshot(target);
+        tree.defaults(client, target.session, target.winlink, target.pane);
         let expanded = tree.expand(format);
         token_from_bytes(expanded.into())
     }

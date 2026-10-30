@@ -2449,11 +2449,22 @@ pub enum MatchingBracketMove {
     ViClosing(u32, u32),
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{CopyBacking, CopyModeState};
+
+    /// Mutably borrows copy mode's backing ownership for synchronization.
+    pub fn backing_mut(mode: &mut CopyModeState) -> &mut CopyBacking {
+        mode.backing_mut()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     mod bracket_matching {
         use super::super::{Cell, CellFlags, MatchingBracketMove, ModeKeys, Point, Utf8Char};
         use crate::emulator::grid::LineFlags;
+        use crate::emulator::test_support::grid::set_cell;
         use crate::ui::mode::copy::test_support;
 
         #[test]
@@ -2461,7 +2472,8 @@ mod tests {
             let (_core, mut state) = test_support::copy_state(8, 3);
             let mut grid = test_support::text_grid(8, b"{{              }}      ");
             assert!(matches!(state.next_matching_bracket(&grid), MatchingBracketMove::Position(1, 2)));
-            grid.set_cell(
+            set_cell(
+                &mut grid,
                 0,
                 1,
                 &Cell {
@@ -2470,7 +2482,8 @@ mod tests {
                     ..Cell::default()
                 },
             );
-            grid.set_cell(
+            set_cell(
+                &mut grid,
                 1,
                 1,
                 &Cell {
@@ -2538,9 +2551,12 @@ mod tests {
         fn line_number_view_reads_live_values_and_off_bypasses_options() {
             let (core, mut state) = test_support::copy_state(8, 4);
             let globals = core
-                .mux_borrow()
+                .borrow()
+                .mux()
                 .globals();
-            let options = core.options(OptionOwner::GlobalWindow);
+            let options = core
+                .mux_fixture()
+                .options(OptionOwner::GlobalWindow);
             state.set_line_numbers(CopyLineNumberOverride::Off);
             assert_eq!(state.line_number_mode(options), CopyLineNumberMode::Off);
             assert_eq!(
@@ -2634,7 +2650,7 @@ mod tests {
     mod copy_jump_state {
         use super::super::{CopyJump, CopyModeState, CopySearchOrJump, Point, Utf8Char};
         use crate::emulator::grid::LineFlags;
-        use crate::emulator::test_support::grid::standalone_grid;
+        use crate::emulator::test_support::grid::{set_cell, standalone_grid};
         use crate::kernel::cell::Cell;
         use crate::ui::mode::copy::test_support;
         use std::ptr;
@@ -2912,7 +2928,8 @@ mod tests {
             grid.set_height(2);
             grid.line_mut(0)
                 .insert_flags(LineFlags::WRAPPED);
-            grid.set_cell(
+            set_cell(
+                &mut grid,
                 1,
                 0,
                 &Cell {
@@ -2952,7 +2969,8 @@ mod tests {
                     .iter()
                     .enumerate()
                 {
-                    grid.set_cell(
+                    set_cell(
+                        &mut grid,
                         column as u32,
                         row,
                         &Cell {
@@ -2992,7 +3010,10 @@ mod tests {
     use super::super::interaction::SearchDirection;
     use super::super::test_support;
     use super::*;
-    use crate::emulator::test_support::grid::standalone_grid;
+    use crate::emulator::test_support::grid::{
+        grid_flags, new_grid, scroll_history, set_cell, set_cells, standalone_grid,
+    };
+    use crate::emulator::test_support::screen::write_list_is_empty;
 
     #[test]
     fn scrollbar_scroll_clamps_history_and_stops_dragging_the_selection() {
@@ -3324,29 +3345,33 @@ mod tests {
         fn backing_fixtures_preserve_history_flags_and_character_storage() {
             // Given
             let (core, mut state) = test_support::copy_state(8, 3);
-            let mut source = Grid::new(
+            let mut source = new_grid(
                 Rc::clone(
-                    core.mux_borrow()
+                    core.borrow()
+                        .mux()
                         .widths(),
                 ),
                 Rc::clone(
-                    core.format_borrow()
+                    core.borrow()
+                        .formats()
                         .characters(),
                 ),
                 8,
                 3,
                 20,
             );
-            source.set_cells(0, 0, &Cell::default(), b"history");
+            set_cells(&mut source, 0, 0, &Cell::default(), b"history");
             source
                 .line_mut(0)
                 .insert_flags(LineFlags::WRAPPED);
-            source.scroll_history(
-                core.ui_borrow()
+            scroll_history(
+                &mut source,
+                core.borrow()
                     .history_clock(),
                 Colour::Default,
             );
-            source.set_cell(
+            set_cell(
+                &mut source,
                 0,
                 2,
                 &Cell {
@@ -3370,7 +3395,7 @@ mod tests {
             ] {
                 assert_eq!((grid.width(), grid.height(), grid.history_size()), (8, 3, 1));
                 assert_eq!((grid.history_limit(), grid.history_scrolled()), (20, 1));
-                assert_eq!(grid.grid_flags(), source.grid_flags());
+                assert_eq!(grid_flags(grid), grid_flags(&source));
                 assert_eq!(
                     grid.line(0)
                         .flags(),
@@ -3406,12 +3431,7 @@ mod tests {
                 ),
                 (8, 3)
             );
-            assert!(
-                backed
-                    .screen()
-                    .write_list()
-                    .is_empty()
-            );
+            assert!(write_list_is_empty(backed.screen()));
             assert_eq!(
                 backed
                     .screen()
@@ -3431,18 +3451,12 @@ mod tests {
         fn trimmed_clone_preserves_history_and_clamps_the_cursor() {
             // Given
             let (core, state) = test_support::copy_state(8, 1);
-            let ui = core.ui_borrow();
+            let ui = core.borrow();
             let mut source = Screen::default();
             source.init(ui.screen_resources(), 8, 4, 20);
-            source
-                .grid_mut()
-                .set_cells(0, 0, &Cell::default(), b"history");
-            source
-                .grid_mut()
-                .scroll_history(ui.history_clock(), Colour::Default);
-            source
-                .grid_mut()
-                .set_cells(0, 1, &Cell::default(), b"visible");
+            set_cells(source.grid_mut(), 0, 0, &Cell::default(), b"history");
+            scroll_history(source.grid_mut(), ui.history_clock(), Colour::Default);
+            set_cells(source.grid_mut(), 0, 1, &Cell::default(), b"visible");
             source.set_cursor(Point {
                 x: 5,
                 y: 3,
@@ -3455,10 +3469,7 @@ mod tests {
             let grid = backing.grid();
             assert_eq!((grid.width(), grid.height(), grid.history_size()), (8, 1, 1));
             assert_eq!((grid.history_limit(), grid.history_scrolled()), (20, 1));
-            assert!(
-                grid.grid_flags()
-                    .contains(GridFlags::HISTORY)
-            );
+            assert!(grid_flags(grid).contains(GridFlags::HISTORY));
             assert_eq!(
                 grid.cell(0, 0)
                     .character
@@ -3493,18 +3504,14 @@ mod tests {
         fn incremental_sync_copies_new_history_and_cursor() {
             // Given
             let (core, mut state) = test_support::copy_state(8, 3);
-            let ui = core.ui_borrow();
+            let ui = core.borrow();
             let mut source = Screen::default();
             source.init(ui.screen_resources(), 8, 3, 20);
-            source
-                .grid_mut()
-                .set_cells(0, 0, &Cell::default(), b"first");
+            set_cells(source.grid_mut(), 0, 0, &Cell::default(), b"first");
             let (backing, _) = state.clone_backing(ui.screen_resources(), &source, false, false);
             state.replace_backing(backing);
             state.sync_snapshot(source.grid());
-            source
-                .grid_mut()
-                .scroll_history(ui.history_clock(), Colour::Default);
+            scroll_history(source.grid_mut(), ui.history_clock(), Colour::Default);
             source.set_cursor(Point {
                 x: 4,
                 y: 2,
@@ -3540,7 +3547,7 @@ mod tests {
             let (core, mut state) = test_support::copy_state(8, 3);
             let mut source = Screen::default();
             source.init(
-                core.ui_borrow()
+                core.borrow()
                     .screen_resources(),
                 9,
                 3,
@@ -3799,12 +3806,7 @@ mod tests {
                     .hyperlinks()
                     .is_none()
             );
-            assert!(
-                state
-                    .screen()
-                    .write_list()
-                    .is_empty()
-            );
+            assert!(write_list_is_empty(state.screen()));
             assert!(
                 state
                     .screen()
@@ -3819,14 +3821,12 @@ mod tests {
         fn mode_initialization_keeps_display_orders_and_search_sentinels() {
             // Given
             let (core, fixture) = test_support::copy_state(8, 4);
-            let drag_order = core
-                .mux_borrow()
-                .deadlines()
-                .new_deadline_order();
-            let refresh_order = core
-                .mux_borrow()
-                .deadlines()
-                .new_deadline_order();
+            let deadlines = core
+                .borrow()
+                .mux()
+                .deadlines();
+            let drag_order = deadlines.new_deadline_order();
+            let refresh_order = deadlines.new_deadline_order();
 
             // When
             let state = CopyModeState::new(

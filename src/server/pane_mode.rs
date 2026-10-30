@@ -259,38 +259,305 @@ pub(super) fn settle_free(server: ServerBorrow<'_>, freed: &mut ModeFreed) {
 
 #[cfg(test)]
 mod tests {
+    mod exact_owner {
+        use super::U;
+        use crate::emulator::screen::{CursorStyle, Screen};
+        use crate::emulator::screen_write::ScreenWriter;
+        use crate::emulator::test_support::screen::set_cursor_style;
+        use crate::server::test_support::PaneFixture;
+        use crate::ui::mode::test_support::install_mode_screen;
+        use std::cell::RefCell;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::rc::Rc;
+
+        /// Given a mode writer, when released replaces its mode and panics, then unwind preserves the original owner.
+        #[test]
+        fn released_replacement_unwind_returns_to_the_removed_original_mode() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let server = fixture
+                .fixture()
+                .borrow();
+            let ui = server.ui();
+            let pane = fixture.pane();
+            let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+            let mut screen = Screen::default();
+            screen.init(ui.screen_resources(), 20, 5, 0);
+            set_cursor_style(&mut screen, CursorStyle::Underline);
+            let original_id = install_mode_screen(server.ui(), pane, screen);
+            let original = ui
+                .with_pane_ui(pane, |ui| {
+                    let entry = ui.mode_entry(original_id);
+                    U::mode_entry::visible_state(entry)
+                        .unwrap()
+                        .clone()
+                })
+                .unwrap();
+
+            // When
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                ui.with_pane_writer(pane, |borrow| {
+                    let screen = server
+                        .visible_screens()
+                        .take(pane);
+                    let mut writer = ScreenWriter::start_pane(borrow, pane, screen);
+                    writer
+                        .screen_mut()
+                        .set_cursor_x(4);
+                    writer.released(|| {
+                        assert_eq!(original.with_screen(Screen::cursor_x), 4);
+                        log.borrow_mut()
+                            .push("released(original restored)");
+                        crate::server::pane_mode::reset_pane(server, pane);
+                        let mut screen = Screen::default();
+                        screen.init(ui.screen_resources(), 20, 5, 0);
+                        set_cursor_style(&mut screen, CursorStyle::Bar);
+                        screen.set_cursor_x(8);
+                        let replacement = install_mode_screen(server.ui(), pane, screen);
+                        ui.with_pane_ui(pane, |ui| {
+                            assert!(U::pane_ui::find_mode_entry(ui, original_id).is_none());
+                            assert_eq!(ui.current_mode_id(), Some(replacement));
+                            assert_eq!(
+                                ui.visible_mode()
+                                    .unwrap()
+                                    .with_screen(Screen::cursor_x),
+                                8
+                            );
+                        });
+                        assert_eq!(original.with_screen(Screen::cursor_x), 4);
+                        log.borrow_mut()
+                            .push("effect(original removed, replacement installed)");
+                        panic!("emission failed after replacement");
+                    });
+                });
+            }));
+
+            // Then
+            assert!(result.is_err());
+            assert_eq!(original.with_screen(Screen::cursor_x), 4);
+            assert_eq!(original.with_screen(Screen::cursor_style), CursorStyle::Underline);
+            ui.with_pane_ui(pane, |ui| {
+                assert_eq!(
+                    ui.visible_mode()
+                        .unwrap()
+                        .with_screen(Screen::cursor_x),
+                    8
+                );
+                assert_eq!(
+                    ui.visible_mode()
+                        .unwrap()
+                        .with_screen(Screen::cursor_style),
+                    CursorStyle::Bar
+                );
+                assert_eq!(
+                    server
+                        .mux()
+                        .with_registry_and_screens(|_, screens| screens
+                            .get(pane)
+                            .unwrap()
+                            .base()
+                            .cursor_x()),
+                    0
+                );
+            });
+            log.borrow_mut()
+                .push("unwind(original returned, replacement untouched)");
+            assert_eq!(
+                *log.borrow(),
+                [
+                    "released(original restored)",
+                    "effect(original removed, replacement installed)",
+                    "unwind(original returned, replacement untouched)",
+                ]
+            );
+        }
+    }
+
     use super::*;
-    use crate::app::core::CoreState;
     use crate::emulator::pane_screens::ScreenFlags;
     use crate::emulator::screen::Screen;
-    use crate::mux::window::PaneFlags;
-    use crate::mux::window::test_support;
+    use crate::kernel::geometry::{Point, Size};
+    use crate::mux::window::{PaneFlags, ScrollbarMode, ScrollbarPosition, Windows};
+    use crate::server::test_support as S;
     use crate::ui::mode::ModeCtx;
-    use crate::ui::mode::WindowModeEntry;
     use crate::ui::mode::panes::WindowPanesFlags;
+    use crate::ui::test_support as U;
+
+    mod terminal_state {
+        use super::S;
+
+        /// Builtins read the visible screen at expansion time, not when the tree is assembled.
+        #[test]
+        fn key_mode_follows_visible_screen_after_tree_creation() {
+            use crate::emulator::screen::{Screen, ScreenMode};
+            use crate::ui::mode::test_support::install_mode_screen;
+
+            let fixture = S::PaneFixture::new(0);
+            let server = fixture
+                .fixture()
+                .borrow();
+            let pane = fixture.pane();
+            let mut tree = S::format_tree(server);
+            server
+                .mux()
+                .with_registry(|registry| tree.set_pane(registry.pane(pane)));
+            assert_eq!(tree.expand(b"#{pane_key_mode}"), b"VT10x");
+
+            let mut screen = Screen::default();
+            screen.insert_mode(ScreenMode::EXTENDED_KEYS_2);
+            install_mode_screen(server.ui(), pane, screen);
+            assert_eq!(tree.expand(b"#{pane_key_mode}"), b"Ext 2");
+
+            crate::server::pane_mode::reset_all(server, pane);
+            assert_eq!(tree.expand(b"#{pane_key_mode}"), b"VT10x");
+        }
+    }
+
+    /// Mode transitions publish scrollbar admission before callbacks; hit testing reads mux, not UI storage.
+    #[test]
+    fn mode_enter_exit_updates_mux_scrollbar_geometry_for_pane_at() {
+        use crate::server::layout_fix::resize_pane;
+        use crate::server::test_support::PaneFixture;
+        use crate::ui::mode::descriptor::ModeInitArgs;
+        use crate::ui::mode::descriptor::probe::ModeFixture;
+        use crate::ui::mode::panes::WindowPanesFlags;
+
+        static HIDDEN: ModeFixture =
+            ModeFixture::new(&HIDDEN, "hide-scrollbars", WindowPanesFlags::HIDE_SCROLLBARS, |context, ()| {
+                context
+                    .ui()
+                    .mux()
+                    .with_registry(|registry| {
+                        let pane = registry
+                            .pane(context.pane_key())
+                            .unwrap();
+                        assert!(
+                            !pane
+                                .scrollbar_mode()
+                                .hides
+                        );
+                    });
+            });
+        let runtime = crate::runtime::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let fixture = PaneFixture::new(0);
+        let server = fixture
+            .fixture()
+            .borrow();
+        let mux = server.mux();
+        let key = fixture.pane();
+        let window = mux.with_registry_mut(|registry| {
+            let window = registry
+                .pane(key)
+                .unwrap()
+                .window_key()
+                .unwrap();
+            let owner = registry
+                .window_mut(window)
+                .unwrap();
+            owner.set_scrollbar(ScrollbarMode::On, ScrollbarPosition::Right);
+            crate::mux::test_support::window::set_zoomed(owner, true);
+            // Hiding follows the window's active pane, so the fixture pane must be the active one.
+            crate::mux::test_support::window::set_active_key(owner, Some(key));
+            window
+        });
+        for (phase, hidden) in [(0, false), (1, true), (2, false)] {
+            if phase == 1 {
+                assert!(crate::server::pane_mode::enter(
+                    server,
+                    key,
+                    None,
+                    HIDDEN.descriptor(),
+                    |context, _| {
+                        context
+                            .ui()
+                            .mux()
+                            .with_registry(|registry| {
+                                let pane = registry
+                                    .pane(context.pane_key())
+                                    .unwrap();
+                                assert!(
+                                    pane.scrollbar_mode()
+                                        .hides
+                                );
+                            });
+                        context.install_state(
+                            crate::ui::mode::test_support::TestMode::new(Some(Box::default())),
+                            false,
+                        );
+                        true
+                    },
+                    ModeInitArgs {
+                        item: None,
+                        target: None,
+                        arguments: None
+                    },
+                    false,
+                ));
+            } else if phase == 2 {
+                crate::server::pane_mode::reset_pane(server, key);
+            }
+            // Hold content geometry fixed so the hit witnesses scrollbar admission, not layout resizing.
+            resize_pane(
+                server,
+                key,
+                Size {
+                    width: 8,
+                    height: 3,
+                },
+            );
+            let hit_x = mux.with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(key)
+                    .unwrap();
+                pane.set_position(Point {
+                    x: 4,
+                    y: 1,
+                });
+                assert_eq!(
+                    pane.scrollbar_mode()
+                        .hides,
+                    hidden
+                );
+                let style = pane.scrollbar_style();
+                let width = style.scrollbar_width() + style.scrollbar_pad();
+                assert!(width > 0);
+                12 + width as u32
+            });
+            server
+                .ui()
+                .with_pane_ui_mut(key, |_| {
+                    assert_eq!(Windows::new(mux).pane_at(window, hit_x, 2), (!hidden).then_some(key));
+                });
+        }
+    }
 
     mod activation {
         use super::*;
         use crate::emulator::screen::CursorStyle;
-        use crate::events::{Events, probe};
+        use crate::emulator::test_support::screen::set_cursor_style;
+        use crate::events::Events;
         use crate::format::FormatTree;
         use crate::kernel::geometry::Size;
-        use crate::mux::window::test_support::{TestMode, install_mode_screen};
+        use crate::server::test_support::probe;
         use crate::ui::mode::descriptor::probe::{ModeFixture, ModeFormatContext};
-        use crate::ui::mode::state::ModeStateScreen;
+        use crate::ui::mode::test_support::{TestMode, install_mode_screen};
+        use crate::ui::test_support::mode_state::ModeStateScreen;
         use bstr::{BString, ByteSlice};
         use std::cell::RefCell;
         use std::rc::Rc;
 
         fn enter_mode(
-            core: &CoreState,
+            server: ServerBorrow<'_>,
             pane: PaneKey,
             descriptor: &'static WindowModeDescriptor,
             init: impl FnOnce(&mut ModeCtx<'_>, ModeInitArgs<'_>) -> bool,
             kill: bool,
         ) -> bool {
             enter(
-                core.server_borrow(),
+                server,
                 pane,
                 None,
                 descriptor,
@@ -306,7 +573,7 @@ mod tests {
 
         fn init(context: &mut ModeCtx<'_>, _args: ModeInitArgs<'_>) -> bool {
             let mut screen = Screen::default();
-            screen.set_cursor_style(CursorStyle::Bar);
+            set_cursor_style(&mut screen, CursorStyle::Bar);
             let state = context.install_state(TestMode::new(Some(Box::new(screen))), false);
             let mut tree = FormatTree::new_with_defaults(
                 context
@@ -348,14 +615,12 @@ mod tests {
         static REJECTED_MODE: ModeFixture =
             ModeFixture::new(&REJECTED_MODE, "rejected", WindowPanesFlags::empty(), free);
 
-        fn trace_transitions(core: &CoreState, pane: PaneKey) -> Rc<RefCell<Vec<&'static str>>> {
+        fn trace_transitions(server: ServerBorrow<'_>, pane: PaneKey) -> Rc<RefCell<Vec<&'static str>>> {
             let trace = Rc::new(RefCell::new(Vec::new()));
-            let pins = core
-                .mux_borrow()
+            let pins = server
+                .mux()
                 .with_registry(|registry| {
-                    registry
-                        .pane_pins(pane)
-                        .unwrap()
+                    crate::mux::test_support::model_registry::pane_pins(registry, pane).unwrap()
                 });
             for (name, label) in [
                 (b"pane-mode-entered".as_slice(), "entered"),
@@ -364,7 +629,8 @@ mod tests {
             ] {
                 let trace = Rc::clone(&trace);
                 Events::new(
-                    core.events_borrow()
+                    server
+                        .events()
                         .dispatch(),
                 )
                 .add_sink(
@@ -414,7 +680,10 @@ mod tests {
                                     .contains(&pane)
                             );
                             // Payloads carry keys only; dispatch leaves the pane's references untouched.
-                            assert_eq!(registry.pane_pins(pane), Some(pins));
+                            assert_eq!(
+                                crate::mux::test_support::model_registry::pane_pins(registry, pane),
+                                Some(pins)
+                            );
                         });
                         trace
                             .borrow_mut()
@@ -428,17 +697,25 @@ mod tests {
         /// Given a stacked mode, entering and resetting publish separate, ordered transition payloads.
         #[test]
         fn transitions_publish_entered_or_exited_before_changed() {
-            let core = crate::app::core::test_support::test_core();
-            let (_, pane, _) = crate::mux::test_support::split_window(&core, 80, 24);
-            let previous = install_mode_screen(&core, pane, Screen::default());
-            let trace = trace_transitions(&core, pane);
+            let fixture = S::ServerFixture::new();
+            let (_, pane, _) = S::split_window(fixture.borrow(), 80, 24);
+            let previous = install_mode_screen(
+                fixture
+                    .borrow()
+                    .ui(),
+                pane,
+                Screen::default(),
+            );
+            let trace = trace_transitions(fixture.borrow(), pane);
 
-            assert!(enter_mode(&core, pane, MODE.descriptor(), init, false));
-            reset_pane(core.server_borrow(), pane);
+            assert!(enter_mode(fixture.borrow(), pane, MODE.descriptor(), init, false));
+            reset_pane(fixture.borrow(), pane);
 
             assert_eq!(*trace.borrow(), ["entered", "changed", "exited", "changed"]);
             assert_eq!(
-                core.ui_borrow()
+                fixture
+                    .borrow()
+                    .ui()
                     .with_pane_ui(pane, |ui| ui.current_mode_id()),
                 Some(Some(previous))
             );
@@ -447,16 +724,24 @@ mod tests {
         /// Given a kill-on-exit mode, both exit notifications run before kill changes active-pane membership.
         #[test]
         fn kill_on_exit_follows_both_notifications() {
-            let core = crate::app::core::test_support::test_core();
-            let (window, pane, survivor) = crate::mux::test_support::split_window(&core, 80, 24);
-            install_mode_screen(&core, pane, Screen::default());
-            let trace = trace_transitions(&core, pane);
-            assert!(enter_mode(&core, pane, MODE.descriptor(), init, true));
+            let fixture = S::ServerFixture::new();
+            let (window, pane, survivor) = S::split_window(fixture.borrow(), 80, 24);
+            install_mode_screen(
+                fixture
+                    .borrow()
+                    .ui(),
+                pane,
+                Screen::default(),
+            );
+            let trace = trace_transitions(fixture.borrow(), pane);
+            assert!(enter_mode(fixture.borrow(), pane, MODE.descriptor(), init, true));
             trace
                 .borrow_mut()
                 .clear();
             Events::new(
-                core.events_borrow()
+                fixture
+                    .borrow()
+                    .events()
                     .dispatch(),
             )
             .add_sink(
@@ -483,10 +768,12 @@ mod tests {
                 }),
             );
 
-            reset_pane(core.server_borrow(), pane);
+            reset_pane(fixture.borrow(), pane);
 
             assert_eq!(*trace.borrow(), ["exited", "changed", "kill"]);
-            core.mux_borrow()
+            fixture
+                .borrow()
+                .mux()
                 .with_registry(|registry| {
                     let window = registry
                         .window(window)
@@ -503,9 +790,16 @@ mod tests {
         #[test]
         fn selecting_the_current_mode_preserves_its_identity() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let pane = test_support::pane(&core, Size::default());
-            let mux = core.mux_borrow();
+            let fixture = S::ServerFixture::new();
+            let pane = U::pane(
+                fixture
+                    .borrow()
+                    .ui(),
+                Size::default(),
+            );
+            let mux = fixture
+                .borrow()
+                .mux();
             mux.with_registry_mut(|registry| {
                 let pane = registry
                     .pane(pane)
@@ -513,14 +807,14 @@ mod tests {
                 let window = pane
                     .window_key()
                     .unwrap();
-                registry
-                    .pin_window(window)
-                    .unwrap();
+                crate::mux::test_support::model_registry::pin_window(registry, window).unwrap();
             });
 
             // When
-            assert!(enter_mode(&core, pane, MODE.descriptor(), init, false));
-            let ui = core.ui_borrow();
+            assert!(enter_mode(fixture.borrow(), pane, MODE.descriptor(), init, false));
+            let ui = fixture
+                .borrow()
+                .ui();
             let id = ui
                 .with_pane_ui(pane, |ui| ui.current_mode_id())
                 .unwrap();
@@ -534,7 +828,7 @@ mod tests {
                     .screen_mut()
                     .as_deref_mut()
                     .unwrap();
-                screen.set_cursor_style(CursorStyle::Underline);
+                set_cursor_style(screen, CursorStyle::Underline);
                 BString::from(format!("{screen:p}:Underline"))
             };
             ui.with_mode(|input| {
@@ -548,7 +842,7 @@ mod tests {
                     assert!(Rc::ptr_eq(&state, &context.state::<TestMode>()));
                 })
                 .unwrap();
-            assert!(!enter_mode(&core, pane, MODE.descriptor(), init, false));
+            assert!(!enter_mode(fixture.borrow(), pane, MODE.descriptor(), init, false));
 
             // Then
             mux.with_registry(|registry| {
@@ -578,15 +872,26 @@ mod tests {
         #[test]
         fn rejected_initialization_restores_the_previous_mode() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let pane = test_support::pane(&core, Size::default());
+            let fixture = S::ServerFixture::new();
+            let pane = U::pane(
+                fixture
+                    .borrow()
+                    .ui(),
+                Size::default(),
+            );
             let mut screen = Screen::default();
-            screen.set_cursor_style(CursorStyle::Bar);
-            let previous = install_mode_screen(&core, pane, screen);
-            let trace = trace_transitions(&core, pane);
+            set_cursor_style(&mut screen, CursorStyle::Bar);
+            let previous = install_mode_screen(
+                fixture
+                    .borrow()
+                    .ui(),
+                pane,
+                screen,
+            );
+            let trace = trace_transitions(fixture.borrow(), pane);
 
             // When
-            assert!(!enter_mode(&core, pane, REJECTED_MODE.descriptor(), reject, false));
+            assert!(!enter_mode(fixture.borrow(), pane, REJECTED_MODE.descriptor(), reject, false));
 
             // Then
             assert!(
@@ -595,7 +900,9 @@ mod tests {
                     .is_empty(),
                 "rejected initialization published a mode transition"
             );
-            core.ui_borrow()
+            fixture
+                .borrow()
+                .ui()
                 .with_pane_ui(pane, |pane| {
                     assert_eq!(pane.current_mode_id(), Some(previous));
                     assert_eq!(pane.mode_ids(), &[previous]);
@@ -644,12 +951,20 @@ mod tests {
                 initialized
             }
 
-            let core = crate::app::core::test_support::test_core();
-            let (window, pane, _) = crate::mux::test_support::split_window(&core, 80, 24);
-            let mux = core.mux_borrow();
+            let fixture = S::ServerFixture::new();
+            let (window, pane, _) = S::split_window(fixture.borrow(), 80, 24);
+            let mux = fixture
+                .borrow()
+                .mux();
             let mut previous = Screen::default();
-            previous.set_cursor_style(CursorStyle::Underline);
-            install_mode_screen(&core, pane, previous);
+            set_cursor_style(&mut previous, CursorStyle::Underline);
+            install_mode_screen(
+                fixture
+                    .borrow()
+                    .ui(),
+                pane,
+                previous,
+            );
             let generation = mux.with_registry_mut(|registry| {
                 let pane = registry
                     .pane_mut(pane)
@@ -676,7 +991,9 @@ mod tests {
             ] {
                 let trace = Rc::clone(&trace);
                 Events::new(
-                    core.events_borrow()
+                    fixture
+                        .borrow()
+                        .events()
                         .dispatch(),
                 )
                 .add_sink(
@@ -731,7 +1048,7 @@ mod tests {
                 );
             }
 
-            assert!(enter_mode(&core, pane, MODE.descriptor(), initialize, false));
+            assert!(enter_mode(fixture.borrow(), pane, MODE.descriptor(), initialize, false));
             assert_eq!(*trace.borrow(), ["layout", "entered", "changed"]);
         }
 
@@ -742,17 +1059,25 @@ mod tests {
                 panic!("stacked mode was initialized twice");
             }
 
-            let core = crate::app::core::test_support::test_core();
-            let (_, pane, _) = crate::mux::test_support::split_window(&core, 80, 24);
-            assert!(enter_mode(&core, pane, MODE.descriptor(), init, false));
-            let ui = core.ui_borrow();
+            let fixture = S::ServerFixture::new();
+            let (_, pane, _) = S::split_window(fixture.borrow(), 80, 24);
+            assert!(enter_mode(fixture.borrow(), pane, MODE.descriptor(), init, false));
+            let ui = fixture
+                .borrow()
+                .ui();
             let (original, state) = Modes::new(ui)
                 .with_current(pane, |context| (context.id(), context.state::<TestMode>()))
                 .unwrap();
-            let previous = install_mode_screen(&core, pane, Screen::default());
-            let trace = trace_transitions(&core, pane);
+            let previous = install_mode_screen(
+                fixture
+                    .borrow()
+                    .ui(),
+                pane,
+                Screen::default(),
+            );
+            let trace = trace_transitions(fixture.borrow(), pane);
 
-            assert!(enter_mode(&core, pane, MODE.descriptor(), unexpected_init, false));
+            assert!(enter_mode(fixture.borrow(), pane, MODE.descriptor(), unexpected_init, false));
 
             ui.with_pane_ui(pane, |ui| assert_eq!(ui.mode_ids(), &[original, previous]));
             Modes::new(ui)
@@ -791,13 +1116,15 @@ mod tests {
                             .size()
                     });
                 assert_eq!(size, (pane_size.width, pane_size.height));
-                context
-                    .state::<TestMode>()
-                    .borrow_mut()
-                    .screen_mut()
-                    .as_deref_mut()
-                    .unwrap()
-                    .set_cursor_style(CursorStyle::Underline);
+                set_cursor_style(
+                    context
+                        .state::<TestMode>()
+                        .borrow_mut()
+                        .screen_mut()
+                        .as_deref_mut()
+                        .unwrap(),
+                    CursorStyle::Underline,
+                );
                 context.set_prefix(42);
             }
             static NEXT: ModeFixture = {
@@ -808,23 +1135,27 @@ mod tests {
             static CURRENT: ModeFixture =
                 ModeFixture::new(&CURRENT, "current", WindowPanesFlags::empty(), free_current);
 
-            let core = crate::app::core::test_support::test_core();
-            let (_, pane, _) = crate::mux::test_support::split_window(&core, 80, 24);
-            let ui = core.ui_borrow();
-            let mux = core.mux_borrow();
+            let fixture = S::ServerFixture::new();
+            let (_, pane, _) = S::split_window(fixture.borrow(), 80, 24);
+            let ui = fixture
+                .borrow()
+                .ui();
+            let mux = fixture
+                .borrow()
+                .mux();
             let ids = [NEXT.descriptor(), CURRENT.descriptor()].map(|descriptor| {
                 let entry = mux.with_registry(|registry| {
-                    WindowModeEntry::new(
+                    U::mode_entry::new(
                         registry
                             .pane(pane)
                             .unwrap(),
                         None,
                         descriptor,
-                        ui.new_mode_instance(),
+                        U::ui_borrow::new_mode_instance(ui),
                     )
                 });
                 let id = ui
-                    .with_pane_ui_mut(pane, |ui| ui.insert_mode_entry(0, entry))
+                    .with_pane_ui_mut(pane, |ui| U::pane_ui::insert_mode_entry(ui, 0, entry))
                     .unwrap();
                 Modes::new(ui)
                     .with_mode(id, |context| {
@@ -832,9 +1163,8 @@ mod tests {
                     })
                     .unwrap();
                 ui.with_pane_ui_mut(pane, |ui| {
-                    ui.mode_entry_mut(id)
-                        .unwrap()
-                        .finish_initialization()
+                    let entry = U::pane_ui::mode_entry_mut(ui, id).unwrap();
+                    U::mode_entry::finish_initialization(entry)
                 });
                 id
             });
@@ -849,7 +1179,9 @@ mod tests {
             {
                 let trace = Rc::clone(&trace);
                 Events::new(
-                    core.events_borrow()
+                    fixture
+                        .borrow()
+                        .events()
                         .dispatch(),
                 )
                 .add_sink(
@@ -860,17 +1192,10 @@ mod tests {
                         server
                             .ui()
                             .with_pane_ui(pane, |ui| {
-                                assert!(
-                                    ui.find_mode_entry(ids[1])
-                                        .is_none()
-                                );
+                                assert!(U::pane_ui::find_mode_entry(ui, ids[1]).is_none());
                                 if let Some(next) = ui.current_mode_id() {
                                     assert_eq!(next, ids[0]);
-                                    assert_eq!(
-                                        ui.mode_entry(next)
-                                            .prefix(),
-                                        42
-                                    );
+                                    assert_eq!(U::mode_entry::prefix(ui.mode_entry(next)), 42);
                                     assert_eq!(
                                         ui.visible_mode()
                                             .unwrap()
@@ -911,7 +1236,7 @@ mod tests {
                 );
             }
 
-            let server = core.server_borrow();
+            let server = fixture.borrow();
             reset_pane(server, pane);
             assert_eq!(ui.with_pane_ui(pane, |ui| ui.current_mode_id()), Some(Some(ids[0])));
             reset_pane(server, pane);

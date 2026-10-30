@@ -16,7 +16,7 @@ use crate::platform::PATH_TMP;
 use crate::process::EditorFile;
 use crate::server::pane_editor::EditorDelivery;
 use crate::text::c_string_bytes;
-use crate::ui::pane::editor_completion::{EditorContinuation, SpawnEditorState, probe};
+use crate::ui::pane::editor_completion::{EditorContinuation, SpawnEditorState};
 
 use super::{SpawnContext, spawn_pane};
 
@@ -109,7 +109,9 @@ pub fn deliver_editor(command: CommandBorrow<'_>, delivery: EditorDelivery) {
             crate::command::interaction::mode::customize::window_customize_edit_close_cb(command, bytes, edit);
         }
         EditorContinuation::Discard => {}
-        EditorContinuation::Probe(observer) => probe::run(command.server(), bytes, observer),
+        EditorContinuation::Probe(observer) => {
+            crate::server::pane_editor::editor_probe::run(command.server(), bytes, observer)
+        }
     }
     drop(file);
 }

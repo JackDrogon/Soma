@@ -567,23 +567,23 @@ impl<'a> TargetNavigator<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::test_support::test_core;
-    use crate::command::test_support::{insert_session, link_window};
+    use crate::mux::test_support::{MuxFixture, indexed_session};
 
     #[test]
     fn best_session_filters_invalid_and_prefers_unattached_before_recency() {
-        let core = test_core();
-        let (older, newer, invalid) = core
-            .mux_borrow()
+        let fixture = MuxFixture::new();
+        let (older, newer, invalid) = fixture
+            .mux()
             .with_registry_mut(|registry| {
-                let older = insert_session(registry, b"older", 0, 1);
-                let newer = insert_session(registry, b"newer", 1, 9);
-                let invalid = insert_session(registry, b"invalid", 0, 20);
+                let older = indexed_session(registry, b"older", 0, 1);
+                let newer = indexed_session(registry, b"newer", 1, 9);
+                let invalid = indexed_session(registry, b"invalid", 0, 20);
                 (older, newer, invalid)
             });
-        link_window(&core, older, 0, b"one");
-        link_window(&core, newer, 0, b"two");
-        core.mux_borrow()
+        fixture.link_window(older, 0, b"one");
+        fixture.link_window(newer, 0, b"two");
+        fixture
+            .mux()
             .with_registry_mut(|registry| {
                 assert_eq!(
                     registry
@@ -610,17 +610,18 @@ mod tests {
     /// Given equally active sessions, when candidates are compared, then the first candidate wins the tie.
     #[test]
     fn equal_activity_keeps_the_first_candidate() {
-        let core = test_core();
-        let (first, second) = core
-            .mux_borrow()
+        let fixture = MuxFixture::new();
+        let (first, second) = fixture
+            .mux()
             .with_registry_mut(|registry| {
-                let first = insert_session(registry, b"first", 0, 7);
-                let second = insert_session(registry, b"second", 0, 7);
+                let first = indexed_session(registry, b"first", 0, 7);
+                let second = indexed_session(registry, b"second", 0, 7);
                 (first, second)
             });
-        link_window(&core, first, 0, b"one");
-        link_window(&core, second, 0, b"two");
-        core.mux_borrow()
+        fixture.link_window(first, 0, b"one");
+        fixture.link_window(second, 0, b"two");
+        fixture
+            .mux()
             .with_registry(|registry| {
                 assert_eq!(
                     registry
@@ -640,12 +641,13 @@ mod tests {
     /// Given a registered session and link, when each target source is selected, then optional indices stay exact.
     #[test]
     fn source_kinds_keep_their_window_index_contract() {
-        let core = test_core();
-        let session = core
-            .mux_borrow()
-            .with_registry_mut(|registry| insert_session(registry, b"source", 0, 0));
-        let winlink = link_window(&core, session, 7, b"window");
-        core.mux_borrow()
+        let fixture = MuxFixture::new();
+        let session = fixture
+            .mux()
+            .with_registry_mut(|registry| indexed_session(registry, b"source", 0, 0));
+        let winlink = fixture.link_window(session, 7, b"window");
+        fixture
+            .mux()
             .with_registry(|registry| {
                 let link = registry
                     .winlink(winlink)
@@ -704,13 +706,14 @@ mod tests {
     /// Given a mouse naming another window's pane, when selected, then it cannot cross window membership.
     #[test]
     fn mouse_panes_cannot_cross_window_membership() {
-        let core = test_core();
-        let session = core
-            .mux_borrow()
-            .with_registry_mut(|registry| insert_session(registry, b"mouse", 0, 0));
-        let first = link_window(&core, session, 0, b"first");
-        let second = link_window(&core, session, 1, b"second");
-        core.mux_borrow()
+        let fixture = MuxFixture::new();
+        let session = fixture
+            .mux()
+            .with_registry_mut(|registry| indexed_session(registry, b"mouse", 0, 0));
+        let first = fixture.link_window(session, 0, b"first");
+        let second = fixture.link_window(session, 1, b"second");
+        fixture
+            .mux()
             .with_registry(|registry| {
                 let first_link = registry
                     .winlink(first)
@@ -764,12 +767,13 @@ mod tests {
     /// Given a mouse without window/pane IDs, when selected, then current link and active pane are used.
     #[test]
     fn mouse_defaults_to_the_current_link_and_active_pane() {
-        let core = test_core();
-        let session = core
-            .mux_borrow()
-            .with_registry_mut(|registry| insert_session(registry, b"mouse-default", 0, 0));
-        let link = link_window(&core, session, 7, b"current");
-        core.mux_borrow()
+        let fixture = MuxFixture::new();
+        let session = fixture
+            .mux()
+            .with_registry_mut(|registry| indexed_session(registry, b"mouse-default", 0, 0));
+        let link = fixture.link_window(session, 7, b"current");
+        fixture
+            .mux()
             .with_registry(|registry| {
                 let mouse = MouseEvent {
                     valid: true,

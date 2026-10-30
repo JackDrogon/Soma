@@ -567,7 +567,7 @@ mod tests {
 
     mod grid_diagnostics {
         use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
+        use crate::command::test_support::root::PaneFixture;
 
         /// Given a raw byte cell, when dumped, then its octal spelling and coordinates are preserved.
         #[test]
@@ -600,8 +600,8 @@ mod tests {
 
     mod screen_data {
         use super::*;
+        use crate::command::test_support::root::PaneFixture;
         use crate::emulator::grid::GridFlags;
-        use crate::emulator::test_support::input::PaneFixture;
 
         /// Given scrolled rows, when captured with numbers, then history is negative and the grid header keeps its shape.
         #[test]
@@ -699,7 +699,7 @@ mod tests {
 
     mod mode_screen {
         use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
+        use crate::command::test_support::root::PaneFixture;
         use crate::ui::mode::copy::WINDOW_VIEW_MODE;
         use crate::ui::mode::copy::mode::window_copy_add;
 

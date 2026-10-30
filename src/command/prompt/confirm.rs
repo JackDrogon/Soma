@@ -205,21 +205,23 @@ pub(crate) mod tests {
 
     mod confirmation {
         use super::*;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support::{register_test_client, register_test_client_with_flags};
         use crate::command::queue::cmdq_next;
+        use crate::command::test_support::root::clients::{
+            register_test_client, register_test_client_with_flags,
+        };
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::ui::status::view::StatusView;
 
         /// Given a live client, when confirmation arrives, then only the configured key or default enter queues commands.
         #[test]
         fn only_confirmed_input_queues_the_command() {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let commands = core.command_borrow();
-                crate::command::test_support::initialize_options(core);
-                let mut driver = RoleDriver::start(owner).unwrap();
+                crate::command::test_support::initialize_options(core.mux_borrow());
+                let mut driver = IoFixture::start(owner).unwrap();
                 let client = register_test_client(core, b"confirm");
                 for (index, (confirm_key, default_yes, input, expected)) in [
                     (b'y', false, Some(b"y".as_slice()), 1),
@@ -287,11 +289,11 @@ pub(crate) mod tests {
         fn dead_clients_cannot_confirm_commands() {
             run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let command = core.command_borrow();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 let client = register_test_client_with_flags(core, b"dead", ClientFlags::DEAD);
                 let state = ConfirmBeforeState {
                     item: None,
@@ -336,12 +338,12 @@ pub(crate) mod tests {
         #[test]
         fn foreground_unattached_client_gets_exit_status_and_continues() {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let commands = core.command_borrow();
-                crate::command::test_support::initialize_options(core);
-                let mut driver = RoleDriver::start(owner).unwrap();
+                crate::command::test_support::initialize_options(core.mux_borrow());
+                let mut driver = IoFixture::start(owner).unwrap();
                 let prompt_client = register_test_client(core, b"prompt");
                 let clients = core.client_borrow();
                 let invoking_client = register_test_client(core, b"invoking");
@@ -369,7 +371,10 @@ pub(crate) mod tests {
                     });
                     let item = clients
                         .admission()
-                        .append(Some(invoking_client), crate::command::test_support::waiting_command(core));
+                        .append(
+                            Some(invoking_client),
+                            crate::command::test_support::waiting_command(core.client_borrow()),
+                        );
                     assert_eq!(cmdq_next(commands, Some(invoking_client), &mut driver.io_context()), 0);
                     assert!(
                         queues
@@ -445,16 +450,16 @@ pub(crate) mod tests {
         /// C cmd-confirm-before.c:139–153 queues accepted work before the status and foreground continuation.
         #[test]
         fn confirmed_work_precedes_the_tail_after_the_invoking_exit_status_is_set() {
-            use crate::client::test_support::{register_test_client_with_session, session};
+            use crate::command::test_support::root::clients::{register_test_client_with_session, session};
             use crate::kernel::key::Key;
 
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let command = core.command_borrow();
                 let clients = core.client_borrow();
                 let session = session(&core, b"confirm-order");
-                crate::command::test_support::link_window(&core, session, 0, b"confirm-order");
+                crate::command::test_support::link_window(core.server_borrow(), session, 0, b"confirm-order");
                 let prompt_client = register_test_client_with_session(&core, b"prompt-order", session);
                 let invoking_client = register_test_client(&core, b"invoking-order");
                 clients.with_clients_mut(|clients| {
@@ -463,7 +468,7 @@ pub(crate) mod tests {
                         .unwrap()
                         .set_exit_status(9)
                 });
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 let list = crate::command::parser::parse(
                     command,
                     b"confirm-before -t prompt-order 'set-buffer -b confirm-order accepted'",
@@ -477,7 +482,10 @@ pub(crate) mod tests {
                 let tail = Rc::new(crate::queue::QueueState::default());
                 clients
                     .admission()
-                    .append(Some(invoking_client), synthetic_command(&core, &TAIL, &[], Some(Rc::clone(&tail))));
+                    .append(
+                        Some(invoking_client),
+                        synthetic_command(core.client_borrow(), &TAIL, &[], Some(Rc::clone(&tail))),
+                    );
                 assert_eq!(cmdq_next(command, Some(invoking_client), &mut driver.io_context()), 0);
                 assert!(
                     queues
@@ -518,17 +526,17 @@ pub(crate) mod tests {
         /// C cmd-confirm-before.c:159–164 frees the confirmation capture without continuing a waiting item.
         #[test]
         fn clearing_an_unanswered_confirmation_does_not_continue_its_queue() {
-            use crate::client::test_support::{register_test_client_with_session, session};
+            use crate::command::test_support::root::clients::{register_test_client_with_session, session};
 
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let command = core.command_borrow();
                 let clients = core.client_borrow();
                 let session = session(&core, b"confirm-free");
-                crate::command::test_support::link_window(&core, session, 0, b"confirm-free");
+                crate::command::test_support::link_window(core.server_borrow(), session, 0, b"confirm-free");
                 let client = register_test_client_with_session(&core, b"confirm-free", session);
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 let list = crate::command::parser::parse(
                     command,
                     b"confirm-before 'set-buffer -b unwanted accepted'",
@@ -590,15 +598,15 @@ pub(crate) mod tests {
 
     #[test]
     fn callback_keeps_command_capture_until_drop() {
-        use crate::client::test_support::register_test_client;
         use crate::command::test_support::drain_global_queue;
+        use crate::command::test_support::root::clients::register_test_client;
 
-        let core = crate::app::core::test_support::test_core();
+        let core = crate::command::test_support::test_core();
         let client = register_test_client(&core, b"confirm");
         let item = core
             .client_borrow()
             .admission()
-            .append(None, crate::command::test_support::empty_command(&core));
+            .append(None, crate::command::test_support::empty_command(core.client_borrow()));
         let cmdlist =
             crate::command::parser::parse(core.command_borrow(), b"set-buffer -b confirmed accepted", None)
                 .unwrap();

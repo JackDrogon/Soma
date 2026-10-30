@@ -463,6 +463,7 @@ mod tests {
 
         mod messages {
             use super::*;
+            use crate::client::test_support::ClientFixture;
 
             /// Given executable, non-executable and missing paths, when cwd is identified, then access decides fallback.
             #[test]
@@ -473,11 +474,9 @@ mod tests {
                     .build()
                     .unwrap();
                 let _entered = runtime.enter();
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let _driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                let key = crate::control::test_support::queued_client(&core);
-                let clients = core.client_borrow();
+                let fixture = ClientFixture::new();
+                let key = fixture.client(b"control-ordering");
+                let clients = fixture.borrow();
                 let fallback = clients
                     .home()
                     .get()
@@ -514,11 +513,9 @@ mod tests {
                     .build()
                     .unwrap();
                 let _entered = runtime.enter();
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let _driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                let key = crate::control::test_support::queued_client(&core);
-                let clients = core.client_borrow();
+                let fixture = ClientFixture::new();
+                let key = fixture.client(b"control-ordering");
+                let clients = fixture.borrow();
                 // When / Then
                 ClientIdentify::new(clients, key).term(b"x-\xff");
                 assert_eq!(
@@ -774,105 +771,6 @@ mod tests {
             drop(orphaned);
             assert_eq!(live_counts().descriptors, baseline);
             assert_closed(&mut peer);
-        }
-    }
-
-    use super::*;
-    use crate::client::test_support;
-
-    mod command_errors {
-        use super::{ClientError, ClientFlags, ClientView, test_support};
-        use crate::command::queue::cmdq_next;
-        use crate::command::queue::queues::CommandQueues;
-        use crate::kernel::error::Error;
-
-        /// Given a read-only command callback, when its queue runs, then it reports once and fails.
-        #[test]
-        fn read_only_failure_reported() {
-            crate::app::driver::run_role(|| async {
-                // Given
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                crate::command::test_support::initialize_options(&core);
-                let client = crate::control::test_support::queued_client(&core);
-                core.client_borrow()
-                    .with_clients_mut(|clients| {
-                        clients
-                            .client_mut(client)
-                            .unwrap()
-                            .apply_flags(ClientFlags::CONTROL, ClientFlags::empty());
-                    });
-                let list =
-                    crate::command::parser::parse(core.command_borrow(), b"set-buffer refused", None).unwrap();
-                CommandQueues::new(core.command_borrow()).queue_binding(
-                    &list,
-                    None,
-                    Some(client),
-                    None,
-                    None,
-                    crate::command::queue::BindingPolicy {
-                        repeat: false,
-                        read_only: true,
-                    },
-                );
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-
-                // When
-                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
-
-                // Then
-                let replies = crate::control::test_support::replies(&core, client);
-                assert_eq!(
-                    replies
-                        .iter()
-                        .filter(|line| line.as_slice() == b"client is read-only")
-                        .count(),
-                    1,
-                    "{replies:?}"
-                );
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
-        }
-
-        /// Given two clients, when an error is queued for one, then only that client exits.
-        #[test]
-        fn an_error_exits_only_its_command_client() {
-            // Given
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            let globals = core
-                .mux_borrow()
-                .globals();
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_default(crate::config::options::OptionDef::find(b"message-limit").unwrap(), None);
-            let failed = test_support::register_test_client(&core, b"failed");
-            let other = test_support::register_test_client(&core, b"other");
-
-            // When
-            ClientView::new(core.client_borrow(), failed)
-                .queue_command_error(Error::from(ClientError::ConnectionCommandTooLong));
-
-            // Then
-            assert!(ClientView::new(core.client_borrow(), failed).read(|client| {
-                client
-                    .flags()
-                    .contains(ClientFlags::EXIT)
-            }));
-            assert!(!ClientView::new(core.client_borrow(), other).read(|client| {
-                client
-                    .flags()
-                    .contains(ClientFlags::EXIT)
-            }));
-            assert_eq!(cmdq_next(core.command_borrow(), Some(failed), &mut driver.io_context()), 1);
         }
     }
 }

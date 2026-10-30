@@ -54,16 +54,17 @@ impl CopyJump {
 #[cfg(test)]
 mod tests {
     use super::CopyJump;
-    use crate::app::core::test_support::test_core;
     use crate::platform::text_diagnostics::WidthTableExt;
+    use crate::ui::test_support::UiFixture;
     use bstr::ByteSlice;
 
     #[test]
     fn jump_target_keeps_a_four_byte_character() {
-        let _ctype = test_core();
+        let fixture = UiFixture::new();
         let character = CopyJump::character(
-            _ctype
-                .mux_borrow()
+            fixture
+                .borrow()
+                .mux()
                 .widths(),
             "😀x"
                 .as_bytes()
@@ -76,8 +77,10 @@ mod tests {
 
     #[test]
     fn jump_target_decodes_only_the_first_c_string_character() {
-        let ctype = test_core();
-        let mux = ctype.mux_borrow();
+        let fixture = UiFixture::new();
+        let mux = fixture
+            .borrow()
+            .mux();
         for text in [
             b"xyz".as_slice(),
             "éx".as_bytes(),

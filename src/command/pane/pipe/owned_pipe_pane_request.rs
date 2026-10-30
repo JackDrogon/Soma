@@ -138,6 +138,62 @@ fn open_pipe_socket(command: CommandBorrow<'_>, request: &PipeCommandRequest) ->
     }
 }
 
+/// The private request step tests above command drive directly, re-exported by `command::test_support`.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_hooks {
+    use crate::command::CommandBorrow;
+    use crate::command::table::CmdResult;
+    use crate::mux::window::pipe_command_request::PipeCommandRequest;
+    use crate::runtime::IoContext;
+
+    /// `commit_pipe_pane_request`.
+    pub fn commit_pipe_pane_request(
+        command: CommandBorrow<'_>,
+        request: PipeCommandRequest,
+        pane: crate::kernel::model_key::PaneKey,
+        io: &mut crate::server::ServerIo<'_>,
+    ) -> bool {
+        super::commit_pipe_pane_request(command, request, pane, io)
+    }
+
+    /// `complete_pipe_pane_request`.
+    pub fn complete_pipe_pane_request(
+        command: CommandBorrow<'_>,
+        request: PipeCommandRequest,
+        retval: CmdResult,
+        io: &mut crate::server::ServerIo<'_>,
+    ) -> bool {
+        super::complete_pipe_pane_request(command, request, retval, io)
+    }
+
+    /// `cancel_pipe_pane_request`.
+    pub fn cancel_pipe_pane_request(
+        command: CommandBorrow<'_>,
+        request: PipeCommandRequest,
+        io: &mut crate::server::ServerIo<'_>,
+    ) -> bool {
+        super::cancel_pipe_pane_request(command, request, io)
+    }
+
+    /// `fail_pipe_pane_close`.
+    pub fn fail_pipe_pane_close(
+        command: CommandBorrow<'_>,
+        request: PipeCommandRequest,
+        io: &mut crate::server::ServerIo<'_>,
+    ) -> bool {
+        super::fail_pipe_pane_close(command, request, io)
+    }
+
+    /// `run_pipe_pane_request`.
+    pub fn run_pipe_pane_request(
+        command: CommandBorrow<'_>,
+        request: &PipeCommandRequest,
+        io: &mut IoContext<'_>,
+    ) -> CmdResult {
+        super::run_pipe_pane_request(command, request, io)
+    }
+}
+
 /// Records the parent fork result from `cmd_pipe_pane_exec()` while all exec inputs and FDs stay live.
 /// Restores the signal mask before reporting failure or allowing the caller to close the child FD.
 /// # Panics
@@ -257,389 +313,15 @@ pub(crate) fn fail_pipe_pane_close(
 pub(crate) mod tests {
     use super::*;
     use crate::command::pane::pipe::pipe_pane_endpoint_event;
-    use crate::format::{FormatFlags, FormatTag, FormatTree};
     use crate::runtime::EndpointEvent;
-
-    pub(crate) mod completion_order {
-        use super::*;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::command::queue::cmdq_next;
-        use crate::command::table::CmdExec;
-        use crate::command::test_support::{recorded_runs, recording_command, synthetic_command};
-        use crate::control::test_support::queued_client;
-        use crate::events::Events;
-        use crate::events::probe;
-        use crate::kernel::client_flags::ClientFlags;
-        use crate::language::ArgumentParseSpec;
-        use crate::language::{CmdEntryFlags, CmdList, Command, CommandId, CommandSpec, CommandTargetSpec};
-        use crate::mux::session::Sessions;
-        use crate::mux::window::Panes;
-        use crate::queue::cmdq_get_command;
-        use crate::queue::{QueueState, QueueStateFlags};
-        use std::cell::Cell;
-        use std::rc::Rc;
-
-        static DEFERRED_PIPE: CommandSpec = CommandSpec {
-            id: CommandId::PipePane,
-            name: "pipe-pane",
-            description: "",
-            alias: None,
-            args: ArgumentParseSpec {
-                template: "",
-                lower: 0,
-                upper: 0,
-                cb: None,
-            },
-            usage: "",
-            source: CommandTargetSpec::NONE,
-            target: CommandTargetSpec::NONE,
-            flags: CmdEntryFlags::AFTER_HOOK,
-        };
-
-        static SIBLING: CommandSpec = CommandSpec {
-            name: "test-pipe-sibling",
-            flags: CmdEntryFlags::empty(),
-            ..DEFERRED_PIPE
-        };
-        static STDIN_WAIT: CommandSpec = CommandSpec {
-            name: "test-stdin-wait",
-            ..SIBLING
-        };
-
-        pub(crate) static HANDLERS: &[(&CommandSpec, CmdExec)] = &[
-            (&DEFERRED_PIPE, |_, context| {
-                assert!(context.defer_completion());
-                context.insert_hook(None, |name| name.bytes(b"test-pipe-dispatch"));
-                Ok(QueueFlow::Wait)
-            }),
-            (&SIBLING, |_, context| {
-                context.print_data(b"sibling");
-                Ok(QueueFlow::Normal)
-            }),
-            (&STDIN_WAIT, |_, context| {
-                let pane = context
-                    .state()
-                    .current_target()
-                    .pane
-                    .unwrap();
-                assert!(
-                    crate::command::pane::PaneInputRequest::start(
-                        context.command_borrow(),
-                        pane,
-                        context.item_id()
-                    )
-                    .unwrap()
-                );
-                Ok(QueueFlow::Wait)
-            }),
-        ];
-
-        /// C command completion fires hooks before guards and failed-group removal, then drains successors (cmd-queue.c:629-655,756-775).
-        #[test]
-        fn pipe_results_finish_hooks_and_guards_before_same_queue_drain() {
-            run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let mux = core.mux_borrow();
-                let events = core.events_borrow();
-                crate::command::test_support::initialize_options(&core);
-                let session = crate::client::test_support::session(&core, b"pipe-completion");
-                let link = crate::command::test_support::link_window(&core, session, 0, b"pipe");
-                Sessions::new(mux).pin(session, b"completion witness");
-                let (pane, other) = mux.with_registry(|registry| {
-                    let link = registry
-                        .winlink(link)
-                        .unwrap();
-                    let window = link
-                        .window_key()
-                        .unwrap();
-                    let panes = registry
-                        .window(window)
-                        .unwrap()
-                        .panes();
-                    (panes[0], panes[1])
-                });
-                let mut driver = RoleDriver::start(owner).unwrap();
-                let clients = core.client_borrow();
-                for outcome in ["close-only", "complete", "close-failure", "cancelled", "mismatched", "missing"]
-                {
-                    let client = queued_client(&core);
-                    clients.with_registry_and_clients_mut(|models, clients| {
-                        let client = clients
-                            .client_mut(client)
-                            .unwrap();
-                        client.set_session(models.session(session));
-                        client.apply_flags(ClientFlags::CONTROL, ClientFlags::empty());
-                    });
-                    let mut list = CmdList::new(
-                        clients
-                            .queue()
-                            .list_groups(),
-                        mux.widths(),
-                    );
-                    list.append(Command::new(&DEFERRED_PIPE, Default::default(), None, 0, Default::default()));
-                    list.append(Command::new(&SIBLING, Default::default(), None, 0, Default::default()));
-                    let state =
-                        mux.with_registry(|_registry| QueueState::new(None, None, QueueStateFlags::CONTROL));
-                    let dispatched = Rc::new(Cell::new(None));
-                    let dispatched_item = Rc::clone(&dispatched);
-                    let dispatch_sink = Events::new(events.dispatch()).add_sink(
-                        b"test-pipe-dispatch",
-                        probe::sink(move |context| {
-                            dispatched_item.set(
-                                context
-                                    .data()
-                                    .queue_item(),
-                            );
-                        }),
-                    );
-                    clients
-                        .admission()
-                        .append(Some(client), cmdq_get_command(Rc::new(list), Some(Rc::new(state))));
-                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
-                    let pending = dispatched
-                        .get()
-                        .unwrap();
-                    Events::new(events.dispatch()).remove_sink(dispatch_sink);
-                    let fails = !matches!(outcome, "close-only" | "complete");
-                    let observed = Rc::new(Cell::new(0));
-                    let hook_observed = Rc::clone(&observed);
-                    let hook = if fails {
-                        b"command-error".as_slice()
-                    } else {
-                        b"after-pipe-pane".as_slice()
-                    };
-                    let sink = Events::new(events.dispatch()).add_sink(
-                        hook,
-                        probe::sink(move |context| {
-                            let server = context.server();
-                            let clients = server.clients();
-                            assert_eq!(
-                                context
-                                    .data()
-                                    .queue_item(),
-                                Some(pending)
-                            );
-                            assert!(
-                                clients
-                                    .admission()
-                                    .is_current(pending)
-                            );
-                            let lines = crate::control::test_support::reply_lines(
-                                clients,
-                                server
-                                    .control()
-                                    .store(),
-                                client,
-                            );
-                            assert!(lines[0].starts_with(b"%begin "));
-                            assert_eq!(lines.len(), if fails { 2 } else { 1 });
-                            hook_observed.set(hook_observed.get() + 1);
-                        }),
-                    );
-                    let tail_observed = Rc::clone(&observed);
-                    let tail_state = Rc::new(QueueState::default());
-                    clients
-                        .admission()
-                        .append(
-                            Some(client),
-                            crate::command::queue::queues::tests::lifecycle_traces::tail_observer(
-                                &core,
-                                tail_state,
-                                b"pipe-tail",
-                                &[pending],
-                            ),
-                        );
-                    let tail_sink = Events::new(events.dispatch()).add_sink(
-                        b"pipe-tail",
-                        probe::sink(move |context| {
-                            let server = context.server();
-                            assert_eq!(tail_observed.get(), 1);
-                            let lines = crate::control::test_support::reply_lines(
-                                server.clients(),
-                                server
-                                    .control()
-                                    .store(),
-                                client,
-                            );
-                            let identity = lines[0]
-                                .strip_prefix(b"%begin ")
-                                .unwrap();
-                            let prefix = if fails {
-                                b"%error ".as_slice()
-                            } else {
-                                b"%end ".as_slice()
-                            };
-                            assert_eq!(lines[if fails { 2 } else { 1 }], [prefix, identity].concat());
-                            assert_eq!(
-                                lines
-                                    .iter()
-                                    .filter(|line| line.as_slice() == b"sibling")
-                                    .count(),
-                                usize::from(!fails)
-                            );
-                            tail_observed.set(2);
-                        }),
-                    );
-                    let target = if outcome == "missing" {
-                        let missing = crate::mux::window::test_support::pane(&core, Default::default());
-                        Panes::new(mux).release_pane(missing, b"pipe target removed");
-                        driver.dispatch_deferred_frees();
-                        assert!(mux.with_registry(|registry| {
-                            registry
-                                .pane(missing)
-                                .is_none()
-                        }));
-                        missing
-                    } else {
-                        pane
-                    };
-                    let request = PipeCommandRequest::new(pending, target, None, false, false);
-
-                    let completed = match outcome {
-                        "close-only" => commit_pipe_pane_request(
-                            core.command_borrow(),
-                            request,
-                            target,
-                            &mut driver.io_context(),
-                        ),
-                        "complete" => complete_pipe_pane_request(
-                            core.command_borrow(),
-                            request,
-                            Ok(QueueFlow::Normal),
-                            &mut driver.io_context(),
-                        ),
-                        "close-failure" => {
-                            fail_pipe_pane_close(core.command_borrow(), request, &mut driver.io_context())
-                        }
-                        "cancelled" => {
-                            cancel_pipe_pane_request(core.command_borrow(), request, &mut driver.io_context())
-                        }
-                        "mismatched" => commit_pipe_pane_request(
-                            core.command_borrow(),
-                            request,
-                            other,
-                            &mut driver.io_context(),
-                        ),
-                        "missing" => commit_pipe_pane_request(
-                            core.command_borrow(),
-                            request,
-                            target,
-                            &mut driver.io_context(),
-                        ),
-                        _ => unreachable!(),
-                    };
-
-                    assert!(completed, "{outcome}");
-                    assert_eq!(observed.get(), 2, "completion must drain before returning: {outcome}");
-                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
-                    assert_eq!(observed.get(), 2);
-                    Events::new(events.dispatch()).remove_sink(sink);
-                    Events::new(events.dispatch()).remove_sink(tail_sink);
-                }
-                Sessions::new(mux).unpin(session, b"completion witness");
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
-        }
-
-        /// C window_pane_input_callback resumes EOF/error completion once, including a cancelled read (window.c:2575-2588).
-        #[test]
-        fn stdin_eof_error_and_cancel_resume_a_waiting_queue_once() {
-            use crate::client::file::ClientFiles;
-            use crate::mux::window::PaneFlags;
-            use std::os::unix::net::UnixStream;
-
-            run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                crate::command::test_support::initialize_options(&core);
-                let mut driver = RoleDriver::start(owner).unwrap();
-                let clients = core.client_borrow();
-                for outcome in ["eof", "error", "cancel"] {
-                    let pane = crate::mux::window::test_support::pane(&core, Default::default());
-                    core.mux_borrow()
-                        .with_registry_mut(|registry| {
-                            registry
-                                .pane_mut(pane)
-                                .unwrap()
-                                .insert_flags(PaneFlags::EMPTY)
-                        });
-                    let (socket, _peer) = UnixStream::pair().unwrap();
-                    let client = crate::app::test_support::connect_client(&core, &mut driver, socket.into());
-                    let state = QueueState::new(
-                        Some(crate::kernel::target::ResolvedTarget {
-                            pane: Some(pane),
-                            ..crate::kernel::target::ResolvedTarget::EMPTY
-                        }),
-                        None,
-                        QueueStateFlags::empty(),
-                    );
-                    clients
-                        .admission()
-                        .append(Some(client), synthetic_command(&core, &STDIN_WAIT, &[], Some(Rc::new(state))));
-                    let count = Rc::new(QueueState::default());
-                    clients
-                        .admission()
-                        .append(Some(client), recording_command(&core, Rc::clone(&count), b"tail"));
-                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
-                    let file = clients
-                        .files()
-                        .with_registry(|registry| {
-                            registry
-                                .client_file_keys_all()
-                                .next()
-                                .unwrap()
-                        });
-                    let files = ClientFiles::new(clients);
-                    if outcome == "cancel" {
-                        files.cancel(file);
-                    }
-                    let result = if outcome == "error" {
-                        Err(io::Error::from(rustix::io::Errno::IO))
-                    } else {
-                        Ok(())
-                    };
-                    assert!(files.fire_done(file, result));
-                    assert!(!files.fire_done(file, Ok(())), "duplicate terminal delivery must be rejected");
-                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
-                    assert_eq!(recorded_runs(&count, b"tail"), 0);
-
-                    let mut remaining = driver.file_done_turn_cutoff();
-                    driver.dispatch_file_work(&mut remaining);
-
-                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
-                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
-                    assert_eq!(recorded_runs(&count, b"tail"), 1, "{outcome}");
-                    assert!(!files.fire_done(file, Ok(())));
-                    assert_eq!(
-                        clients
-                            .files()
-                            .with_registry(|registry| registry
-                                .client_file_keys_all()
-                                .count()),
-                        0
-                    );
-                }
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
-        }
-    }
 
     pub(crate) mod replacement_order {
         use super::*;
         use crate::command::queue::CmdCtx;
         use crate::command::queue::cmdq_next;
         use crate::command::table::CmdExec;
+        use crate::command::test_support::finish_loading;
         use crate::command::test_support::{queue_trace, record_trace, synthetic_command};
-        use crate::config::test_support::finish_loading;
         use crate::kernel::geometry::Size;
         use crate::language::{ArgumentParseSpec, Command, CommandSpec};
         use crate::queue::QueueState;
@@ -729,15 +411,15 @@ pub(crate) mod tests {
         /// Given an exited pane, when close-only or formatted pipe arguments are supplied, then exit errors win without effects.
         #[test]
         fn exited_pane_errors_before_close_only_or_format_argument_effects() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let mux = core.mux_borrow();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                finish_loading(&core, &mut driver.io_context());
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 let window = crate::command::test_support::window(
-                    &core,
+                    core.server_borrow(),
                     Size {
                         width: 20,
                         height: 5,
@@ -842,15 +524,15 @@ pub(crate) mod tests {
         /// Given a pane PTY and pipe, when the command closes only its pipe, then retirement precedes queue continuation without PTY closure.
         #[test]
         fn close_only_command_retires_pipe_before_queue_continuation_and_keeps_pty_open() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let mux = core.mux_borrow();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                finish_loading(&core, &mut driver.io_context());
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 let window = crate::command::test_support::window(
-                    &core,
+                    core.server_borrow(),
                     Size {
                         width: 20,
                         height: 5,
@@ -923,7 +605,7 @@ pub(crate) mod tests {
                     .append(
                         None,
                         synthetic_command(
-                            &core,
+                            core.client_borrow(),
                             &PIPE_TAIL,
                             &[b"queue continuation(pipe EOF, PTY open)", predecessor.as_bytes()],
                             Some(Rc::clone(&log)),
@@ -993,45 +675,21 @@ pub(crate) mod tests {
 
             const CHILD_ENV: &str = "SOMA_PIPE_REPLACE_ERROR_CHILD";
             if std::env::var_os(CHILD_ENV).is_none() {
-                let output = std::process::Command::new("/usr/bin/timeout")
-                    .args([
-                        "--signal=TERM", "--kill-after=1s", "10s", "/usr/bin/bwrap",
-                        "--unshare-all", "--die-with-parent", "--new-session", "--ro-bind", "/", "/",
-                        "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "--clearenv",
-                        "--setenv", "PATH", "/bin:/usr/bin", "--setenv", CHILD_ENV, "1",
-                    ])
-                    .arg(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
+                soma_test_harness::run_isolated_child(
+                    CHILD_ENV,
                     "command::pane::pipe::owned_pipe_pane_request::tests::replacement_order::replacement_socketpair_failure_retires_old_pipe_but_not_pty_before_queue_completion",
-                        "--nocapture", "--test-threads=1",
-                    ])
-            .current_dir(crate::test_support::repo_root().join("_ref/tmp"))
-                    .output().unwrap();
-                assert!(
-                    output
-                        .stdout
-                        .windows(b"running 1 test".len())
-                        .any(|bytes| bytes == b"running 1 test"),
-                    "{output:?}"
-                );
-                assert!(
-                    output
-                        .status
-                        .success(),
-                    "isolated replacement test: {output:?}"
                 );
                 return;
             }
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let mux = core.mux_borrow();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                finish_loading(&core, &mut driver.io_context());
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 let window = crate::command::test_support::window(
-                    &core,
+                    core.server_borrow(),
                     Size {
                         width: 20,
                         height: 5,
@@ -1104,7 +762,7 @@ pub(crate) mod tests {
                     .append(
                         None,
                         synthetic_command(
-                            &core,
+                            core.client_borrow(),
                             &PIPE_TAIL,
                             &[
                                 b"queue continuation(old pipe EOF, PTY open, original socketpair error)",
@@ -1186,14 +844,14 @@ pub(crate) mod tests {
         /// Given a pane cursor and pipe PID, when pipe ownership is installed then opened, then its snapshot is stable and no Job is registered.
         #[test]
         fn start_pipe_snapshots_offset_before_open_and_pipe_pid_is_not_a_job() {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let mux = core.mux_borrow();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 let window = crate::command::test_support::window(
-                    &core,
+                    core.server_borrow(),
                     Size {
                         width: 20,
                         height: 5,
@@ -1312,238 +970,21 @@ pub(crate) mod tests {
         }
     }
 
-    mod error_text {
-        use super::*;
-        use crate::command::queue::cmdq_next;
-        use crate::config::test_support::finish_loading;
-        use crate::kernel::geometry::Size;
-
-        /// Given an exhausted descriptor limit, when pipe-pane and a format job start, then their errors stay exact.
-        #[test]
-        fn descriptor_exhaustion_preserves_user_visible_errors() {
-            use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
-
-            const CHILD_ENV: &str = "SOMA_PIPE_PANE_ERROR_CHILD";
-            if std::env::var_os(CHILD_ENV).is_none() {
-                let output = std::process::Command::new("/usr/bin/timeout")
-                    .args([
-                        "--signal=TERM",
-                        "--kill-after=1s",
-                        "10s",
-                        "/usr/bin/bwrap",
-                        "--unshare-all",
-                        "--die-with-parent",
-                        "--new-session",
-                        "--ro-bind",
-                        "/",
-                        "/",
-                        "--tmpfs",
-                        "/tmp",
-                        "--proc",
-                        "/proc",
-                        "--dev",
-                        "/dev",
-                        "--clearenv",
-                        "--setenv",
-                        "PATH",
-                        "/bin:/usr/bin",
-                        "--setenv",
-                        CHILD_ENV,
-                        "1",
-                    ])
-                    .arg(std::env::current_exe().expect("test executable"))
-                    .args([
-                        "--exact",
-                        "command::pane::pipe::owned_pipe_pane_request::tests::error_text::descriptor_exhaustion_preserves_user_visible_errors",
-                        "--nocapture",
-                        "--test-threads=1",
-                    ])
-                    .output()
-                    .expect("isolated error test");
-                assert!(
-                    output
-                        .stdout
-                        .windows(b"running 1 test".len())
-                        .any(|bytes| bytes == b"running 1 test"),
-                    "isolated child did not run the requested test: {output:?}"
-                );
-                assert!(
-                    output
-                        .status
-                        .success(),
-                    "isolated error test failed: {output:?}"
-                );
-                return;
-            }
-
-            crate::app::driver::run_role(|| async {
-                // Given
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).expect("test driver");
-                finish_loading(&core, &mut driver.io_context());
-                let globals = core
-                    .mux_borrow()
-                    .globals();
-                for name in [b"message-limit".as_slice(), b"default-terminal"] {
-                    globals
-                        .global_options()
-                        .borrow_mut()
-                        .set_default(crate::config::options::OptionDef::find(name).expect("test option"), None);
-                }
-                let pane = crate::mux::window::test_support::pane(&core, Size::default());
-                let item = core
-                    .client_borrow()
-                    .admission()
-                    .append(None, crate::command::test_support::empty_command(&core));
-                let request = PipeCommandRequest::new(
-                    item,
-                    pane,
-                    Some(
-                        b"printf job"
-                            .as_slice()
-                            .into(),
-                    ),
-                    false,
-                    true,
-                );
-                let mut tree =
-                    FormatTree::new(core.format_borrow(), None, None, FormatTag::None, FormatFlags::empty());
-                assert!(
-                    tree.expand(b"#(printf job)")
-                        .is_empty()
-                );
-                let limit = getrlimit(Resource::Nofile);
-                setrlimit(
-                    Resource::Nofile,
-                    Rlimit {
-                        current: Some(0),
-                        ..limit
-                    },
-                )
-                .expect("limit descriptors");
-                // When
-                let result = run_pipe_pane_request(
-                    core.command_borrow(),
-                    &request,
-                    driver
-                        .io_context()
-                        .io(),
-                );
-                driver.dispatch_format_starts(&mut 16);
-                setrlimit(Resource::Nofile, limit).expect("restore descriptors");
-                // Then
-                assert!(result.is_err());
-                let messages = core
-                    .ui_borrow()
-                    .message_log()
-                    .newest_first();
-                assert_eq!(
-                    messages[0]
-                        .text
-                        .as_slice(),
-                    b"message: socketpair error: Too many open files"
-                );
-                assert_eq!(tree.expand(b"#(printf job)"), b"<'printf job' didn't start>");
-                cmdq_next(core.command_borrow(), None, &mut driver.io_context());
-                driver
-                    .shutdown()
-                    .await
-                    .expect("test shutdown");
-            })
-            .expect("test runtime");
-        }
-    }
-
     mod endpoint_routing {
         use super::*;
-        use crate::app::test_support::receive_input;
         use crate::kernel::geometry::Size;
         use crate::runtime::test_support;
 
-        /// Given an open pipe and a pending PTY, when dispatch services binary pipe input, then only its pane queues it.
-        #[test]
-        fn dispatch_routes_pipe_output_to_its_pane() {
-            use std::io::Write;
-            use std::time::Duration;
-
-            // Given
-            crate::app::driver::run_role(|| async {
-                let core = crate::app::core::test_support::test_core();
-                let root = core.shared_state();
-                let mut driver = crate::app::driver::RoleDriver::start(core).expect("test driver");
-                let (key, [_pane_peer, mut pipe_peer]) = registered_pipe_pane(&root, &mut driver, b"").await;
-                let mux = root.mux_borrow();
-                mux.with_pane_process_mut(key, |record| {
-                    let pane = record.io_mut();
-                    let mut io = driver.io_context();
-                    let (resources, ready) = io
-                        .io()
-                        .resources_and_endpoint_ready();
-                    pane.pipe_endpoint_mut()
-                        .expect("pipe endpoint")
-                        .open(resources, ready);
-                });
-
-                // When
-                pipe_peer
-                    .write_all(b"in\0\xff")
-                    .expect("binary pipe input");
-                for _ in 0..16 {
-                    if let Ok(progress) =
-                        tokio::time::timeout(Duration::from_millis(250), driver.wait_for_progress()).await
-                    {
-                        progress.expect("endpoint progress");
-                    }
-                    driver.dispatch_endpoints();
-                    if mux
-                        .with_pane_process(key, |record| {
-                            let pane = record.io();
-                            pane.endpoint()
-                                .expect("pane endpoint")
-                                .pending_write_bytes()
-                                == 4
-                        })
-                        .unwrap()
-                    {
-                        break;
-                    }
-                }
-
-                // Then
-                mux.with_pane_process(key, |record| {
-                    let pane = record.io();
-                    assert_eq!(
-                        pane.endpoint()
-                            .expect("pane endpoint")
-                            .pending_write_bytes(),
-                        4
-                    );
-                    assert!(
-                        pane.pipe_endpoint()
-                            .expect("pipe endpoint")
-                            .ingress()
-                            .is_empty()
-                    );
-                });
-                driver
-                    .shutdown()
-                    .await
-                    .expect("test shutdown");
-            })
-            .expect("test runtime");
-        }
-
         /// A retained pane with a pending PTY and a pipe that has read its input from a live peer.
         async fn registered_pipe_pane(
-            core: &crate::app::core::CoreState,
-            driver: &mut crate::app::driver::RoleDriver,
+            core: &crate::command::test_support::CommandFixture,
+            driver: &mut crate::command::test_support::IoFixture,
             input: &[u8],
         ) -> (PaneKey, [std::os::unix::net::UnixStream; 2]) {
             use std::os::unix::net::UnixStream;
 
             let window = crate::command::test_support::window(
-                core,
+                core.server_borrow(),
                 Size {
                     width: 80,
                     height: 24,
@@ -1552,10 +993,17 @@ pub(crate) mod tests {
             let key =
                 crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
             let (pane_socket, pane_peer) = UnixStream::pair().expect("pane socket");
-            let (pipe_socket, mut pipe_peer) = UnixStream::pair().expect("pipe socket");
+            let (pipe_socket, pipe_peer) = UnixStream::pair().expect("pipe socket");
             let mut pipe = NativeEndpoint::create(pipe_socket.into(), true, true);
             if !input.is_empty() {
-                receive_input(driver, |edit| edit(&mut pipe), &mut pipe_peer, input).await;
+                // The endpoint is fresh, so its ingress is empty; how it reads the bytes is not under test. It is
+                // opened as a read would have opened it, since the tests address its source.
+                pipe.restore_ingress(input.to_vec());
+                let mut io = driver.io_context();
+                let (resources, ready) = io
+                    .io()
+                    .resources_and_endpoint_ready();
+                pipe.open(resources, ready);
             }
             core.mux_borrow()
                 .with_pane_process_mut(key, |record| {
@@ -1570,10 +1018,10 @@ pub(crate) mod tests {
         #[test]
         fn matched_sources_forward_binary_input() {
             // Given
-            crate::app::driver::run_role(|| async {
-                let core = crate::app::core::test_support::test_core();
+            crate::command::test_support::run_role(|| async {
+                let core = crate::command::test_support::test_core();
                 let root = core.shared_state();
-                let mut driver = crate::app::driver::RoleDriver::start(core).expect("test driver");
+                let mut driver = crate::command::test_support::IoFixture::start(core).expect("test driver");
                 let (key, _peers) = registered_pipe_pane(&root, &mut driver, b"in\0\xff").await;
                 let source = root
                     .mux_borrow()
@@ -1617,10 +1065,10 @@ pub(crate) mod tests {
         #[test]
         fn stale_sources_leave_the_pane_untouched() {
             // Given
-            crate::app::driver::run_role(|| async {
-                let core = crate::app::core::test_support::test_core();
+            crate::command::test_support::run_role(|| async {
+                let core = crate::command::test_support::test_core();
                 let root = core.shared_state();
-                let mut driver = crate::app::driver::RoleDriver::start(core).expect("test driver");
+                let mut driver = crate::command::test_support::IoFixture::start(core).expect("test driver");
                 let (key, _peers) = registered_pipe_pane(&root, &mut driver, b"in").await;
                 let source = root
                     .mux_borrow()

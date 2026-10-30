@@ -258,22 +258,24 @@ mod tests {
     mod framing {
         use super::ControlGuard;
         use super::ControlLine;
-        use crate::app::core::test_support::test_core;
         use crate::control::ControlClients;
         use crate::control::control_replies::ControlReplies;
-        use crate::control::test_support::{queued_client, replies};
+        use crate::control::test_support::ControlFixture;
         use crate::kernel::error::bytes::ByteWriter;
 
         /// C control.c:530,556 defers encoded line bytes in FIFO order until the outer end/error guard.
         #[test]
         fn deferred_lines_own_the_bytes_encoded_before_the_guard_closes() {
             for closing in [ControlGuard::End, ControlGuard::Error] {
-                let core = test_core();
-                let client = queued_client(&core);
+                let fixture = ControlFixture::new();
+                let client = fixture.queued_client();
                 let control = ControlReplies::new(
-                    core.client_borrow()
+                    fixture
+                        .borrow()
+                        .clients()
                         .clients(),
-                    core.control_borrow()
+                    fixture
+                        .borrow()
                         .store(),
                     client,
                 );
@@ -283,12 +285,12 @@ mod tests {
                 name[0] = b'B';
                 control.notify_fmt(|line| line.bytes(&name));
                 name.clear();
-                assert_eq!(replies(&core, client), [b"%begin 10 1 1".to_vec()]);
+                assert_eq!(fixture.replies(client), [b"%begin 10 1 1".to_vec()]);
 
                 control.write_guard(closing, 10, 1, true);
 
                 assert_eq!(
-                    replies(&core, client),
+                    fixture.replies(client),
                     [
                         b"%begin 10 1 1".to_vec(),
                         closing
@@ -305,14 +307,16 @@ mod tests {
         /// Given a line encoder that accesses clients, both reply paths finish encoding before borrowing.
         #[test]
         fn line_encoding_finishes_before_the_client_registry_borrow() {
-            let core = test_core();
-            let client = queued_client(&core);
-            let clients = core
-                .client_borrow()
+            let fixture = ControlFixture::new();
+            let client = fixture.queued_client();
+            let clients = fixture
+                .borrow()
+                .clients()
                 .clients();
             let control = ControlReplies::new(
                 clients,
-                core.control_borrow()
+                fixture
+                    .borrow()
                     .store(),
                 client,
             );
@@ -331,7 +335,7 @@ mod tests {
             control.write_fmt(build);
             control.notify_fmt(build);
 
-            assert_eq!(replies(&core, client), [b"encoded".to_vec(), b"encoded".to_vec()]);
+            assert_eq!(fixture.replies(client), [b"encoded".to_vec(), b"encoded".to_vec()]);
         }
 
         /// Given raw chunks containing a NUL, when a line grows, then bytes stop at NUL and its charge includes one.
@@ -361,9 +365,9 @@ mod tests {
             ] {
                 for (closing, expected) in [(ControlGuard::End, end.as_slice()), (ControlGuard::Error, error)] {
                     // Given
-                    let core = test_core();
-                    let client = queued_client(&core);
-                    let control = ControlClients::new(core.control_borrow()).context(client);
+                    let fixture = ControlFixture::new();
+                    let client = fixture.queued_client();
+                    let control = ControlClients::new(fixture.borrow()).context(client);
 
                     // When
                     control.write_guard(ControlGuard::Begin, 10, 2, from_control);
@@ -371,7 +375,7 @@ mod tests {
 
                     // Then
                     assert_eq!(
-                        replies(&core, client),
+                        fixture.replies(client),
                         [begin.to_vec(), expected.to_vec()],
                         "{closing:?}, {from_control}"
                     );
@@ -384,9 +388,9 @@ mod tests {
         #[test]
         fn deferred_binary_lines_keep_order_and_nul_termination() {
             // Given
-            let core = test_core();
-            let client = queued_client(&core);
-            let control = ControlClients::new(core.control_borrow()).context(client);
+            let fixture = ControlFixture::new();
+            let client = fixture.queued_client();
+            let control = ControlClients::new(fixture.borrow()).context(client);
             control.write_guard(ControlGuard::Begin, 1, 2, false);
             // When
             control.notify_fmt(|line| line.bytes(b"%first \xff\0ignored"));
@@ -394,7 +398,7 @@ mod tests {
             control.write_guard(ControlGuard::End, 1, 2, false);
             // Then
             assert_eq!(
-                replies(&core, client),
+                fixture.replies(client),
                 [
                     b"%begin 1 2 0".to_vec(),
                     b"%end 1 2 0".to_vec(),
@@ -409,9 +413,9 @@ mod tests {
         fn unmatched_closing_guards_leave_notifications_unblocked() {
             for closing in [ControlGuard::End, ControlGuard::Error] {
                 // Given
-                let core = test_core();
-                let client = queued_client(&core);
-                let control = ControlClients::new(core.control_borrow()).context(client);
+                let fixture = ControlFixture::new();
+                let client = fixture.queued_client();
+                let control = ControlClients::new(fixture.borrow()).context(client);
 
                 // When
                 control.write_guard(closing, 10, 2, true);
@@ -419,7 +423,7 @@ mod tests {
 
                 // Then
                 assert_eq!(
-                    replies(&core, client),
+                    fixture.replies(client),
                     [
                         closing
                             .line(10, 2, true)
@@ -436,9 +440,9 @@ mod tests {
         fn closing_guards_precede_deferred_notifications() {
             for closing in [ControlGuard::End, ControlGuard::Error] {
                 // Given
-                let core = test_core();
-                let client = queued_client(&core);
-                let control = ControlClients::new(core.control_borrow()).context(client);
+                let fixture = ControlFixture::new();
+                let client = fixture.queued_client();
+                let control = ControlClients::new(fixture.borrow()).context(client);
                 control.write_guard(ControlGuard::Begin, 10, 2, true);
 
                 // When
@@ -458,7 +462,7 @@ mod tests {
                     b"%window-add @1".to_vec(),
                     b"%window-add @2".to_vec(),
                 ];
-                assert_eq!(replies(&core, client), expected, "closing {closing:?}");
+                assert_eq!(fixture.replies(client), expected, "closing {closing:?}");
             }
         }
 
@@ -466,21 +470,27 @@ mod tests {
         #[test]
         fn nested_guards_flush_only_after_the_outer_close() {
             // Given
-            let core = test_core();
-            let client = queued_client(&core);
-            let control = ControlClients::new(core.control_borrow()).context(client);
+            let fixture = ControlFixture::new();
+            let client = fixture.queued_client();
+            let control = ControlClients::new(fixture.borrow()).context(client);
             control.write_guard(ControlGuard::Begin, 10, 1, false);
             control.write_guard(ControlGuard::Begin, 10, 2, false);
             control.notify_fmt(|line| line.bytes(b"%window-add @1"));
 
             // When
             control.write_guard(ControlGuard::End, 10, 2, false);
-            assert_eq!(replies(&core, client).len(), 3, "inner close must not release notifications");
+            assert_eq!(
+                fixture
+                    .replies(client)
+                    .len(),
+                3,
+                "inner close must not release notifications"
+            );
             control.write_guard(ControlGuard::Error, 10, 1, false);
 
             // Then
             assert_eq!(
-                replies(&core, client),
+                fixture.replies(client),
                 [
                     b"%begin 10 1 0".to_vec(),
                     b"%begin 10 2 0".to_vec(),
@@ -494,7 +504,7 @@ mod tests {
 
     mod backpressure {
         use super::ControlLine;
-        use crate::client::Client;
+        use crate::client::test_support::client;
         use crate::control::control_state::ControlBlockKind;
         use crate::control::{CONTROL_MAXIMUM_REPLY_BUFFER, ControlState};
         use crate::kernel::client_flags::ClientFlags;
@@ -506,7 +516,7 @@ mod tests {
                 [(CONTROL_MAXIMUM_REPLY_BUFFER - 2, false), (CONTROL_MAXIMUM_REPLY_BUFFER - 1, true)]
             {
                 // Given
-                let mut client = Client::empty();
+                let mut client = client::empty();
                 let mut state = ControlState::new();
                 let line = ControlLine::new(|line| line.bytes(&vec![b'x'; queued - 1]));
                 state.append_block(ControlBlockKind::Reply(line));

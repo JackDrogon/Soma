@@ -179,13 +179,14 @@ fn set_message(server: ServerBorrow<'_>, winlink: WinLinkKey, rule: &AlertRule) 
 }
 #[cfg(test)]
 mod tests {
-    use crate::app::core::CoreState;
     use crate::deadline::Deadlines;
-    use crate::events::{Events, probe};
+    use crate::events::Events;
     use crate::kernel::geometry::Size;
     use crate::kernel::model_key::SessionKey;
-    use crate::mux::window::test_support::window as test_window;
+    use crate::mux::test_support::window as test_window;
+    use crate::mux::test_support::{alerts as mux_alerts, session, window, window_registry_mut};
     use crate::mux::window::{WinLinkFlags, WindowFlags};
+    use crate::server::test_support::{ServerFixture, probe};
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -203,9 +204,11 @@ mod tests {
             ] {
                 // Given
                 for (action, expected) in [(0, vec![]), (1, vec![0, 1]), (2, vec![0]), (3, vec![1])] {
-                    let core = crate::app::core::test_support::test_core();
-                    let (window, session, links) = linked_window(&core);
-                    core.mux_borrow()
+                    let fixture = ServerFixture::new();
+                    let (window, session, links) = linked_window(fixture.borrow());
+                    fixture
+                        .borrow()
+                        .mux()
                         .with_registry_mut(|registry| {
                             let session = registry
                                 .session_mut(session)
@@ -217,7 +220,9 @@ mod tests {
                         });
                     let notifications = Arc::new(Mutex::new(Vec::new()));
                     Events::new(
-                        core.events_borrow()
+                        fixture
+                            .borrow()
+                            .events()
                             .dispatch(),
                     )
                     .add_sink(
@@ -252,7 +257,7 @@ mod tests {
                     );
 
                     // When
-                    check(core.server_borrow(), window);
+                    check(fixture.borrow(), window);
 
                     // Then
                     let expected: Vec<_> = expected
@@ -275,13 +280,13 @@ mod tests {
         }
     }
 
-    fn linked_window(core: &CoreState) -> (WindowKey, SessionKey, [WinLinkKey; 2]) {
-        let session = crate::mux::session::fixtures::register_session(core, 1, b"alerts", 1);
-        let window = core
-            .mux_borrow()
+    fn linked_window(server: ServerBorrow<'_>) -> (WindowKey, SessionKey, [WinLinkKey; 2]) {
+        let session = crate::mux::test_support::register_session(server.mux(), 1, b"alerts", 1);
+        let window = server
+            .mux()
             .with_registry_mut(|registry| {
-                let mut window = test_window(core, Size::default());
-                window.add_alerts(AlertFlags::all());
+                let mut window = test_window(server.mux(), Size::default());
+                window::add_alerts(&mut window, AlertFlags::all());
                 for (rule, (monitor, action)) in ALERT_RULES
                     .iter()
                     .zip([
@@ -303,20 +308,18 @@ mod tests {
                         .options_mut()
                         .set_number(rule.visual(), 0);
                 }
-                registry
-                    .window_registry_mut()
-                    .create_window(window)
+                window_registry_mut::create_window(&mut registry.window_registry_mut(), window)
             });
         let links = [0, 1].map(|index| {
-            let key = core
-                .mux_borrow()
+            let key = server
+                .mux()
                 .with_registry_mut(|registry| {
                     registry
                         .winlinks_mut()
                         .add_winlink(session, index)
                         .unwrap()
                 });
-            crate::server::window_lifecycle::set_link_window(core.server_borrow(), key, window);
+            crate::server::window_lifecycle::set_link_window(server, key, window);
             key
         });
         (window, session, links)
@@ -329,8 +332,8 @@ mod tests {
         #[test]
         fn unrelated_deadlines_leave_alerts_untouched() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let (window, _, _) = linked_window(&core);
+            let fixture = ServerFixture::new();
+            let (window, _, _) = linked_window(fixture.borrow());
             let revision = Deadlines::default().revision_cutoff();
             let due = DueDeadline {
                 owner: DeadlineOwner::Role,
@@ -339,9 +342,14 @@ mod tests {
             };
 
             // When
-            Alerts::new(core.mux_borrow()).handle_silence_due(window, due);
+            Alerts::new(
+                fixture
+                    .borrow()
+                    .mux(),
+            )
+            .handle_silence_due(window, due);
             handle_dispatch_due(
-                core.server_borrow(),
+                fixture.borrow(),
                 DueDeadline {
                     owner: DeadlineOwner::Window(window),
                     ..due
@@ -349,12 +357,14 @@ mod tests {
             );
 
             // Then
-            core.mux_borrow()
+            fixture
+                .borrow()
+                .mux()
                 .with_registry(|registry| {
                     let window = registry
                         .window(window)
                         .unwrap();
-                    assert!(!window.alerts_queued(), "unrelated deadline queued the window");
+                    assert!(!window::alerts_queued(window), "unrelated deadline queued the window");
                     assert_eq!(window.flags() & WindowFlags::ALERTFLAGS, WindowFlags::ALERTFLAGS);
                 });
         }
@@ -365,9 +375,11 @@ mod tests {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let (window, _, _) = linked_window(&core);
+            let fixture = ServerFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let (window, _, _) = linked_window(fixture.borrow());
             let revision = Deadlines::default().revision_cutoff();
 
             // When
@@ -380,15 +392,14 @@ mod tests {
                 },
             );
             mux.with_registry(|registry| {
-                assert!(
+                assert!(window::alerts_queued(
                     registry
                         .window(window)
                         .unwrap()
-                        .alerts_queued()
-                )
+                ))
             });
             handle_dispatch_due(
-                core.server_borrow(),
+                fixture.borrow(),
                 DueDeadline {
                     owner: DeadlineOwner::Role,
                     kind: DeadlineKind::AlertsDispatch,
@@ -398,12 +409,11 @@ mod tests {
 
             // Then
             mux.with_registry(|registry| {
-                assert!(
-                    !registry
+                assert!(!window::alerts_queued(
+                    registry
                         .window(window)
                         .unwrap()
-                        .alerts_queued()
-                );
+                ));
                 assert_eq!(
                     registry
                         .window_usage(window)
@@ -423,9 +433,11 @@ mod tests {
         #[test]
         fn resetting_silence_preserves_bell_and_activity() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let (window, _, _) = linked_window(&core);
+            let fixture = ServerFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let (window, _, _) = linked_window(fixture.borrow());
             mux.with_registry_mut(|registry| {
                 let window = registry
                     .window_mut(window)
@@ -465,9 +477,11 @@ mod tests {
                 .build()
                 .unwrap();
             let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let (window, _, _) = linked_window(&core);
+            let fixture = ServerFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let (window, _, _) = linked_window(fixture.borrow());
             mux.with_registry_mut(|registry| {
                 registry
                     .window_mut(window)
@@ -483,12 +497,11 @@ mod tests {
 
             // Then
             mux.with_registry(|registry| {
-                assert!(
+                assert!(window::alerts_queued(
                     registry
                         .window(window)
                         .unwrap()
-                        .alerts_queued()
-                );
+                ));
                 assert_eq!(
                     registry
                         .window_usage(window)
@@ -497,12 +510,12 @@ mod tests {
                     1
                 );
             });
-            dispatch(core.server_borrow());
+            dispatch(fixture.borrow());
             mux.with_registry(|registry| {
                 let state = registry
                     .window(window)
                     .unwrap();
-                assert!(!state.alerts_queued());
+                assert!(!window::alerts_queued(state));
                 assert!(
                     !state
                         .flags()
@@ -524,11 +537,19 @@ mod tests {
         #[test]
         fn shared_window_flags_follow_each_sessions_attachment() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let (window, attached_session, links) = linked_window(&core);
-            let detached_session = crate::mux::session::fixtures::register_session(&core, 2, b"detached", 1);
-            let detached_link = core
-                .mux_borrow()
+            let fixture = ServerFixture::new();
+            let (window, attached_session, links) = linked_window(fixture.borrow());
+            let detached_session = crate::mux::test_support::register_session(
+                fixture
+                    .borrow()
+                    .mux(),
+                2,
+                b"detached",
+                1,
+            );
+            let detached_link = fixture
+                .borrow()
+                .mux()
                 .with_registry_mut(|registry| {
                     let key = registry
                         .winlinks_mut()
@@ -555,15 +576,17 @@ mod tests {
                     }
                     key
                 });
-            crate::server::window_lifecycle::set_link_window(core.server_borrow(), detached_link, window);
+            crate::server::window_lifecycle::set_link_window(fixture.borrow(), detached_link, window);
 
             // When
-            let fired = check(core.server_borrow(), window);
-            check_session(core.server_borrow(), attached_session);
+            let fired = check(fixture.borrow(), window);
+            check_session(fixture.borrow(), attached_session);
 
             // Then
             assert_eq!(fired, AlertFlags::all(), "{fired:?}");
-            core.mux_borrow()
+            fixture
+                .borrow()
+                .mux()
                 .with_registry(|registry| {
                     assert_eq!(
                         registry
@@ -595,13 +618,15 @@ mod tests {
 
     #[test]
     fn alert_rules_keep_order_repeat_bells_and_suppress_existing_activity_and_silence() {
-        let core = crate::app::core::test_support::test_core();
-        let (window, session, links) = linked_window(&core);
+        let fixture = ServerFixture::new();
+        let (window, session, links) = linked_window(fixture.borrow());
         let notifications = Arc::new(Mutex::new(Vec::new()));
         for name in [b"alert-bell".as_slice(), b"alert-activity", b"alert-silence"] {
             let notifications = Arc::clone(&notifications);
             Events::new(
-                core.events_borrow()
+                fixture
+                    .borrow()
+                    .events()
                     .dispatch(),
             )
             .add_sink(
@@ -640,7 +665,7 @@ mod tests {
                 }),
             );
         }
-        assert_eq!(check(core.server_borrow(), window), AlertFlags::all());
+        assert_eq!(check(fixture.borrow(), window), AlertFlags::all());
         assert_eq!(
             *notifications
                 .lock()
@@ -658,14 +683,16 @@ mod tests {
             .lock()
             .unwrap()
             .clear();
-        assert_eq!(check(core.server_borrow(), window), AlertFlags::all());
+        assert_eq!(check(fixture.borrow(), window), AlertFlags::all());
         assert_eq!(
             *notifications
                 .lock()
                 .unwrap(),
             [b"alert-bell".as_slice(), b"alert-bell"]
         );
-        core.mux_borrow()
+        fixture
+            .borrow()
+            .mux()
             .with_registry(|registry| {
                 for key in links {
                     assert_eq!(
@@ -682,9 +709,11 @@ mod tests {
 
     #[test]
     fn disabled_monitor_and_current_only_action_keep_existing_alert_semantics() {
-        let core = crate::app::core::test_support::test_core();
-        let (window, session, links) = linked_window(&core);
-        core.mux_borrow()
+        let fixture = ServerFixture::new();
+        let (window, session, links) = linked_window(fixture.borrow());
+        fixture
+            .borrow()
+            .mux()
             .with_registry_mut(|registry| {
                 registry
                     .window_mut(window)
@@ -704,7 +733,9 @@ mod tests {
             });
         let notifications = Arc::new(Mutex::new(Vec::new()));
         Events::new(
-            core.events_borrow()
+            fixture
+                .borrow()
+                .events()
                 .dispatch(),
         )
         .add_sink(
@@ -725,14 +756,16 @@ mod tests {
                 }
             }),
         );
-        assert_eq!(check(core.server_borrow(), window), AlertFlags::BELL | AlertFlags::SILENCE);
+        assert_eq!(check(fixture.borrow(), window), AlertFlags::BELL | AlertFlags::SILENCE);
         assert_eq!(
             *notifications
                 .lock()
                 .unwrap(),
             [b"alert-bell"]
         );
-        core.mux_borrow()
+        fixture
+            .borrow()
+            .mux()
             .with_registry(|registry| {
                 for key in links {
                     assert_eq!(
@@ -754,19 +787,16 @@ mod tests {
             .build()
             .unwrap();
         let _entered = runtime.enter();
-        let core = crate::app::core::test_support::test_core();
-        let mux = core.mux_borrow();
-        let (window, _, _) = linked_window(&core);
+        let fixture = ServerFixture::new();
+        let mux = fixture
+            .borrow()
+            .mux();
+        let (window, _, _) = linked_window(fixture.borrow());
         mux.with_registry_mut(|registry| {
             let window = registry
                 .window_mut(window)
                 .unwrap();
-            assert!(
-                window
-                    .silence_deadline_order()
-                    .is_some(),
-                "created window has no silence order"
-            );
+            assert!(window::silence_deadline_order(window).is_some(), "created window has no silence order");
             window
                 .options_mut()
                 .set_number(b"monitor-silence", 2);
@@ -803,7 +833,9 @@ mod tests {
         mux.deadlines()
             .disarm(DeadlineOwner::Role, DeadlineKind::AlertsDispatch);
         Events::new(
-            core.events_borrow()
+            fixture
+                .borrow()
+                .events()
                 .dispatch(),
         )
         .add_sink(
@@ -816,7 +848,7 @@ mod tests {
                     let queued = registry
                         .window(window)
                         .unwrap();
-                    assert!(queued.alerts_queued(), "delivery must precede dequeue");
+                    assert!(window::alerts_queued(queued), "delivery must precede dequeue");
                     assert!(
                         queued
                             .flags()
@@ -833,7 +865,7 @@ mod tests {
                 });
             }),
         );
-        dispatch(core.server_borrow());
+        dispatch(fixture.borrow());
         assert_eq!(
             mux.with_registry(|registry| registry
                 .window_usage(window)
@@ -845,13 +877,13 @@ mod tests {
             let window = registry
                 .window(window)
                 .unwrap();
-            assert!(!window.alerts_queued());
+            assert!(!window::alerts_queued(window));
             assert_eq!(
                 window.flags() & crate::mux::window::WindowFlags::ALERTFLAGS,
                 crate::mux::window::WindowFlags::empty()
             );
         });
-        assert!(!state.is_fired());
+        assert!(!mux_alerts::is_fired(state));
         assert!(
             mux.deadlines()
                 .is_armed(DeadlineOwner::Window(window), DeadlineKind::WindowSilenceAlert)
@@ -863,7 +895,7 @@ mod tests {
                 .options_mut()
                 .set_number(b"monitor-silence", 0);
         });
-        alerts.reset(window);
+        mux_alerts::reset(&alerts, window);
         assert!(
             !mux.deadlines()
                 .is_armed(DeadlineOwner::Window(window), DeadlineKind::WindowSilenceAlert)
@@ -873,10 +905,9 @@ mod tests {
     /// Real output diagnostics witness each link's notice, then each client's bell before its message.
     #[test]
     fn per_link_delivery_keeps_notice_bell_message_and_client_accept_order() {
-        use crate::app::test_support::{child_log, new_run_root, run_child};
-        use crate::client::test_support::register_test_client_with_flags_and_session;
         use crate::platform::log::{log_add_level, log_close, log_open};
-        use crate::tty::term::TermCaps;
+        use crate::tty::test_support::term_caps;
+        use soma_test_harness::{child_log, new_run_root, run_child};
 
         const CHILD_ENV: &str = "SOMA_ALERT_ORDER_CHILD";
         if std::env::var_os(CHILD_ENV).is_none() {
@@ -887,8 +918,9 @@ mod tests {
                 "{}::per_link_delivery_keeps_notice_bell_message_and_client_accept_order",
                 module_path!()
             );
-            let test = test
-                .strip_prefix("soma_unit::")
+            // The test's path inside its crate: libtest names tests without the crate.
+            let (_, test) = test
+                .split_once("::")
                 .unwrap();
             let output = run_child(&root, CHILD_ENV, test);
             assert!(
@@ -928,22 +960,24 @@ mod tests {
 
         log_add_level();
         log_open(b"alert-order");
-        let core = crate::app::core::test_support::test_core();
-        let mux = core.mux_borrow();
+        let fixture = ServerFixture::new();
+        let mux = fixture
+            .borrow()
+            .mux();
         let globals = mux.globals();
         globals
             .global_options()
             .borrow_mut()
             .set_default(crate::config::options::OptionDef::find(b"message-limit").unwrap(), None);
-        let (window, session, _) = linked_window(&core);
-        let other = crate::mux::session::fixtures::register_session(&core, 2, b"other", 1);
+        let (window, session, _) = linked_window(fixture.borrow());
+        let other = crate::mux::test_support::register_session(mux, 2, b"other", 1);
         let link = mux.with_registry_mut(|registry| {
             registry
                 .winlinks_mut()
                 .add_winlink(other, 2)
                 .unwrap()
         });
-        crate::server::window_lifecycle::set_link_window(core.server_borrow(), link, window);
+        crate::server::window_lifecycle::set_link_window(fixture.borrow(), link, window);
         for session in [session, other] {
             mux.with_registry_mut(|registry| {
                 let session = registry
@@ -966,10 +1000,14 @@ mod tests {
             (b"second".as_slice(), session, ClientFlags::empty()),
             (b"third".as_slice(), other, ClientFlags::empty()),
         ] {
-            let key = register_test_client_with_flags_and_session(&core, name, flags, Some(session));
-            core.client_borrow()
+            let key = fixture
+                .ui()
+                .client_with(name, flags, Some(session));
+            fixture
+                .borrow()
+                .clients()
                 .with_clients_mut(|clients| {
-                    let mut term = TermCaps::new(b"alert-test", None);
+                    let mut term = term_caps::unregistered(b"alert-test");
                     term.apply(b"bel=BELL", true);
                     clients
                         .client_mut(key)
@@ -979,7 +1017,9 @@ mod tests {
                 });
         }
         Events::new(
-            core.events_borrow()
+            fixture
+                .borrow()
+                .events()
                 .dispatch(),
         )
         .add_sink(
@@ -1022,19 +1062,21 @@ mod tests {
             }),
         );
         // Only bell is checked here so later rules cannot obscure the per-link witness.
-        check_rule(core.server_borrow(), window, &ALERT_RULES[0], &mut MuxEffects::new());
+        check_rule(fixture.borrow(), window, &ALERT_RULES[0], &mut MuxEffects::new());
         log_close();
     }
 
     /// A synchronous subscriber may mark the session alerted; the caller must recheck after delivery.
     #[test]
     fn reentrant_notice_suppresses_the_outer_message() {
-        use crate::client::test_support::register_test_client_with_session;
-
-        let core = crate::app::core::test_support::test_core();
-        let (window, session, _) = linked_window(&core);
-        let client = register_test_client_with_session(&core, b"suppressed", session);
-        core.mux_borrow()
+        let fixture = ServerFixture::new();
+        let (window, session, _) = linked_window(fixture.borrow());
+        let client = fixture
+            .ui()
+            .client_with(b"suppressed", ClientFlags::empty(), Some(session));
+        fixture
+            .borrow()
+            .mux()
             .with_registry_mut(|registry| {
                 registry
                     .session_mut(session)
@@ -1045,7 +1087,9 @@ mod tests {
         let notices = Arc::new(Mutex::new(0));
         let seen = Arc::clone(&notices);
         Events::new(
-            core.events_borrow()
+            fixture
+                .borrow()
+                .events()
                 .dispatch(),
         )
         .add_sink(
@@ -1055,24 +1099,27 @@ mod tests {
                     .server()
                     .mux();
                 mux.with_registry_mut(|registry| {
-                    registry
-                        .session_mut(session)
-                        .unwrap()
-                        .mark_alerted();
+                    session::mark_alerted(
+                        registry
+                            .session_mut(session)
+                            .unwrap(),
+                    );
                 });
                 *seen
                     .lock()
                     .unwrap() += 1;
             }),
         );
-        check_rule(core.server_borrow(), window, &ALERT_RULES[0], &mut MuxEffects::new());
+        check_rule(fixture.borrow(), window, &ALERT_RULES[0], &mut MuxEffects::new());
         assert_eq!(
             *notices
                 .lock()
                 .unwrap(),
             2
         );
-        core.client_borrow()
+        fixture
+            .borrow()
+            .clients()
             .with_clients(|clients| {
                 let client = clients
                     .client(client)
@@ -1084,7 +1131,9 @@ mod tests {
                     0
                 );
                 assert!(
-                    core.ui_borrow()
+                    fixture
+                        .borrow()
+                        .ui()
                         .with_client_view(
                             client
                                 .key()

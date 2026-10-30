@@ -56,6 +56,7 @@ impl StyleLinks for StyleHyperlinkStore {
 mod tests {
     use super::StyleHyperlinkStore;
     use crate::emulator::hyperlinks::{HyperlinkStore, Hyperlinks};
+    use crate::emulator::test_support::EmulatorFixture;
     use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
     use crate::kernel::colour::Colour;
     use crate::kernel::style::Style;
@@ -100,11 +101,9 @@ mod tests {
 
     #[test]
     fn hyperlink_directives_use_the_role_store() {
-        let core = crate::app::core::test_support::test_core();
+        let fixture = EmulatorFixture::new();
         let mut style = Style::from(plain_cell());
-        let style_links = core
-            .format_borrow()
-            .style_links();
+        let style_links = fixture.style_links();
         style
             .parse(style_links, plain_cell(), b"link=https://example.invalid/")
             .expect("valid hyperlink style");
@@ -120,14 +119,12 @@ mod tests {
 
     #[test]
     fn hyperlink_directives_keep_one_registry_and_put_order() {
-        let core = crate::app::core::test_support::test_core();
+        let fixture = EmulatorFixture::new();
         let mut first = Style::from(plain_cell());
         let mut second = Style::from(plain_cell());
         let mut repeated = Style::from(plain_cell());
 
-        let style_links = core
-            .format_borrow()
-            .style_links();
+        let style_links = fixture.style_links();
         first
             .parse(style_links, plain_cell(), b"link=https://one.invalid/")
             .unwrap();

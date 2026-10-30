@@ -534,31 +534,4 @@ mod tests {
             digest_104.assert_frozen(271_453, 0xbbc8_8f66_511f_4f3f);
         }
     }
-
-    mod replies {
-        use crate::emulator::test_support::input::PaneFixture;
-
-        /// Given palette and default colours, when queried, then RGB components and the query terminator are retained.
-        #[test]
-        fn palette_and_cursor_queries_keep_their_index_and_terminator() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(0);
-            fixture.parse(b"\x1b]4;42;#123456\x07\x1b]12;#abcdef\x07");
-            // When
-            fixture.parse(b"\x1b]4;42;?\x07\x1b]4;42;?\x1b\\\x1b]12;?\x07");
-            // Then
-            assert_eq!(fixture.replies(), b"\x1b]4;42;rgb:1212/3434/5656\x07\x1b]4;42;rgb:1212/3434/5656\x1b\\\x1b]12;rgb:abab/cdcd/efef\x07");
-            // When
-            fixture.parse(b"\x1b]104;42\x07\x1b]4;42;?\x07\x1b]112\x07\x1b]12;?\x07");
-            // Then
-            assert!(
-                fixture
-                    .replies()
-                    .is_empty(),
-                "unset colours generated an RGB reply"
-            );
-        }
-    }
 }

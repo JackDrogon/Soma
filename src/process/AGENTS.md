@@ -20,7 +20,7 @@
 | pane 字节流 `PaneIo`：PTY/pipe `NativeEndpoint`、modular 输出/pipe offset 与 base offset、ingress take/restore、未读量与 pipe 转发、PTY resize FIFO（`PaneResizes`；单项 `PaneResize` 在 `pane/pane_resizes.rs`）与 resize deadline 序号、输出代数与最后输出时间；与 `PaneProcess` 同槽（record 字段顺序 `process` → `io`），需要 app `IoContext` 的 open/service/close 编排留在调用方 | `pane/pane_io.rs` |
 | editor 临时文件唯一所有者 `EditorFile`（路径 + pid，按采样长度读原始字节，`Drop` 尽力 unlink）；完成回调槽在 `ui::pane::PaneUi` | `pane/editor_file.rs` |
 | 进程角色 `Process`（按值归 driver 的 `IoState`；C `proc_start`、`proc_set_signals` 那部分）：角色名、日志、进程标题、信号处置与原始掩码、退出与初始化标记；`start` 收协议版本只为写启动日志，process 不依赖两个协议 crate。peer 表在 `crates/soma-tmux-transport/src/peers.rs` | `process.rs` |
-| 父侧预构造、多线程 fork 与分配器陷阱测试辅助（`ForkAwareTestAllocator` 等） | `test_support.rs` |
+| 父侧预构造与 fork 测试的 process 专属辅助（pipe-pane 子进程用例、exec 后信号处置检查、环境表快照）；`ProcessFixture`：只复刻角色 driver 的 job 路径（`ProcessIo`、信号/数据与 join/job 事件轮、等待进展、任务准入、关停），本 crate 的 job 测试用它代替 app 的 `RoleDriver`；它的 process-I/O 后备状态 `ProcessIoState`（不装信号接收器）也供 `client::test_support::ClientFixture` 组合；通用的子进程所有权、信号屏蔽与分配器陷阱在 `crates/soma-test-harness/`（`lib.rs` 为测试二进制声明 fork 感知分配器）。单元测试在 soma-process 自己的 lib 测试目标里运行；断言 server 准备与 app 信号回调的测试在 `src/server/{server_io,job_launch}.rs`、`src/app/driver.rs` | `test_support.rs`（`ProcessIoState` 在 `cfg(any(test, feature = "test-support"))` 下，其余仅 `cfg(test)`） |
 
 ## fork/exec 边界
 

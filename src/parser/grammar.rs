@@ -939,58 +939,18 @@ impl Condition {
 
 #[cfg(test)]
 mod tests {
-    use bstr::BString;
-
     use super::super::lexer::{BufferInput, FileInput};
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::command::parser::CommandParseInput;
-    use crate::command::parser::entry::Context;
     use crate::kernel::environment::Environment;
     use crate::kernel::error::Message;
     use crate::language::CmdListPrint;
-    use crate::parser::context::Context as ParseContext;
-    use crate::text::c_string_bytes;
-    use std::rc::Rc;
-
-    // Grammar input is constructed independently; the command driver only answers format requests.
-    fn parser_state<'a>(core: &'a CoreState, input: &CommandParseInput) -> ParseContext<'a> {
-        let mux = core.mux_borrow();
-        let file = input
-            .file
-            .as_ref()
-            .map(|file| Rc::from(c_string_bytes(file)));
-        ParseContext::new(
-            mux.globals()
-                .global_environment(),
-            mux.widths(),
-            core.client_borrow()
-                .queue()
-                .list_groups(),
-            input.flags,
-            file,
-            input.line,
-            input
-                .item
-                .is_some()
-                && input
-                    .flags
-                    .contains(CmdParseFlags::VERBOSE),
-        )
-    }
+    use crate::parser::test_support::ParserFixture;
 
     /// Conditions suspend before the next lexical read, with no live environment borrow across either reply.
     #[test]
     fn conditions_suspend_before_the_next_word() {
-        let core = crate::app::core::test_support::test_core();
-        let globals = core
-            .mux_borrow()
-            .globals();
-        let input = CommandParseInput {
-            line: 1,
-            ..Default::default()
-        };
-        let state = parser_state(&core, &input);
+        let fixture = ParserFixture::new();
+        let state = fixture.context(CmdParseFlags::empty(), None, 1);
         let source =
             b"A=before\n%if first\nsend-keys rejected\n%elif second\nsend-keys $A\n%endif\nsend-keys tail";
         let mut parser = Parser::new(BufferInput::new(source), &state);
@@ -1005,8 +965,8 @@ mod tests {
                 .lookahead
                 .is_none()
         );
-        globals
-            .global_environment()
+        fixture
+            .environment()
             .borrow_mut()
             .set(b"A", b"after-first", false);
 
@@ -1020,8 +980,8 @@ mod tests {
                 .lookahead
                 .is_none()
         );
-        globals
-            .global_environment()
+        fixture
+            .environment()
             .borrow_mut()
             .set(b"A", b"after-second", false);
 
@@ -1048,20 +1008,15 @@ mod tests {
     /// then child storage precedes each contiguous parent range and empty or assignment statements add nothing.
     #[test]
     fn mixed() {
-        let core = crate::app::core::test_support::test_core();
-        let input = CommandParseInput {
-            flags: CmdParseFlags::PARSE_ONLY,
-            ..Default::default()
-        };
-        let context = Context::new(core.command_borrow(), &input);
-        let state = parser_state(&core, &input);
+        let fixture = ParserFixture::new();
+        let state = fixture.context(CmdParseFlags::PARSE_ONLY, None, 0);
         let mut parser = Parser::new(
             BufferInput::new(
                 b"plain a; next b\ncmd { head h } before { mid { leaf l } } after { end e }\ntail z\n\n%hidden H=1\nA=1\n",
             ),
             &state,
         );
-        let tree = context
+        let tree = fixture
             .parse_characters(&mut parser)
             .unwrap();
         assert_eq!(tree.root(), &(4..8));
@@ -1134,13 +1089,11 @@ mod tests {
             b"%if 0\n%hidden H=bad\nA=bad\ncmd { bad { leaf x } }\n%elif 1\ncmd { child x } tail\n%else\ncmd { bad x }\n%endif",
             b"%if 0\ncmd { bad { leaf x } }\n%elif 0\ncmd bad\n%else\ncmd { child x } tail\n%endif",
         ] {
-            let core = crate::app::core::test_support::test_core();
-            let input = CommandParseInput::default();
-            let context = Context::new(core.command_borrow(), &input);
-            let state = parser_state(&core, &input);
+            let fixture = ParserFixture::new();
+            let state = fixture.context(CmdParseFlags::empty(), None, 0);
             let source = [b"before p\n".as_slice(), branch, b"\nafter z"].concat();
             let mut parser = Parser::new(BufferInput::new(&source), &state);
-            let tree = context
+            let tree = fixture
                 .parse_characters(&mut parser)
                 .unwrap();
             assert_eq!(tree.root(), &(1..4));
@@ -1173,9 +1126,8 @@ mod tests {
                     .scopes
                     .is_empty()
             );
-            let globals = core.mux_borrow().globals();
-            let environment = globals
-                .global_environment()
+            let environment = fixture
+                .environment()
                 .borrow();
             assert!(
                 environment
@@ -1194,14 +1146,8 @@ mod tests {
     /// then the offending lookahead and its located line remain unchanged.
     #[test]
     fn delimiters() {
-        let core = crate::app::core::test_support::test_core();
-        let input = CommandParseInput {
-            file: Some(BString::from("f.conf")),
-            line: 17,
-            ..Default::default()
-        };
-        let context = Context::new(core.command_borrow(), &input);
-        let state = parser_state(&core, &input);
+        let fixture = ParserFixture::new();
+        let state = fixture.context(CmdParseFlags::empty(), Some(b"f.conf".as_slice()), 17);
         for (source, line, close) in [
             (b"cmd a\n}".as_slice(), 18, true),
             (b"cmd { child x }\n}", 18, true),
@@ -1209,7 +1155,7 @@ mod tests {
             (b"{ child x }", 17, false),
         ] {
             let mut parser = Parser::new(BufferInput::new(source), &state);
-            let error = context
+            let error = fixture
                 .parse_characters(&mut parser)
                 .err()
                 .expect("invalid delimiter");
@@ -1229,26 +1175,19 @@ mod tests {
         use std::fs::File;
         use std::io::BufReader;
 
-        let core = crate::app::core::test_support::test_core();
-        let globals = core
-            .mux_borrow()
-            .globals();
-        globals
-            .global_environment()
+        let fixture = ParserFixture::new();
+        // What tmux expands `#{1}` to: nothing (`display-message -p '#{1}'` prints an empty line), so the condition is false.
+        fixture.answer_condition(b"#{1}", false);
+        fixture
+            .environment()
             .borrow_mut()
             .set(b"HOME", b"/grammar-home", false);
-        globals
-            .global_environment()
+        fixture
+            .environment()
             .borrow_mut()
             .set(b"VAR", b"value", false);
-        let input = CommandParseInput {
-            file: Some(BString::from("f.conf")),
-            line: 17,
-            flags: CmdParseFlags::PARSE_ONLY | CmdParseFlags::NO_ALIAS,
-            ..Default::default()
-        };
-        let context = Context::new(core.command_borrow(), &input);
-        let state = parser_state(&core, &input);
+        let state =
+            fixture.context(CmdParseFlags::PARSE_ONLY | CmdParseFlags::NO_ALIAS, Some(b"f.conf".as_slice()), 17);
         let mut corpus: Vec<Vec<u8>> = [
             b"A=1 cmd B=2 C\0=3 D=4\0tail".as_slice(),
             b"cmd a'joined' b\"joined\" c$VAR d~literal e\\x ~/home $VAR",
@@ -1294,7 +1233,7 @@ mod tests {
             );
         }
 
-        let directory = crate::test_support::repo_root()
+        let directory = soma_test_harness::repo_root()
             .join("_ref/tmp")
             .join(format!("grammar-sources-{}", std::process::id()));
         std::fs::create_dir_all(&directory).expect("scratch directory");
@@ -1305,7 +1244,7 @@ mod tests {
         {
             std::fs::write(&path, bytes).expect("scratch file");
             let mut buffer = Parser::new(BufferInput::new(bytes), &state);
-            let expected = context.parse_characters(&mut buffer);
+            let expected = fixture.parse_characters(&mut buffer);
             for capacity in [Some(1), Some(2), Some(3), Some(7), None] {
                 let file = File::open(&path).expect("scratch file");
                 let source = match capacity {
@@ -1313,7 +1252,7 @@ mod tests {
                     None => FileInput::new(file),
                 };
                 let mut parser = Parser::new(source, &state);
-                let actual = context.parse_characters(&mut parser);
+                let actual = fixture.parse_characters(&mut parser);
                 let case = format!("corpus {index}, capacity {capacity:?}");
                 assert_eq!(parser.line(), buffer.line(), "{case}");
                 assert_eq!(parser.stack_height, buffer.stack_height, "{case}");
@@ -1374,20 +1313,15 @@ mod tests {
     /// remains non-sticky and does not advance the line or merge the words on either side.
     #[test]
     fn markers() {
-        let core = crate::app::core::test_support::test_core();
-        let input = CommandParseInput {
-            line: 17,
-            ..Default::default()
-        };
-        let context = Context::new(core.command_borrow(), &input);
-        let state = parser_state(&core, &input);
+        let fixture = ParserFixture::new();
+        let state = fixture.context(CmdParseFlags::empty(), None, 17);
         for (bytes, words, commands, line) in [
             (b"cmd plain arg\xff".as_slice(), vec![b"cmd".as_slice(), b"plain", b"arg"], 1, 17),
             (b"cmd plain arg\xfftail", vec![b"cmd".as_slice(), b"plain", b"arg", b"tail"], 1, 17),
             (b"cmd plain \xffnext\n", vec![b"cmd".as_slice(), b"plain", b"next"], 2, 18),
         ] {
             let mut parser = Parser::new(BufferInput::new(bytes), &state);
-            let tree = context
+            let tree = fixture
                 .parse_characters(&mut parser)
                 .expect("marker does not reject input");
             assert_eq!(parser.line(), line);
@@ -1417,15 +1351,10 @@ mod tests {
     /// Given name and argument assignments, when words are collected, then only the leading assignment applies.
     #[test]
     fn word_roles() {
-        let core = crate::app::core::test_support::test_core();
-        let input = CommandParseInput {
-            line: 17,
-            ..Default::default()
-        };
-        let context = Context::new(core.command_borrow(), &input);
-        let state = parser_state(&core, &input);
+        let fixture = ParserFixture::new();
+        let state = fixture.context(CmdParseFlags::empty(), None, 17);
         let mut parser = Parser::new(BufferInput::new(b"A=1 cmd B=2 C\0=3 D=4\0tail a'joined'"), &state);
-        let tree = context
+        let tree = fixture
             .parse_characters(&mut parser)
             .unwrap();
         assert_eq!(parser.line(), 17);
@@ -1441,11 +1370,8 @@ mod tests {
             };
             assert_eq!(word.as_slice(), expected);
         }
-        let globals = core
-            .mux_borrow()
-            .globals();
-        let environment = globals
-            .global_environment()
+        let environment = fixture
+            .environment()
             .borrow();
         assert_eq!(
             environment
@@ -1471,14 +1397,8 @@ mod tests {
     /// Given a stack filled by words or blocks, when it exhausts, then the next token has not been read.
     #[test]
     fn limit_token() {
-        let core = crate::app::core::test_support::test_core();
-        let input = CommandParseInput {
-            line: 17,
-            flags: CmdParseFlags::PARSE_ONLY,
-            ..Default::default()
-        };
-        let context = Context::new(core.command_borrow(), &input);
-        let state = parser_state(&core, &input);
+        let fixture = ParserFixture::new();
+        let state = fixture.context(CmdParseFlags::PARSE_ONLY, None, 17);
         for source in [
             [b"cmd".as_slice(), &b" x".repeat(9996), b" overflow\nnext"].concat(),
             [
@@ -1490,7 +1410,7 @@ mod tests {
             .concat(),
         ] {
             let mut parser = Parser::new(BufferInput::new(&source), &state);
-            let error = context
+            let error = fixture
                 .parse_characters(&mut parser)
                 .err()
                 .expect("stack exhausted on overflow");
@@ -1528,16 +1448,10 @@ mod tests {
     /// Given a continuation followed by a rejected escape, when collected as an argument, then its diagnostic wins.
     #[test]
     fn word_error() {
-        let core = crate::app::core::test_support::test_core();
-        let input = CommandParseInput {
-            file: Some(BString::from("f.conf")),
-            line: 17,
-            ..Default::default()
-        };
-        let context = Context::new(core.command_borrow(), &input);
-        let state = parser_state(&core, &input);
+        let fixture = ParserFixture::new();
+        let state = fixture.context(CmdParseFlags::empty(), Some(b"f.conf".as_slice()), 17);
         let mut parser = Parser::new(BufferInput::new(b"cmd plain \\\n\\400"), &state);
-        let error = context
+        let error = fixture
             .parse_characters(&mut parser)
             .err()
             .expect("invalid escape rejected");
@@ -1549,15 +1463,10 @@ mod tests {
     mod arena {
         use super::*;
 
-        fn parse(core: &CoreState, source: &[u8]) -> ParseTree {
-            let input = CommandParseInput {
-                flags: CmdParseFlags::PARSE_ONLY | CmdParseFlags::NO_ALIAS,
-                ..Default::default()
-            };
-            let context = Context::new(core.command_borrow(), &input);
-            let state = parser_state(core, &input);
+        fn parse(fixture: &ParserFixture, source: &[u8]) -> ParseTree {
+            let state = fixture.context(CmdParseFlags::PARSE_ONLY | CmdParseFlags::NO_ALIAS, None, 0);
             let mut parser = Parser::new(BufferInput::new(source), &state);
-            context
+            fixture
                 .parse_characters(&mut parser)
                 .unwrap()
         }
@@ -1565,9 +1474,9 @@ mod tests {
         /// Given sibling and nested blocks, when parsed, then every list and command has contiguous storage.
         #[test]
         fn ranges() {
-            let core = crate::app::core::test_support::test_core();
+            let fixture = ParserFixture::new();
             let tree = parse(
-                &core,
+                &fixture,
                 b"if-shell -F 1 { send-keys left ; bind-key x { send-keys deep } ; send-keys right } { send-keys other }\nsend-keys tail",
             );
             assert_eq!(
@@ -1601,7 +1510,7 @@ mod tests {
         /// Given discarded nested commands, when inactive branches end, then only retained arenas remain.
         #[test]
         fn discard() {
-            let core = crate::app::core::test_support::test_core();
+            let fixture = ParserFixture::new();
             let prefix = b"bind-key x { send-keys retained }\n";
             let suffixes: &[&[u8]] = &[
                 b"%if 0\nbind-key y { bind-key z { send-keys discarded } } ; A=1\n%endif\nsend-keys after",
@@ -1609,7 +1518,7 @@ mod tests {
                 b"%if 1\nsend-keys after\n%elif 1\nbind-key y { bind-key z { send-keys discarded } }\n%else\nbind-key y { send-keys discarded }\n%endif",
             ];
             for suffix in suffixes {
-                let tree = parse(&core, &[prefix.as_slice(), suffix].concat());
+                let tree = parse(&fixture, &[prefix.as_slice(), suffix].concat());
                 assert_eq!(
                     tree.commands()
                         .len(),
@@ -1636,9 +1545,9 @@ mod tests {
         /// Given an empty first branch that held, when a later branch also holds, then the empty choice wins.
         #[test]
         fn empty_branch() {
-            let core = crate::app::core::test_support::test_core();
+            let fixture = ParserFixture::new();
             let tree = parse(
-                &core,
+                &fixture,
                 b"send-keys before ; %if 1 A=1 %elif 1 bind-key y { send-keys discarded } %endif ; send-keys after",
             );
             assert_eq!(
@@ -1665,12 +1574,8 @@ mod tests {
     #[test]
     fn first_error_kept() {
         // Given
-        let core = crate::app::core::test_support::test_core();
-        let input = CommandParseInput {
-            line: 4,
-            ..CommandParseInput::default()
-        };
-        let state = parser_state(&core, &input);
+        let fixture = ParserFixture::new();
+        let state = fixture.context(CmdParseFlags::empty(), None, 4);
         let mut parser = Parser::new(BufferInput::new(b""), &state);
         // When
         parser.record(CommandError::SyntaxOctalEscapeInvalid);
@@ -1689,43 +1594,37 @@ mod tests {
 
         /// Parses `source` as config file `f.conf` from line 1: the line the
         /// parse ends on, or its diagnostic.
-        fn parse_at(core: &CoreState, source: &[u8], flags: CmdParseFlags) -> std::result::Result<u32, Vec<u8>> {
-            let mut input = CommandParseInput {
-                flags,
-                file: Some(BString::from("f.conf")),
-                line: 1,
-                ..Default::default()
-            };
-            match crate::command::parser::parse_config(core.command_borrow(), source, &mut input) {
-                Ok(_) => Ok(input.line),
+        fn parse_at(
+            fixture: &ParserFixture,
+            source: &[u8],
+            flags: CmdParseFlags,
+        ) -> std::result::Result<u32, Vec<u8>> {
+            let mut context = fixture.context(flags, Some(b"f.conf".as_slice()), 1);
+            match fixture.parse_buffer(&mut context, source) {
+                Ok(_) => Ok(context.line()),
                 Err(error) => Err(error.message()),
             }
         }
 
         /// Parses `source` as one command string: the commands printed, or the diagnostic.
-        fn parse_text(core: &CoreState, source: &[u8]) -> std::result::Result<Vec<u8>, Vec<u8>> {
-            match crate::command::parser::parse(core.command_borrow(), source, None) {
+        fn parse_text(fixture: &ParserFixture, source: &[u8]) -> std::result::Result<Vec<u8>, Vec<u8>> {
+            let mut context = fixture.context(CmdParseFlags::ONE_GROUP, None, 0);
+            match fixture.parse_buffer(&mut context, source) {
                 Ok(list) => Ok(list.print(CmdListPrint::empty())),
                 Err(error) => Err(error.message()),
             }
         }
 
-        fn reset_environment(core: &CoreState) {
-            let globals = core
-                .mux_borrow()
-                .globals();
-            *globals
-                .global_environment()
+        fn reset_environment(fixture: &ParserFixture) {
+            *fixture
+                .environment()
                 .borrow_mut() = Environment::default();
         }
 
         /// Every variable the global environment holds, with its value.
-        fn variables(core: &CoreState) -> Vec<(Vec<u8>, Vec<u8>)> {
-            let globals = core
-                .mux_borrow()
-                .globals();
-            let environment = globals
-                .global_environment()
+        fn variables(fixture: &ParserFixture) -> Vec<(Vec<u8>, Vec<u8>)> {
+            let environment = fixture
+                .environment()
                 .borrow();
             environment
                 .entries()
@@ -1768,7 +1667,7 @@ mod tests {
         #[test]
         fn stack_limit_per_shape() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = ParserFixture::new();
             let flags = CmdParseFlags::PARSE_ONLY | CmdParseFlags::NO_ALIAS;
             type Shape = fn(usize) -> Vec<u8>;
             let shapes: [(&str, Shape, usize, u32, &[u8]); 7] = [
@@ -1830,8 +1729,12 @@ mod tests {
             ];
             for (shape, source, deepest, end_line, error) in shapes {
                 // When / Then
-                assert_eq!(parse_at(&core, &source(deepest), flags), Ok(end_line), "{shape} x{deepest}");
-                assert_eq!(parse_at(&core, &source(deepest + 1), flags), Err(error.to_vec()), "{shape} deeper");
+                assert_eq!(parse_at(&fixture, &source(deepest), flags), Ok(end_line), "{shape} x{deepest}");
+                assert_eq!(
+                    parse_at(&fixture, &source(deepest + 1), flags),
+                    Err(error.to_vec()),
+                    "{shape} deeper"
+                );
             }
         }
 
@@ -1842,7 +1745,7 @@ mod tests {
         #[test]
         fn limit_counts_every_step() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = ParserFixture::new();
             let cases: [(usize, &[u8], &[u8], bool); 5] = [
                 (1, b";", b"f.conf:1: syntax error", false),
                 (2, b";", b"f.conf:1: memory exhausted", false),
@@ -1851,9 +1754,9 @@ mod tests {
                 (2, b"PIN=1 send-keys", b"f.conf:1: memory exhausted", false),
             ];
             for (extra, rest, error, assigned) in cases {
-                reset_environment(&core);
+                reset_environment(&fixture);
                 // When
-                let result = parse_at(&core, &blocks_near_limit(extra, rest), CmdParseFlags::NO_ALIAS);
+                let result = parse_at(&fixture, &blocks_near_limit(extra, rest), CmdParseFlags::NO_ALIAS);
                 // Then
                 let case = format!("extra {extra} then {}", shown(rest));
                 assert_eq!(result, Err(error.to_vec()), "{case}");
@@ -1862,7 +1765,7 @@ mod tests {
                 } else {
                     Vec::new()
                 };
-                assert_eq!(variables(&core), expected, "{case}");
+                assert_eq!(variables(&fixture), expected, "{case}");
             }
         }
 
@@ -1873,7 +1776,7 @@ mod tests {
         #[test]
         fn assignments_apply_as_read() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = ParserFixture::new();
             /// A source, its printed commands or diagnostic, and the variables it leaves.
             type Case = (
                 &'static [u8],
@@ -1892,9 +1795,9 @@ mod tests {
                 (b"%if 0 A=1 %else B=1 %endif", Ok(b""), &[(b"B", b"1")]),
             ];
             for (source, expected, assigned) in cases {
-                reset_environment(&core);
+                reset_environment(&fixture);
                 // When
-                let result = parse_text(&core, source);
+                let result = parse_text(&fixture, source);
                 // Then
                 let case = shown(source);
                 assert_eq!(
@@ -1908,7 +1811,7 @@ mod tests {
                     .iter()
                     .map(|(name, value)| (name.to_vec(), value.to_vec()))
                     .collect();
-                assert_eq!(variables(&core), expected, "{case}");
+                assert_eq!(variables(&fixture), expected, "{case}");
             }
         }
 
@@ -1916,7 +1819,7 @@ mod tests {
         #[test]
         fn empty_command_preserves_list() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = ParserFixture::new();
             let cases: [(&[u8], &[u8]); 9] = [
                 (b"send-keys a ; A=1 ; send-keys b", b"send-keys a ; send-keys b"),
                 (b"send-keys a ; A=1", b"send-keys a"),
@@ -1936,7 +1839,7 @@ mod tests {
             ];
             for (source, expected) in cases {
                 // When / Then
-                assert_eq!(parse_text(&core, source), Ok(expected.to_vec()), "{}", shown(source));
+                assert_eq!(parse_text(&fixture, source), Ok(expected.to_vec()), "{}", shown(source));
             }
         }
     }
@@ -1944,9 +1847,8 @@ mod tests {
     /// Given a word lookahead, when peeked repeatedly or command storage is discarded, then its tail stays intact.
     #[test]
     fn lookahead_tail() {
-        let core = crate::app::core::test_support::test_core();
-        let input = CommandParseInput::default();
-        let state = parser_state(&core, &input);
+        let fixture = ParserFixture::new();
+        let state = fixture.context(CmdParseFlags::empty(), None, 0);
         let mut parser = Parser::new(BufferInput::new(b"cmd A=1"), &state);
         let scope = CommandScope::new(&parser);
         for _ in 0..3 {
@@ -1996,10 +1898,8 @@ mod tests {
     /// Given a word rejected after a keyword or assignment, when parsing aborts, then its payload remains at the tail.
     #[test]
     fn rejected_tail() {
-        let core = crate::app::core::test_support::test_core();
-        let input = CommandParseInput::default();
-        let context = Context::new(core.command_borrow(), &input);
-        let state = parser_state(&core, &input);
+        let fixture = ParserFixture::new();
+        let state = fixture.context(CmdParseFlags::empty(), None, 0);
         for (source, token, expected) in [
             (b"%hidden word".as_slice(), Token::Word, b"word".as_slice()),
             (b"%if A=1", Token::Assignment, b"A=1"),
@@ -2008,7 +1908,7 @@ mod tests {
         ] {
             let mut parser = Parser::new(BufferInput::new(source), &state);
             assert_eq!(
-                context
+                fixture
                     .parse_characters(&mut parser)
                     .err()
                     .expect("syntax error")
@@ -2046,10 +1946,8 @@ mod tests {
                 for bits in 0..1 << (elifs + 1) {
                     for otherwise in [false, true] {
                         for outer in [false, true] {
-                            let core = crate::app::core::test_support::test_core();
-                            let input = CommandParseInput::default();
-                            let context = Context::new(core.command_borrow(), &input);
-                            let state = parser_state(&core, &input);
+                            let fixture = ParserFixture::new();
+                            let state = fixture.context(CmdParseFlags::empty(), None, 0);
                             let mut source = format!(
                                 "PARSE_BRANCH=unchanged\nset -g @branch unchanged\n%if {}\n",
                                 u8::from(outer)
@@ -2081,7 +1979,7 @@ mod tests {
                                 .as_deref()
                                 .unwrap_or("unchanged");
                             let mut parser = Parser::new(BufferInput::new(source.as_bytes()), &state);
-                            let tree = context
+                            let tree = fixture
                                 .parse_characters(&mut parser)
                                 .unwrap();
                             let commands: Vec<Vec<&[u8]>> = tree.commands()[tree
@@ -2108,11 +2006,8 @@ mod tests {
                             }
                             wanted.push(vec![b"set", b"-g", b"@value", expected.as_bytes()]);
                             assert_eq!(commands, wanted, "{mode}: {source}");
-                            let globals = core
-                                .mux_borrow()
-                                .globals();
-                            let environment = globals
-                                .global_environment()
+                            let environment = fixture
+                                .environment()
                                 .borrow();
                             let variable = environment
                                 .find(b"PARSE_BRANCH")
@@ -2136,25 +2031,16 @@ mod tests {
     /// Given an invalid command before a bare assignment, the assignment cannot hide the build error.
     #[test]
     fn assignment_preserves_command_errors() {
-        let core = crate::app::core::test_support::test_core();
-        let mut input = CommandParseInput {
-            file: Some(BString::from("f.conf")),
-            line: 1,
-            ..Default::default()
-        };
-        let Err(error) = crate::command::parser::parse_config(
-            core.command_borrow(),
+        let fixture = ParserFixture::new();
+        let Err(error) = fixture.parse_buffer(
+            &mut fixture.context(CmdParseFlags::empty(), Some(b"f.conf".as_slice()), 1),
             b"set -ag @trace a; nonexistent-command; PARSE_ASSIGN=1\n",
-            &mut input,
         ) else {
             panic!("an assignment does not remove the unknown command");
         };
         assert_eq!(error.message(), b"f.conf:1: unknown command: nonexistent-command");
-        let globals = core
-            .mux_borrow()
-            .globals();
-        let environment = globals
-            .global_environment()
+        let environment = fixture
+            .environment()
             .borrow();
         assert_eq!(
             environment

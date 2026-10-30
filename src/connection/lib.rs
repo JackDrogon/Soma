@@ -15,3 +15,9 @@ use soma_tmux_transport as tmux_transport;
 
 #[path = "mod.rs"]
 pub mod connection;
+
+#[cfg(test)]
+mod test_allocator {
+    #[global_allocator]
+    static ALLOCATOR: soma_test_harness::ForkAwareTestAllocator = soma_test_harness::ForkAwareTestAllocator;
+}

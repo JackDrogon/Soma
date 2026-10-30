@@ -381,3 +381,18 @@ impl<'a> UiBorrow<'a> {
         ModeInstance::new(value).expect("mode instances start at 1")
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{HistoryClock, ModeInstance, UiBorrow};
+
+    /// Allocates a fresh mode instance identity within the role.
+    pub fn new_mode_instance(ui: UiBorrow<'_>) -> ModeInstance {
+        ui.new_mode_instance()
+    }
+
+    /// Samples the current history clock from the live UI inputs.
+    pub fn history_clock(ui: UiBorrow<'_>) -> HistoryClock {
+        ui.history_clock()
+    }
+}

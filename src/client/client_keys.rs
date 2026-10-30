@@ -72,6 +72,7 @@ impl ClientKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::test_support::ClientFixture;
     use crate::client::{Client, ClientView};
 
     mod activity_interval {
@@ -81,9 +82,10 @@ mod tests {
         #[test]
         fn milliseconds_keep_cross_second_and_negative_deltas() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = ClientFixture::new();
             let table = KeyTableRef::lookup(
-                core.client_borrow()
+                fixture
+                    .borrow()
                     .bindings(),
                 b"interval",
                 true,
@@ -117,8 +119,8 @@ mod tests {
         #[test]
         fn resetting_by_key_preserves_the_previous_snapshot() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let clients = core.client_borrow();
+            let fixture = ClientFixture::new();
+            let clients = fixture.borrow();
             let key = clients.with_clients_mut(|clients| clients.insert_client(Client::empty()));
             ClientView::new(clients, key).set_key_table(Some(b"custom-\xff"));
             let previous = clients.with_clients(|clients| {

@@ -1,5 +1,5 @@
 # Accepted OS-boundary census: 24 real production lines (string literals such as tmux's "unsafe permissions"
-# error text are not counted). Test-only OS calls account for 23 lines. Existing per-file ceilings may decrease, never increase.
+# error text are not counted). Test-only OS calls account for 14 lines. Existing per-file ceilings may decrease, never increase.
 # 2026-10-16: +4 for src/platform/close_from.rs, a new audited OS boundary (glibc closefrom fallback) authorized by the user.
 production	src/app/role/client/client_role.rs	1
 production	crates/soma-runtime/src/native_endpoint/native_endpoint.rs	1
@@ -18,8 +18,12 @@ production	src/process/pipe_pane_spawn_data.rs	2
 production	src/process/process.rs	3
 production	crates/soma-runtime/src/signal.rs	1
 test	src/process/pane/pane_spawn_data.rs	1
-test	src/process/test_support.rs	11
-# Child-only closefrom probes: one fork boundary, reusing process test_support timeout/reaping/allocation guards.
-test	src/platform/close_from.rs	1
+test	src/process/test_support.rs	2
+# 2026-10-26 test harness (LIA-289): pure move of the fork-aware allocator (9 lines) out of src/process/test_support.rs
+# (11 -> 2), so every crate's tests can use it.
 test	crates/soma-test-harness/src/allocator.rs	9
+# The forked child's `_exit` for those tests (+1): the product `process::_exit` sits above the harness, nix 0.31 has no
+# `_exit`, and rustix's `exit_group` needs its linux_raw backend while the workspace builds rustix on libc.
 test	crates/soma-test-harness/src/fork.rs	1
+# Child-only closefrom probes: one fork boundary, reusing the harness's timeout/reaping/allocation guards.
+test	src/platform/close_from.rs	1

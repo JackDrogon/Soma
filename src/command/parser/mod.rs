@@ -7,5 +7,7 @@ pub(crate) mod command_parse_input;
 pub(crate) mod entry;
 
 pub use command_parse_input::CommandParseInput;
-pub(crate) use entry::{parse, parse_config, parse_config_file};
+pub(crate) use entry::{parse, parse_config_file};
+// Public for the parser bench's `load-real` group, the one entry it measures from outside the crate.
+pub use entry::parse_config;
 pub use entry::{parse_arguments, parse_default};

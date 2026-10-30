@@ -805,7 +805,8 @@ fn retire_root(
 #[cfg(test)]
 mod tests {
     use crate::test_support;
-    use crate::test_support::{EndpointHarness, run_isolated_child};
+    use crate::test_support::EndpointHarness;
+    use soma_test_harness::run_isolated_child;
     use std::fs::File;
     use std::io::{self, Read, Write};
     use std::os::fd::OwnedFd;

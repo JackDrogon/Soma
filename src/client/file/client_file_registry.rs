@@ -91,3 +91,18 @@ impl ClientFileRegistry {
         Some(value)
     }
 }
+
+/// Test hook other contexts' tests use; the module-private file type stays unnamed in its signature.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    use super::ClientFileRegistry;
+    use crate::kernel::model_key::ClientFileKey;
+
+    /// `ClientFileRegistry::remove_client_file`: the removed owner, to drop after the registry borrow.
+    pub fn remove_client_file(
+        registry: &mut ClientFileRegistry,
+        key: ClientFileKey,
+    ) -> Option<impl Sized + use<>> {
+        registry.remove_client_file(key)
+    }
+}

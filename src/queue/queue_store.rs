@@ -4,7 +4,7 @@ use crate::kernel::queue_item::QueueItemId;
 use crate::language::ListGroupIssuer;
 use crate::queue::{ItemOrder, QueueOwner};
 use std::cell::{Cell, RefCell};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::cell::{Ref, RefMut};
 use std::collections::BTreeMap;
 
@@ -31,14 +31,14 @@ impl QueueStore {
     }
 
     /// Borrows the owned queue items without changing their membership.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn items(&self) -> Ref<'_, BTreeMap<QueueItemId, Box<QueueItem>>> {
         self.items
             .borrow()
     }
 
     /// Mutably borrows the owned queue items for an exclusive storage operation.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn items_mut(&self) -> RefMut<'_, BTreeMap<QueueItemId, Box<QueueItem>>> {
         self.items
             .borrow_mut()
@@ -287,38 +287,5 @@ mod tests {
             drop(store.remove_item(id));
             assert!(!store.is_current(id, |_| panic!("removed items have no client sample")));
         }
-    }
-
-    #[test]
-    fn queue_store_and_command_state_keep_global_queue_and_role_counters() {
-        let store = super::QueueStore::new();
-        let moved_store = Box::new(store);
-        let state = crate::command::queue::CommandState::new();
-        let moved = Box::new(state);
-
-        assert!(moved_store.with_queue(super::QueueOwner::Global, |queue| {
-            queue
-                .items()
-                .is_empty()
-        }));
-        assert_eq!(
-            moved_store
-                .list_groups()
-                .take(),
-            1
-        );
-        assert_eq!(
-            moved_store
-                .list_groups()
-                .take(),
-            2
-        );
-        assert_eq!(moved_store.take_item_number(), 1);
-        assert_eq!(moved_store.take_item_number(), 2);
-        assert_eq!(moved.begin_source_file(2), Some(1));
-        assert_eq!(moved.begin_source_file(2), Some(2));
-        assert_eq!(moved.begin_source_file(2), None);
-        assert_eq!(moved.finish_source_file(), 1);
-        assert_eq!(moved.finish_source_file(), 0);
     }
 }

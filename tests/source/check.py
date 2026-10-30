@@ -81,7 +81,7 @@ TEST_MOD_OPEN = re.compile(r"^(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{")
 # (and one crate), and the binary root and the dead-code check root belong to app. `.rs` entries are exact files,
 # trailing `/` entries are directories.
 CONTEXT_PREFIXES = tuple(sorted((
-    ("src/unit.rs", "app"), ("src/main.rs", "app"),
+    ("src/reach.rs", "app"), ("src/main.rs", "app"),
     *((f"src/{context}/", context) for context in (
         "app", "command", "config", "control", "events", "format", "mux",
         "platform", "process", "ui", "kernel", "buffer", "emulator", "server", "client", "tty",
@@ -164,7 +164,7 @@ TMUX_IPC_USERS = {"tmux_transport", "client", "server", "app", "connection"}
 # Within app only the process roles and the driver are endpoints; its other files compose or provide fixtures.
 ENDPOINT_APP_FILES = ("src/app/driver.rs", "src/app/role/")
 # Workspace members outside the context matrix: the tmux protocol crate (no dependencies at all) and the two packages
-# that reach the whole tree (the binary package and the dead-code check soma-unit), which may use every context.
+# that reach the whole tree (the binary package and the dead-code check soma-reach), which may use every context.
 PROTOCOL_PACKAGE = "soma-tmux-ipc"
 # Standalone crates under `crates/`, outside the context matrix: each lists the contexts that may depend on it
 # (`runtime` there means `soma-runtime`) and, in `STANDALONE_DEPS`, the only packages it may depend on itself.
@@ -194,7 +194,7 @@ STANDALONE_DEPS = {
     TERMINFO_PACKAGE: {TEXT_PACKAGE, "terminfokit", "bstr", "rustix"},
     HARNESS_PACKAGE: {"nix", "rustix"},
 }
-WHOLE_TREE_PACKAGES = {"soma", "soma-unit"}
+WHOLE_TREE_PACKAGES = {"soma", "soma-reach"}
 
 # These lexical scans are not Rust name resolution: aliases/reexports and macro expansion are not followed.
 RUST_NON_CODE = re.compile(

@@ -184,192 +184,17 @@ mod tests {
     use crate::emulator::screen::CursorStyle;
     use crate::emulator::screen::{Screen, ScreenMode};
     use crate::emulator::screen_write::BorderCellType;
-    use crate::emulator::test_support::input::PaneFixture;
     use crate::kernel::attributes::CellAttributes;
     use crate::kernel::border::PaneBorderLines;
     use crate::kernel::cell::GRID_DEFAULT_CELL;
     use crate::kernel::colour::AnsiColour;
     use crate::kernel::colour::Colour;
+    use crate::mux::test_support::MuxFixture;
     use crate::mux::window::Panes;
-    use crate::mux::window::test_support::install_mode_screen;
-
-    /// Given pane cursor options and a visible mode, applying the defaults changes only the mode screen.
-    #[test]
-    fn default_cursor_reaches_the_visible_screen() {
-        // Given
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
-        let _entered = runtime.enter();
-        let fixture = PaneFixture::new(0);
-        let core = fixture.core();
-        let key = fixture.pane();
-        let base_cursor = core
-            .mux_borrow()
-            .with_registry_and_screens_mut(|registry, screens| {
-                let pane = registry
-                    .pane_mut(key)
-                    .unwrap();
-                for name in [b"cursor-style".as_slice(), b"cursor-colour"] {
-                    pane.options_mut()
-                        .set_default(OptionDef::find(name).unwrap(), None);
-                }
-                pane.options_mut()
-                    .set_number(b"cursor-style", 5);
-                pane.options_mut()
-                    .set_string(b"cursor-colour", b"red", false);
-                let pane = screens
-                    .get(key)
-                    .unwrap();
-                (
-                    pane.base()
-                        .default_cursor_style(),
-                    pane.base()
-                        .default_mode(),
-                    pane.base()
-                        .default_cursor_colour(),
-                )
-            });
-        install_mode_screen(core, key, Screen::default());
-
-        // When
-        crate::server::pane_presentation::apply_default_cursor(core.server_borrow(), key);
-
-        // Then
-        let server = core.server_borrow();
-        server
-            .visible_screens()
-            .read(key, |screen| {
-                assert_eq!(screen.default_cursor_style(), CursorStyle::Bar);
-                assert!(
-                    screen
-                        .default_mode()
-                        .contains(ScreenMode::CURSOR_BLINKING)
-                );
-                assert_eq!(screen.default_cursor_colour(), Colour::Basic(AnsiColour::Red));
-            })
-            .unwrap();
-        core.mux_borrow()
-            .with_registry_and_screens(|_, screens| {
-                let pane = screens
-                    .get(key)
-                    .unwrap();
-                assert_eq!(
-                    (
-                        pane.base()
-                            .default_cursor_style(),
-                        pane.base()
-                            .default_mode(),
-                        pane.base()
-                            .default_cursor_colour(),
-                    ),
-                    base_cursor,
-                    "the base screen keeps its defaults while a mode is visible"
-                );
-            });
-    }
-
-    /// Creation initializes base defaults; each cursor option change updates only the visible mode screen.
-    #[test]
-    fn cursor_defaults_follow_creation_and_option_changes() {
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let fixture = PaneFixture::new(0);
-        let core = fixture.core();
-        let mux = core.mux_borrow();
-        let globals = mux.globals();
-        let server = core.server_borrow();
-        globals
-            .global_window_options()
-            .borrow_mut()
-            .set_number(b"cursor-style", 5);
-        globals
-            .global_window_options()
-            .borrow_mut()
-            .set_string(b"cursor-colour", b"red", false);
-        let window = mux.with_registry(|registry| {
-            registry
-                .pane(fixture.pane())
-                .unwrap()
-                .window_key()
-                .unwrap()
-        });
-        let key =
-            crate::server::pane_create::add_pane(server, window, Some(fixture.pane()), 0, Default::default());
-        mux.screens()
-            .with_pane(key, |screens| {
-                assert_eq!(
-                    screens
-                        .base()
-                        .default_cursor_style(),
-                    CursorStyle::Bar
-                );
-                assert_eq!(
-                    screens
-                        .base()
-                        .default_cursor_colour(),
-                    Colour::Basic(AnsiColour::Red)
-                );
-                assert!(
-                    screens
-                        .base()
-                        .default_mode()
-                        .contains(ScreenMode::CURSOR_BLINKING)
-                );
-            })
-            .unwrap();
-        let mut arguments = crate::language::Args::default();
-        assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
-            key,
-            Some(key),
-            &crate::ui::mode::copy::WINDOW_COPY_MODE,
-            None,
-            None,
-            Some(&mut arguments),
-        ));
-        globals
-            .global_window_options()
-            .borrow_mut()
-            .set_number(b"cursor-style", 3);
-        crate::server::option_changes::OptionChanges::new(server).push(b"cursor-style");
-        server
-            .visible_screens()
-            .read(key, |screen| assert_eq!(screen.default_cursor_style(), CursorStyle::Underline))
-            .unwrap();
-        globals
-            .global_window_options()
-            .borrow_mut()
-            .set_string(b"cursor-colour", b"blue", false);
-        crate::server::option_changes::OptionChanges::new(server).push(b"cursor-colour");
-        server
-            .visible_screens()
-            .read(key, |screen| assert_eq!(screen.default_cursor_colour(), Colour::Basic(AnsiColour::Blue)))
-            .unwrap();
-        mux.screens()
-            .with_pane(key, |screens| {
-                assert_eq!(
-                    screens
-                        .base()
-                        .default_cursor_style(),
-                    CursorStyle::Bar
-                );
-                assert_eq!(
-                    screens
-                        .base()
-                        .default_cursor_colour(),
-                    Colour::Basic(AnsiColour::Red)
-                );
-            })
-            .unwrap();
-    }
 
     mod border_status {
         use super::*;
         use crate::mux::window::PaneFlags;
-        use crate::ui::mode::WindowModeEntry;
-        use crate::ui::mode::descriptor::probe::ModeFixture;
-        use crate::ui::mode::panes::WindowPanesFlags;
 
         /// Given every option choice, when resolved, then floating-only choices affect only floating panes.
         #[test]
@@ -391,56 +216,26 @@ mod tests {
         /// Only a zoomed pane suppresses status for the current hiding mode; floats use local choices.
         #[test]
         fn mode_suppression_and_floating_status_keep_their_precedence() {
-            static MODE: ModeFixture =
-                ModeFixture::new(&MODE, "hidden-status", WindowPanesFlags::HIDE_PANE_STATUS, |_, ()| {});
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
+            let fixture = MuxFixture::new();
+            let key = fixture.linked_pane();
+            let mux = fixture.mux();
             let globals = mux.globals();
-            let formats = core.format_borrow();
-            let key = fixture.pane();
+            let mode = crate::kernel::PaneModeFacts {
+                active: true,
+                hide_status: true,
+            };
             globals
                 .global_window_options()
                 .borrow_mut()
                 .set_number(b"pane-border-status", 1);
-            let entry = mux.with_registry(|registry| {
-                WindowModeEntry::new(
-                    registry
-                        .pane(key)
-                        .unwrap(),
-                    None,
-                    MODE.descriptor(),
-                    core.ui_borrow()
-                        .new_mode_instance(),
-                )
-            });
-            core.ui_borrow()
-                .with_pane_ui_mut(key, |ui| ui.insert_mode_entry(0, entry))
-                .unwrap();
-            assert_eq!(
-                Panes::new(mux).pane_status(
-                    key,
-                    formats
-                        .pane_mode_facts(key)
-                        .unwrap()
-                ),
-                PaneStatus::Top
-            );
+            assert_eq!(Panes::new(mux).pane_status(key, mode), PaneStatus::Top);
             mux.with_registry_mut(|registry| {
                 registry
                     .pane_mut(key)
                     .unwrap()
                     .insert_flags(PaneFlags::ZOOMED)
             });
-            assert_eq!(
-                Panes::new(mux).pane_status(
-                    key,
-                    formats
-                        .pane_mode_facts(key)
-                        .unwrap()
-                ),
-                PaneStatus::Off
-            );
+            assert_eq!(Panes::new(mux).pane_status(key, mode), PaneStatus::Off);
             mux.with_registry_mut(|registry| {
                 let pane = registry
                     .pane_mut(key)
@@ -475,16 +270,7 @@ mod tests {
                     pane.options_mut()
                         .set_number(b"pane-border-status", choice);
                 });
-                assert_eq!(
-                    Panes::new(mux).pane_status(
-                        key,
-                        formats
-                            .pane_mode_facts(key)
-                            .unwrap()
-                    ),
-                    expected,
-                    "lines={lines} choice={choice}"
-                );
+                assert_eq!(Panes::new(mux).pane_status(key, mode), expected, "lines={lines} choice={choice}");
             }
         }
     }
@@ -501,5 +287,48 @@ mod tests {
             cell.attributes
                 .contains(CellAttributes::CHARSET)
         );
+    }
+
+    mod default_cursor {
+        use super::*;
+        use crate::emulator::screen_output::ScreenAppearance;
+
+        #[test]
+        fn default_cursor_comes_from_the_options() {
+            let fixture = MuxFixture::bare();
+            let mut screen = Screen::default();
+            screen.init(
+                fixture
+                    .emulator()
+                    .screen_resources(),
+                20,
+                4,
+                0,
+            );
+            {
+                let globals = fixture
+                    .mux()
+                    .globals();
+                let mut options = globals
+                    .global_window_options()
+                    .borrow_mut();
+                for name in ["cursor-colour", "cursor-style"] {
+                    let definition = OptionDef::find(name.as_bytes()).expect("cursor option is in the schema");
+                    options.set_default(definition, None);
+                }
+                options.set_string(b"cursor-colour", b"red", false);
+                options.set_number(b"cursor-style", 5);
+            }
+            let options = fixture.options(OptionOwner::GlobalWindow);
+            let colour = options.string(CURSOR_COLOUR);
+            let (colour, style) = default_cursor_values(&colour, options.number(CURSOR_STYLE));
+            screen.apply_default_cursor(DefaultCursor::new(colour, style));
+
+            let s = ScreenAppearance::from(&screen);
+            assert_eq!(s.default_cursor_colour, Colour::Basic(AnsiColour::Red));
+            assert_eq!(s.default_cursor_style, CursorStyle::Bar);
+            assert_eq!(s.default_mode, ScreenMode::CURSOR_BLINKING);
+            screen.free();
+        }
     }
 }

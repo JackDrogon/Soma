@@ -13,6 +13,13 @@ crates/soma-runtime/src/flow/write_protocol.rs	item	pub(crate) const fn new(sequ
 # under the consumer's own `cfg(test)`, so production code of every key type cannot forge keys.
 crates/soma-slots/src/key.rs	item	impl $name {
 src/platform/time_locale.rs	item	pub(crate) fn new(locale: Locale) -> Self {
+# The same fabrication for the untyped `KeyData` the generated `from_parts` builds on; gated by the fixture form
+# `cfg(any(test, feature = "test-support"))`, which the scanner treats as test-only since 2026-10-26.
+crates/soma-slots/src/key.rs	item	pub const fn from_parts(slot: u32, generation: u32) -> Option<Self> {
+
+# Probe-cfg channel fixture: it reads a sender's private ledger, so it lives beside the sender and the crate's
+# `test_support` re-exports it (`queued_payload`); this is the re-export inside the channel module.
+crates/soma-runtime/src/channel/mod.rs	item	pub(crate) use sender::fixture;
 
 # Lifecycle witness: the emulator fixture counts every issued input owner, including orphaned registrations no pane
 # holds.
@@ -30,8 +37,7 @@ src/queue/queue_store.rs	item	pub fn items_mut(&self) -> RefMut<'_, BTreeMap<Que
 src/events/event_registry.rs	item	pub(super) fn sinks(&self) -> &Vec<EventSink> {
 src/events/monitor/monitor_targets.rs	item	pub(crate) fn entries(&self) -> &Vec<MonitorTarget> {
 
-# Pane close barrier witnesses: the pending close action and whether a window close set has started.
-src/mux/window/pane.rs	item	pub(crate) fn action(&self) -> &Option<PaneCloseAction> {
+# Window close barrier witness: whether a window close set has started.
 src/mux/window/window_close_set.rs	item	pub(crate) fn started(&self) -> bool {
 
 # Tree mode fixtures: a pane-less standalone tree (every production constructor needs a live pane and mode), its

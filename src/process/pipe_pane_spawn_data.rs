@@ -116,14 +116,13 @@ pub(crate) mod tests {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
         use std::path::{Path, PathBuf};
 
-        use crate::app::core::test_support::test_core;
-        use crate::app::driver::{RoleDriver, run_role};
         use crate::kernel::environment::Environment;
         use crate::process::exec::{SearchErrorAction, classify_execvp_search_error};
+        use crate::runtime::test_support::run_local;
 
         use super::{
-            ALLOCATOR_FAILURE, ForkAllocatorTrapGuard, exit_code, initialize_job_globals, make_executable,
-            run_prepared_exec, set_environment_entry,
+            ALLOCATOR_FAILURE, ForkAllocatorTrapGuard, exit_code, make_executable, run_prepared_exec,
+            set_environment_entry,
         };
 
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,34 +133,15 @@ pub(crate) mod tests {
         trait ExecConformanceSubject {
             const KIND: ExecSubjectKind;
 
-            async fn run(
-                driver: &mut RoleDriver,
-                arguments: &[&[u8]],
-                environment: &Environment,
-                cwd: &[u8],
-            ) -> (Vec<u8>, i32);
+            async fn run(arguments: &[&[u8]], environment: &Environment, cwd: &[u8]) -> (Vec<u8>, i32);
         }
 
         struct CandidateExec;
 
-        struct CurrentJobHarness;
-
-        impl CurrentJobHarness {
-            fn new(core: &crate::app::core::CoreState) -> Self {
-                initialize_job_globals(core);
-                Self
-            }
-        }
-
         impl ExecConformanceSubject for CandidateExec {
             const KIND: ExecSubjectKind = ExecSubjectKind::Candidate;
 
-            async fn run(
-                _driver: &mut RoleDriver,
-                arguments: &[&[u8]],
-                environment: &Environment,
-                cwd: &[u8],
-            ) -> (Vec<u8>, i32) {
+            async fn run(arguments: &[&[u8]], environment: &Environment, cwd: &[u8]) -> (Vec<u8>, i32) {
                 run_prepared_exec(arguments, Some(environment), Some(cwd))
             }
         }
@@ -229,25 +209,13 @@ pub(crate) mod tests {
 
         // Exercise the product exec preparation and child path directly: jobs now only launch shell commands.
         pub(super) fn run_candidate_exec_conformance() {
-            let core = test_core();
-            let _job_harness = CurrentJobHarness::new(&core);
-            let evidence = run_role(|| async move {
-                let mut driver = RoleDriver::start(core).expect("failed to start candidate job driver");
-                let evidence = run_exec_conformance::<CandidateExec>(&mut driver).await;
-                driver
-                    .shutdown()
-                    .await
-                    .expect("candidate job driver shutdown failed");
-                evidence
-            })
-            .expect("failed to create candidate job runtime");
+            let evidence = run_local(|| async { run_exec_conformance::<CandidateExec>().await })
+                .expect("failed to create candidate job runtime");
             assert_eq!(evidence.subject, ExecSubjectKind::Candidate);
             assert_eq!(evidence.scenarios, 8);
         }
 
-        async fn run_exec_conformance<S: ExecConformanceSubject>(
-            driver: &mut RoleDriver,
-        ) -> ConformanceEvidence {
+        async fn run_exec_conformance<S: ExecConformanceSubject>() -> ConformanceEvidence {
             let fixture = ExecFixture::new();
             let cwd = fixture
                 .cwd
@@ -263,7 +231,6 @@ pub(crate) mod tests {
             fixture.install(&fixture.caller_bin, b"path-choice", b"#!/bin/sh\nprintf caller-path", 0o755);
             fixture.install(&fixture.selected_bin, b"path-choice", b"#!/bin/sh\nprintf selected-path", 0o755);
             assert_exec::<S>(
-                driver,
                 &fixture,
                 Some(selected_path),
                 cwd,
@@ -276,7 +243,6 @@ pub(crate) mod tests {
 
             fixture.install(&fixture.cwd, b"empty-path-probe", b"#!/bin/sh\nprintf empty-path", 0o755);
             assert_exec::<S>(
-                driver,
                 &fixture,
                 Some(b""),
                 cwd,
@@ -288,7 +254,6 @@ pub(crate) mod tests {
             scenarios += 1;
 
             assert_exec::<S>(
-                driver,
                 &fixture,
                 None,
                 cwd,
@@ -308,7 +273,6 @@ pub(crate) mod tests {
                 0o755,
             );
             assert_exec::<S>(
-                driver,
                 &fixture,
                 Some(b"relative-bin"),
                 cwd,
@@ -339,7 +303,6 @@ pub(crate) mod tests {
             ]
             .concat();
             assert_exec::<S>(
-                driver,
                 &fixture,
                 Some(&search_path),
                 cwd,
@@ -351,7 +314,6 @@ pub(crate) mod tests {
             scenarios += 1;
 
             assert_exec::<S>(
-                driver,
                 &fixture,
                 Some(
                     fixture
@@ -370,7 +332,6 @@ pub(crate) mod tests {
             let enoexec_path =
                 fixture.install(&fixture.selected_bin, b"enoexec-probe", b"printf 'enoexec:%s' \"$1\"", 0o755);
             assert_exec::<S>(
-                driver,
                 &fixture,
                 Some(selected_path),
                 cwd,
@@ -400,7 +361,7 @@ pub(crate) mod tests {
             );
             let arguments: &[&[u8]] =
                 &[raw_name, b"-c", b"printf '%s\\000%s\\000' \"$0\" \"$RAW_ENV\" > \"$SOMA_WP2D_EXEC_REPORT\""];
-            let (_output, status) = S::run(driver, arguments, &environment, cwd).await;
+            let (_output, status) = S::run(arguments, &environment, cwd).await;
             assert_eq!(exit_code(status), Some(0), "raw argv0 self-exec failed");
             assert_ne!(exit_code(status), Some(ALLOCATOR_FAILURE));
             assert_eq!(
@@ -410,7 +371,7 @@ pub(crate) mod tests {
             scenarios += 1;
 
             if S::KIND == ExecSubjectKind::Candidate {
-                assert_frozen_execvp_edges::<S>(driver, &fixture, cwd).await;
+                assert_frozen_execvp_edges::<S>(&fixture, cwd).await;
             }
 
             ConformanceEvidence {
@@ -419,11 +380,7 @@ pub(crate) mod tests {
             }
         }
 
-        async fn assert_frozen_execvp_edges<S: ExecConformanceSubject>(
-            driver: &mut RoleDriver,
-            fixture: &ExecFixture,
-            cwd: &[u8],
-        ) {
+        async fn assert_frozen_execvp_edges<S: ExecConformanceSubject>(fixture: &ExecFixture, cwd: &[u8]) {
             assert_eq!(
                 classify_execvp_search_error(&std::io::Error::from(rustix::io::Errno::ACCESS)),
                 SearchErrorAction::ContinueAfterAccessDenied
@@ -461,7 +418,6 @@ pub(crate) mod tests {
             ]
             .concat();
             assert_exec::<S>(
-                driver,
                 fixture,
                 Some(&enotdir_then_selected),
                 cwd,
@@ -482,7 +438,6 @@ pub(crate) mod tests {
             ]
             .concat();
             assert_exec::<S>(
-                driver,
                 fixture,
                 Some(&overlong_then_selected),
                 cwd,
@@ -492,7 +447,6 @@ pub(crate) mod tests {
             )
             .await;
             assert_exec::<S>(
-                driver,
                 fixture,
                 Some(b"/bin"),
                 cwd,
@@ -503,7 +457,6 @@ pub(crate) mod tests {
             .await;
             let long_name = vec![b'n'; 256];
             assert_exec::<S>(
-                driver,
                 fixture,
                 Some(b"/bin"),
                 cwd,
@@ -515,7 +468,6 @@ pub(crate) mod tests {
         }
 
         async fn assert_exec<S: ExecConformanceSubject>(
-            driver: &mut RoleDriver,
             fixture: &ExecFixture,
             path: Option<&[u8]>,
             cwd: &[u8],
@@ -524,7 +476,7 @@ pub(crate) mod tests {
             contract: &str,
         ) {
             let environment = fixture.environment(path, &[(b"RAW_ENV", b"raw-env-\xfe")]);
-            let (output, status) = S::run(driver, arguments, &environment, cwd).await;
+            let (output, status) = S::run(arguments, &environment, cwd).await;
             let (expected_output, expected_exit) = expected;
             assert_eq!(exit_code(status), Some(expected_exit), "{contract}");
             assert_ne!(
@@ -536,30 +488,32 @@ pub(crate) mod tests {
         }
     }
 
-    use crate::app::core::test_support::test_core;
-    use crate::app::driver::{RoleDriver, run_role};
     use crate::kernel::environment::Environment;
     use crate::kernel::geometry::Size;
     use crate::kernel::identity::JobId;
     use crate::process::exec_string::ExecString;
+    use crate::process::job_launch::{JobLaunch, admit_launch};
     use crate::process::{ChildExec, PreparedExec};
     use crate::process::{
         ExecSignalState, PipePaneSpawnData, PreparedArgv, PreparedEnvironment, ProcessEnvironment,
     };
     use crate::process::{
-        JobCommand, JobDrive, JobFlags, JobNotifications, JobSpec, drive_job, finish_job_complete,
-        job_check_died,
+        JobCommand, JobDrive, JobFlags, JobLaunchFacts, JobNotifications, JobOwner, drive_job,
+        finish_job_complete, job_check_died,
     };
+    use crate::runtime::test_support::run_local;
     use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, kill};
     use nix::sys::wait::{WaitPidFlag, waitpid};
     use nix::unistd::Pid;
     use rustix::io::{FdFlags, dup, fcntl_getfd, fcntl_setfd};
 
     use crate::process::test_support::{
-        ALLOCATOR_FAILURE, CHILD_DEADLINE, EXPECTED_RESET_SIGNALS, FORBID_CHILD_ALLOCATIONS,
-        ForkAllocatorTrapGuard, ForkChildAction, OwnedChild, SignalMaskGuard,
-        assert_parent_environment_unchanged, environment_entries, fork_test_child, last_errno,
-        parent_environment_snapshot, private_child, set_environment_entry, signal_action,
+        EXPECTED_RESET_SIGNALS, ForkChildAction, ProcessFixture, assert_parent_environment_unchanged,
+        environment_entries, fork_test_child, last_errno, parent_environment_snapshot, private_child,
+        set_environment_entry, signal_action,
+    };
+    use soma_test_harness::{
+        ALLOCATOR_FAILURE, CHILD_DEADLINE, ForkAllocatorTrapGuard, OwnedChild, SignalMaskGuard,
     };
     const TEST_JOB_SIZE: Size = Size {
         width: 80,
@@ -770,14 +724,14 @@ pub(crate) mod tests {
     }
 
     fn allocator_alloc_forbidden_control() {
-        FORBID_CHILD_ALLOCATIONS.store(true, Ordering::Relaxed);
+        soma_test_harness::forbid_child_allocations();
         std::hint::black_box(Box::new(0_u64));
         std::process::exit(91);
     }
 
     fn allocator_dealloc_forbidden_control() {
         let allocation = std::hint::black_box(Box::new(0_u64));
-        FORBID_CHILD_ALLOCATIONS.store(true, Ordering::Relaxed);
+        soma_test_harness::forbid_child_allocations();
         drop(std::hint::black_box(allocation));
         std::process::exit(91);
     }
@@ -1159,26 +1113,6 @@ pub(crate) mod tests {
         assert_parent_environment_unchanged(parent_environment);
     }
 
-    fn initialize_job_globals(core: &crate::app::core::CoreState) {
-        let globals = core
-            .mux_borrow()
-            .globals();
-        *globals
-            .global_environment()
-            .borrow_mut() = Environment::default();
-        core.set_socket_path(
-            b"/tmp/wp3-job-test"
-                .as_slice()
-                .into(),
-        );
-        assert!(
-            !core
-                .client_borrow()
-                .config()
-                .is_finished()
-        );
-    }
-
     fn run_prepared_exec(
         arguments: &[&[u8]],
         environment: Option<&Environment>,
@@ -1227,40 +1161,38 @@ pub(crate) mod tests {
         (output, status)
     }
 
+    fn launch_command_job(fixture: &mut ProcessFixture, command: &[u8], flags: JobFlags) -> JobId {
+        let mut io = fixture.io();
+        let permit = admit_launch(io.jobs(), JobOwner::Detached).expect("command job admission");
+        let launch = JobLaunch::new(
+            JobCommand::Shell(command),
+            None,
+            JobLaunchFacts::new(Environment::default(), None, None),
+            flags,
+            TEST_JOB_SIZE,
+        );
+        io.launch_job(permit, launch, JobNotifications::COMPLETE)
+            .expect("command job startup failed")
+    }
+
     async fn run_command_job(
-        core: &crate::app::core::CoreState,
-        driver: &mut RoleDriver,
+        fixture: &mut ProcessFixture,
         command: &[u8],
         flags: JobFlags,
         input: Option<&[u8]>,
     ) -> (Vec<u8>, i32) {
-        let job = driver
-            .io_context()
-            .run_job(
-                core.server_borrow(),
-                JobSpec {
-                    flags,
-                    size: TEST_JOB_SIZE,
-                    ..JobSpec::new(JobCommand::Shell(command))
-                },
-                JobNotifications::COMPLETE,
-            )
-            .expect("command job startup failed");
+        let job = launch_command_job(fixture, command, flags);
         if let Some(input) = input {
-            let mut io = driver.io_context();
-            io.process_io()
+            fixture
+                .io()
                 .jobs_mut()
                 .write(job, input)
                 .expect("command job input was not accepted");
         }
-        completed_job_output(core, driver, job).await
+        completed_job_output(fixture, job).await
     }
 
-    async fn completed_job_output(
-        core: &crate::app::core::CoreState,
-        driver: &mut RoleDriver,
-        job: JobId,
-    ) -> (Vec<u8>, i32) {
+    async fn completed_job_output(fixture: &mut ProcessFixture, job: JobId) -> (Vec<u8>, i32) {
         use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 
         let mut reaped = false;
@@ -1275,9 +1207,8 @@ pub(crate) mod tests {
                     };
                     if let Some((pid, status)) = status {
                         job_check_died(
-                            driver
-                                .io_context()
-                                .process_io()
+                            fixture
+                                .io()
                                 .jobs_mut(),
                             pid.as_raw(),
                             status,
@@ -1285,9 +1216,8 @@ pub(crate) mod tests {
                         reaped = true;
                     }
                 }
-                dispatch_job_test_turn(core, driver);
-                let mut io = driver.io_context();
-                let io = io.process_io();
+                dispatch_job_test_turn(fixture);
+                let mut io = fixture.io();
                 let (jobs, resources) = io.jobs_and_resources();
                 if let Some(step) = drive_job(jobs, resources, job) {
                     let JobDrive::Complete(delivery) = step else {
@@ -1303,11 +1233,15 @@ pub(crate) mod tests {
                         .expect("completed job output");
                     let (jobs, resources) = io.jobs_and_resources();
                     if let Some(released) = finish_job_complete(jobs, resources, delivery) {
-                        crate::command::jobs::release(core.command_borrow(), released);
+                        assert_eq!(
+                            released.owner(),
+                            JobOwner::Detached,
+                            "the detached launch releases its own owner"
+                        );
                     }
                     return (output, status);
                 }
-                driver
+                fixture
                     .wait_for_progress()
                     .await
                     .expect("job completion made no progress");
@@ -1317,14 +1251,20 @@ pub(crate) mod tests {
         .expect("job completion timed out")
     }
 
-    fn dispatch_job_test_turn(core: &crate::app::core::CoreState, driver: &mut RoleDriver) {
-        driver
-            .dispatch_signal_turn(|_, _| {})
-            .expect("job test signal dispatch failed");
-        driver
+    fn dispatch_job_test_turn(fixture: &mut ProcessFixture) {
+        fixture.dispatch_signal_turn();
+        fixture
             .dispatch_io_turn()
             .expect("job test I/O dispatch failed");
-        driver.dispatch_job_turn(|io, event| crate::command::jobs::event(core.command_borrow(), io, event));
+        fixture.dispatch_job_turn(|io, event| {
+            if let Some(delivery) = io
+                .jobs_mut()
+                .prepare_event(event)
+            {
+                io.jobs_mut()
+                    .finish_update(delivery);
+            }
+        });
     }
 
     fn make_executable(path: &std::path::Path, contents: &[u8], mode: u32) {
@@ -1333,69 +1273,55 @@ pub(crate) mod tests {
     }
 
     fn job_raw_exec_contracts() {
-        let core = test_core();
-        initialize_job_globals(&core);
         let _allocator_trap = ForkAllocatorTrapGuard::enable();
-        run_role(|| async move {
-            let mut driver = RoleDriver::start(core).expect("failed to start job test driver");
-            let arguments: &[&[u8]] = &[b"sh", b"-c", b"printf '%s' \"$1\"", b"sh", b"raw-\xff"];
-            let (output, status) = run_prepared_exec(arguments, None, None);
-            assert_eq!(exit_code(status), Some(0));
-            assert_eq!(output, b"raw-\xff");
+        let arguments: &[&[u8]] = &[b"sh", b"-c", b"printf '%s' \"$1\"", b"sh", b"raw-\xff"];
+        let (output, status) = run_prepared_exec(arguments, None, None);
+        assert_eq!(exit_code(status), Some(0));
+        assert_eq!(output, b"raw-\xff");
 
-            let root = crate::test_support::repo_root()
-                .join("_ref/tmp")
-                .join(format!("wp3-job-path-{}", std::process::id()));
-            std::fs::create_dir(&root).unwrap();
-            let bin = root.join("relative-bin");
-            std::fs::create_dir(&bin).unwrap();
-            make_executable(&root.join("empty-path-probe"), b"#!/bin/sh\nprintf empty-path", 0o755);
-            make_executable(&bin.join("relative-probe"), b"#!/bin/sh\nprintf relative-path", 0o755);
-            make_executable(&bin.join("enoexec-probe"), b"printf enoexec-fallback", 0o755);
-            make_executable(&bin.join("denied-probe"), b"#!/bin/sh\nexit 0", 0o644);
-            let cwd = root
-                .as_os_str()
-                .as_encoded_bytes();
+        let root = soma_test_harness::repo_root()
+            .join("_ref/tmp")
+            .join(format!("wp3-job-path-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let bin = root.join("relative-bin");
+        std::fs::create_dir(&bin).unwrap();
+        make_executable(&root.join("empty-path-probe"), b"#!/bin/sh\nprintf empty-path", 0o755);
+        make_executable(&bin.join("relative-probe"), b"#!/bin/sh\nprintf relative-path", 0o755);
+        make_executable(&bin.join("enoexec-probe"), b"printf enoexec-fallback", 0o755);
+        make_executable(&bin.join("denied-probe"), b"#!/bin/sh\nexit 0", 0o644);
+        let cwd = root
+            .as_os_str()
+            .as_encoded_bytes();
 
-            let mut empty_path = Environment::default();
-            set_environment_entry(&mut empty_path, b"PATH", Some(b""), false);
-            let args: &[&[u8]] = &[b"empty-path-probe"];
-            let (output, status) = run_prepared_exec(args, Some(&empty_path), Some(cwd));
-            assert_eq!(exit_code(status), Some(0));
-            assert_eq!(output, b"empty-path");
+        let mut empty_path = Environment::default();
+        set_environment_entry(&mut empty_path, b"PATH", Some(b""), false);
+        let args: &[&[u8]] = &[b"empty-path-probe"];
+        let (output, status) = run_prepared_exec(args, Some(&empty_path), Some(cwd));
+        assert_eq!(exit_code(status), Some(0));
+        assert_eq!(output, b"empty-path");
 
-            let mut relative_path = Environment::default();
-            set_environment_entry(&mut relative_path, b"PATH", Some(b"relative-bin"), false);
-            for (program, expected, expected_status) in [
-                ("relative-probe", b"relative-path".as_slice(), 0),
-                ("enoexec-probe", b"enoexec-fallback".as_slice(), 0),
-                ("denied-probe", b"".as_slice(), 1),
-            ] {
-                let args = [program.as_bytes()];
-                let (output, status) = run_prepared_exec(&args, Some(&relative_path), Some(cwd));
-                assert_eq!(exit_code(status), Some(expected_status), "program {program}");
-                assert_eq!(output, expected, "program {program}");
-            }
-            std::fs::remove_dir_all(&root).unwrap();
-            driver
-                .shutdown()
-                .await
-                .expect("job test driver shutdown failed");
-        })
-        .expect("failed to create job test runtime");
+        let mut relative_path = Environment::default();
+        set_environment_entry(&mut relative_path, b"PATH", Some(b"relative-bin"), false);
+        for (program, expected, expected_status) in [
+            ("relative-probe", b"relative-path".as_slice(), 0),
+            ("enoexec-probe", b"enoexec-fallback".as_slice(), 0),
+            ("denied-probe", b"".as_slice(), 1),
+        ] {
+            let args = [program.as_bytes()];
+            let (output, status) = run_prepared_exec(&args, Some(&relative_path), Some(cwd));
+            assert_eq!(exit_code(status), Some(expected_status), "program {program}");
+            assert_eq!(output, expected, "program {program}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     fn job_socket_stderr_contract() {
         {
-            let core = test_core();
-            initialize_job_globals(&core);
             let _allocator_trap = ForkAllocatorTrapGuard::enable();
-            run_role(|| async move {
-                let root = core.shared_state();
-                let mut driver = RoleDriver::start(core).expect("failed to start command job driver");
+            run_local(|| async move {
+                let mut fixture = ProcessFixture::start().expect("failed to start command job driver");
                 let (output, status) = run_command_job(
-                    &root,
-                    &mut driver,
+                    &mut fixture,
                     b"printf stdout; printf stderr >&2",
                     JobFlags::SHOWSTDERR,
                     None,
@@ -1403,19 +1329,13 @@ pub(crate) mod tests {
                 .await;
                 assert_eq!(exit_code(status), Some(0));
                 assert_eq!(output, b"stdoutstderr");
-                let (output, status) = run_command_job(
-                    &root,
-                    &mut driver,
-                    b"printf stdout; printf hidden >&2",
-                    JobFlags::empty(),
-                    None,
-                )
-                .await;
+                let (output, status) =
+                    run_command_job(&mut fixture, b"printf stdout; printf hidden >&2", JobFlags::empty(), None)
+                        .await;
                 assert_eq!(exit_code(status), Some(0));
                 assert_eq!(output, b"stdout");
                 let (output, status) = run_command_job(
-                    &root,
-                    &mut driver,
+                    &mut fixture,
                     b"IFS= read -r line; printf 'reply:%s' \"$line\"",
                     JobFlags::empty(),
                     Some(b"queued-input\n"),
@@ -1423,7 +1343,7 @@ pub(crate) mod tests {
                 .await;
                 assert_eq!(exit_code(status), Some(0));
                 assert_eq!(output, b"reply:queued-input");
-                driver
+                fixture
                     .shutdown()
                     .await
                     .expect("command job driver shutdown failed");
@@ -1434,32 +1354,18 @@ pub(crate) mod tests {
 
     fn job_pty_contract() {
         {
-            let core = test_core();
-            initialize_job_globals(&core);
             let _allocator_trap = ForkAllocatorTrapGuard::enable();
-            run_role(|| async move {
-                let root = core.shared_state();
-                let mut driver = RoleDriver::start(core).expect("failed to start PTY job driver");
-                let job = driver
-                    .io_context()
-                    .run_job(
-                        root.server_borrow(),
-                        JobSpec {
-                            flags: JobFlags::PTY,
-                            size: TEST_JOB_SIZE,
-                            ..JobSpec::new(JobCommand::Shell(b"printf pty-output"))
-                        },
-                        JobNotifications::COMPLETE,
-                    )
-                    .expect("PTY job startup failed");
-                let (output, status) = completed_job_output(&root, &mut driver, job).await;
+            run_local(|| async move {
+                let mut fixture = ProcessFixture::start().expect("failed to start PTY job driver");
+                let job = launch_command_job(&mut fixture, b"printf pty-output", JobFlags::PTY);
+                let (output, status) = completed_job_output(&mut fixture, job).await;
                 assert_eq!(exit_code(status), Some(0));
                 assert!(
                     output
                         .windows(b"pty-output".len())
                         .any(|w| w == b"pty-output")
                 );
-                driver
+                fixture
                     .shutdown()
                     .await
                     .expect("PTY job driver shutdown failed");

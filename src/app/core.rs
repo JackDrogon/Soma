@@ -566,9 +566,7 @@ pub(crate) mod test_support {
         let state = core
             .monitor_borrow()
             .monitors();
-        let mut monitors = state
-            .registry()
-            .borrow_mut();
+        let mut monitors = crate::events::test_support::event_monitor_state::registry(state).borrow_mut();
         f(&mut monitors)
     }
 }
@@ -585,10 +583,12 @@ mod tests {
 
     use crate::deadline::{DeadlineKind, DeadlineOwner, InputDeadlineOwner};
     use crate::format::StartRequestId;
-    use crate::format::format_start_state::PendingEnqueueError;
+    use crate::format::test_support::format_start_state::{self, PendingEnqueueError};
+    use crate::format::test_support::start_request_id;
     use crate::kernel::model_key::{ClientKey, FormatJobKey, PaneKey, SessionKey};
     use crate::process::PaneProcessRecord;
     use crate::runtime::DeadlineDispatchOrder;
+    use crate::ui::test_support as U;
 
     use super::test_support::test_core;
     use super::*;
@@ -598,22 +598,97 @@ mod tests {
         job: FormatJobKey,
     ) -> std::result::Result<StartRequestId, PendingEnqueueError> {
         let input = core.format_borrow();
-        input
-            .starts()
-            .try_enqueue(job, input.pending())
+        format_start_state::try_enqueue(input.starts(), job, input.pending())
+    }
+
+    mod menu_lifecycle {
+        use super::*;
+        use crate::app::test_support::{install_menu, install_prompt_callbacks_witness, window_with_pane};
+        use crate::kernel::key::Key;
+
+        #[test]
+        fn dropping_the_root_with_a_live_menu_cancels_before_pane_prompt_drop_without_a_live_root() {
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let core = test_core();
+            let (window, pane) = window_with_pane(&core);
+            let root = Arc::downgrade(&core.shared_state());
+            let log = Rc::new(RefCell::new(Vec::new()));
+            let prompt_log = Rc::clone(&log);
+            // Bare root drop runs no prompt `on_free`; the prompt's capture release marks its drop.
+            let callbacks = crate::app::test_support::prompt_release_witness(move || {
+                prompt_log
+                    .borrow_mut()
+                    .push("pane-prompt-dropped");
+            });
+            let prompt_alive = install_prompt_callbacks_witness(&core, pane, callbacks);
+            let cancel_prompt = prompt_alive.clone();
+            let cancel_root = root.clone();
+            let cancel_log = Rc::clone(&log);
+            install_menu(
+                &core,
+                window,
+                Box::new(move |supplied_server, index, key| {
+                    assert!(supplied_server.is_none());
+                    assert_eq!((index, key), (u32::MAX, Key::NONE));
+                    cancel_log
+                        .borrow_mut()
+                        .push("menu-cancel");
+                    assert!(
+                        cancel_root
+                            .upgrade()
+                            .is_none()
+                    );
+                    cancel_log
+                        .borrow_mut()
+                        .push("root-unavailable");
+                    assert!(
+                        cancel_prompt
+                            .upgrade()
+                            .is_some()
+                    );
+                    cancel_log
+                        .borrow_mut()
+                        .push("pane-prompt-still-owned");
+                }),
+            );
+            assert!(
+                log.borrow()
+                    .is_empty()
+            );
+            assert!(
+                root.upgrade()
+                    .is_some()
+            );
+
+            drop(core);
+
+            assert_eq!(
+                *log.borrow(),
+                ["menu-cancel", "root-unavailable", "pane-prompt-still-owned", "pane-prompt-dropped"]
+            );
+            assert!(
+                root.upgrade()
+                    .is_none()
+            );
+            assert!(
+                prompt_alive
+                    .upgrade()
+                    .is_none()
+            );
+        }
     }
 
     mod teardown_order {
         use super::*;
+        use crate::app::test_support::pane;
         use crate::emulator::input::{InputOwner, InputParserHandle};
         use crate::emulator::screen::Screen;
         use crate::kernel::colour::ColourPalette;
         use crate::kernel::geometry::Size;
-        use crate::mux::window::test_support::TestMode;
-        use crate::mux::window::test_support::{install_mode_screen, pane};
         use crate::runtime::NativeEndpoint;
         use crate::ui::mode::Modes;
-        use crate::ui::pane::prompt::PanePrompt;
+        use crate::ui::mode::test_support::{TestMode, install_mode_screen};
         use crate::ui::prompt::options::PromptOptions;
         use crate::ui::prompt::{Prompt, PromptKind};
         use std::io::{ErrorKind, Read};
@@ -679,7 +754,7 @@ mod tests {
                             .install_input_parser(parser);
                         assert!(previous.is_none());
                     });
-                let mode = install_mode_screen(&root, key, Screen::default());
+                let mode = install_mode_screen(root.ui_borrow(), key, Screen::default());
                 let mode_lifetime = Modes::new(ui)
                     .with_mode(mode, |context| Rc::downgrade(&context.state::<TestMode>()))
                     .unwrap();
@@ -727,7 +802,11 @@ mod tests {
                     },
                 );
                 ui.with_pane_ui_mut(key, |ui| {
-                    ui.install_prompt(prompt, Rc::new(PanePrompt::new(None, PromptKind::PROMPT_TYPE_INVALID)))
+                    U::pane_ui::install_prompt(
+                        ui,
+                        prompt,
+                        Rc::new(U::pane_prompt::new(None, PromptKind::PROMPT_TYPE_INVALID)),
+                    )
                 });
             }
             assert!(
@@ -980,7 +1059,8 @@ mod tests {
     mod time_locale {
         use super::*;
         use crate::platform::time::gmtime;
-        use std::process::Command;
+        use soma_test_harness::ChildTest;
+        use std::time::Duration;
 
         /// Given isolated locale environments, when roots are constructed, then startup captures LC_TIME
         /// precedence while test roots remain POSIX even under a non-English host locale.
@@ -995,23 +1075,21 @@ mod tests {
                     ("", "", "unknown-locale", "January"),
                     ("", "", "", "January"),
                 ] {
-                    let output = Command::new("/usr/bin/timeout")
-                        .arg("20")
-                        .arg(std::env::current_exe().unwrap())
-                        .args(["--exact", "app::core::tests::time_locale::startup_selection_is_fixed_and_test_roots_stay_posix", "--nocapture"])
-                        .env("SOMA_TIME_ROOT_MONTH", expected)
-                        .env("LC_ALL", all)
-                        .env("LC_TIME", time)
-                        .env("LANG", lang)
-                        .output()
-                        .expect("isolated time-locale test starts");
+                    let output = ChildTest::new(
+                        "app::core::tests::time_locale::startup_selection_is_fixed_and_test_roots_stay_posix",
+                    )
+                    .env("SOMA_TIME_ROOT_MONTH", expected)
+                    .env("LC_ALL", all)
+                    .env("LC_TIME", time)
+                    .env("LANG", lang)
+                    .timeout(Duration::from_secs(20))
+                    .output();
                     assert!(
                         output
                             .status
                             .success(),
                         "LC_ALL={all} LC_TIME={time} LANG={lang}: {output:?}"
                     );
-                    assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"));
                 }
                 return;
             };
@@ -1366,7 +1444,7 @@ mod tests {
         use super::*;
         use crate::emulator::input::{InputOwner, InputParserHandle};
 
-        use crate::emulator::test_support::input::registered_parser_count;
+        use crate::app::test_support::registered_parser_count;
 
         /// A lease has no destructor; store-wide shutdown alone frees a parser left registered at root teardown.
         #[test]
@@ -1728,45 +1806,50 @@ mod tests {
 
     #[test]
     fn role_local_allocators_are_independent_and_preserve_identity() {
+        use crate::client::test_support::client_file_owners;
+
         let first = CoreState::new();
         let second = CoreState::new();
         assert_eq!(
-            first
-                .client_borrow()
-                .files()
-                .allocate_file_stream(),
+            client_file_owners::allocate_file_stream(
+                first
+                    .client_borrow()
+                    .files()
+            ),
             Ok(3)
         );
         assert_eq!(
-            first
-                .client_borrow()
-                .files()
-                .allocate_file_stream(),
+            client_file_owners::allocate_file_stream(
+                first
+                    .client_borrow()
+                    .files()
+            ),
             Ok(4)
         );
         assert_eq!(
-            second
-                .client_borrow()
-                .files()
-                .allocate_file_stream(),
+            client_file_owners::allocate_file_stream(
+                second
+                    .client_borrow()
+                    .files()
+            ),
             Ok(3)
         );
-        assert_eq!(enqueue_format_start(&first, format_job(1)), Ok(StartRequestId::new(1).unwrap()));
-        assert_eq!(enqueue_format_start(&first, format_job(2)), Ok(StartRequestId::new(2).unwrap()));
-        assert_eq!(enqueue_format_start(&second, format_job(1)), Ok(StartRequestId::new(1).unwrap()));
+        assert_eq!(enqueue_format_start(&first, format_job(1)), Ok(start_request_id::new(1).unwrap()));
+        assert_eq!(enqueue_format_start(&first, format_job(2)), Ok(start_request_id::new(2).unwrap()));
+        assert_eq!(enqueue_format_start(&second, format_job(1)), Ok(start_request_id::new(1).unwrap()));
 
         let mut first_cutoff = first.format_start_turn_cutoff(64);
         assert_eq!(
             first.pop_format_start(&mut first_cutoff),
             Some(FormatStartRequest {
-                id: StartRequestId::new(1).unwrap(),
+                id: start_request_id::new(1).unwrap(),
                 job: format_job(1),
             })
         );
         assert_eq!(
             first.pop_format_start(&mut first_cutoff),
             Some(FormatStartRequest {
-                id: StartRequestId::new(2).unwrap(),
+                id: start_request_id::new(2).unwrap(),
                 job: format_job(2),
             })
         );
@@ -1774,7 +1857,7 @@ mod tests {
         assert_eq!(
             second.pop_format_start(&mut second_cutoff),
             Some(FormatStartRequest {
-                id: StartRequestId::new(1).unwrap(),
+                id: start_request_id::new(1).unwrap(),
                 job: format_job(1),
             })
         );
@@ -1881,6 +1964,7 @@ mod tests {
 
     #[test]
     fn replacing_width_overrides_does_not_clear_character_identities() {
+        use crate::kernel::test_support::pack;
         use crate::text::utf8::Utf8Char;
 
         let core = test_core();
@@ -1888,9 +1972,7 @@ mod tests {
             .format_borrow()
             .characters();
         let grin = Utf8Char::from_parts("😀".as_bytes(), 2);
-        let packed = characters
-            .pack(&grin)
-            .expect("room in the registry");
+        let packed = pack(characters, &grin).expect("room in the registry");
         core.mux_borrow()
             .widths()
             .replace_overrides(BTreeMap::from([(u32::from(b'a'), 2)]));
@@ -1910,6 +1992,7 @@ mod tests {
 
     #[test]
     fn cloned_handle_keeps_character_identities() {
+        use crate::kernel::test_support::pack;
         use crate::text::utf8::Utf8Char;
 
         let core = test_core();
@@ -1922,9 +2005,7 @@ mod tests {
                 .widths(),
         );
         let grin = Utf8Char::from_parts("😀".as_bytes(), 2);
-        let packed = characters
-            .pack(&grin)
-            .unwrap();
+        let packed = pack(&characters, &grin).unwrap();
         widths.replace_overrides(BTreeMap::from([(0x1f600, 1)]));
         drop(core);
         assert_eq!(
@@ -1933,20 +2014,20 @@ mod tests {
                 .as_bytes(),
             grin.as_bytes()
         );
-        assert_eq!(characters.pack(&grin), Some(packed));
+        assert_eq!(pack(&characters, &grin), Some(packed));
         assert_eq!(widths.lookup(0x1f600), (1, true));
     }
 
     mod window_ui {
-        use super::{CoreState, test_core};
-        use crate::client::test_support::register_test_client;
+        use super::{CoreState, U, test_core};
+        use crate::app::test_support::clients::register_test_client;
         use crate::kernel::border::BoxLines;
         use crate::kernel::geometry::{Point, Size};
         use crate::kernel::key::Key;
         use crate::kernel::model_key::WindowKey;
         use crate::kernel::target::ResolvedTarget;
+        use crate::mux::test_support::{model_registry, window, window_registry_mut};
         use crate::mux::window::WindowRegistryMut;
-        use crate::mux::window::test_support::window;
         use crate::server::window_menu::display_menu as menu_display;
         use crate::ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
         #[cfg(debug_assertions)]
@@ -1968,10 +2049,13 @@ mod tests {
                 .register(key);
             assert_eq!(ui.with_window_ui(key, |_| ()), Some(()));
             assert_eq!(
-                ui.with_window_ui_mut(key, |ui| ui.set_menu_last(Point {
-                    x: 3,
-                    y: 4
-                })),
+                ui.with_window_ui_mut(key, |ui| U::window_ui::set_menu_last(
+                    ui,
+                    Point {
+                        x: 3,
+                        y: 4
+                    }
+                )),
                 Some(())
             );
             assert_eq!(
@@ -2053,14 +2137,18 @@ mod tests {
                 let core = test_core();
                 let mux = core.mux_borrow();
                 // The menu screen reads window options during initialisation.
-                crate::config::test_support::install_non_command_defaults(&core);
+                crate::config::test_support::install_non_command_defaults(
+                    core.mux_borrow()
+                        .globals(),
+                );
                 let size = Size {
                     width: 80,
                     height: 24,
                 };
-                let owner = window(&core, size);
-                let key =
-                    mux.with_registry_mut(|registry| WindowRegistryMut::new(registry).create_window(owner));
+                let owner = window(mux, size);
+                let key = mux.with_registry_mut(|registry| {
+                    window_registry_mut::create_window(&mut WindowRegistryMut::new(registry), owner)
+                });
                 let cancelled;
                 {
                     let ui = core.ui_borrow();
@@ -2097,7 +2185,7 @@ mod tests {
                                 lines: BoxLines::BOX_LINES_SINGLE,
                                 styles: [None; 3],
                                 target: Some(&target),
-                                callback: Some(crate::ui::overlay::probe::completion(
+                                callback: Some(crate::server::test_support::menu_probe::completion(
                                     move |supplied_server, index, choice| {
                                         assert!(supplied_server.is_none());
                                         assert_eq!((index, choice), (u32::MAX, Key::NONE));
@@ -2146,23 +2234,22 @@ mod tests {
                         }
                     ));
                     let origin = ui.with_window_ui(key, |ui| {
-                        let area = ui
-                            .menu()
-                            .unwrap()
-                            .area();
+                        let area = U::menu_state::area(
+                            ui.menu()
+                                .unwrap(),
+                        );
                         area.origin
                     });
                     assert_eq!(origin, Some(Point::default()));
 
                     if retire_record {
                         let owner = mux.with_registry_mut(|registry| {
-                            registry.detach_window_index(key);
+                            model_registry::detach_window_index(registry, key);
                             registry
                                 .window_mut(key)
                                 .unwrap()
                                 .mark_destroyed();
-                            registry
-                                .take_destroyed_window_if_orphaned(key)
+                            model_registry::take_destroyed_window_if_orphaned(registry, key)
                                 .unwrap()
                                 .unwrap()
                         });

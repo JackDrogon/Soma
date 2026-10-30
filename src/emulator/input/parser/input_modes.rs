@@ -370,8 +370,10 @@ impl<'a> InputModes<'a> {
 #[cfg(test)]
 mod tests {
     mod reports {
-        use crate::config::options::OptionDef;
+        use crate::emulator::emulator_settings::EmulatorSettings;
+        use crate::emulator::pane_settings::PaneSettings;
         use crate::emulator::test_support::input::ReplyFixture;
+        use crate::kernel::option_choices::CursorStyleChoice;
 
         /// Given ANSI and private modes, when set, reset and queried, then DECRQM keeps its wire state values.
         #[test]
@@ -425,25 +427,18 @@ mod tests {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let mut fixture = ReplyFixture::new();
-            let definition = OptionDef::find(b"cursor-style").unwrap();
-            let globals = fixture
-                .core()
-                .mux_borrow()
-                .globals();
-            globals
-                .global_window_options()
-                .borrow_mut()
-                .set_default(definition, None);
             for (style, state) in [(1, 1), (2, 2), (3, 1), (4, 2), (5, 1), (6, 2)] {
-                let globals = fixture
-                    .core()
-                    .mux_borrow()
-                    .globals();
-                globals
-                    .global_window_options()
-                    .borrow_mut()
-                    .set_number(b"cursor-style", style);
-                crate::emulator::test_support::input::refresh_settings(fixture.core());
+                let emulator = fixture
+                    .fixture()
+                    .emulator();
+                let settings = emulator.settings();
+                emulator.set_settings(EmulatorSettings {
+                    window_defaults: PaneSettings {
+                        cursor_style: CursorStyleChoice::from(style),
+                        ..settings.window_defaults
+                    },
+                    ..settings
+                });
                 // When
                 fixture.parse(b"\x1b[?12$p");
                 // Then

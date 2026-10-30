@@ -347,16 +347,16 @@ pub(crate) fn window_buffer_mode_update(context: &mut ModeCtx<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::core::CoreState;
+    use crate::ui::UiBorrow;
 
-    fn set_buffer(core: &CoreState, data: Vec<u8>, name: &[u8]) {
-        let buffers = core
-            .format_borrow()
+    fn set_buffer(ui: UiBorrow<'_>, data: Vec<u8>, name: &[u8]) {
+        let buffers = ui
+            .formats()
             .buffers();
         let mutation = buffers
             .prepare_set(
                 0,
-                core.mux_borrow()
+                ui.mux()
                     .widths(),
                 data,
                 Some(name),
@@ -381,16 +381,18 @@ mod tests {
         #[test]
         fn size_ties_follow_names_in_both_directions() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = crate::ui::test_support::UiFixture::new();
             for (name, bytes) in [(b"z".as_slice(), b"x".as_slice()), (b"a", b"y"), (b"m", b"zz")] {
-                set_buffer(&core, bytes.to_vec(), name);
+                set_buffer(fixture.borrow(), bytes.to_vec(), name);
             }
             let mut criteria = SortCriteria::new(SortOrder::SORT_SIZE, 0, &[]);
             for (reversed, expected) in [(0, [b"a", b"z", b"m"]), (1, [b"m", b"z", b"a"])] {
                 criteria.set_reversed(reversed);
                 // When
                 let buffers = sort_get_buffers(
-                    core.format_borrow()
+                    fixture
+                        .borrow()
+                        .formats()
                         .buffers(),
                     &criteria,
                 );

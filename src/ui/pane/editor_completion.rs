@@ -121,40 +121,38 @@ pub fn spawn_cancel_editor(editor: Option<&SpawnEditorState>) {
 }
 
 /// Production cannot construct an arbitrary editor completion observer.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 pub mod probe {
     /// No production editor can carry an arbitrary completion callback.
     pub enum EditorProbe {}
-
-    /// Generic only so the uninhabited production observer does not depend on the root type.
-    pub fn run<R>(_: R, _: Vec<u8>, probe: EditorProbe) {
-        match probe {}
-    }
 }
 
-/// Completion-stack witnesses retain the production continuation and storage representation.
-#[cfg(test)]
-pub(crate) mod probe {
-    use crate::server::ServerBorrow;
+/// Completion-stack witnesses retain the production continuation and storage representation. The observer is
+/// type-erased: its inputs are the server's (`server::test_support::editor_probe`), so ui does not name the context
+/// above it.
+#[cfg(any(test, feature = "test-support"))]
+pub mod probe {
+    use std::any::Any;
 
-    type CompletionObserver = dyn FnOnce(ServerBorrow<'_>, Vec<u8>);
+    /// A one-shot editor completion observer.
+    pub struct EditorProbe(Box<dyn Any>);
 
-    pub(crate) struct EditorProbe(Box<CompletionObserver>);
+    impl EditorProbe {
+        /// Owns an observer that only its builder's layer can run.
+        pub fn new(observer: Box<dyn Any>) -> Self {
+            Self(observer)
+        }
 
-    pub(crate) fn completion(
-        callback: impl FnOnce(ServerBorrow<'_>, Vec<u8>) + 'static,
-    ) -> super::EditorContinuation {
-        super::EditorContinuation::Probe(EditorProbe(Box::new(callback)))
-    }
-
-    pub(crate) fn run(server: ServerBorrow<'_>, bytes: Vec<u8>, probe: EditorProbe) {
-        (probe.0)(server, bytes);
+        /// Transfers the one-shot observer to the completion step that knows its type.
+        pub fn into_inner(self) -> Box<dyn Any> {
+            self.0
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{EditorContinuation, Rc, RefCell, SpawnEditorState, probe, spawn_cancel_editor};
+    use super::{EditorContinuation, Rc, RefCell, SpawnEditorState, spawn_cancel_editor};
 
     #[test]
     fn cancelling_an_editor_clears_its_shared_callback() {
@@ -172,117 +170,5 @@ mod tests {
                 .is_none()
         );
         assert_eq!(cancellation_handle.pid(), 42);
-    }
-
-    /// C spawn.c:675-696 delivers an empty successful file once, with unlink after reentrant completion.
-    #[test]
-    fn successful_empty_file_delivers_once_before_unlink() {
-        use crate::kernel::geometry::Size;
-        use crate::mux::window::test_support;
-        use crate::process::EditorFile;
-        use bstr::BString;
-        use std::os::unix::ffi::OsStrExt;
-
-        let core = crate::app::core::test_support::test_core();
-        let pane = test_support::pane(&core, Size::default());
-        let root = crate::app::test_support::new_run_root("editor-empty");
-        let path = root.join("replacement");
-        std::fs::write(&path, b"").unwrap();
-        let file = Box::new(EditorFile::new(
-            Some(BString::from(
-                path.as_os_str()
-                    .as_bytes(),
-            )),
-            42,
-        ));
-        core.mux_borrow()
-            .with_pane_process_mut(pane, |record| {
-                assert!(
-                    record
-                        .process_mut()
-                        .install_editor(file)
-                        .is_none()
-                )
-            });
-        let received = Rc::new(RefCell::new(Vec::new()));
-        let output = Rc::clone(&received);
-        let callback_path = path.clone();
-        let replaced = core
-            .ui_borrow()
-            .with_pane_ui_mut(pane, |ui| {
-                ui.install_editor_completion(Rc::new(RefCell::new(Some(probe::completion(
-                    move |server, bytes| {
-                        assert!(callback_path.exists(), "file was unlinked before completion");
-                        let ui = server.ui();
-                        assert!(
-                            ui.with_pane_ui_mut(pane, |ui| ui.take_editor_completion())
-                                .flatten()
-                                .is_none()
-                        );
-                        assert!(
-                            !server
-                                .mux()
-                                .with_pane_process_mut(pane, |record| record
-                                    .process()
-                                    .editor_pending())
-                                .unwrap()
-                        );
-                        assert!(crate::server::pane_editor::finish_editor(server, pane).is_none());
-                        output
-                            .borrow_mut()
-                            .push(bytes);
-                    },
-                )))))
-            })
-            .unwrap();
-        drop(replaced);
-        core.mux_borrow()
-            .with_registry_and_pane_process_mut(|registry, processes| {
-                registry
-                    .pane_mut(pane)
-                    .unwrap()
-                    .record_exit_status(
-                        processes
-                            .get_mut(pane)
-                            .unwrap()
-                            .process_mut(),
-                        0,
-                    );
-            });
-
-        assert!(crate::server::pane_editor::finish_editor(core.server_borrow(), pane).is_none());
-        assert!(crate::server::pane_editor::finish_editor(core.server_borrow(), pane).is_none());
-
-        assert_eq!(*received.borrow(), [Vec::<u8>::new()]);
-        assert!(!path.exists());
-    }
-
-    /// C spawn.c:631-632,654-655 makes absent cancellation and completion owners no-ops.
-    #[test]
-    fn absent_editor_cancel_and_finish_are_noops() {
-        use crate::kernel::geometry::Size;
-        use crate::mux::window::test_support;
-
-        let core = crate::app::core::test_support::test_core();
-        let pane = test_support::pane(&core, Size::default());
-
-        spawn_cancel_editor(None);
-        assert!(crate::server::pane_editor::finish_editor(core.server_borrow(), pane).is_none());
-        assert!(crate::server::pane_editor::finish_editor(core.server_borrow(), pane).is_none());
-
-        let ui = core.ui_borrow();
-        assert!(
-            ui.with_pane_ui_mut(pane, |ui| ui.take_editor_completion())
-                .flatten()
-                .is_none()
-        );
-        assert!(
-            !core
-                .mux_borrow()
-                .with_pane_process_mut(pane, |record| record
-                    .process()
-                    .editor_pending())
-                .unwrap()
-        );
     }
 }

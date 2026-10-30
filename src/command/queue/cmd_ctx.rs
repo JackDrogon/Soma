@@ -241,14 +241,14 @@ impl<'root, 'io> CmdCtx<'root, 'io> {
 #[cfg(test)]
 mod tests {
     use super::{CmdCtx, CommandSnapshot, FindState, MouseEvent};
-    use crate::app::core::test_support::test_core;
-    use crate::app::driver::{RoleDriver, run_role};
-    use crate::client::Client;
+    use crate::client::test_support::{client, client_registry};
     use crate::command::target::FindFlags;
+    use crate::command::test_support::test_core;
+    use crate::command::test_support::{IoFixture, run_role};
     use crate::kernel::error::Message;
     use crate::kernel::target::ResolvedTarget;
-    use crate::queue::QueueState;
-    use crate::queue::{QueueItem, QueueItemKind, allocate_queue_item_id};
+    use crate::queue::test_support::{allocate_item, item_ids};
+    use crate::queue::{QueueItemKind, QueueState};
     use std::rc::Rc;
 
     /// Given optional invoking and target clients, when a context is built, then their identities stay distinct.
@@ -260,17 +260,17 @@ mod tests {
             let (client, target) = core
                 .client_borrow()
                 .with_clients_mut(|clients| {
-                    let client = clients.insert_client(Client::empty());
-                    let target = clients.insert_client(Client::empty());
+                    let client = client_registry::insert_client(clients, client::empty());
+                    let target = client_registry::insert_client(clients, client::empty());
                     (client, target)
                 });
             let root = core.shared_state();
-            let mut driver = RoleDriver::start(core).unwrap();
+            let mut driver = IoFixture::start(core).unwrap();
             let mut io = driver.io_context();
             let list = crate::command::parser::parse(root.command_borrow(), b"display-message", None)
                 .unwrap_or_else(|error| panic!("client keys fixture: {:?}", error.message()));
             let state = Rc::new(QueueState::default());
-            let item = QueueItem::allocate(
+            let item = allocate_item(
                 b"keys",
                 QueueItemKind::Command {
                     list: Rc::clone(&list),
@@ -315,12 +315,12 @@ mod tests {
             // Given
             let owner = test_core();
             let root = owner.shared_state();
-            let mut driver = RoleDriver::start(owner).unwrap();
+            let mut driver = IoFixture::start(owner).unwrap();
             let mut io = driver.io_context();
             let list = crate::command::parser::parse(root.command_borrow(), b"display-message -p value", None)
                 .unwrap_or_else(|error| panic!("context fixture: {:?}", error.message()));
             let state = Rc::new(QueueState::default());
-            let item = allocate_queue_item_id();
+            let [item] = item_ids();
             let snapshot = CommandSnapshot {
                 list,
                 command_index: 0,
@@ -375,7 +375,7 @@ mod tests {
 
         #[test]
         fn adding_a_tree_copies_resolved_values_and_overrides_existing_entries() {
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let state = Rc::new(QueueState::default());
             state.add_format(b"shared", |value| value.bytes(b"old"));
             let mut source =

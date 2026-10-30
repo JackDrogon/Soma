@@ -622,17 +622,39 @@ pub(super) fn window_customize_parent_value(
     window_customize_option_value(globals, mux, characters, parent, name, None)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{CustomizeOptionSnapshot, CustomizeOwner, UiBorrow};
+
+    /// `window_customize_snapshot_option()`, for tests outside the customize mode.
+    pub fn snapshot_option(
+        ui: UiBorrow<'_>,
+        owner: CustomizeOwner,
+        name: &[u8],
+        array_key: Option<&[u8]>,
+        compare_defaults: bool,
+    ) -> Option<CustomizeOptionSnapshot> {
+        super::window_customize_snapshot_option(ui, owner, name, array_key, compare_defaults)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::customize_owner::CustomizeOwnerName;
     use super::*;
+    use crate::ui::test_support::{PaneFixture, UiFixture};
 
     #[test]
     fn monitored_hook_snapshot_preserves_subscription_and_fire_counts() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let core = crate::app::core::test_support::test_core();
-        crate::events::hooks::Hooks::new(core.events_borrow()).add_monitor(
+        let fixture = UiFixture::new();
+        crate::events::hooks::Hooks::new(
+            fixture
+                .borrow()
+                .events(),
+        )
+        .add_monitor(
             crate::events::hooks::HookMonitorSpec {
                 name: b"@snapshot",
                 kind: crate::events::monitor::MonitorTargetKind::MONITOR_ALL_PANES,
@@ -646,7 +668,7 @@ mod tests {
             true,
         );
         let snapshot = window_customize_snapshot_option(
-            core.ui_borrow(),
+            fixture.borrow(),
             CustomizeOwner::new(CustomizeOwnerName::Server),
             b"@snapshot",
             None,
@@ -701,9 +723,11 @@ mod tests {
 
     #[test]
     fn local_option_values_do_not_inherit_and_parent_values_are_read_live() {
-        let fixture = crate::emulator::test_support::input::PaneFixture::new(0);
-        let core = fixture.core();
-        let mux_borrow = core.mux_borrow();
+        let fixture = PaneFixture::new(0);
+        let ui = fixture
+            .ui()
+            .borrow();
+        let mux_borrow = ui.mux();
         let pane = fixture.pane();
         let window = mux_borrow.with_registry(|registry| {
             let pane = registry
@@ -714,8 +738,8 @@ mod tests {
         });
         let globals = mux_borrow.globals();
         let mux = mux_borrow.mux();
-        let characters = core
-            .format_borrow()
+        let characters = ui
+            .formats()
             .characters();
         let owner = CustomizeOwner::new(CustomizeOwnerName::Pane(pane));
         let parent = owner

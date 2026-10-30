@@ -91,9 +91,12 @@ impl<'a> JobSpec<'a> {
 
 /// Owned launch facts transferred once from the application into process preparation.
 pub struct JobLaunchFacts {
-    environment: Environment,
-    configured_shell: Option<BString>,
-    home: Option<BString>,
+    /// The child's environment before cwd and shell variants are applied.
+    pub environment: Environment,
+    /// `default-shell` as sampled, unvalidated; `None` unless the job asked for the default shell.
+    pub configured_shell: Option<BString>,
+    /// The home directory, sampled only when the job has a cwd to fall back from.
+    pub home: Option<BString>,
 }
 
 impl JobLaunchFacts {
@@ -1589,44 +1592,6 @@ mod tests {
             data: DataEntryReceiver,
         }
 
-        fn run_isolated_child(test: &str) {
-            let root = crate::test_support::repo_root();
-            let executable = std::env::current_exe().expect("missing unit-test executable");
-            let status = Command::new("/usr/bin/timeout")
-                .args([
-                    "--signal=TERM",
-                    "--kill-after=1s",
-                    "10s",
-                    "/usr/bin/bwrap",
-                    "--unshare-all",
-                    "--die-with-parent",
-                    "--new-session",
-                    "--ro-bind",
-                    "/",
-                    "/",
-                    "--tmpfs",
-                    "/tmp",
-                    "--proc",
-                    "/proc",
-                    "--dev",
-                    "/dev",
-                    "--clearenv",
-                    "--setenv",
-                    "PATH",
-                    "/bin:/usr/bin",
-                    "--setenv",
-                    CHILD_ENV,
-                    "1",
-                    "--chdir",
-                ])
-                .arg(root)
-                .arg(executable)
-                .args(["--exact", test, "--nocapture", "--test-threads=1"])
-                .status()
-                .expect("failed to launch isolated JobTransport child");
-            assert!(status.success(), "isolated JobTransport child failed: {status}");
-        }
-
         fn stream_harness(stream: StdUnixStream) -> TransportHarness {
             stream
                 .set_nonblocking(true)
@@ -1748,7 +1713,7 @@ mod tests {
                 "process::job_launch::tests::job_transport::large_write_waits_for_a_free_pipe_slot_child",
                 "process::job_launch::tests::job_transport::pty_tail_precedes_eio_and_join_child",
             ] {
-                run_isolated_child(test);
+                soma_test_harness::run_isolated_child(CHILD_ENV, test);
             }
         }
 
@@ -2216,11 +2181,11 @@ mod tests {
     }
 
     use super::*;
-    use crate::app::core::test_support::test_core;
-    use crate::app::driver::{RoleDriver, run_role};
     use crate::process::ProcessIo;
     use crate::process::job_check_died;
+    use crate::process::test_support::ProcessFixture;
     use crate::process::{JobDelivery, JobDrive, drive_job, finish_job_complete};
+    use crate::runtime::test_support::run_local;
     use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -2281,170 +2246,6 @@ mod tests {
             }
         }
 
-        /// Given a closing registry, launch admission rejects the request before borrowing snapshot state.
-        #[test]
-        fn closing_guard_precedes_snapshot_reads() {
-            run_role(|| async {
-                let owner = test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).expect("job driver startup");
-                {
-                    let mut io = driver.io_context();
-                    crate::process::job_kill_all(
-                        io.process_io()
-                            .jobs_mut(),
-                    );
-                    let globals = core
-                        .mux_borrow()
-                        .globals();
-                    let _environment = globals
-                        .global_environment()
-                        .borrow_mut();
-                    let _options = globals
-                        .global_session_options()
-                        .borrow_mut();
-                    let spec = JobSpec {
-                        flags: JobFlags::DEFAULTSHELL,
-                        cwd: Some(b"/"),
-                        ..JobSpec::new(JobCommand::Shell(b"exit 0"))
-                    };
-                    assert!(
-                        io.run_job(core.server_borrow(), spec, JobNotifications::default())
-                            .is_err()
-                    );
-                }
-                driver
-                    .shutdown()
-                    .await
-                    .expect("job shutdown");
-            })
-            .expect("job runtime");
-        }
-
-        /// Given no optional reads, snapshot skips shell/home and applies overrides after child identity.
-        #[test]
-        fn snapshot_skips_optional_facts_and_applies_overrides_last() {
-            run_role(|| async {
-                let owner = test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).expect("job driver startup");
-                {
-                    let globals = core
-                        .mux_borrow()
-                        .globals();
-                    globals
-                        .global_environment()
-                        .borrow_mut()
-                        .set(b"TERM", b"inherited", false);
-                    let _options = globals
-                        .global_session_options()
-                        .borrow_mut();
-                    let mut overrides = Environment::default();
-                    overrides.set(b"TMUX", b"override-\xff", false);
-                    let spec = JobSpec {
-                        environment: Some(&overrides),
-                        ..JobSpec::new(JobCommand::Shell(b"exit 0"))
-                    };
-                    let facts = crate::server::job_launch::snapshot(core.server_borrow(), &spec);
-                    assert!(
-                        facts
-                            .configured_shell
-                            .is_none()
-                    );
-                    assert!(
-                        facts
-                            .home
-                            .is_none()
-                    );
-                    assert_eq!(
-                        facts
-                            .environment
-                            .find(b"TERM")
-                            .unwrap()
-                            .value(),
-                        Some(BString::from(b"inherited"))
-                    );
-                    assert_eq!(
-                        facts
-                            .environment
-                            .find(b"TMUX")
-                            .unwrap()
-                            .value(),
-                        Some(BString::from(b"override-\xff"))
-                    );
-                    assert!(
-                        facts
-                            .environment
-                            .find(b"TERM_PROGRAM")
-                            .is_none()
-                    );
-                }
-                driver
-                    .shutdown()
-                    .await
-                    .expect("job shutdown");
-            })
-            .expect("job runtime");
-        }
-
-        /// Given session/global shell defaults and cwd, snapshot selects the owner and keeps unvalidated bytes.
-        #[test]
-        fn snapshot_selects_shell_owner_and_reads_home_only_for_cwd() {
-            run_role(|| async {
-                let owner = test_core();
-                let root = owner.shared_state();
-                let core = root.as_ref();
-                let mut driver = RoleDriver::start(owner).expect("job driver startup");
-                {
-                    let mux = core.mux_borrow();
-                    let globals = mux.globals();
-                    let definition = crate::config::options::OptionDef::find(b"default-shell").unwrap();
-                    globals
-                        .global_session_options()
-                        .borrow_mut()
-                        .set_default(definition, None);
-                    globals
-                        .global_session_options()
-                        .borrow_mut()
-                        .set_string(b"default-shell", b"global-\xfe", false);
-                    let session = crate::mux::test_support::register_session(core, 0, b"", 0);
-                    mux.with_registry_mut(|registry| {
-                        registry
-                            .session_mut(session)
-                            .unwrap()
-                            .options_mut()
-                            .set_string(b"default-shell", b"session-\xff", false);
-                    });
-                    let mut spec = JobSpec {
-                        flags: JobFlags::DEFAULTSHELL,
-                        ..JobSpec::new(JobCommand::Shell(b"exit 0"))
-                    };
-                    let global = crate::server::job_launch::snapshot(core.server_borrow(), &spec);
-                    assert_eq!(global.configured_shell, Some(BString::from(b"global-\xfe")));
-                    assert!(
-                        global
-                            .home
-                            .is_none()
-                    );
-                    spec.session = Some(session);
-                    spec.cwd = Some(b"/");
-                    let local = crate::server::job_launch::snapshot(core.server_borrow(), &spec);
-                    assert_eq!(local.configured_shell, Some(BString::from(b"session-\xff")));
-                    assert_eq!(
-                        local.home,
-                        core.client_borrow()
-                            .home()
-                            .get()
-                    );
-                }
-                driver
-                    .shutdown()
-                    .await
-                    .expect("job shutdown");
-            })
-            .expect("job runtime");
-        }
-
         /// Given a missing executable, when a job completes, then its exec diagnostic and status remain unchanged.
         #[test]
         fn missing_executable_reports_the_shell_diagnostic() {
@@ -2495,10 +2296,8 @@ mod tests {
 
         /// Runs the real transport and child, recording callbacks after all output is drained.
         fn outputs<'a>(inputs: impl IntoIterator<Item = Inputs<'a>>) -> Vec<(Vec<u8>, i32, Vec<&'static str>)> {
-            run_role(|| async move {
-                let owner = test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).expect("job driver startup");
+            run_local(|| async move {
+                let mut fixture = ProcessFixture::start().expect("job driver startup");
                 let mut results = Vec::new();
                 for inputs in inputs {
                     let observed = Rc::new(RefCell::new((Vec::new(), 0, Vec::new())));
@@ -2516,13 +2315,8 @@ mod tests {
                             height: 24,
                         },
                     );
-                    let mut io = driver.io_context();
-                    let permit = admit_launch(
-                        io.process_io()
-                            .jobs(),
-                        JobOwner::Detached,
-                    )
-                    .expect("job admission");
+                    let mut io = fixture.io();
+                    let permit = admit_launch(io.jobs(), JobOwner::Detached).expect("job admission");
                     let update = move |job, io: &mut ProcessIo<'_>| {
                         let bytes = io
                             .jobs_mut()
@@ -2566,13 +2360,10 @@ mod tests {
                         }
                     };
                     let job = io
-                        .process_io()
                         .launch_job(permit, input, JobNotifications::OUTPUT)
                         .expect("job startup");
-                    let mut io = driver.io_context();
-                    let (jobs, resources) = io
-                        .process_io()
-                        .jobs_and_resources();
+                    let mut io = fixture.io();
+                    let (jobs, resources) = io.jobs_and_resources();
                     let ids = jobs.ids();
                     let position = ids
                         .iter()
@@ -2597,9 +2388,7 @@ mod tests {
                     let mut reaped = false;
                     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
                     loop {
-                        driver
-                            .dispatch_signal_turn(|_, _| {})
-                            .expect("signal dispatch");
+                        fixture.dispatch_signal_turn();
                         if !reaped {
                             let status = match waitpid(pid, Some(WaitPidFlag::WNOHANG)).expect("child wait") {
                                 WaitStatus::Exited(_, code) => Some(code << 8),
@@ -2608,9 +2397,8 @@ mod tests {
                             };
                             if let Some(status) = status {
                                 job_check_died(
-                                    driver
-                                        .io_context()
-                                        .process_io()
+                                    fixture
+                                        .io()
                                         .jobs_mut(),
                                     pid.as_raw(),
                                     status,
@@ -2618,10 +2406,10 @@ mod tests {
                                 reaped = true;
                             }
                         }
-                        driver
+                        fixture
                             .dispatch_io_turn()
                             .expect("I/O dispatch");
-                        driver.dispatch_job_turn(|io, event| {
+                        fixture.dispatch_job_turn(|io, event| {
                             if let Some(delivery) = io
                                 .jobs_mut()
                                 .prepare_event(event)
@@ -2638,28 +2426,26 @@ mod tests {
                                     .finish_update(delivery);
                             }
                         });
-                        let mut io = driver.io_context();
-                        let (jobs, resources) = io
-                            .process_io()
-                            .jobs_and_resources();
+                        let mut io = fixture.io();
+                        let (jobs, resources) = io.jobs_and_resources();
                         if let Some(step) = drive_job(jobs, resources, job) {
                             let released = match step {
                                 JobDrive::Complete(delivery) => {
-                                    complete(job, io.process_io());
-                                    let (jobs, resources) = io
-                                        .process_io()
-                                        .jobs_and_resources();
+                                    complete(job, &mut io);
+                                    let (jobs, resources) = io.jobs_and_resources();
                                     finish_job_complete(jobs, resources, delivery)
                                 }
                                 JobDrive::Released(released) => Some(released),
                             };
                             if let Some(released) = released {
-                                crate::command::jobs::release(core.command_borrow(), released);
+                                assert_eq!(
+                                    released.owner(),
+                                    JobOwner::Detached,
+                                    "the detached launch releases its own owner"
+                                );
                             }
                         }
-                        let jobs = io
-                            .process_io()
-                            .jobs();
+                        let jobs = io.jobs();
                         if !jobs
                             .ids()
                             .contains(&job)
@@ -2670,7 +2456,7 @@ mod tests {
                                 .push("release");
                             break;
                         }
-                        tokio::time::timeout_at(deadline, driver.wait_for_progress())
+                        tokio::time::timeout_at(deadline, fixture.wait_for_progress())
                             .await
                             .expect("job deadline")
                             .expect("job progress");
@@ -2683,7 +2469,7 @@ mod tests {
                             .into_inner(),
                     );
                 }
-                driver
+                fixture
                     .shutdown()
                     .await
                     .expect("job shutdown");

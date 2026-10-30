@@ -4,11 +4,15 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 
-# Unit tests run in the root package's `unit` target, which compiles the whole tree as one crate.
+# Unit tests run in this crate's own lib target (docs/test-placement-design.md).
 [lib]
 path = "lib.rs"
-test = false
 bench = false
+
+[features]
+# `config::test_support` (schema defaults, fresh entries, the startup wait) for other crates' unit tests; only
+# dev-dependencies enable it.
+test-support = []
 
 [dependencies]
 soma-text.workspace = true
@@ -18,6 +22,11 @@ soma-language.workspace = true
 bitflags.workspace = true
 bstr.workspace = true
 jiff.workspace = true
+
+[dev-dependencies]
+soma-test-harness.workspace = true
+soma-kernel = { workspace = true, features = ["test-support"] }
+soma-language = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

@@ -207,12 +207,104 @@ impl ClientViewState {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{BStr, BString, ClientViewState, Prompt};
+
+    /// Installs the client's prepared status prompt.
+    pub fn install_prompt(view: &mut ClientViewState, prompt: Box<Prompt>) {
+        view.install_prompt(prompt);
+    }
+
+    /// Shows a status message with its key and style policies.
+    pub fn show_message(
+        view: &mut ClientViewState,
+        text: BString,
+        ignore_keys: Option<bool>,
+        ignore_styles: bool,
+    ) {
+        view.show_message(text, ignore_keys, ignore_styles);
+    }
+
+    /// The client's cached terminal title.
+    pub fn title(view: &ClientViewState) -> Option<&BStr> {
+        view.title()
+    }
+
+    /// Detaches the client's status prompt.
+    pub fn take_prompt(view: &mut ClientViewState) -> Option<Box<Prompt>> {
+        view.take_prompt()
+    }
+
+    /// Commits expanded terminal title bytes.
+    pub fn set_title(view: &mut ClientViewState, title: BString) -> &BStr {
+        view.set_title(title)
+    }
+
+    /// Whether the status message is drawn literally.
+    pub fn message_ignore_styles(view: &ClientViewState) -> bool {
+        view.message_ignore_styles()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::ClientViewState;
     use crate::emulator::screen::ProgressBarState;
     use crate::runtime::DeadlineDispatchOrder;
     use bstr::{BStr, BString};
+
+    mod client_view_values {
+        use crate::client::test_support::client;
+        use crate::emulator::screen::{ProgressBar, ProgressBarState};
+        use crate::kernel::colour::{Colour, ThemeColour};
+        use crate::kernel::theme::ClientTheme;
+        use crate::ui::client_view::ClientViewState;
+        use bstr::{BStr, BString};
+
+        #[test]
+        fn title_progress_and_theme_round_trip_without_output() {
+            let mut client = client::empty();
+            let mut view = ClientViewState::default();
+
+            assert_eq!(view.set_title(BString::from(b"title\xff")), BStr::new(b"title\xff"));
+            assert_eq!(view.title(), Some(BStr::new(b"title\xff")));
+            assert_eq!(view.set_title(BString::default()), BStr::new(b""));
+            assert_eq!(view.title(), Some(BStr::new(b"")));
+            view.clear_title();
+            assert_eq!(view.title(), None);
+
+            view.set_progress_bar(ProgressBar {
+                state: ProgressBarState::PROGRESS_BAR_NORMAL,
+                progress: 137,
+            });
+            assert_eq!(
+                view.progress_bar()
+                    .state,
+                ProgressBarState::PROGRESS_BAR_NORMAL
+            );
+            assert_eq!(
+                view.progress_bar()
+                    .progress,
+                137
+            );
+
+            client::set_theme(&mut client, ClientTheme::THEME_DARK);
+            client::set_theme_colours(&mut client, [Colour::Default; ThemeColour::COUNT]);
+            client::set_theme_colour(&mut client, ThemeColour::Blue, Colour::Unset);
+            assert_eq!(client.theme(), ClientTheme::THEME_DARK);
+            for colour in ThemeColour::ALL {
+                assert_eq!(
+                    client::theme_colours(&client)[colour.index()],
+                    if colour == ThemeColour::Blue {
+                        Colour::Unset
+                    } else {
+                        Colour::Default
+                    }
+                );
+            }
+        }
+    }
 
     #[test]
     fn default_matches_empty_client_presentation_state() {

@@ -10,8 +10,8 @@ pub mod grid_text;
 pub mod interaction;
 pub mod mode;
 pub mod scroll;
-#[cfg(test)]
-pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub use copy_mode_state::CopyModeState;
 pub(crate) use copy_render_state::pane_mode_value;
@@ -22,3 +22,10 @@ pub use interaction::{
     CopyCursorDrag, CopyLineNumberMode, CopyLineSelection, CopyRecentreState, CopySelectionUnit,
 };
 pub use mode::{WINDOW_COPY_MODE, WINDOW_VIEW_MODE};
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    pub use super::copy_mode_state::test_hooks::backing_mut;
+    pub use super::copy_search::test_hooks::counts;
+    pub use super::grid_text::test_hooks::append_selected_line;
+}

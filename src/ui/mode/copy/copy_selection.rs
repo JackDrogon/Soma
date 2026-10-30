@@ -921,25 +921,27 @@ mod tests {
     }
     use super::super::test_support;
     use super::*;
-    use crate::emulator::test_support::grid::standalone_grid;
+    use crate::emulator::test_support::grid::{set_cell, standalone_grid};
     use crate::text::utf8::Utf8Char;
 
     mod mouse_mode_target {
-        use crate::emulator::test_support::input::PaneFixture;
         use crate::kernel::mouse::MouseEvent;
         use crate::kernel::mux_id::WindowId;
         use crate::kernel::pane_id::PaneId;
         use crate::kernel::target::ResolvedTarget;
+        use crate::ui::test_support::PaneFixture;
 
         #[test]
         fn mouse_target_snapshot_uses_the_original_registry_borrow() {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
+            let ui = fixture
+                .ui()
+                .borrow();
             let pane = fixture.pane();
             // An exclusive guard makes any hidden root re-borrow fail, even for a read-only query.
-            core.mux_borrow()
+            ui.mux()
                 .with_registry_mut(|registry| {
                     let session = registry
                         .first_session_key()
@@ -980,10 +982,12 @@ mod tests {
                         ),
                         ..MouseEvent::default()
                     };
-                    registry
-                        .window_mut(window)
-                        .unwrap()
-                        .set_active_key(Some(pane));
+                    crate::mux::test_support::window::set_active_key(
+                        registry
+                            .window_mut(window)
+                            .unwrap(),
+                        Some(pane),
+                    );
                     assert_eq!(
                         registry
                             .targets()
@@ -1280,7 +1284,13 @@ mod tests {
             .selection_mut()
             .mode_mut()
             .line = CopyLineSelection::LeftRight;
-        let position = state.mouse_selection_position(&grid, core.options(OptionOwner::Global), 2, 1);
+        let position = state.mouse_selection_position(
+            &grid,
+            core.mux_fixture()
+                .options(OptionOwner::Global),
+            2,
+            1,
+        );
         let start = state.start_mouse_selection((2, 1), position);
         assert_eq!(start.cursor, (2, 1));
         assert_eq!(start.endpoint, Some(CopyCursorDrag::StartSelection));
@@ -1292,10 +1302,22 @@ mod tests {
                 .line,
             CopyLineSelection::None
         );
-        let position = state.mouse_selection_position(&grid, core.options(OptionOwner::Global), 5, 1);
+        let position = state.mouse_selection_position(
+            &grid,
+            core.mux_fixture()
+                .options(OptionOwner::Global),
+            5,
+            1,
+        );
         let end = state.start_mouse_selection((5, 1), position);
         assert_eq!(end.endpoint, Some(CopyCursorDrag::EndSelection));
-        let position = state.mouse_selection_position(&grid, core.options(OptionOwner::Global), 7, 3);
+        let position = state.mouse_selection_position(
+            &grid,
+            core.mux_fixture()
+                .options(OptionOwner::Global),
+            7,
+            3,
+        );
         let outside = state.start_mouse_selection((7, 3), position);
         assert_eq!(outside.endpoint, None);
         *state
@@ -1367,7 +1389,8 @@ mod tests {
         let mut grid = standalone_grid(4, 2, 0);
         for row in 0..2 {
             for column in 0..4 {
-                grid.set_cell(
+                set_cell(
+                    &mut grid,
                     column,
                     row,
                     &Cell {
@@ -1560,7 +1583,8 @@ mod tests {
     #[test]
     fn rectangle_mode_returns_correction_without_moving_cursor() {
         let mut grid = standalone_grid(8, 2, 0);
-        grid.set_cell(
+        set_cell(
+            &mut grid,
             0,
             1,
             &Cell {

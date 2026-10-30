@@ -189,8 +189,9 @@ pub(crate) mod tests {
 
     mod startup_completion {
         use super::*;
+        use crate::client::test_support::client;
         use crate::events::Events;
-        use crate::events::probe;
+        use crate::server::test_support::probe;
 
         /// C cfg.c:51–64 shows causes with the wait retained, then resumes startup and loads history once.
         #[test]
@@ -199,16 +200,17 @@ pub(crate) mod tests {
             use crate::ui::prompt::history_view::PromptHistoryView;
             use std::rc::Rc;
 
-            crate::app::driver::run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+            crate::command::test_support::run_role(|| async {
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                crate::command::test_support::initialize_options(&owner);
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                crate::command::test_support::initialize_options(owner.mux_borrow());
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 let mut io = driver.io_context();
-                let (session, pane) = cause_target(core, b"startup-causes");
-                let client =
-                    crate::client::test_support::register_test_client_with_session(core, b"initial", session);
+                let (session, pane) = cause_target(core.server_borrow(), b"startup-causes");
+                let client = crate::command::test_support::root::clients::register_test_client_with_session(
+                    core, b"initial", session,
+                );
                 let directory = scratch_directory("startup-cause-history");
                 let path = directory.join("history");
                 std::fs::write(&path, b"command:loaded-after-causes\n").unwrap();
@@ -266,7 +268,7 @@ pub(crate) mod tests {
                         during_display.set(true);
                     }),
                 );
-                record_cause(core, |line| line.bytes(b"startup #{session_name}"));
+                record_cause(core.client_borrow(), |line| line.bytes(b"startup #{session_name}"));
                 start_cfg(core.command_borrow());
                 assert_eq!(
                     cmdq_next(core.command_borrow(), Some(client), &mut io),
@@ -278,7 +280,12 @@ pub(crate) mod tests {
                     .admission()
                     .append(
                         Some(client),
-                        crate::command::test_support::synthetic_command(core, &STARTUP_DONE, &[], None),
+                        crate::command::test_support::synthetic_command(
+                            core.client_borrow(),
+                            &STARTUP_DONE,
+                            &[],
+                            None,
+                        ),
                     );
                 assert_eq!(cmdq_next(core.command_borrow(), None, &mut io), 1);
                 assert!(observed.get());
@@ -321,26 +328,27 @@ pub(crate) mod tests {
 
         #[test]
         fn replacement_client_waits_without_loading_configuration_twice() {
-            crate::app::driver::run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
-                crate::command::test_support::initialize_options(&owner);
+            crate::command::test_support::run_role(|| async {
+                let owner = crate::command::test_support::test_core();
+                crate::command::test_support::initialize_options(owner.mux_borrow());
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                let first = crate::client::test_support::register_test_client(core, b"first");
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                let first = crate::command::test_support::root::clients::register_test_client(core, b"first");
                 start_cfg(core.command_borrow());
                 assert_eq!(cmdq_next(core.command_borrow(), Some(first), &mut driver.io_context()), 0);
-                crate::server::client_loss::cfg_client_lost(core.server_borrow(), first);
+                crate::server::test_support::client_loss::cfg_client_lost(core.server_borrow(), first);
                 let clients = core.client_borrow();
                 clients.with_clients_mut(|clients| {
-                    clients
-                        .client_mut(first)
-                        .unwrap()
-                        .mark_dead();
+                    client::mark_dead(
+                        clients
+                            .client_mut(first)
+                            .unwrap(),
+                    );
                     assert!(clients.detach_client(first));
                 });
                 assert_eq!(cmdq_next(core.command_borrow(), Some(first), &mut driver.io_context()), 0);
-                let second = crate::client::test_support::register_test_client(core, b"second");
+                let second = crate::command::test_support::root::clients::register_test_client(core, b"second");
                 start_cfg(core.command_borrow());
                 assert_eq!(cmdq_next(core.command_borrow(), Some(second), &mut driver.io_context()), 0);
                 assert_eq!(
@@ -360,14 +368,14 @@ pub(crate) mod tests {
 
         #[test]
         fn client_lost_before_barrier_fires_does_not_wait_or_execute_commands() {
-            crate::app::driver::run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
-                crate::command::test_support::initialize_options(&owner);
+            crate::command::test_support::run_role(|| async {
+                let owner = crate::command::test_support::test_core();
+                crate::command::test_support::initialize_options(owner.mux_borrow());
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let clients = core.client_borrow();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                let client = crate::client::test_support::register_test_client(core, b"initial");
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                let client = crate::command::test_support::root::clients::register_test_client(core, b"initial");
                 start_cfg(core.command_borrow());
                 let commands = crate::command::parser::parse(
                     core.command_borrow(),
@@ -378,12 +386,13 @@ pub(crate) mod tests {
                 clients
                     .admission()
                     .append(Some(client), cmdq_get_command(commands, None));
-                crate::server::client_loss::cfg_client_lost(core.server_borrow(), client);
+                crate::server::test_support::client_loss::cfg_client_lost(core.server_borrow(), client);
                 clients.with_clients_mut(|clients| {
-                    clients
-                        .client_mut(client)
-                        .unwrap()
-                        .mark_dead()
+                    client::mark_dead(
+                        clients
+                            .client_mut(client)
+                            .unwrap(),
+                    )
                 });
                 assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 2);
                 {
@@ -422,13 +431,13 @@ pub(crate) mod tests {
         /// Given no startup files, when the config queue runs, then loading finishes before later callbacks.
         #[test]
         fn queued_completion_finishes_loading_before_followup() {
-            crate::app::driver::run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+            crate::command::test_support::run_role(|| async {
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let clients = core.client_borrow();
-                crate::command::test_support::initialize_options(&owner);
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                crate::command::test_support::initialize_options(owner.mux_borrow());
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
                 let mut io = driver.io_context();
                 assert!(
                     !clients
@@ -440,7 +449,12 @@ pub(crate) mod tests {
                     .admission()
                     .append(
                         None,
-                        crate::command::test_support::synthetic_command(core, &CONFIG_DONE, &[], None),
+                        crate::command::test_support::synthetic_command(
+                            core.client_borrow(),
+                            &CONFIG_DONE,
+                            &[],
+                            None,
+                        ),
                     );
                 assert_eq!(cmdq_next(core.command_borrow(), None, &mut io), 2);
                 assert!(

@@ -185,13 +185,13 @@ fn decode_utf8(utf8: &WidthTable, text: &[u8], character: &mut Utf8Char) -> Opti
 #[cfg(test)]
 mod tests {
     use super::{format_trim_left, format_trim_right, format_width};
-    use crate::app::core::test_support::test_core;
+    use crate::format::test_support::FormatFixture;
     use crate::text::width::WidthTable;
 
     #[test]
     fn wide_characters_count_and_trim_by_columns() {
-        let ctype = test_core();
-        let mux = ctype.mux_borrow();
+        let fixture = FormatFixture::new();
+        let mux = fixture.mux();
         let text = "a世😀".as_bytes();
         assert_eq!(format_width(mux.widths(), text), 5);
         assert_eq!(format_trim_left(mux.widths(), text, 3), "a世".as_bytes());

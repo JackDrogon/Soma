@@ -209,24 +209,26 @@ impl<'a> ClientTargets<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::test_support::test_core;
-    use crate::client::test_support::{register_test_client, register_test_client_with_session};
-    use crate::command::test_support::{insert_session, link_window};
+    use crate::client::test_support::ClientFixture;
+    use crate::config::test_support::install_non_command_defaults;
+    use crate::kernel::client_flags::ClientFlags;
+    use crate::mux::test_support::indexed_session;
 
     #[test]
     fn best_client_filters_sessions_preserves_ties_and_ignores_detached_clients() {
-        let core = test_core();
-        let (attached, other) = core
-            .mux_borrow()
+        let fixture = ClientFixture::new();
+        let (attached, other) = fixture
+            .mux()
             .with_registry_mut(|registry| {
-                let attached = insert_session(registry, b"attached", 1, 1);
-                let other = insert_session(registry, b"other", 0, 2);
+                let attached = indexed_session(registry, b"attached", 1, 1);
+                let other = indexed_session(registry, b"other", 0, 2);
                 (attached, other)
             });
         let mut keys = Vec::new();
         for (session, seconds) in [(attached, 1), (attached, 1), (other, 2)] {
-            let key = register_test_client_with_session(&core, b"", session);
-            core.client_borrow()
+            let key = fixture.client_with(b"", ClientFlags::empty(), Some(session));
+            fixture
+                .borrow()
                 .with_clients_mut(|clients| {
                     clients
                         .client_mut(key)
@@ -235,7 +237,8 @@ mod tests {
                 });
             keys.push(key);
         }
-        core.client_borrow()
+        fixture
+            .borrow()
             .with_registry_and_clients_mut(|models, clients| {
                 assert_eq!(ClientTargets::best_client(models, clients, attached), Some(keys[0]));
                 assert_eq!(ClientTargets::best_client(models, clients, other), Some(keys[2]));
@@ -246,15 +249,24 @@ mod tests {
 
     #[test]
     fn clientless_and_unknown_containing_pane_use_the_default_session() {
-        let core = test_core();
-        let client = register_test_client(&core, b"unattached");
-        let session = core
-            .mux_borrow()
-            .with_registry_mut(|registry| insert_session(registry, b"source", 0, 0));
-        let link = link_window(&core, session, 7, b"window");
-        core.mux_borrow()
+        let fixture = ClientFixture::new();
+        let client = fixture.client(b"unattached");
+        let session = fixture
+            .mux()
+            .with_registry_mut(|registry| indexed_session(registry, b"source", 0, 0));
+        install_non_command_defaults(
+            fixture
+                .mux()
+                .globals(),
+        );
+        let link = fixture
+            .mux_fixture()
+            .link_window(session, 7, b"window");
+        fixture
+            .mux()
             .with_registry_and_pane_process(|models, processes| {
-                core.client_borrow()
+                fixture
+                    .borrow()
                     .with_clients(|clients| {
                         let targets = ClientTargets::new(models, processes, clients);
                         for client in [None, Some(client)] {
@@ -272,13 +284,18 @@ mod tests {
     /// Containing-pane lookup chooses a session, then its current window, preserving the containing link index.
     #[test]
     fn inside_pane_uses_session_current_without_replacing_the_containing_link_index() {
-        let core = test_core();
-        let mux = core.mux_borrow();
-        let clients = core.client_borrow();
-        let session = mux.with_registry_mut(|registry| insert_session(registry, b"inside", 0, 0));
-        let current = link_window(&core, session, 7, b"current");
-        let containing = link_window(&core, session, 3, b"containing");
-        let client = register_test_client(&core, b"unattached");
+        let fixture = ClientFixture::new();
+        let mux = fixture.mux();
+        let clients = fixture.borrow();
+        let session = mux.with_registry_mut(|registry| indexed_session(registry, b"inside", 0, 0));
+        install_non_command_defaults(mux.globals());
+        let current = fixture
+            .mux_fixture()
+            .link_window(session, 7, b"current");
+        let containing = fixture
+            .mux_fixture()
+            .link_window(session, 3, b"containing");
+        let client = fixture.client(b"unattached");
         let (pane, pane_id, current_window) = mux.with_registry(|models| {
             let link = models
                 .winlink(containing)
@@ -332,7 +349,7 @@ mod tests {
                 assert_eq!(target.index, Some(3));
             });
         });
-        let attached = register_test_client_with_session(&core, b"attached", session);
+        let attached = fixture.client_with(b"attached", ClientFlags::empty(), Some(session));
         mux.with_registry_and_pane_process(|models, processes| {
             clients.with_clients(|clients| {
                 let target = ClientTargets::new(models, processes, clients)
@@ -349,17 +366,26 @@ mod tests {
     fn derivation_logs_keep_their_bytes_and_order() {
         const CHILD: &str = "SOMA_TARGET_LOG_CHILD";
         if std::env::var_os(CHILD).is_some() {
-            let core = test_core();
-            let session = core
-                .mux_borrow()
-                .with_registry_mut(|registry| insert_session(registry, b"source", 0, 0));
-            let link = link_window(&core, session, 7, b"window");
-            let client = register_test_client_with_session(&core, b"client", session);
+            let fixture = ClientFixture::new();
+            let session = fixture
+                .mux()
+                .with_registry_mut(|registry| indexed_session(registry, b"source", 0, 0));
+            install_non_command_defaults(
+                fixture
+                    .mux()
+                    .globals(),
+            );
+            let link = fixture
+                .mux_fixture()
+                .link_window(session, 7, b"window");
+            let client = fixture.client_with(b"client", ClientFlags::empty(), Some(session));
             crate::platform::log::log_add_level();
             crate::platform::log::log_open(b"targets");
-            core.mux_borrow()
+            fixture
+                .mux()
                 .with_registry_and_pane_process(|models, processes| {
-                    core.client_borrow()
+                    fixture
+                        .borrow()
                         .with_clients(|clients| {
                             let window = models
                                 .winlink(link)
@@ -392,8 +418,8 @@ mod tests {
             crate::platform::log::log_close();
             return;
         }
-        let root = crate::app::test_support::new_run_root("target-logs");
-        let output = crate::app::test_support::run_child(
+        let root = soma_test_harness::new_run_root("target-logs");
+        let output = soma_test_harness::run_child(
             &root,
             CHILD,
             "client::client_targets::tests::derivation_logs_keep_their_bytes_and_order",
@@ -405,7 +431,7 @@ mod tests {
             "child failed: {output:?}"
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-        let log = crate::app::test_support::child_log(&root, "tmux-targets-");
+        let log = soma_test_harness::child_log(&root, "tmux-targets-");
         let messages: Vec<_> = log
             .lines()
             .map(|line| {

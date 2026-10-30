@@ -3,10 +3,11 @@ mod tests {
     use crate::emulator::drawing_context::DrawingContext;
     use crate::emulator::screen::Screen;
     use crate::emulator::screen_output::DrawingFlags;
+    use crate::emulator::test_support::screen_output::clear_with;
     use crate::kernel::colour::Colour;
     use crate::kernel::geometry::Size;
     use crate::tty::client_tty::tty_cursor::clipped_pane_margins;
-    use crate::tty::test_support;
+    use crate::tty::test_support::TtyFixture;
 
     mod clipping_ranges {
         use super::*;
@@ -28,7 +29,7 @@ mod tests {
         context
             .flags_mut()
             .set(DrawingFlags::WINDOW_BIGGER, bigger);
-        context.clear_with(Colour::Default);
+        clear_with(&mut context, Colour::Default);
         context
     }
 
@@ -123,7 +124,7 @@ mod tests {
 
     #[test]
     fn pane_margins_keep_signed_offsets_and_c_narrowing() {
-        let _core = test_support::drawing_core();
+        let fixture = TtyFixture::new();
         let mut context = context(true);
         context
             .terminal_offset_mut()
@@ -134,8 +135,8 @@ mod tests {
             .width = 20;
         let mut screen = Screen::default();
         screen.init(
-            _core
-                .ui_borrow()
+            fixture
+                .emulator()
                 .screen_resources(),
             10,
             1,

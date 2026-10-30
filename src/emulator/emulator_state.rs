@@ -23,7 +23,7 @@ struct InputParserLease<'a> {
 
 impl EmulatorState {
     /// The next parser identity, including registrations that have already been released.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn next_input_owner(&self) -> u64 {
         self.next_input_owner
             .get()

@@ -715,19 +715,13 @@ pub fn session_adjacent(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::core::CoreState;
     use bstr::BString;
-    use tokio::time::Instant;
 
-    use crate::app::role::server::tests::message::global_options_guard;
     use crate::config::options::OptionStore;
-    use crate::deadline::{DeadlineKind, DeadlineOwner, Deadlines};
+    use crate::deadline::{DeadlineKind, DeadlineOwner};
     use crate::kernel::mux_id::SessionId;
-    use crate::kernel::slots::Key;
-    use crate::mux::session::fixtures::register_session;
-    use crate::mux::session::tests::{RegisteredSession, insert_session};
-    use crate::mux::test_support::{quiet_window, session_init};
-    use crate::server::session_links;
+    use crate::mux::test_support::{MuxFixture, session_init};
+    use crate::mux::test_support::{insert_session, register_session};
 
     use super::*;
 
@@ -739,11 +733,11 @@ mod tests {
         #[test]
         fn cycling_preserves_ties_wraps_and_detached_membership() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
+            let fixture = MuxFixture::bare();
+            let mux = fixture.mux();
             let names: [&[u8]; 3] = [b"alpha", b"middle", b"z\xff"];
             let keys = names.map(|name| {
-                let key = insert_session(&core, 0);
+                let key = insert_session(mux, 0);
                 mux.with_registry_mut(|registry| {
                     let session = registry
                         .session_mut(key)
@@ -777,10 +771,10 @@ mod tests {
         #[test]
         fn numeric_ids_resolve_only_indexed_sessions() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = MuxFixture::bare();
             let id = SessionId::new(10);
-            let key = register_session(&core, id.get(), b"", 0);
-            let mux = core.mux_borrow();
+            let key = register_session(fixture.mux(), id.get(), b"", 0);
+            let mux = fixture.mux();
             mux.with_registry_mut(|registry| registry.index_session(key));
             // When / Then
             assert_eq!(Sessions::new(mux).find_by_id(id), Some(key), "indexed public ID");
@@ -800,13 +794,15 @@ mod tests {
         #[test]
         fn maximum_id_and_nul_boundary_are_preserved() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = register_session(&core, u32::MAX, b"maximum", 0);
-            core.mux_borrow()
+            let fixture = MuxFixture::bare();
+            let key = register_session(fixture.mux(), u32::MAX, b"maximum", 0);
+            fixture
+                .mux()
                 .with_registry_mut(|registry| registry.index_session(key));
 
             // When / Then
-            core.mux_borrow()
+            fixture
+                .mux()
                 .with_registry(|registry| {
                     for text in [b"$4294967295".as_slice(), b"$4294967295\0ignored"] {
                         assert_eq!(
@@ -832,10 +828,10 @@ mod tests {
 
     #[test]
     fn keyed_queries_preserve_index_order_alert_wrap_and_detached_current() {
-        let core = crate::app::core::test_support::test_core();
-        let session = insert_session(&core, 0);
-        let (window_key, links) = core
-            .mux_borrow()
+        let fixture = MuxFixture::bare();
+        let session = insert_session(fixture.mux(), 0);
+        let (window_key, links) = fixture
+            .mux()
             .with_registry_mut(|registry| {
                 assert_eq!(
                     registry
@@ -843,7 +839,7 @@ mod tests {
                         .adjacent_winlink(session, true, false),
                     None
                 );
-                let window = crate::mux::window::test_support::window_empty();
+                let window = crate::mux::test_support::window_empty();
                 let window_key = registry.insert_window(window);
                 registry
                     .window_mut(window_key)
@@ -860,9 +856,10 @@ mod tests {
                 (window_key, links)
             });
         for &link in &links {
-            crate::server::window_lifecycle::set_link_window(core.server_borrow(), link, window_key);
+            Windows::new(fixture.mux()).bind_link(link, window_key);
         }
-        core.mux_borrow()
+        fixture
+            .mux()
             .with_registry_mut(|registry| {
                 let [last, first, middle] = links.as_slice() else {
                     unreachable!()
@@ -1041,11 +1038,11 @@ mod tests {
     /// Given byte-indexed sessions, when detaching and renaming, then lookups exclude the old name before reindexing.
     #[test]
     fn name_index_uses_bytes_and_reindexes_before_publishing_a_rename() {
-        let core = crate::app::core::test_support::test_core();
-        let mux = core.mux_borrow();
+        let fixture = MuxFixture::bare();
+        let mux = fixture.mux();
         // Given
         let [first_key, second_key] =
-            [(10, b"alpha".as_slice()), (11, b"z\xff")].map(|(id, name)| register_session(&core, id, name, 1));
+            [(10, b"alpha".as_slice()), (11, b"z\xff")].map(|(id, name)| register_session(mux, id, name, 1));
         // When / Then
         assert_eq!(mux.with_registry_mut(|registry| registry.index_session(first_key)), None);
         assert_eq!(mux.with_registry_mut(|registry| registry.index_session(second_key)), None);
@@ -1115,111 +1112,10 @@ mod tests {
         });
     }
 
-    mod creation_inputs {
-        use super::*;
-
-        /// Given one role root, when sessions are created, then each keeps a distinct increasing lock order.
-        #[test]
-        fn session_creation_allocates_distinct_lock_orders() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-
-            // When
-            let first = crate::server::session_lifecycle::create_session(core.server_borrow(), session_init());
-            let second = crate::server::session_lifecycle::create_session(core.server_borrow(), session_init());
-
-            // Then
-            assert_ne!(first, second, "session registrations must remain independent");
-            core.mux_borrow()
-                .with_registry(|registry| {
-                    let first = registry
-                        .session(first)
-                        .unwrap();
-                    let second = registry
-                        .session(second)
-                        .unwrap();
-                    let first = first
-                        .lock_deadline_order()
-                        .unwrap();
-                    let second = second
-                        .lock_deadline_order()
-                        .unwrap();
-                    assert!(first < second, "lock orders: {first:?}, {second:?}");
-                });
-        }
-
-        /// Given owned environment and local options, when creating a session, then both remain local.
-        #[test]
-        fn local_components_survive_registration_without_changing_global_state() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let globals = mux.globals();
-            let mut init = session_init();
-            init.environment
-                .set(b"LOCAL", b"value\xff", true);
-            init.options
-                .set_string(b"@local", b"option\xfe", false);
-
-            // When
-            let key = crate::server::session_lifecycle::create_session(core.server_borrow(), init);
-
-            // Then
-            mux.with_registry(|registry| {
-                let session = registry
-                    .session(key)
-                    .unwrap();
-                let local = session
-                    .environ()
-                    .find(b"LOCAL")
-                    .unwrap();
-                assert_eq!(local.value(), Some(BString::from(b"value\xff")), "environment bytes");
-                assert!(local.is_hidden(), "hidden marker lost");
-                assert!(
-                    session
-                        .options()
-                        .get_only(b"@local")
-                        .is_some(),
-                    "local option lost"
-                );
-                assert_eq!(session.key(), Some(key), "identity not bound");
-                assert_eq!(session.creation_time(), session.activity_time(), "sampling point changed");
-                assert_eq!(session.current_key(), None, "creation selected a window");
-                assert!(
-                    session
-                        .last_windows()
-                        .is_empty(),
-                    "creation added history"
-                );
-            });
-            assert_eq!(
-                core.options(OptionOwner::Session(key))
-                    .string(b"@local"),
-                BString::from(b"option\xfe")
-            );
-            let global_environment = globals.global_environment();
-            assert!(
-                global_environment
-                    .borrow()
-                    .find(b"LOCAL")
-                    .is_none(),
-                "environment escaped its owner"
-            );
-            let global_session_options = globals.global_session_options();
-            assert!(
-                global_session_options
-                    .borrow()
-                    .get_only(b"@local")
-                    .is_none(),
-                "option escaped its owner"
-            );
-        }
-    }
-
     mod history_limit {
         use crate::emulator::grid::{GridFlags, GridStringFlags};
-        use crate::emulator::test_support::input::PaneFixture;
         use crate::mux::session::Sessions;
+        use crate::mux::test_support::MuxFixture;
 
         /// Given excess pane history, when the session limit shrinks, then collection uses the new limit immediately.
         #[test]
@@ -1227,15 +1123,15 @@ mod tests {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
+            let fixture = MuxFixture::new();
+            let pane = fixture.linked_pane();
+            let mux = fixture.mux();
             let session = Sessions::new(mux)
                 .find(b"input-fixture")
                 .unwrap();
             mux.with_registry_and_screens_mut(|registry, screens| {
                 let pane = screens
-                    .get_mut(fixture.pane())
+                    .get_mut(pane)
                     .unwrap();
                 let grid = pane
                     .base_mut()
@@ -1249,7 +1145,7 @@ mod tests {
                     .options_mut()
                     .set_number(b"history-limit", 1);
             });
-            fixture.parse(b"zero\r\none\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
+            fixture.write_base(pane, b"zero\r\none\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
 
             // When
             Sessions::new(mux).update_history(session);
@@ -1257,7 +1153,7 @@ mod tests {
             // Then
             mux.with_registry_and_screens(|_, screens| {
                 let pane = screens
-                    .get(fixture.pane())
+                    .get(pane)
                     .unwrap();
                 let grid = pane
                     .base()
@@ -1265,221 +1161,6 @@ mod tests {
                 assert_eq!((grid.history_limit(), grid.history_size()), (1, 1));
                 assert_eq!(grid.string_cells(0, 0, 20, None, GridStringFlags::TRIM_SPACES, None), b"one");
                 assert_eq!(grid.view_string_cells(0, 0, 20), b"two");
-            });
-        }
-    }
-
-    mod window_contracts {
-        use super::*;
-        use crate::events::{Events, probe};
-
-        /// Renumbering preserves shared ownership, the marked target and MRU order without publishing events.
-        #[test]
-        fn renumbering_remaps_mark_history_and_shared_links_without_notifications() {
-            use std::cell::Cell;
-            use std::rc::Rc;
-
-            let core = crate::app::core::test_support::test_core();
-            let session = crate::server::session_lifecycle::create_session(core.server_borrow(), session_init());
-            let peer = crate::server::session_lifecycle::create_session(core.server_borrow(), session_init());
-            let mux = core.mux_borrow();
-            let windows = [quiet_window(&core), quiet_window(&core), quiet_window(&core)];
-            let links =
-                [(3, windows[0]), (8, windows[1]), (11, windows[0]), (19, windows[2])].map(|(index, window)| {
-                    session_links::attach(core.server_borrow(), session, window, index).unwrap()
-                });
-            let peer_link = session_links::attach(core.server_borrow(), peer, windows[0], 7).unwrap();
-            let alerts =
-                [WinLinkFlags::BELL, WinLinkFlags::ACTIVITY, WinLinkFlags::SILENCE, WinLinkFlags::ALERTS];
-            mux.with_registry_mut(|registry| {
-                let owner = registry
-                    .session_mut(session)
-                    .unwrap();
-                owner
-                    .options_mut()
-                    .set_number(b"base-index", 1);
-                owner.set_current_key(Some(links[2]));
-                owner
-                    .last_windows_mut()
-                    .extend([links[3], links[1], links[0]]);
-                for (link, flags) in links
-                    .into_iter()
-                    .zip(alerts)
-                {
-                    registry
-                        .winlink_mut(link)
-                        .unwrap()
-                        .add_alerts(flags);
-                }
-                for link in [links[3], links[1], links[0]] {
-                    registry
-                        .winlink_mut(link)
-                        .unwrap()
-                        .mark_visited();
-                }
-            });
-            mux.mux()
-                .set_marked(Some(session), Some(links[1]), None);
-            let mark = mux
-                .mux()
-                .marked()
-                .snapshot();
-            let usages = mux.with_registry(|registry| windows.map(|window| registry.window_usage(window)));
-            let notifications = Rc::new(Cell::new(0));
-            for name in
-                [b"window-linked".as_slice(), b"window-unlinked", b"session-window-changed", b"window-closed"]
-            {
-                let notifications = Rc::clone(&notifications);
-                Events::new(
-                    core.events_borrow()
-                        .dispatch(),
-                )
-                .add_sink(name, probe::sink(move |_| notifications.set(notifications.get() + 1)));
-            }
-
-            session_links::renumber_windows(core.server_borrow(), session);
-
-            mux.with_registry(|registry| {
-                let owner = registry
-                    .session(session)
-                    .unwrap();
-                let replacements = [1, 2, 3, 4].map(|index| {
-                    owner
-                        .winlink_at_index(index)
-                        .unwrap()
-                });
-                assert_eq!(
-                    owner
-                        .windows()
-                        .len(),
-                    4
-                );
-                assert_eq!(owner.current_key(), Some(replacements[2]));
-                assert_eq!(owner.last_windows(), &[replacements[3], replacements[1], replacements[0]]);
-                for (position, replacement) in replacements
-                    .into_iter()
-                    .enumerate()
-                {
-                    let link = registry
-                        .winlink(replacement)
-                        .unwrap();
-                    let visited = if position == 2 {
-                        WinLinkFlags::empty()
-                    } else {
-                        WinLinkFlags::VISITED
-                    };
-                    assert_eq!(link.flags(), alerts[position] | visited);
-                    assert_eq!(link.window_key(), Some(windows[[0, 1, 0, 2][position]]));
-                    assert!(!links.contains(&replacement));
-                }
-                for link in links {
-                    let old = registry
-                        .winlink(link)
-                        .unwrap();
-                    assert!(
-                        !old.flags()
-                            .contains(WinLinkFlags::VISITED)
-                    );
-                }
-                assert_eq!(usages, windows.map(|window| registry.window_usage(window)));
-                let shared = registry
-                    .window(windows[0])
-                    .unwrap();
-                assert_eq!(
-                    shared
-                        .winlink_keys()
-                        .collect::<Vec<_>>(),
-                    [peer_link, replacements[0], replacements[2]]
-                );
-                assert_eq!(
-                    mux.mux()
-                        .marked()
-                        .snapshot(),
-                    crate::kernel::target::ResolvedTarget {
-                        winlink: Some(replacements[1]),
-                        ..mark
-                    }
-                );
-            });
-            assert_eq!(notifications.get(), 0);
-        }
-
-        #[test]
-        fn renumbering_at_the_index_limit_keeps_overfull_maps_and_fills_the_last_slot() {
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let globals = mux.globals();
-            let focus = crate::config::options::OptionDef::find(b"focus-events").unwrap();
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_default(focus, None);
-            let session = crate::server::session_lifecycle::create_session(core.server_borrow(), session_init());
-            let first = session_links::attach(core.server_borrow(), session, quiet_window(&core), 3).unwrap();
-            let second = session_links::attach(core.server_borrow(), session, quiet_window(&core), 8).unwrap();
-            mux.with_registry_mut(|registry| {
-                let owner = registry
-                    .session_mut(session)
-                    .unwrap();
-                owner.set_current_key(Some(second));
-                owner
-                    .last_windows_mut()
-                    .push(first);
-                owner
-                    .options_mut()
-                    .set_number(b"base-index", i32::MAX.into());
-                registry
-                    .winlink_mut(first)
-                    .unwrap()
-                    .mark_visited();
-            });
-
-            session_links::renumber_windows(core.server_borrow(), session);
-
-            mux.with_registry(|registry| {
-                let owner = registry
-                    .session(session)
-                    .unwrap();
-                assert_eq!(owner.winlink_at_index(3), Some(first));
-                assert_eq!(owner.winlink_at_index(8), Some(second));
-                assert_eq!(owner.current_key(), Some(second));
-                assert_eq!(owner.last_windows(), &[first]);
-            });
-            mux.with_registry_mut(|registry| {
-                registry
-                    .session_mut(session)
-                    .unwrap()
-                    .options_mut()
-                    .set_number(b"base-index", (i32::MAX - 1).into());
-            });
-
-            session_links::renumber_windows(core.server_borrow(), session);
-
-            mux.with_registry(|registry| {
-                let owner = registry
-                    .session(session)
-                    .unwrap();
-                let first = owner
-                    .winlink_at_index(i32::MAX - 1)
-                    .unwrap();
-                let second = owner
-                    .winlink_at_index(i32::MAX)
-                    .unwrap();
-                assert_eq!(
-                    owner
-                        .windows()
-                        .len(),
-                    2
-                );
-                assert_eq!(owner.current_key(), Some(second));
-                assert_eq!(owner.last_windows(), &[first]);
-                assert!(
-                    registry
-                        .winlink(first)
-                        .unwrap()
-                        .flags()
-                        .contains(WinLinkFlags::VISITED)
-                );
             });
         }
     }
@@ -1492,9 +1173,9 @@ mod tests {
         #[test]
         fn disabled_lock_keeps_the_activity_sample_without_a_deadline() {
             // Given
-            let core = CoreState::new();
-            let key = crate::server::session_lifecycle::create_session(core.server_borrow(), session_init());
-            let mux = core.mux_borrow();
+            let fixture = MuxFixture::bare();
+            let key = fixture.session(session_init());
+            let mux = fixture.mux();
             mux.with_registry_mut(|registry| {
                 registry
                     .session_mut(key)
@@ -1523,65 +1204,15 @@ mod tests {
     }
 
     #[test]
-    fn create_session_preserves_bytes_retries_names_and_shares_the_creation_sample() {
-        let core = CoreState::new();
-        let mut named = session_init();
-        named.name = Some(b"\xff-1\0ignored");
-        let first = crate::server::session_lifecycle::create_session(core.server_borrow(), named);
-        let mut generated = session_init();
-        generated.prefix = Some(b"\xff\0ignored");
-        generated.cwd = Some(b"/tmp/\xff\0ignored");
-        let second = crate::server::session_lifecycle::create_session(core.server_borrow(), generated);
-        let third = crate::server::session_lifecycle::create_session(core.server_borrow(), session_init());
-        core.mux_borrow()
-            .with_registry(|registry| {
-                let first_session = registry
-                    .session(first)
-                    .unwrap();
-                let second_session = registry
-                    .session(second)
-                    .unwrap();
-                let third_session = registry
-                    .session(third)
-                    .unwrap();
-                assert_eq!(
-                    first_session
-                        .id()
-                        .get(),
-                    0
-                );
-                assert_eq!(
-                    second_session
-                        .id()
-                        .get(),
-                    2
-                );
-                assert_eq!(second_session.name(), b"\xff-2");
-                assert_eq!(second_session.cwd(), Some(bstr::BStr::new(b"/tmp/\xff")));
-                assert_eq!((second_session.status_lines(), second_session.status_at()), (2, 1));
-                assert_eq!(second_session.creation_time(), second_session.activity_time());
-                assert!(
-                    second_session
-                        .tio()
-                        .is_none()
-                );
-                assert_eq!(registry.session_key_by_name(b"\xff-1"), Some(first));
-                assert_eq!(registry.session_key_by_name(b"\xff-2"), Some(second));
-                assert_eq!(third_session.name(), b"3");
-                assert_eq!(registry.session_pins(second), Some(1));
-            });
-    }
-
-    #[test]
     fn activity_uses_supplied_or_current_time_and_resynchronizes_lock_options() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let core = CoreState::new();
+        let fixture = MuxFixture::bare();
         let mut init = session_init();
         init.options
             .set_number(b"lock-after-time", 30);
-        let key = crate::server::session_lifecycle::create_session(core.server_borrow(), init);
-        let mux = core.mux_borrow();
+        let key = fixture.session(init);
+        let mux = fixture.mux();
         mux.with_registry_mut(|registry| {
             registry
                 .session_mut(key)
@@ -1630,23 +1261,29 @@ mod tests {
     fn lock_deadline_rearm_reuses_rank_and_one_registration() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let fixture = RegisteredSession::new(1);
-        let core = fixture.core();
-        let mux = core.mux_borrow();
+        let fixture = MuxFixture::bare();
+        let key = insert_session(fixture.mux(), 1);
+        let mux = fixture.mux();
         let order = mux.with_registry(|registry| {
             registry
-                .session(fixture.key())
+                .session(key)
                 .unwrap()
                 .lock_deadline_order()
         });
-        Sessions::new(mux).sync_lock(fixture.key(), 30);
-        assert!(fixture.is_armed());
-        Sessions::new(mux).sync_lock(fixture.key(), 60);
-        assert!(fixture.is_armed());
+        Sessions::new(mux).sync_lock(key, 30);
+        assert!(
+            mux.deadlines()
+                .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock)
+        );
+        Sessions::new(mux).sync_lock(key, 60);
+        assert!(
+            mux.deadlines()
+                .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock)
+        );
         mux.with_registry(|registry| {
             assert_eq!(
                 registry
-                    .session(fixture.key())
+                    .session(key)
                     .unwrap()
                     .lock_deadline_order(),
                 order
@@ -1654,7 +1291,7 @@ mod tests {
         });
         assert_eq!(
             mux.deadlines()
-                .remove_owner(fixture.owner()),
+                .remove_owner(DeadlineOwner::Session(key)),
             1
         );
     }
@@ -1663,213 +1300,106 @@ mod tests {
     fn lock_deadline_disarms_when_session_is_detached_or_disabled() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let fixture = RegisteredSession::new(1);
+        let fixture = MuxFixture::bare();
+        let key = insert_session(fixture.mux(), 1);
 
-        let core = fixture.core();
-        let mux = core.mux_borrow();
-        Sessions::new(mux).sync_lock(fixture.key(), 30);
+        let mux = fixture.mux();
+        Sessions::new(mux).sync_lock(key, 30);
         mux.with_registry_mut(|registry| {
             registry
-                .session_mut(fixture.key())
+                .session_mut(key)
                 .unwrap()
                 .reset_attached()
         });
-        Sessions::new(mux).sync_lock(fixture.key(), 30);
-        assert!(!fixture.is_armed());
+        Sessions::new(mux).sync_lock(key, 30);
+        assert!(
+            !mux.deadlines()
+                .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock)
+        );
 
         mux.with_registry_mut(|registry| {
             registry
-                .session_mut(fixture.key())
+                .session_mut(key)
                 .unwrap()
                 .note_attached_client()
         });
-        Sessions::new(mux).sync_lock(fixture.key(), 30);
-        Sessions::new(mux).sync_lock(fixture.key(), 0);
-        assert!(!fixture.is_armed());
+        Sessions::new(mux).sync_lock(key, 30);
+        Sessions::new(mux).sync_lock(key, 0);
+        assert!(
+            !mux.deadlines()
+                .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock)
+        );
     }
 
     #[test]
     fn session_owner_removal_drops_armed_lock_deadline() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let fixture = RegisteredSession::new(1);
+        let fixture = MuxFixture::bare();
+        let key = insert_session(fixture.mux(), 1);
 
-        Sessions::new(
-            fixture
-                .core()
-                .mux_borrow(),
-        )
-        .sync_lock(fixture.key(), 30);
-        assert!(fixture.is_armed());
-        let mux = fixture
-            .core()
-            .mux_borrow();
-        mux.deadlines()
-            .remove_owner(fixture.owner());
-        assert!(!fixture.is_armed());
-    }
-
-    #[test]
-    fn session_deadline_ignores_other_owners_kinds_and_detached_sessions() {
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let core = CoreState::new();
-        let key = crate::server::session_lifecycle::create_session(core.server_borrow(), session_init());
-        let mux = core.mux_borrow();
-        let order = mux.with_registry(|registry| {
-            registry
-                .session(key)
-                .unwrap()
-                .lock_deadline_order()
-                .unwrap()
-        });
-        let owner = DeadlineOwner::Session(key);
-        let revision = mux
-            .deadlines()
-            .arm(owner, DeadlineKind::SessionLock, order, Instant::now());
-        let due = DueDeadline {
-            owner,
-            kind: DeadlineKind::SessionLock,
-            revision,
-        };
-        crate::server::session_lock::handle_deadline(
-            core.server_borrow(),
-            DueDeadline {
-                owner: DeadlineOwner::Role,
-                ..due
-            },
-        );
-        crate::server::session_lock::handle_deadline(
-            core.server_borrow(),
-            DueDeadline {
-                kind: DeadlineKind::ServerTidy,
-                ..due
-            },
-        );
-        crate::server::session_lock::handle_deadline(core.server_borrow(), due);
+        Sessions::new(fixture.mux()).sync_lock(key, 30);
         assert!(
-            mux.deadlines()
-                .is_armed(owner, DeadlineKind::SessionLock)
+            fixture
+                .mux()
+                .deadlines()
+                .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock)
         );
-        mux.with_registry(|registry| {
-            assert_eq!(
-                registry
-                    .session(key)
-                    .unwrap()
-                    .attached(),
-                0
-            )
-        });
-    }
-
-    #[test]
-    fn stale_session_slot_deadline_does_not_resolve_or_dispatch() {
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let fixture = RegisteredSession::new(1);
-        let old_key = fixture.key();
-        let core = fixture.core();
-        let mux = core.mux_borrow();
-        let old_order = mux.with_registry(|registry| {
-            registry
-                .session(old_key)
-                .unwrap()
-                .lock_deadline_order()
-                .unwrap()
-        });
-        let now = Instant::now();
-        let mut deadlines = Deadlines::default();
-        deadlines.register(DeadlineOwner::Session(old_key), DeadlineKind::SessionLock, old_order, now);
-        let cutoff = deadlines.revision_cutoff();
-        let due = deadlines
-            .pop_due(now, cutoff)
-            .unwrap();
-
-        let old_owner = mux
-            .with_registry_mut(|registry| registry.remove_session(old_key))
-            .unwrap();
-        drop(old_owner);
-        let replacement_key = insert_session(core, 1);
-        assert_eq!(
-            replacement_key
-                .data()
-                .slot(),
-            old_key
-                .data()
-                .slot()
+        let mux = fixture.mux();
+        mux.deadlines()
+            .remove_owner(DeadlineOwner::Session(key));
+        assert!(
+            !mux.deadlines()
+                .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock)
         );
-        assert_ne!(
-            replacement_key
-                .data()
-                .generation(),
-            old_key
-                .data()
-                .generation()
-        );
-
-        assert!(mux.with_registry(|registry| {
-            registry
-                .session(old_key)
-                .is_none()
-        }));
-        crate::server::session_lock::handle_deadline(core.server_borrow(), due);
-
-        let owner = mux
-            .with_registry_mut(|registry| registry.remove_session(replacement_key))
-            .unwrap();
-        drop(owner);
     }
 
     #[test]
     fn deferred_free_rechecks_references_before_removing_registry_owner() {
-        let _options = global_options_guard();
-        let fixture = RegisteredSession::new(0);
-        let mux = fixture
-            .core()
-            .mux_borrow();
+        let fixture = MuxFixture::bare();
+        let key = insert_session(fixture.mux(), 0);
+        let mux = fixture.mux();
         mux.with_registry_mut(|registry| {
             let session = registry
-                .session_mut(fixture.key())
+                .session_mut(key)
                 .unwrap();
             session.rename(BString::from(b"deferred-test"));
             *session.options_mut() = OptionStore::new(Some(crate::config::options::OptionScope::SESSION));
         });
         let sessions = Sessions::new(mux);
-        sessions.pin(fixture.key(), b"test");
-        drop(sessions.take_reclaimable_session(fixture.key()));
+        sessions.pin(key, b"test");
+        drop(sessions.take_reclaimable_session(key));
         assert!(
             mux.with_registry(|registry| registry
-                .session(fixture.key())
+                .session(key)
                 .is_some()),
             "pinned session {:?} was reclaimed",
-            fixture.key()
+            key
         );
 
-        sessions.unpin(fixture.key(), b"test");
-        let mut cutoff = fixture
-            .core()
-            .deferred_free_turn_cutoff(64);
+        sessions.unpin(key, b"test");
+        let mut cutoff = mux
+            .deferred_frees()
+            .turn_cutoff(64);
         assert_eq!(cutoff, 1);
         assert_eq!(
-            fixture
-                .core()
-                .pop_deferred_free(&mut cutoff),
-            Some(DeferredFree::Session(fixture.key()))
+            mux.deferred_frees()
+                .pop(&mut cutoff),
+            Some(DeferredFree::Session(key))
         );
         assert_eq!(
-            fixture
-                .core()
-                .pop_deferred_free(&mut cutoff),
+            mux.deferred_frees()
+                .pop(&mut cutoff),
             None
         );
-        drop(sessions.take_reclaimable_session(fixture.key()));
+        drop(sessions.take_reclaimable_session(key));
         assert!(
             mux.with_registry(|registry| registry
-                .session(fixture.key())
+                .session(key)
                 .is_none()),
             "unpinned session {:?} was retained",
-            fixture.key()
+            key
         );
-        drop(sessions.take_reclaimable_session(fixture.key()));
+        drop(sessions.take_reclaimable_session(key));
     }
 }

@@ -198,20 +198,40 @@ impl PaneCloseSet {
     }
 }
 
+/// Test hooks other crates' tests use as well, so they sit outside `mod tests`; nothing here is widened for them.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::PaneCloseSet;
+    use crate::kernel::model_key::PaneKey;
+
+    /// The pane whose captured endpoint slots this barrier retires.
+    pub fn pane(close: &PaneCloseSet) -> PaneKey {
+        close.pane
+    }
+
+    /// Whether retirement has begun, as opposed to the barrier still being polled for its first start.
+    pub fn started(close: &PaneCloseSet) -> bool {
+        close.started
+    }
+
+    /// Whether this barrier's retirement failure has already been reported once.
+    pub fn failure_reported(close: &PaneCloseSet) -> bool {
+        close.failure_reported
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
     use crate::kernel::model_key::WindowKey;
     use crate::mux::ModelRegistry;
+    use crate::mux::test_support::MuxFixture;
+    use crate::mux::test_support::window_empty;
     use crate::mux::window::pane_records::PaneRecords;
-    use crate::mux::window::test_support::window_empty;
     use crate::mux::window::window_close_set::WindowCloseSet;
     use crate::mux::window::window_pending_lifecycle::{WindowPendingLifecycle, WindowQueuedAction};
-    use crate::mux::window::{PaneRecordsMut, Panes, Windows, window_pane_request_server_destroy};
+    use crate::mux::window::{PaneRecordsMut, Panes, Windows};
     use crate::process::{PaneProcessRecord, PaneProcessRegistry};
-    use crate::runtime::flow::ResourceEpoch;
-    use crate::server::ServerIo;
-    use crate::ui::prompt::Prompt;
 
     mod lifecycle {
         use super::*;
@@ -266,270 +286,10 @@ pub(super) mod tests {
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
 
-        pub(crate) mod teardown_order {
-            use super::*;
-            use crate::events::{Events, probe};
-            use crate::runtime::{IoTaskKind, TaskFailure, TaskMetadata};
-            use crate::ui::pane::prompt::PanePrompt;
-            use crate::ui::prompt::options::PromptOptions;
-            use crate::ui::prompt::{
-                PromptContinuation, PromptKind, PromptResult, continuation::probe::PromptProbe,
-            };
-            use std::cell::RefCell;
-            use std::rc::Rc;
-
-            /// Retains a real, independently joined task barrier without extending descriptor ownership.
-            pub(crate) fn block_retirement(
-                io: &mut ServerIo<'_>,
-                source: ResourceEpoch,
-            ) -> tokio::task::JoinHandle<()> {
-                let io = io.io();
-                let metadata = TaskMetadata::new(source, IoTaskKind::Pollable);
-                assert!(crate::runtime::test_support::reserve_task(io.resources_mut(), metadata).is_ok());
-                let task = tokio::task::spawn_local(std::future::pending::<()>());
-                crate::runtime::test_support::track_reserved_task(io.resources_mut(), task.id(), metadata);
-                task
-            }
-
-            pub(crate) async fn settle_barrier(io: &mut ServerIo<'_>, task: tokio::task::JoinHandle<()>) {
-                let io = io.io();
-                let id = task.id();
-                task.abort();
-                let error = tokio::time::timeout(Duration::from_secs(1), task)
-                    .await
-                    .unwrap()
-                    .unwrap_err();
-                assert!(error.is_cancelled());
-                assert!(
-                    io.resources_mut()
-                        .observe_task_failure(id, TaskFailure::Cancelled)
-                        .is_ok()
-                );
-            }
-
-            /// Given a blocked server close and queued action, when it fails repeatedly then recovers,
-            /// then the same started barrier/action survives, reports once and never releases, calls back or unpins on failure.
-            #[test]
-            fn failed_pane_close_retains_started_barrier_action_and_pins_until_same_action_recovers() {
-                crate::app::driver::run_role(|| async {
-                    // Given
-                    let owner = crate::app::core::test_support::test_core();
-                    let root = owner.shared_state();
-                    let mux = root.mux_borrow();
-                    let (_, key, _) = crate::mux::layout::test_support::split_window(&root, 81, 24);
-                    let (pty, mut pty_peer) = UnixStream::pair().unwrap();
-                    pty_peer
-                        .set_nonblocking(true)
-                        .unwrap();
-                    mux.with_registry_and_pane_process_mut(|registry, processes| {
-                        let pane = registry
-                            .pane_mut(key)
-                            .unwrap();
-                        processes
-                            .get_mut(key)
-                            .unwrap()
-                            .io_mut()
-                            .install_endpoint(NativeEndpoint::create(pty.into(), true, true));
-                        pane.record_exit_status(
-                            processes
-                                .get_mut(key)
-                                .unwrap()
-                                .process_mut(),
-                            1 << 8,
-                        );
-                        pane.options_mut()
-                            .set_number(b"remain-on-exit", 0);
-                    });
-                    let log = Rc::new(RefCell::new(Vec::new()));
-                    let callback_log = Rc::clone(&log);
-                    let ui = root.ui_borrow();
-                    let prompt = Prompt::new(
-                        ui.prompt(),
-                        PromptOptions {
-                            continuation: Some(PromptContinuation::Probe(PromptProbe::new(
-                                Box::new(|_, _, _, _| PromptResult::PROMPT_CONTINUE),
-                                Some(Box::new(move || {
-                                    callback_log
-                                        .borrow_mut()
-                                        .push("prompt on_free")
-                                })),
-                            ))),
-                            ..Default::default()
-                        },
-                    );
-                    ui.with_pane_ui_mut(key, |ui| {
-                        ui.install_prompt(
-                            prompt,
-                            Rc::new(PanePrompt::new(None, PromptKind::PROMPT_TYPE_INVALID)),
-                        )
-                    });
-                    let callback_log = Rc::clone(&log);
-                    let sink = Events::new(
-                        root.events_borrow()
-                            .dispatch(),
-                    )
-                    .add_sink(
-                        b"pane-exited",
-                        probe::sink(move |event| {
-                            let mux = event
-                                .server()
-                                .mux();
-                            mux.with_pane_process(key, |record| {
-                                assert!(
-                                    record
-                                        .io()
-                                        .endpoint()
-                                        .is_none()
-                                )
-                            });
-                            callback_log
-                                .borrow_mut()
-                                .push("PaneExited");
-                        }),
-                    );
-                    let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                    let source = mux
-                        .with_pane_process_mut(key, |record| {
-                            let endpoint = record
-                                .io_mut()
-                                .endpoint_mut()
-                                .unwrap();
-                            let mut io = driver.io_context();
-                            let (resources, ready) = io
-                                .io()
-                                .resources_and_endpoint_ready();
-                            endpoint.open(resources, ready);
-                            endpoint
-                                .source()
-                                .unwrap()
-                        })
-                        .unwrap();
-                    let task = block_retirement(&mut driver.io_context(), source);
-                    window_pane_request_server_destroy(mux, key, true);
-                    Panes::enqueue_pane_lifecycle(mux, key, PaneCloseAction::PipeClose);
-                    let pending_address = mux.with_registry(|registry| {
-                        std::ptr::from_ref(
-                            registry
-                                .pane(key)
-                                .unwrap()
-                                .pending_lifecycle()
-                                .unwrap(),
-                        )
-                    });
-
-                    // When / Then
-                    for label in ["first failure retains action", "repeat failure retains reported barrier"] {
-                        assert!(
-                            Panes::new(mux)
-                                .step_pane_lifecycle(
-                                    key,
-                                    driver
-                                        .io_context()
-                                        .io()
-                                        .resources_mut()
-                                )
-                                .is_none()
-                        );
-                        assert_eq!(ui.with_pane_ui(key, |ui| ui.has_prompt()), Some(true));
-                        mux.with_registry_and_pane_process_mut(|registry, processes| {
-                            let pane = registry
-                                .pane_mut(key)
-                                .unwrap();
-                            let pending = pane
-                                .pending_lifecycle_mut()
-                                .unwrap();
-                            assert_eq!(std::ptr::from_ref(&*pending), pending_address);
-                            let close = pending.take_close();
-                            assert!(close.started && close.failure_reported);
-                            assert_eq!(close.pane, key);
-                            pending.restore_close(close);
-                            assert!(matches!(
-                                pending.action(),
-                                Some(PaneCloseAction::ServerDestroy {
-                                    notify: true
-                                })
-                            ));
-                            let queued = pending.take_queued();
-                            assert!(matches!(queued.front(), Some(PaneCloseAction::PipeClose)));
-                            assert_eq!(queued.len(), 1);
-                            let io = processes
-                                .get(key)
-                                .unwrap()
-                                .io();
-                            for action in queued {
-                                pane.enqueue_lifecycle(io, action);
-                            }
-                            assert_eq!(
-                                processes
-                                    .get(key)
-                                    .unwrap()
-                                    .io()
-                                    .endpoint()
-                                    .unwrap()
-                                    .source(),
-                                Some(source)
-                            );
-                            assert_eq!(registry.pane_pins(key), Some(1));
-                        });
-                        assert_eq!(
-                            pty_peer
-                                .read(&mut [0])
-                                .unwrap_err()
-                                .kind(),
-                            ErrorKind::WouldBlock
-                        );
-                        assert!(!driver.has_deferred_frees());
-                        log.borrow_mut()
-                            .push(label);
-                    }
-                    assert_eq!(
-                        *log.borrow(),
-                        ["first failure retains action", "repeat failure retains reported barrier"]
-                    );
-                    settle_barrier(&mut driver.io_context(), task).await;
-                    crate::command::pane_lifecycle::dispatch_lifecycle(
-                        root.command_borrow(),
-                        &mut driver.io_context(),
-                    );
-                    assert_eq!(
-                        pty_peer
-                            .read(&mut [0])
-                            .unwrap(),
-                        0
-                    );
-                    assert_eq!(mux.with_registry(|registry| registry.pane_pins(key)), Some(0));
-                    assert!(driver.has_deferred_frees());
-                    log.borrow_mut()
-                        .push("same action completes then unpins");
-                    assert_eq!(
-                        *log.borrow(),
-                        [
-                            "first failure retains action",
-                            "repeat failure retains reported barrier",
-                            "PaneExited",
-                            "prompt on_free",
-                            "same action completes then unpins"
-                        ]
-                    );
-                    driver.dispatch_deferred_frees();
-                    Events::new(
-                        root.events_borrow()
-                            .dispatch(),
-                    )
-                    .remove_sink(sink);
-                    driver
-                        .shutdown()
-                        .await
-                        .unwrap();
-                })
-                .unwrap();
-            }
-        }
-
         /// A registered pane in a window with independently opened PTY and pipe endpoints.
         pub(crate) fn open_pane(
-            core: &crate::app::core::CoreState,
-            io: &mut ServerIo<'_>,
+            mux: crate::mux::MuxBorrow<'_>,
+            io: &mut crate::runtime::test_support::HarnessIo<'_>,
             window: WindowKey,
         ) -> (PaneKey, [UnixStream; 2]) {
             let (pty_socket, pty_peer) = UnixStream::pair().expect("PTY socket");
@@ -539,7 +299,6 @@ pub(super) mod tests {
                     .expect("bounded peer read");
             }
             let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
-            let mux = core.mux_borrow();
             let pane = Pane::new(mux, window, 0, 0, settings).0;
             let mut record = PaneProcessRecord::default();
             let stream = record.io_mut();
@@ -590,20 +349,17 @@ pub(super) mod tests {
         #[test]
         fn window_close_set_retires_every_endpoint_before_release() {
             // Given
-            crate::app::driver::run_role(|| async {
-                let core = crate::app::core::test_support::test_core();
-                let window = core
-                    .mux_borrow()
-                    .with_registry_mut(|registry| {
-                        registry
-                            .window_registry_mut()
-                            .create_window(window_empty())
-                    });
-                let root = core.shared_state();
-                let mux = root.mux_borrow();
-                let mut driver = crate::app::driver::RoleDriver::start(core).expect("test driver");
-                let (first, mut first_peers) = open_pane(&root, &mut driver.io_context(), window);
-                let (second, mut second_peers) = open_pane(&root, &mut driver.io_context(), window);
+            crate::runtime::test_support::run_local(|| async {
+                let fixture = MuxFixture::bare();
+                let mux = fixture.mux();
+                let window = mux.with_registry_mut(|registry| {
+                    registry
+                        .window_registry_mut()
+                        .create_window(window_empty())
+                });
+                let mut driver = crate::runtime::test_support::EndpointHarness::start().expect("test driver");
+                let (first, mut first_peers) = open_pane(mux, &mut driver.io_context(), window);
+                let (second, mut second_peers) = open_pane(mux, &mut driver.io_context(), window);
                 let mut close = mux.with_registry_and_pane_process(|registry, processes| {
                     WindowCloseSet::new(vec![
                         PaneCloseSet::from_owner(
@@ -708,19 +464,16 @@ pub(super) mod tests {
         #[test]
         fn pipe_close_set_keeps_the_pty_open() {
             // Given
-            crate::app::driver::run_role(|| async {
-                let core = crate::app::core::test_support::test_core();
-                let window = core
-                    .mux_borrow()
-                    .with_registry_mut(|registry| {
-                        registry
-                            .window_registry_mut()
-                            .create_window(window_empty())
-                    });
-                let root = core.shared_state();
-                let mux = root.mux_borrow();
-                let mut driver = crate::app::driver::RoleDriver::start(core).expect("test driver");
-                let (key, [mut pty_peer, mut pipe_peer]) = open_pane(&root, &mut driver.io_context(), window);
+            crate::runtime::test_support::run_local(|| async {
+                let fixture = MuxFixture::bare();
+                let mux = fixture.mux();
+                let window = mux.with_registry_mut(|registry| {
+                    registry
+                        .window_registry_mut()
+                        .create_window(window_empty())
+                });
+                let mut driver = crate::runtime::test_support::EndpointHarness::start().expect("test driver");
+                let (key, [mut pty_peer, mut pipe_peer]) = open_pane(mux, &mut driver.io_context(), window);
                 pty_peer
                     .set_nonblocking(true)
                     .expect("nonblocking PTY peer");
@@ -809,19 +562,16 @@ pub(super) mod tests {
         #[test]
         fn completion_retains_the_queue_and_next_action_captures_remaining_endpoints() {
             // Given
-            crate::app::driver::run_role(|| async {
-                let core = crate::app::core::test_support::test_core();
-                let window = core
-                    .mux_borrow()
-                    .with_registry_mut(|registry| {
-                        registry
-                            .window_registry_mut()
-                            .create_window(window_empty())
-                    });
-                let root = core.shared_state();
-                let mux = root.mux_borrow();
-                let mut driver = crate::app::driver::RoleDriver::start(core).expect("test driver");
-                let (key, _peers) = open_pane(&root, &mut driver.io_context(), window);
+            crate::runtime::test_support::run_local(|| async {
+                let fixture = MuxFixture::bare();
+                let mux = fixture.mux();
+                let window = mux.with_registry_mut(|registry| {
+                    registry
+                        .window_registry_mut()
+                        .create_window(window_empty())
+                });
+                let mut driver = crate::runtime::test_support::EndpointHarness::start().expect("test driver");
+                let (key, _peers) = open_pane(mux, &mut driver.io_context(), window);
                 mux.with_registry_and_pane_process_mut(|registry, processes| {
                     let pane = registry
                         .pane_mut(key)

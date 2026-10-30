@@ -4,15 +4,24 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 
-# Unit tests run in the root package's `unit` target, which compiles the whole tree as one crate.
+# Unit tests run in this crate's own lib target (docs/test-placement-design.md).
 [lib]
 path = "lib.rs"
-test = false
 bench = false
+
+[features]
+# `resource_probe::test_support` (the probe trace fixture) for other crates' unit tests; only dev-dependencies enable
+# it. The fixture finds the repository through the test harness; both exist only in the recording build.
+test-support = ["soma-runtime/test-support", "dep:soma-test-harness"]
 
 # Only the recording build reads the runtime census; ordinary builds compile the empty twin and link nothing.
 [target.'cfg(soma_internal_resource_probe)'.dependencies]
 soma-runtime.workspace = true
+soma-test-harness = { workspace = true, optional = true }
+
+[target.'cfg(soma_internal_resource_probe)'.dev-dependencies]
+soma-runtime = { workspace = true, features = ["test-support"] }
+soma-test-harness.workspace = true
 
 [lints]
 workspace = true

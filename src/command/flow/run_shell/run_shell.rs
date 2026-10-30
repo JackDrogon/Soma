@@ -286,6 +286,27 @@ fn cmd_run_shell_start(command: CommandBorrow<'_>, key: RunShellKey, io: &mut Se
     finish_prepared_run_shell(command, key, client, item, prepared);
 }
 
+/// The private run-shell steps tests above command drive directly, re-exported by `command::test_support`.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_hooks {
+    pub use super::super::run_shell_state::RunShellInit;
+    use crate::command::CommandBorrow;
+    use crate::kernel::model_key::RunShellKey;
+    use crate::server::ServerIo;
+
+    /// Stores a request built from `init` (`RunShellState::new` in the run-shell store), returning its key.
+    pub fn insert(command: CommandBorrow<'_>, init: RunShellInit) -> RunShellKey {
+        command
+            .run_shells()
+            .with_registry_mut(|shells| shells.insert(super::super::run_shell_state::RunShellState::new(init)))
+    }
+
+    /// `cmd_run_shell_start`.
+    pub fn cmd_run_shell_start(command: CommandBorrow<'_>, key: RunShellKey, io: &mut ServerIo<'_>) {
+        super::cmd_run_shell_start(command, key, io);
+    }
+}
+
 /// Instantiates and enqueues prepared tmux commands before resuming the item and releasing both owners.
 /// Parsing and reporting run outside the request store borrow and may reenter command execution.
 fn finish_prepared_run_shell(
@@ -438,253 +459,5 @@ pub(crate) fn complete(command: CommandBorrow<'_>, output: &[u8], wait_status_bi
         clients
             .queue()
             .continue_item(item);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::app::driver::{RoleDriver, run_role};
-    use crate::client::test_support::{register_test_client, session};
-    use crate::command::queue::cmdq_next;
-    use crate::command::target::FindState;
-    use crate::command::test_support::{recorded_runs, recording_command};
-    use crate::kernel::DeferredFree;
-    use crate::kernel::target::ResolvedTarget;
-    use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-    use std::rc::Rc;
-
-    #[derive(Clone, Copy)]
-    enum ReleasePath {
-        Complete,
-        Cancel,
-        FailedLaunch,
-        Shutdown,
-    }
-
-    #[test]
-    fn release_witness_normal_completion() {
-        release_witness(ReleasePath::Complete);
-    }
-
-    #[test]
-    fn release_witness_cancellation() {
-        release_witness(ReleasePath::Cancel);
-    }
-
-    #[test]
-    fn release_witness_failed_launch() {
-        release_witness(ReleasePath::FailedLaunch);
-    }
-
-    #[test]
-    fn release_witness_shutdown() {
-        release_witness(ReleasePath::Shutdown);
-    }
-
-    /// Real queue, owner and last pins witness the release boundary without running a server.
-    fn release_witness(path: ReleasePath) {
-        run_role(|| async move {
-            // Step 1: retain the final session/client pins and block a real queue item.
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let command = core.command_borrow();
-            let clients = core.client_borrow();
-            let mux = core.mux_borrow();
-            crate::command::test_support::initialize_options(&core);
-            let session = session(&core, b"job-release");
-            Sessions::new(mux).pin(session, b"release witness");
-            let client = register_test_client(&core, b"job-release");
-            let pin = clients
-                .with_clients_mut(|clients| clients.retain(client))
-                .unwrap();
-            crate::client::ClientView::new(clients, client).release();
-            clients.with_clients_mut(|clients| assert!(clients.detach_client(client)));
-            let item = clients
-                .admission()
-                .append(None, crate::command::test_support::waiting_command(&core));
-            let continued = Rc::new(crate::queue::QueueState::default());
-            clients
-                .admission()
-                .append(None, recording_command(&core, Rc::clone(&continued), b"continued"));
-            let mut target = FindState::default();
-            target.import_target(ResolvedTarget {
-                session: Some(session),
-                ..ResolvedTarget::EMPTY
-            });
-            let key = command
-                .run_shells()
-                .with_registry_mut(|shells| {
-                    shells.insert(RunShellState::new(RunShellInit {
-                        client: Some(pin),
-                        command: Some(BString::from(if matches!(path, ReleasePath::Complete) {
-                            b":".as_slice()
-                        } else {
-                            b"exec sleep 30".as_slice()
-                        })),
-                        prepared: None,
-                        cwd: BString::from(b"/"),
-                        item: Some(item),
-                        target,
-                        pane: None,
-                        flags: JobFlags::empty(),
-                    }))
-                });
-            let mut cutoff = core.deferred_free_turn_cutoff(64);
-            while core
-                .pop_deferred_free(&mut cutoff)
-                .is_some()
-            {}
-            let mut driver = RoleDriver::start(owner).unwrap();
-            assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 0);
-            assert_eq!(
-                clients
-                    .queue()
-                    .running(crate::queue::QueueOwner::Global),
-                None
-            );
-            assert_eq!(mux.with_registry(|models| models.session_pins(session)), Some(1));
-            assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(1));
-
-            // Step 2: launch, then select the existing completion/cancellation boundary.
-            if matches!(path, ReleasePath::FailedLaunch) {
-                crate::process::job_kill_all(
-                    driver
-                        .io_context()
-                        .process_io()
-                        .jobs_mut(),
-                );
-            }
-            cmd_run_shell_start(command, key, &mut driver.io_context());
-            if !matches!(path, ReleasePath::FailedLaunch) {
-                assert!(
-                    command
-                        .run_shells()
-                        .with_registry_mut(|shells| {
-                            shells
-                                .get_mut(key)
-                                .is_some()
-                        })
-                );
-                assert_eq!(mux.with_registry(|models| models.session_pins(session)), Some(1));
-                assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(1));
-                if matches!(path, ReleasePath::Cancel) {
-                    let mut io = driver.io_context();
-                    let io = io.process_io();
-                    let job = io
-                        .jobs()
-                        .ids()[0];
-                    io.jobs_mut()
-                        .close(job);
-                    assert!(
-                        command
-                            .run_shells()
-                            .with_registry_mut(|shells| {
-                                shells
-                                    .get_mut(key)
-                                    .is_some()
-                            })
-                    );
-                } else if matches!(path, ReleasePath::Shutdown) {
-                    tokio::time::timeout(Duration::from_secs(3), driver.close_pending_owners())
-                        .await
-                        .unwrap()
-                        .unwrap();
-                }
-                tokio::time::timeout(Duration::from_secs(3), async {
-                    let mut reaped = false;
-                    loop {
-                        if !reaped {
-                            match waitpid(None, Some(WaitPidFlag::WNOHANG)).unwrap() {
-                                WaitStatus::Exited(pid, code) => {
-                                    crate::process::job_check_died(
-                                        driver
-                                            .io_context()
-                                            .process_io()
-                                            .jobs_mut(),
-                                        pid.as_raw(),
-                                        code << 8,
-                                    );
-                                    reaped = true;
-                                }
-                                WaitStatus::Signaled(pid, signal, _) => {
-                                    crate::process::job_check_died(
-                                        driver
-                                            .io_context()
-                                            .process_io()
-                                            .jobs_mut(),
-                                        pid.as_raw(),
-                                        signal as i32,
-                                    );
-                                    reaped = true;
-                                }
-                                WaitStatus::StillAlive => {}
-                                other => panic!("unexpected child status: {other:?}"),
-                            }
-                        }
-                        driver
-                            .dispatch_signal_turn(|_, _| {})
-                            .unwrap();
-                        driver
-                            .dispatch_io_turn()
-                            .unwrap();
-                        driver.dispatch_jobs();
-                        if reaped && {
-                            let mut io = driver.io_context();
-                            io.process_io()
-                                .jobs()
-                                .is_empty()
-                        } {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(1)).await;
-                    }
-                })
-                .await
-                .unwrap();
-            }
-
-            // Step 3: finalization returns pins in C order; only completion/failure continues the item.
-            assert_eq!(
-                recorded_runs(&continued, b"continued"),
-                0,
-                "continuation must not execute inline with release"
-            );
-            assert!(
-                command
-                    .run_shells()
-                    .with_registry_mut(|shells| {
-                        shells
-                            .get_mut(key)
-                            .is_none()
-                    })
-            );
-            assert_eq!(mux.with_registry(|models| models.session_pins(session)), Some(0));
-            assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(0));
-            let mut cutoff = core.deferred_free_turn_cutoff(64);
-            assert_eq!(core.pop_deferred_free(&mut cutoff), Some(DeferredFree::Session(session)));
-            assert_eq!(core.pop_deferred_free(&mut cutoff), Some(DeferredFree::Client(client)));
-            assert_eq!(core.pop_deferred_free(&mut cutoff), None);
-            let completes = matches!(path, ReleasePath::Complete | ReleasePath::FailedLaunch);
-            assert_eq!(
-                clients
-                    .queue()
-                    .running(crate::queue::QueueOwner::Global),
-                completes.then_some(item)
-            );
-            cmdq_next(command, None, &mut driver.io_context());
-            assert_eq!(recorded_runs(&continued, b"continued"), usize::from(completes));
-            if !completes {
-                clients
-                    .queue()
-                    .continue_item(item);
-                cmdq_next(command, None, &mut driver.io_context());
-            }
-            driver
-                .shutdown()
-                .await
-                .unwrap();
-        })
-        .unwrap();
     }
 }

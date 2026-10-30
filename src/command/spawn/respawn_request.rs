@@ -368,10 +368,10 @@ fn run_respawn_request(command: CommandBorrow<'_>, request: &mut OwnedRespawnReq
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::test_support::test_core;
-    use crate::app::driver::{RoleDriver, run_role};
+    use crate::command::test_support::test_core;
+    use crate::command::test_support::{IoFixture, run_role};
     use crate::mux::session::Sessions;
-    use crate::mux::test_support::{quiet_window, session_init};
+    use crate::mux::test_support::{model_registry, quiet_window, session_init};
     use std::num::NonZeroU64;
 
     /// All three consumers return pins even when their queue item has already disappeared.
@@ -380,7 +380,7 @@ mod tests {
         run_role(|| async {
             let core = test_core();
             let session = crate::server::session_lifecycle::create_session(core.server_borrow(), session_init());
-            let window = quiet_window(&core);
+            let window = quiet_window(core.mux_borrow());
             Sessions::new(core.mux_borrow())
                 .link_window(session, window, 0)
                 .unwrap();
@@ -391,11 +391,11 @@ mod tests {
                         registry
                             .window_usage(window)
                             .unwrap(),
-                        registry.session_pins(session),
+                        model_registry::session_pins(registry, session),
                     )
                 });
             let root = core.shared_state();
-            let mut driver = RoleDriver::start(core).unwrap();
+            let mut driver = IoFixture::start(core).unwrap();
             let stale = QueueItemId::from_raw(NonZeroU64::new(u64::MAX).unwrap());
             for consumer in 0..3 {
                 let request = OwnedRespawnRequest::pin(
@@ -439,7 +439,7 @@ mod tests {
                                     .pins
                             )
                         );
-                        assert_eq!(registry.session_pins(session), before.1);
+                        assert_eq!(model_registry::session_pins(registry, session), before.1);
                     });
             }
             driver

@@ -189,23 +189,24 @@ pub(crate) mod tests {
             use super::*;
             use crate::command::queue::cmdq_next;
             use crate::command::test_support::drain_global_queue;
-            use crate::config::test_support::finish_loading;
+            use crate::command::test_support::finish_loading;
 
             #[test]
             fn selection_client_pin_is_released_for_empty_and_failed_reads() {
-                crate::app::driver::run_role(|| async {
-                    let owner = crate::app::core::test_support::test_core();
-                    crate::command::test_support::initialize_options(&owner);
+                crate::command::test_support::run_role(|| async {
+                    let owner = crate::command::test_support::test_core();
+                    crate::command::test_support::initialize_options(owner.mux_borrow());
                     let root = owner.shared_state();
                     let core = root.as_ref();
                     let clients = core.client_borrow();
-                    let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                    finish_loading(core, &mut driver.io_context());
-                    let client = crate::client::test_support::register_test_client(core, b"selection");
+                    let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                    finish_loading(core.command_borrow(), &mut driver.io_context());
+                    let client =
+                        crate::command::test_support::root::clients::register_test_client(core, b"selection");
                     for failed in [false, true] {
                         let item = clients
                             .admission()
-                            .append(None, crate::command::test_support::waiting_command(core));
+                            .append(None, crate::command::test_support::waiting_command(core.client_borrow()));
                         assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
                         let pin = clients
                             .with_clients_mut(|clients| clients.retain(client))
@@ -240,13 +241,13 @@ pub(crate) mod tests {
             /// Given a failed read with a raw-byte path, when completed, then the error is recorded and no buffer appears.
             #[test]
             fn failed_reads_keep_path() {
-                crate::app::driver::run_role(|| async {
+                crate::command::test_support::run_role(|| async {
                     // Given
-                    let core = crate::app::core::test_support::test_core();
+                    let core = crate::command::test_support::test_core();
                     let root = core.shared_state();
-                    let mut driver = crate::app::driver::RoleDriver::start(core).unwrap();
+                    let mut driver = crate::command::test_support::IoFixture::start(core).unwrap();
                     let core = root.as_ref();
-                    finish_loading(core, &mut driver.io_context());
+                    finish_loading(core.command_borrow(), &mut driver.io_context());
                     let globals = core
                         .mux_borrow()
                         .globals();
@@ -257,7 +258,7 @@ pub(crate) mod tests {
                     let item = core
                         .client_borrow()
                         .admission()
-                        .append(None, crate::command::test_support::empty_command(core));
+                        .append(None, crate::command::test_support::empty_command(core.client_borrow()));
                     let mut completion = LoadBufferCompletion {
                         client: None,
                         item,
@@ -308,11 +309,11 @@ pub(crate) mod tests {
             #[test]
             fn empty_files_skip_raw_bytes_survive() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
+                let core = crate::command::test_support::test_core();
                 let item = core
                     .client_borrow()
                     .admission()
-                    .append(None, crate::command::test_support::empty_command(&core));
+                    .append(None, crate::command::test_support::empty_command(core.client_borrow()));
 
                 // When / Then
                 let mut completion = LoadBufferCompletion {
@@ -352,25 +353,27 @@ pub(crate) mod tests {
 
             #[test]
             fn clients_that_die_or_detach_during_set_do_not_publish() {
-                use crate::events::{Events, probe};
+                use crate::events::Events;
                 use crate::kernel::client_flags::ClientFlags;
+                use crate::server::test_support::probe;
                 use std::rc::Rc;
 
-                crate::app::driver::run_role(|| async {
-                    let owner = crate::app::core::test_support::test_core();
-                    crate::command::test_support::initialize_options(&owner);
+                crate::command::test_support::run_role(|| async {
+                    let owner = crate::command::test_support::test_core();
+                    crate::command::test_support::initialize_options(owner.mux_borrow());
                     let root = owner.shared_state();
                     let core = root.as_ref();
-                    let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                    finish_loading(core, &mut driver.io_context());
-                    let session = crate::client::test_support::session(core, b"selection");
+                    let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                    finish_loading(core.command_borrow(), &mut driver.io_context());
+                    let session = crate::command::test_support::root::clients::session(core, b"selection");
                     let clients = core.client_borrow();
                     for detach in [false, true] {
-                        let client = crate::client::test_support::register_test_client_with_session(
-                            core,
-                            b"selection",
-                            session,
-                        );
+                        let client =
+                            crate::command::test_support::root::clients::register_test_client_with_session(
+                                core,
+                                b"selection",
+                                session,
+                            );
                         let pin = clients.with_clients_mut(|clients| {
                             let pin = clients
                                 .retain(client)
@@ -386,7 +389,7 @@ pub(crate) mod tests {
                         });
                         let item = clients
                             .admission()
-                            .append(None, crate::command::test_support::waiting_command(core));
+                            .append(None, crate::command::test_support::waiting_command(core.client_borrow()));
                         let event = crate::kernel::key_event::KeyEvent {
                             client: Some(client),
                             ..Default::default()
@@ -398,7 +401,10 @@ pub(crate) mod tests {
                         ));
                         clients
                             .admission()
-                            .append(None, synthetic_command(core, &TAIL, &[], Some(Rc::clone(&events))));
+                            .append(
+                                None,
+                                synthetic_command(core.client_borrow(), &TAIL, &[], Some(Rc::clone(&events))),
+                            );
                         assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
                         let sink = Events::new(
                             core.events_borrow()

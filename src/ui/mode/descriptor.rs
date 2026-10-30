@@ -69,8 +69,8 @@ impl WindowModeDescriptor {
     }
 }
 
-#[cfg(not(test))]
-pub(crate) mod probe {
+#[cfg(not(any(test, feature = "test-support")))]
+pub mod probe {
     use super::WindowModeDescriptor;
     use crate::format::FormatTree;
     use crate::kernel::model_key::PaneKey;
@@ -117,12 +117,15 @@ pub(crate) mod probe {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod probe {
+/// Test modes with fixture callbacks, for this crate's tests and other crates' tests. The key handler is type-erased:
+/// key input belongs to command, which owns the handler's type (`command::interaction::mode::dispatch`), so ui does
+/// not name the context above it; every other callback takes ui's own inputs.
+#[cfg(any(test, feature = "test-support"))]
+pub mod probe {
+    use std::any::Any;
     use std::{fmt, ptr};
 
     use super::WindowModeDescriptor;
-    use crate::command::interaction::mode::dispatch::ModeKeyCallback;
     use crate::format::FormatTree;
     use crate::kernel::model_key::PaneKey;
     use crate::ui::mode::panes::WindowPanesFlags;
@@ -130,7 +133,9 @@ pub(crate) mod probe {
     use crate::ui::pane_ui_state::PaneUiState;
     use std::{cell::RefCell, rc::Rc};
 
+    /// A fixture VIEW callback: ui's own mode inputs plus per-callback arguments.
     type ModeCallback<Args, Output = ()> = for<'a> fn(&mut ModeCtx<'a>, Args) -> Output;
+    /// A fixture format callback, reading fixture state through [`ModeFormatContext`].
     type ModeFormatsCallback = fn(&ModeFormatContext<'_>, &mut FormatTree);
 
     /// Fixture identity preserves the descriptor's original static address semantics.
@@ -138,7 +143,8 @@ pub(crate) mod probe {
     pub struct ModeProbe(&'static ModeFixture);
 
     impl ModeProbe {
-        pub(crate) fn fixture(self) -> &'static ModeFixture {
+        /// The static fixture this mode kind names.
+        pub fn fixture(self) -> &'static ModeFixture {
             self.0
         }
     }
@@ -166,24 +172,24 @@ pub(crate) mod probe {
     }
 
     /// Explicit fixture state access, without a root or a mode-dispatch lifetime.
-    pub(crate) struct ModeFormatContext<'a> {
+    pub struct ModeFormatContext<'a> {
         panes: &'a PaneUiState,
         pane: PaneKey,
     }
 
     impl<'a> ModeFormatContext<'a> {
         /// Returns the pane state borrow retained for this format callback.
-        pub(crate) fn panes(&self) -> &'a PaneUiState {
+        pub fn panes(&self) -> &'a PaneUiState {
             self.panes
         }
 
         /// Returns the pane whose mode formats are being expanded.
-        pub(crate) fn pane(&self) -> PaneKey {
+        pub fn pane(&self) -> PaneKey {
             self.pane
         }
 
         /// Clones fixture state before releasing the companion borrow; the type matches its initializer.
-        pub(crate) fn state<T: 'static>(&self) -> Rc<RefCell<T>> {
+        pub fn state<T: 'static>(&self) -> Rc<RefCell<T>> {
             self.panes
                 .assert_unborrowed();
             let records = self
@@ -203,20 +209,20 @@ pub(crate) mod probe {
     }
 
     /// Independent callback witnesses whose descriptor uses the production storage type.
-    pub(crate) struct ModeFixture {
+    pub struct ModeFixture {
         descriptor: WindowModeDescriptor,
         free: ModeCallback<()>,
         resize: Option<ModeCallback<(u32, u32)>>,
         update: Option<ModeCallback<()>>,
         style_changed: Option<ModeCallback<()>>,
-        key: Option<ModeKeyCallback>,
+        key: Option<&'static (dyn Any + Send + Sync)>,
         key_table: Option<ModeCallback<(), &'static str>>,
         formats: Option<ModeFormatsCallback>,
     }
 
     impl ModeFixture {
         /// Binds callbacks to a self-referencing static fixture, keeping its identity stable.
-        pub(crate) const fn new(
+        pub const fn new(
             this: &'static ModeFixture,
             name: &'static str,
             flags: WindowPanesFlags,
@@ -239,8 +245,8 @@ pub(crate) mod probe {
             &self.descriptor
         }
 
-        /// Returns the optional fixture key handler for command dispatch.
-        pub fn key(&self) -> Option<ModeKeyCallback> {
+        /// Returns the optional fixture key handler, which command dispatch recovers by its type.
+        pub fn key(&self) -> Option<&'static (dyn Any + Send + Sync)> {
             self.key
         }
 
@@ -254,9 +260,9 @@ pub(crate) mod probe {
             self.update = update;
         }
 
-        /// Sets the key witness during static fixture initialization.
-        pub const fn set_key(&mut self, key: Option<ModeKeyCallback>) {
-            self.key = key;
+        /// Sets the key witness during static fixture initialization: a `static` holding the command's key handler.
+        pub const fn set_key(&mut self, key: &'static (dyn Any + Send + Sync)) {
+            self.key = Some(key);
         }
 
         /// Sets the format witness during static fixture initialization.
@@ -265,6 +271,7 @@ pub(crate) mod probe {
         }
     }
 
+    /// Runs the fixture's teardown; fixtures never ask for an unzoom, redraw or pin release.
     pub(crate) fn free(probe: ModeProbe, context: &mut ModeCtx<'_>) -> ModeFreed {
         (probe
             .fixture()
@@ -272,6 +279,7 @@ pub(crate) mod probe {
         ModeFreed::default()
     }
 
+    /// Runs the fixture's resize witness, if it set one.
     pub(crate) fn resize(probe: ModeProbe, context: &mut ModeCtx<'_>, size: (u32, u32)) {
         if let Some(callback) = probe
             .fixture()
@@ -281,6 +289,7 @@ pub(crate) mod probe {
         }
     }
 
+    /// Runs the fixture's update witness, if it set one.
     pub(crate) fn update(probe: ModeProbe, context: &mut ModeCtx<'_>) {
         if let Some(callback) = probe
             .fixture()
@@ -290,6 +299,7 @@ pub(crate) mod probe {
         }
     }
 
+    /// Runs the fixture's style-change witness, if it set one.
     pub(crate) fn style_changed(probe: ModeProbe, context: &mut ModeCtx<'_>) {
         if let Some(callback) = probe
             .fixture()
@@ -299,6 +309,7 @@ pub(crate) mod probe {
         }
     }
 
+    /// Runs the fixture's format witness, if it set one, with only the pane state it may read.
     pub(crate) fn formats(probe: ModeProbe, panes: &PaneUiState, pane: PaneKey, tree: &mut FormatTree) {
         if let Some(callback) = probe
             .fixture()
@@ -314,6 +325,7 @@ pub(crate) mod probe {
         }
     }
 
+    /// The fixture's key table, if it set a key-table witness.
     pub(crate) fn key_table(probe: ModeProbe, context: &mut ModeCtx<'_>) -> Option<&'static str> {
         probe
             .fixture()
@@ -321,6 +333,7 @@ pub(crate) mod probe {
             .map(|callback| callback(context, ()))
     }
 
+    /// The fixture's own descriptor, whose static address is the fixture's identity.
     pub(crate) fn metadata(probe: ModeProbe) -> &'static WindowModeDescriptor {
         &probe
             .fixture()

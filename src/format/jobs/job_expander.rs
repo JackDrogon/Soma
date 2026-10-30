@@ -231,21 +231,23 @@ impl<'e, 'tree, 'core> JobExpander<'e, 'tree, 'core> {
 #[cfg(test)]
 mod tests {
     use super::{ExpandFlags, Expander, FormatFlags, JobExpander};
+    use crate::format::test_support::FormatFixture;
     use crate::format::{FormatTag, FormatTree};
 
     /// Given a time-expanded status tree, when a job command expands, then time, nested jobs and cycles are disabled.
     #[test]
     fn commands_suppress_time_nested_jobs_and_cycle_frames() {
         // Given
-        let core = crate::app::core::test_support::test_core();
-        let mut tree = FormatTree::new(core.format_borrow(), None, None, FormatTag::None, FormatFlags::STATUS);
+        let fixture = FormatFixture::new();
+        let mut tree = FormatTree::new(fixture.borrow(), None, None, FormatTag::None, FormatFlags::STATUS);
         let mut expander = Expander::new(&mut tree, ExpandFlags::TIME);
         let command = b"printf %% #{A:frame} #(printf nested)";
         // When
         let output = JobExpander::new(&mut expander).output(command);
         // Then
         assert!(output.is_empty(), "new job unexpectedly had output {output:?}");
-        core.format_borrow()
+        fixture
+            .borrow()
             .jobs()
             .with_registry(|jobs| {
                 let keys: Vec<_> = jobs

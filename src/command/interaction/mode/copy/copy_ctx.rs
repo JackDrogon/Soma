@@ -970,6 +970,24 @@ fn queue_copy_job(
         .append(None, batch);
 }
 
+/// The private copy-job step tests above command drive directly, re-exported by `command::test_support`.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_hooks {
+    use crate::command::CommandBorrow;
+    use crate::kernel::model_key::SessionKey;
+    use bstr::BString;
+
+    /// `queue_copy_job`.
+    pub fn queue_copy_job(
+        command: CommandBorrow<'_>,
+        session: Option<SessionKey>,
+        shell_command: BString,
+        bytes: Vec<u8>,
+    ) {
+        super::queue_copy_job(command, session, shell_command, bytes);
+    }
+}
+
 /// Commits copy-mode storage in phases so deletion observers still see the expected old buffer.
 fn commit_paste_buffer(
     command: CommandBorrow<'_>,
@@ -1008,174 +1026,8 @@ fn fire_paste_notice(command: CommandBorrow<'_>, notice: BufferNotice) {
 
 #[cfg(test)]
 mod tests {
-    mod jobs {
-        use super::super::*;
-        use crate::app::core::test_support::test_core;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::app::test_support::new_run_root;
-        use crate::command::queue::cmdq_next;
-        use crate::mux::test_support::register_session;
-        use crate::process::{job_kill_all, job_still_running};
-        use std::process::Command;
-        use std::sync::Arc;
-
-        const CHILD_ENV: &str = "SOMA_COPY_JOB_CHILD";
-
-        fn in_sandbox(test: &str, scenario: impl FnOnce()) {
-            if std::env::var_os(CHILD_ENV).is_some() {
-                scenario();
-                return;
-            }
-            let root = new_run_root("copy-job");
-            let root = std::fs::canonicalize(root).unwrap();
-            let mut child = Command::new("/usr/bin/timeout");
-            child.args([
-                "--signal=TERM",
-                "--kill-after=1s",
-                "10s",
-                "/usr/bin/bwrap",
-                "--unshare-all",
-                "--die-with-parent",
-                "--new-session",
-                "--ro-bind",
-                "/",
-                "/",
-                "--tmpfs",
-                "/tmp",
-                "--proc",
-                "/proc",
-                "--dev",
-                "/dev",
-                "--bind",
-            ]);
-            child
-                .arg(&root)
-                .arg(&root);
-            child.args([
-                "--clearenv",
-                "--setenv",
-                "PATH",
-                "/bin:/usr/bin",
-                "--setenv",
-                CHILD_ENV,
-                "1",
-                "--chdir",
-            ]);
-            child
-                .arg(&root)
-                .arg(std::env::current_exe().unwrap());
-            let name = format!("command::interaction::mode::copy::copy_ctx::tests::jobs::{test}");
-            child.args(["--exact", &name, "--nocapture", "--test-threads=1"]);
-            let output = child
-                .output()
-                .expect("failed to run isolated copy-job scenario");
-            assert!(
-                output
-                    .status
-                    .success(),
-                "copy-job scenario failed: {output:?}"
-            );
-        }
-
-        fn exercise_start(with_session: bool, reject_start: bool) {
-            run_role(|| async {
-                let owner = test_core();
-                let core = owner.shared_state();
-                let root = Arc::downgrade(&core);
-                let session = register_session(&core, 0, b"copy", 1);
-                let mut driver = RoleDriver::start(owner).unwrap();
-                let target = with_session.then_some(session);
-                queue_copy_job(
-                    core.command_borrow(),
-                    target,
-                    BString::from(b"/bin/cat"),
-                    b"copy\0\xff\n".to_vec(),
-                );
-                let pending_pins = if with_session { 2 } else { 1 };
-                assert_eq!(
-                    core.mux_borrow()
-                        .with_registry(|registry| registry.session_pins(session)),
-                    Some(pending_pins)
-                );
-                let mut io = driver.io_context();
-                assert!(
-                    io.process_io()
-                        .jobs()
-                        .is_empty(),
-                    "copy job started before its queue callback"
-                );
-                if reject_start {
-                    job_kill_all(
-                        driver
-                            .io_context()
-                            .process_io()
-                            .jobs_mut(),
-                    );
-                }
-                assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
-                assert_eq!(
-                    core.mux_borrow()
-                        .with_registry(|registry| registry.session_pins(session)),
-                    Some(1)
-                );
-                {
-                    let mut context = driver.io_context();
-                    let io = context.process_io();
-                    assert_eq!(
-                        io.jobs()
-                            .ids()
-                            .len(),
-                        usize::from(!reject_start)
-                    );
-                    assert_eq!(job_still_running(io.jobs()), 0, "copy job lost NOWAIT");
-                }
-                // No await has run the transport or reaped the child: release precedes job completion.
-                assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
-                driver
-                    .close_pending_owners()
-                    .await
-                    .unwrap();
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-                drop(driver);
-                drop(core);
-                assert!(
-                    root.upgrade()
-                        .is_none()
-                );
-            })
-            .unwrap();
-        }
-
-        #[test]
-        fn successful_start_releases_the_pin_before_job_completion() {
-            in_sandbox("successful_start_releases_the_pin_before_job_completion", || {
-                exercise_start(true, false)
-            });
-        }
-        #[test]
-        fn rejected_start_releases_the_pin_and_completes_the_callback() {
-            in_sandbox("rejected_start_releases_the_pin_and_completes_the_callback", || {
-                exercise_start(true, true)
-            });
-        }
-        #[test]
-        fn sessionless_starts_never_pin_an_unrelated_session() {
-            in_sandbox("sessionless_starts_never_pin_an_unrelated_session", || {
-                exercise_start(false, false);
-            });
-        }
-        #[test]
-        fn sessionless_rejected_starts_never_pin_an_unrelated_session() {
-            in_sandbox("sessionless_rejected_starts_never_pin_an_unrelated_session", || {
-                exercise_start(false, true);
-            });
-        }
-    }
     use super::*;
-    use crate::emulator::test_support::input::PaneFixture;
+    use crate::command::test_support::root::PaneFixture;
     use crate::language::Args;
     use crate::ui::mode::copy::mode::{WINDOW_COPY_MODE, window_copy_with_current_mode};
 

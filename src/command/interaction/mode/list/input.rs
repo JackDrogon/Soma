@@ -745,29 +745,157 @@ pub(crate) fn run_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::app::core::test_support::test_core;
-    use crate::emulator::test_support::input::PaneFixture;
+    use crate::command::test_support::CommandFixture;
+    use crate::command::test_support::prompt_probe as probe;
+    use crate::command::test_support::root::PaneFixture;
+    use crate::command::test_support::test_core;
     use crate::kernel::key::KeyModifiers;
     use crate::ui::mode::Modes;
-    use crate::ui::mode::list::{ModePane, ObjectTag, TreeItem, test_support};
+    use crate::ui::mode::list::{ObjectTag, TreeItem, test_support};
     use crate::ui::prompt::options::PromptOptions;
-    use crate::ui::prompt::{PromptIdentity, PromptResult, continuation::probe};
+    use crate::ui::prompt::{PromptIdentity, PromptResult};
+    use crate::ui::test_support as U;
     use std::cell::Cell;
 
-    fn two_rows(core: &CoreState) -> ModeTree {
+    /// A named session using the real safe creation API, with status and locking disabled.
+    fn registered_session(
+        core: &crate::command::test_support::CommandFixture,
+        name: &[u8],
+    ) -> crate::kernel::model_key::SessionKey {
+        let mut options = Box::new(crate::config::options::OptionStore::new(Some(
+            crate::config::options::OptionScope::SESSION,
+        )));
+        options.set_number(b"status", 0);
+        options.set_number(b"lock-after-time", 0);
+        crate::server::session_lifecycle::create_session(
+            core.server_borrow(),
+            crate::mux::session::SessionInit {
+                prefix: None,
+                name: Some(name),
+                cwd: None,
+                environment: Box::default(),
+                options,
+                termios: None,
+            },
+        )
+    }
+
+    mod selection {
+        use super::*;
+        use crate::kernel::target::ResolvedTarget;
+        use crate::ui::mode::tree::WINDOW_TREE_MODE;
+        use crate::ui::mode::tree::window_tree_mode_state::WindowTreeModeState;
+
+        /// Given two window rows and their pane children, when swapping up and down, then only sibling windows move.
+        #[test]
+        fn swap_keys_skip_children_and_stop_at_session_boundaries() {
+            // Given
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            let mux = core.mux_borrow();
+            let session = super::registered_session(core, b"swap-keys");
+            let panes = [0, 1].map(|_| {
+                let window = crate::server::window_lifecycle::create_window(core.server_borrow(), 40, 12, 0, 0);
+                let pane = crate::server::pane_create::add_pane(
+                    core.server_borrow(),
+                    window,
+                    None,
+                    0,
+                    Default::default(),
+                );
+                crate::server::layout_fix::init(core.server_borrow(), window, pane);
+                pane
+            });
+            let windows = panes.map(|pane| {
+                mux.with_registry(|registry| {
+                    registry
+                        .pane(pane)
+                        .unwrap()
+                        .window_key()
+                        .unwrap()
+                })
+            });
+            let links = [0, 1].map(|index| {
+                crate::server::session_links::attach(core.server_borrow(), session, windows[index], index as i32)
+                    .unwrap()
+            });
+            let target = mux.with_registry_mut(|registry| {
+                registry
+                    .session_mut(session)
+                    .unwrap()
+                    .set_current_key(Some(links[0]));
+                ResolvedTarget {
+                    session: Some(session),
+                    winlink: Some(links[0]),
+                    window: Some(windows[0]),
+                    pane: Some(panes[0]),
+                    ..ResolvedTarget::ZEROED
+                }
+            });
+            assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
+                panes[0],
+                None,
+                &WINDOW_TREE_MODE,
+                None,
+                Some(&target),
+                None
+            ));
+            let mode = core
+                .ui_borrow()
+                .with_pane_ui(panes[0], |ui| {
+                    ui.current_mode_id()
+                        .unwrap()
+                })
+                .unwrap();
+            let tree = Modes::new(core.ui_borrow())
+                .with_mode(mode, |context| {
+                    context
+                        .state::<WindowTreeModeState>()
+                        .borrow()
+                        .tree()
+                        .clone()
+                })
+                .unwrap();
+            let tag = ObjectTag::WinLink(links[0]);
+            assert!(tree.set_current(tag));
+            // When / Then
+            for (key, expected) in [('K', windows[0]), ('J', windows[1]), ('J', windows[1]), ('K', windows[0])] {
+                let mut key = Key::from_char(key);
+                crate::command::interaction::mode::list::TreeInput::new(&tree).handle_key(
+                    core.command_borrow(),
+                    None,
+                    &mut key,
+                    None,
+                    None,
+                    None,
+                );
+                let first_window = mux.with_registry(|registry| {
+                    registry
+                        .winlink(links[0])
+                        .unwrap()
+                        .window_key()
+                });
+                assert_eq!(first_window, Some(expected), "swap key={key:?}");
+            }
+        }
+    }
+
+    fn two_rows(core: &CommandFixture) -> ModeTree {
         let tree = test_support::tree();
-        let first = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"first", None, true);
-        let second = tree.add(None, TreeItem::None, ObjectTag::Value(2), b"second", None, true);
-        tree.build_lines(core.ui_borrow(), &[first, second], 0);
+        let first = U::mode_tree::add(&tree, None, TreeItem::None, ObjectTag::Value(1), b"first", None, true);
+        let second = U::mode_tree::add(&tree, None, TreeItem::None, ObjectTag::Value(2), b"second", None, true);
+        U::mode_tree::build_lines(&tree, core.ui_borrow(), &[first, second], 0);
         {
             let mut state = tree
                 .model()
                 .borrow_mut();
             state.set_width(20);
-            state
-                .item_mut(second)
-                .set_key(Key::from_char('2'));
+            U::tree_model::item_mut(&mut state, second).set_key(Key::from_char('2'));
         }
         tree
     }
@@ -789,13 +917,13 @@ mod tests {
                     clients.client_keys()[0],
                     pane.window_key()
                         .unwrap(),
-                    ModePane::new(pane),
+                    U::mode_pane::new(pane),
                 )
             });
         for title in [b"short".as_slice(), b"This title must not reserve width"] {
             let tree = test_support::tree();
-            let row = tree.add(None, TreeItem::None, ObjectTag::Value(1), title, None, true);
-            tree.build_lines(core.ui_borrow(), &[row], 0);
+            let row = U::mode_tree::add(&tree, None, TreeItem::None, ObjectTag::Value(1), title, None, true);
+            U::mode_tree::build_lines(&tree, core.ui_borrow(), &[row], 0);
             tree.model()
                 .borrow_mut()
                 .set_pane(pane);
@@ -818,11 +946,12 @@ mod tests {
                 TreeInput::new(&tree).display_menu(core.command_borrow(), Some(client), 12, 1, false);
                 assert_eq!(
                     core.ui_borrow()
-                        .with_window_ui(window, |ui| ui
-                            .menu()
-                            .unwrap()
-                            .area()
-                            .origin)
+                        .with_window_ui(window, |ui| {
+                            let menu = ui
+                                .menu()
+                                .unwrap();
+                            U::menu_state::area(menu).origin
+                        })
                         .unwrap(),
                     Point {
                         x,
@@ -848,11 +977,11 @@ mod tests {
 
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = &owner.shared_state();
         let ui = core.ui_borrow();
-        crate::command::test_support::initialize_options(core);
-        let session = crate::client::test_support::session(core, b"tree-menu");
+        crate::command::test_support::initialize_options(core.mux_borrow());
+        let session = crate::command::test_support::root::clients::session(core, b"tree-menu");
         let window = crate::server::window_lifecycle::create_window(core.server_borrow(), 80, 24, 0, 0);
         let pane =
             crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
@@ -860,16 +989,22 @@ mod tests {
         let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
         core.mux_borrow()
             .with_registry_mut(|models| {
-                models
-                    .window_mut(window)
-                    .unwrap()
-                    .set_active_key(Some(pane));
+                crate::mux::test_support::window::set_active_key(
+                    models
+                        .window_mut(window)
+                        .unwrap(),
+                    Some(pane),
+                );
                 models
                     .session_mut(session)
                     .unwrap()
                     .set_current_key(Some(link));
             });
-        let client = crate::client::test_support::register_test_client_with_session(core, b"tree-menu", session);
+        let client = crate::command::test_support::root::clients::register_test_client_with_session(
+            core,
+            b"tree-menu",
+            session,
+        );
         let target = core
             .mux_borrow()
             .with_registry(|models| {
@@ -1012,9 +1147,11 @@ mod tests {
     fn disabled_rows_reject_tagging_and_eligible_rows_toggle() {
         let core = test_core();
         let tree = test_support::tree();
-        let disabled = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"disabled", None, true);
-        let eligible = tree.add(None, TreeItem::None, ObjectTag::Value(2), b"eligible", None, true);
-        tree.build_lines(core.ui_borrow(), &[disabled, eligible], 0);
+        let disabled =
+            U::mode_tree::add(&tree, None, TreeItem::None, ObjectTag::Value(1), b"disabled", None, true);
+        let eligible =
+            U::mode_tree::add(&tree, None, TreeItem::None, ObjectTag::Value(2), b"eligible", None, true);
+        U::mode_tree::build_lines(&tree, core.ui_borrow(), &[disabled, eligible], 0);
         tree.disable_tag(disabled);
         for (key, count) in [(Key::from_char('t'), 0), (Key::from_char('t') | KeyModifiers::CTRL, 1)] {
             let mut key = key;
@@ -1157,9 +1294,7 @@ mod tests {
             let second = state
                 .line(1)
                 .item;
-            state
-                .item_mut(second)
-                .set_key(Key::from_char('q'));
+            U::tree_model::item_mut(&mut state, second).set_key(Key::from_char('q'));
         }
         let mut key = Key::from_char('q');
         assert!(!TreeInput::new(&tree).handle_key(core.command_borrow(), None, &mut key, None, None, None));
@@ -1175,7 +1310,7 @@ mod tests {
             core.ui_borrow()
                 .prompt(),
             PromptOptions {
-                continuation: Some(crate::app::test_support::inert_prompt_continuation()),
+                continuation: Some(crate::command::test_support::root::inert_prompt_continuation()),
                 ..PromptOptions::default()
             },
         )));
@@ -1205,7 +1340,7 @@ mod tests {
                 ..PromptOptions::default()
             },
         );
-        *identity.borrow_mut() = Some(prompt.identity());
+        *identity.borrow_mut() = Some(U::prompt::identity(&prompt));
         {
             let mut state = tree
                 .interaction()
@@ -1308,7 +1443,7 @@ mod tests {
             .set_pane(
                 core.mux_borrow()
                     .with_registry(|registry| {
-                        ModePane::new(
+                        U::mode_pane::new(
                             registry
                                 .pane(fixture.pane())
                                 .unwrap(),
@@ -1439,9 +1574,17 @@ mod tests {
         let tree = test_support::tree();
         let mut nodes = Vec::new();
         for tag in 0..3 {
-            nodes.push(tree.add(None, TreeItem::None, ObjectTag::Value(tag), b"node", None, false));
+            nodes.push(U::mode_tree::add(
+                &tree,
+                None,
+                TreeItem::None,
+                ObjectTag::Value(tag),
+                b"node",
+                None,
+                false,
+            ));
         }
-        tree.build_lines(core.ui_borrow(), &nodes, 0);
+        U::mode_tree::build_lines(&tree, core.ui_borrow(), &nodes, 0);
         tree.set_current(ObjectTag::Value(1));
         let mut key = Key::from_char('t');
         TreeInput::new(&tree).handle_key(core.command_borrow(), None, &mut key, None, None, None);
@@ -1470,7 +1613,7 @@ mod tests {
         let client = core
             .client_borrow()
             .with_clients(|clients| clients.client_keys()[0]);
-        crate::client::test_support::install_status_deadline_orders(core, client);
+        crate::command::test_support::root::clients::install_status_deadline_orders(core, client);
         let owner = QueueOwner::Client(client);
         let store = core
             .client_borrow()

@@ -794,6 +794,22 @@ fn live_pane(mux: MuxBorrow<'_>, key: PaneKey) -> Option<(u32, WindowKey)> {
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{MonitorChange, MonitorRef, MonitorSet};
+    use bstr::BStr;
+
+    /// `MonitorRef::with`.
+    pub fn with<R>(monitor: MonitorRef<'_>, read: impl FnOnce(&mut MonitorSet) -> R) -> Option<R> {
+        monitor.with(read)
+    }
+
+    /// `MonitorChange::last`.
+    pub fn last(change: &MonitorChange) -> Option<&BStr> {
+        change.last()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// Removal detaches the set before releasing its retained session, leaving both stores available.
@@ -802,27 +818,43 @@ mod tests {
         use super::{
             DeadlineKind, DeadlineOwner, MonitorNotifyFlags, MonitorRef, MonitorSet, MonitorTargetKind,
         };
-        use crate::app::core::test_support::test_core;
+        use crate::events::test_support::EventsFixture;
         use crate::kernel::model_key::HookMonitorKey;
         use crate::mux::session::Sessions;
-        use crate::mux::session::fixtures::register_session;
+        use crate::mux::test_support::{model_registry, register_session};
         use crate::runtime::build_current_thread;
 
         // Given
         let runtime = build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let core = test_core();
-        let session = register_session(&core, 1, b"monitor-capture", 1);
-        let mux = core.mux_borrow();
+        let fixture = EventsFixture::new();
+        let session = register_session(
+            fixture
+                .borrow()
+                .mux(),
+            1,
+            b"monitor-capture",
+            1,
+        );
+        let mux = fixture
+            .borrow()
+            .mux();
         let key = MonitorSet::for_session(
             Sessions::new(mux),
-            core.monitor_borrow()
+            fixture
+                .borrow()
+                .monitors()
                 .monitors(),
             mux.deadlines(),
             Some(session),
             HookMonitorKey::from_parts(1, 1).unwrap(),
         );
-        let monitor = MonitorRef::new(core.monitor_borrow(), key);
+        let monitor = MonitorRef::new(
+            fixture
+                .borrow()
+                .monitors(),
+            key,
+        );
         monitor.subscribe(
             b"capture",
             MonitorTargetKind::MONITOR_SESSION,
@@ -830,7 +862,7 @@ mod tests {
             b"value",
             MonitorNotifyFlags::INITIAL,
         );
-        assert_eq!(mux.with_registry(|models| models.session_pins(session)), Some(2));
+        assert_eq!(mux.with_registry(|models| model_registry::session_pins(models, session)), Some(2));
         assert!(
             mux.deadlines()
                 .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
@@ -840,14 +872,18 @@ mod tests {
         monitor.remove();
 
         // Then
-        crate::app::core::test_support::with_monitors_mut(&core, |monitors| {
+        fixture.with_monitors_mut(|monitors| {
             assert!(
                 monitors
                     .get_mut(key)
                     .is_none()
             );
             mux.with_registry(|models| {
-                assert_eq!(models.session_pins(session), Some(1), "monitor session pin outlived its owner");
+                assert_eq!(
+                    model_registry::session_pins(models, session),
+                    Some(1),
+                    "monitor session pin outlived its owner"
+                );
             });
         });
         assert!(
@@ -860,13 +896,13 @@ mod tests {
                 .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
         );
         monitor.remove();
-        assert_eq!(mux.with_registry(|models| models.session_pins(session)), Some(1));
+        assert_eq!(mux.with_registry(|models| model_registry::session_pins(models, session)), Some(1));
     }
 
     mod monitor_registry {
         use std::cell::RefCell;
 
-        use crate::app::{CoreOwner, core::test_support::test_core};
+        use crate::events::test_support::EventsFixture;
         use crate::kernel::model_key::{HookMonitorKey, MonitorKey};
         use bstr::BString;
 
@@ -903,7 +939,7 @@ mod tests {
         /// The runtime is declared last so it outlives the deadlines the set arms, and
         /// every operation that can arm one runs inside it.
         struct MonitorFixture {
-            core: CoreOwner,
+            events: EventsFixture,
             reports: RefCell<Vec<Report>>,
             key: MonitorKey,
             destroyed: bool,
@@ -916,19 +952,27 @@ mod tests {
                     .enable_time()
                     .build()
                     .expect("monitor fixture runtime");
-                let core = test_core();
+                let events = EventsFixture::new();
                 let reports = RefCell::new(Vec::new());
                 let key = MonitorSet::for_session(
-                    Sessions::new(core.mux_borrow()),
-                    core.monitor_borrow()
+                    Sessions::new(
+                        events
+                            .borrow()
+                            .mux(),
+                    ),
+                    events
+                        .borrow()
+                        .monitors()
                         .monitors(),
-                    core.mux_borrow()
+                    events
+                        .borrow()
+                        .mux()
                         .deadlines(),
                     None,
                     HookMonitorKey::from_parts(1, 1).unwrap(),
                 );
                 Self {
-                    core,
+                    events,
                     reports,
                     key,
                     destroyed: false,
@@ -939,8 +983,9 @@ mod tests {
             /// The set the fixture's key names, with the state kept private in the monitor module.
             fn with<R>(&self, read: impl FnOnce(&mut MonitorSet) -> R) -> R {
                 MonitorRef::new(
-                    self.core
-                        .monitor_borrow(),
+                    self.events
+                        .borrow()
+                        .monitors(),
                     self.key,
                 )
                 .with(read)
@@ -952,8 +997,9 @@ mod tests {
                     .runtime
                     .enter();
                 MonitorRef::new(
-                    self.core
-                        .monitor_borrow(),
+                    self.events
+                        .borrow()
+                        .monitors(),
                     self.key,
                 )
                 .subscribe(
@@ -978,8 +1024,9 @@ mod tests {
             /// go on to use the key it left behind.
             fn destroy(&mut self) {
                 MonitorRef::new(
-                    self.core
-                        .monitor_borrow(),
+                    self.events
+                        .borrow()
+                        .monitors(),
                     self.key,
                 )
                 .remove();
@@ -988,8 +1035,9 @@ mod tests {
 
             fn check(&mut self, name: &str, value: &[u8]) {
                 let change = MonitorRef::new(
-                    self.core
-                        .monitor_borrow(),
+                    self.events
+                        .borrow()
+                        .monitors(),
                     self.key,
                 )
                 .check_value(
@@ -997,7 +1045,8 @@ mod tests {
                     MonitorObservation::Session,
                     (None, None, None),
                     BString::from(value),
-                    self.core
+                    self.events
+                        .borrow()
                         .turn_clock()
                         .now(),
                 );
@@ -1016,8 +1065,9 @@ mod tests {
             fn drop(&mut self) {
                 if !self.destroyed {
                     MonitorRef::new(
-                        self.core
-                            .monitor_borrow(),
+                        self.events
+                            .borrow()
+                            .monitors(),
                         self.key,
                     )
                     .remove();
@@ -1041,8 +1091,9 @@ mod tests {
             // When
             for item in MonitorRef::new(
                 fixture
-                    .core
-                    .monitor_borrow(),
+                    .events
+                    .borrow()
+                    .monitors(),
                 fixture.key,
             )
             .subscriptions(|_| true)
@@ -1054,15 +1105,17 @@ mod tests {
                 if item.name == b"a" {
                     MonitorRef::new(
                         fixture
-                            .core
-                            .monitor_borrow(),
+                            .events
+                            .borrow()
+                            .monitors(),
                         fixture.key,
                     )
                     .remove_subscription(b"z");
                     MonitorRef::new(
                         fixture
-                            .core
-                            .monitor_borrow(),
+                            .events
+                            .borrow()
+                            .monitors(),
                         fixture.key,
                     )
                     .subscribe(
@@ -1080,8 +1133,9 @@ mod tests {
             assert_eq!(
                 MonitorRef::new(
                     fixture
-                        .core
-                        .monitor_borrow(),
+                        .events
+                        .borrow()
+                        .monitors(),
                     fixture.key
                 )
                 .fire_count(b"m\xff"),
@@ -1093,13 +1147,18 @@ mod tests {
         #[test]
         fn report_rechecks_later_subscription_without_overwriting_replacement_history() {
             let mut fixture = MonitorFixture::new();
-            crate::command::test_support::initialize_options(&fixture.core);
+            crate::config::test_support::install_non_command_defaults(
+                fixture
+                    .events
+                    .borrow()
+                    .mux()
+                    .globals(),
+            );
             fixture
-                .core
-                .mux_borrow()
-                .with_registry_mut(|models| {
-                    crate::command::test_support::insert_session(models, b"before", 0, 0)
-                });
+                .events
+                .borrow()
+                .mux()
+                .with_registry_mut(|models| crate::mux::test_support::indexed_session(models, b"before", 0, 0));
             fixture.add("a", MonitorNotifyFlags::INITIAL);
             fixture.add("z", MonitorNotifyFlags::INITIAL);
             fixture.check("a", b"prior");
@@ -1113,12 +1172,14 @@ mod tests {
                 .enter();
             let monitor = MonitorRef::new(
                 fixture
-                    .core
-                    .monitor_borrow(),
+                    .events
+                    .borrow()
+                    .monitors(),
                 key,
             );
             let now = fixture
-                .core
+                .events
+                .borrow()
                 .turn_clock()
                 .now();
             let mut scan = monitor.reports(now);
@@ -1187,8 +1248,9 @@ mod tests {
             assert_eq!(
                 MonitorRef::new(
                     fixture
-                        .core
-                        .monitor_borrow(),
+                        .events
+                        .borrow()
+                        .monitors(),
                     key
                 )
                 .fire_count(b"z"),
@@ -1200,131 +1262,22 @@ mod tests {
             assert_eq!(next.last(), Some(bstr::BStr::new(b"replacement-\xff")));
         }
 
-        /// C monitor.c:438,468 reports per target; Rust rechecks the link and formats after each report.
-        #[test]
-        fn all_window_reports_recheck_a_rebound_link_before_the_next_subscription() {
-            let fixture = MonitorFixture::new();
-            let mux = fixture
-                .core
-                .mux_borrow();
-            let _entered = fixture
-                .runtime
-                .enter();
-            let session = mux.with_registry_mut(|models| {
-                crate::command::test_support::insert_session(models, b"session", 0, 0)
-            });
-            let link = crate::command::test_support::link_window(&fixture.core, session, 0, b"original");
-            let replacement = crate::command::test_support::window(
-                &fixture.core,
-                crate::kernel::geometry::Size {
-                    width: 80,
-                    height: 24,
-                },
-            );
-            mux.with_registry_mut(|models| {
-                models
-                    .window_mut(replacement)
-                    .unwrap()
-                    .rename(BString::from(b"replacement"));
-            });
-            let monitor = MonitorRef::new(
-                fixture
-                    .core
-                    .monitor_borrow(),
-                fixture.key,
-            );
-            for name in [b"a", b"z"] {
-                monitor.subscribe(
-                    name,
-                    MonitorTargetKind::MONITOR_ALL_WINDOWS,
-                    -1,
-                    b"#{window_name}",
-                    MonitorNotifyFlags::INITIAL,
-                );
-            }
-            let now = fixture
-                .core
-                .turn_clock()
-                .now();
-            let mut scan = monitor.reports(now);
-            let change = scan
-                .next()
-                .expect("first subscription reports");
-            record_report(
-                &change,
-                &mut fixture
-                    .reports
-                    .borrow_mut(),
-            );
-            assert_eq!(change.name(), b"a");
-            crate::server::window_lifecycle::set_link_window(
-                fixture
-                    .core
-                    .server_borrow(),
-                link,
-                replacement,
-            );
-            let change = scan
-                .next()
-                .expect("next subscription sees the rebound link");
-            record_report(
-                &change,
-                &mut fixture
-                    .reports
-                    .borrow_mut(),
-            );
-            assert!(
-                scan.next()
-                    .is_none()
-            );
-
-            assert_eq!(
-                *fixture
-                    .reports
-                    .borrow(),
-                [
-                    Report {
-                        name: b"a".to_vec(),
-                        value: b"original".to_vec(),
-                        last: None
-                    },
-                    Report {
-                        name: b"z".to_vec(),
-                        value: b"replacement".to_vec(),
-                        last: None
-                    },
-                ]
-            );
-            let replacement_id = mux.with_registry(|models| {
-                models
-                    .window(replacement)
-                    .unwrap()
-                    .id()
-                    .get()
-            });
-            fixture.with(|set| {
-                let history = set
-                    .items_mut()
-                    .find(b"z")
-                    .unwrap()
-                    .windows_mut()
-                    .entries();
-                assert_eq!(history.len(), 1);
-                assert!(history[0].key == key(replacement_id, 0));
-            });
-        }
-
         /// C monitor.c:201,399 reports inline; Rust also rechecks session liveness before the next report.
         #[test]
         fn reports_recheck_session_liveness_before_later_subscriptions() {
             let mut fixture = MonitorFixture::new();
-            crate::command::test_support::initialize_options(&fixture.core);
+            crate::config::test_support::install_non_command_defaults(
+                fixture
+                    .events
+                    .borrow()
+                    .mux()
+                    .globals(),
+            );
             let session = fixture
-                .core
-                .mux_borrow()
-                .with_registry_mut(|models| {
-                    crate::command::test_support::insert_session(models, b"session", 0, 0)
-                });
+                .events
+                .borrow()
+                .mux()
+                .with_registry_mut(|models| crate::mux::test_support::indexed_session(models, b"session", 0, 0));
             fixture.add("a", MonitorNotifyFlags::INITIAL);
             fixture.add("z", MonitorNotifyFlags::INITIAL);
             let _entered = fixture
@@ -1332,13 +1285,15 @@ mod tests {
                 .enter();
 
             let now = fixture
-                .core
+                .events
+                .borrow()
                 .turn_clock()
                 .now();
             let mut scan = MonitorRef::new(
                 fixture
-                    .core
-                    .monitor_borrow(),
+                    .events
+                    .borrow()
+                    .monitors(),
                 fixture.key,
             )
             .reports(now);
@@ -1352,8 +1307,9 @@ mod tests {
                     .borrow_mut(),
             );
             fixture
-                .core
-                .mux_borrow()
+                .events
+                .borrow()
+                .mux()
                 .with_registry_mut(|models| models.detach_session_indices(session));
             assert!(
                 scan.next()
@@ -1373,8 +1329,9 @@ mod tests {
             assert_eq!(
                 MonitorRef::new(
                     fixture
-                        .core
-                        .monitor_borrow(),
+                        .events
+                        .borrow()
+                        .monitors(),
                     fixture.key
                 )
                 .fire_count(b"z"),
@@ -1407,8 +1364,9 @@ mod tests {
             assert_eq!(
                 MonitorRef::new(
                     fixture
-                        .core
-                        .monitor_borrow(),
+                        .events
+                        .borrow()
+                        .monitors(),
                     fixture.key
                 )
                 .fire_count(b"quiet"),
@@ -1501,25 +1459,32 @@ mod tests {
         #[test]
         fn report_delivery_can_remove_its_own_subscription() {
             let mut fixture = MonitorFixture::new();
-            crate::command::test_support::initialize_options(&fixture.core);
+            crate::config::test_support::install_non_command_defaults(
+                fixture
+                    .events
+                    .borrow()
+                    .mux()
+                    .globals(),
+            );
             fixture
-                .core
-                .mux_borrow()
-                .with_registry_mut(|models| {
-                    crate::command::test_support::insert_session(models, b"changed", 0, 0)
-                });
+                .events
+                .borrow()
+                .mux()
+                .with_registry_mut(|models| crate::mux::test_support::indexed_session(models, b"changed", 0, 0));
             fixture.add("self", MonitorNotifyFlags::INITIAL);
             let _entered = fixture
                 .runtime
                 .enter();
             let monitor = MonitorRef::new(
                 fixture
-                    .core
-                    .monitor_borrow(),
+                    .events
+                    .borrow()
+                    .monitors(),
                 fixture.key,
             );
             let now = fixture
-                .core
+                .events
+                .borrow()
                 .turn_clock()
                 .now();
             let mut scan = monitor.reports(now);
@@ -1547,25 +1512,32 @@ mod tests {
         #[test]
         fn report_delivery_can_destroy_its_own_monitor_set() {
             let mut fixture = MonitorFixture::new();
-            crate::command::test_support::initialize_options(&fixture.core);
+            crate::config::test_support::install_non_command_defaults(
+                fixture
+                    .events
+                    .borrow()
+                    .mux()
+                    .globals(),
+            );
             fixture
-                .core
-                .mux_borrow()
-                .with_registry_mut(|models| {
-                    crate::command::test_support::insert_session(models, b"changed", 0, 0)
-                });
+                .events
+                .borrow()
+                .mux()
+                .with_registry_mut(|models| crate::mux::test_support::indexed_session(models, b"changed", 0, 0));
             fixture.add("self", MonitorNotifyFlags::INITIAL);
             let _entered = fixture
                 .runtime
                 .enter();
             let monitor = MonitorRef::new(
                 fixture
-                    .core
-                    .monitor_borrow(),
+                    .events
+                    .borrow()
+                    .monitors(),
                 fixture.key,
             );
             let now = fixture
-                .core
+                .events
+                .borrow()
                 .turn_clock()
                 .now();
             let mut scan = monitor.reports(now);
@@ -1634,8 +1606,9 @@ mod tests {
 
             MonitorRef::new(
                 fixture
-                    .core
-                    .monitor_borrow(),
+                    .events
+                    .borrow()
+                    .monitors(),
                 fixture.key,
             )
             .remove_subscription(b"replace");
@@ -1647,8 +1620,9 @@ mod tests {
             assert_eq!(
                 MonitorRef::new(
                     fixture
-                        .core
-                        .monitor_borrow(),
+                        .events
+                        .borrow()
+                        .monitors(),
                     fixture.key
                 )
                 .fire_count(b"replace"),
@@ -1660,8 +1634,9 @@ mod tests {
         /// The deadline a set arms while it has subscriptions.
         fn subscriptions_armed(fixture: &MonitorFixture) -> bool {
             let mux = fixture
-                .core
-                .mux_borrow();
+                .events
+                .borrow()
+                .mux();
             mux.deadlines()
                 .is_armed(DeadlineOwner::Monitor(fixture.key), DeadlineKind::MonitorSubscriptions)
         }
@@ -1674,15 +1649,25 @@ mod tests {
             let order = fixture.with(|monitor| monitor.deadline_order());
             fixture.add("timer", MonitorNotifyFlags::empty());
             let revision = fixture
-                .core
-                .deadline_revision_cutoff();
+                .events
+                .borrow()
+                .mux()
+                .deadlines()
+                .records()
+                .borrow()
+                .revision_cutoff();
 
             // When / Then
             fixture.add("timer", MonitorNotifyFlags::INITIAL);
             assert_eq!(
                 fixture
-                    .core
-                    .deadline_revision_cutoff(),
+                    .events
+                    .borrow()
+                    .mux()
+                    .deadlines()
+                    .records()
+                    .borrow()
+                    .revision_cutoff(),
                 revision,
                 "replacement reset the timer"
             );
@@ -1690,8 +1675,9 @@ mod tests {
 
             MonitorRef::new(
                 fixture
-                    .core
-                    .monitor_borrow(),
+                    .events
+                    .borrow()
+                    .monitors(),
                 fixture.key,
             )
             .remove_subscription(b"timer");
@@ -1714,8 +1700,9 @@ mod tests {
 
             MonitorRef::new(
                 fixture
-                    .core
-                    .monitor_borrow(),
+                    .events
+                    .borrow()
+                    .monitors(),
                 fixture.key,
             )
             .remove_subscription(b"armed");
@@ -1732,8 +1719,9 @@ mod tests {
             fixture.check(second, b"raw-\xff");
             let monitor = MonitorRef::new(
                 fixture
-                    .core
-                    .monitor_borrow(),
+                    .events
+                    .borrow()
+                    .monitors(),
                 fixture.key,
             );
             let time = monitor.fire_time(b"second");
@@ -1741,7 +1729,8 @@ mod tests {
             assert_eq!(
                 time,
                 fixture
-                    .core
+                    .events
+                    .borrow()
                     .turn_clock()
                     .now(),
                 "fire time differs from the server turn"
@@ -1772,8 +1761,9 @@ mod tests {
             assert!(
                 MonitorRef::new(
                     fixture
-                        .core
-                        .monitor_borrow(),
+                        .events
+                        .borrow()
+                        .monitors(),
                     fixture.key
                 )
                 .with(|_| ())
@@ -1797,8 +1787,9 @@ mod tests {
             {
                 MonitorRef::new(
                     fixture
-                        .core
-                        .monitor_borrow(),
+                        .events
+                        .borrow()
+                        .monitors(),
                     fixture.key,
                 )
                 .subscribe(
@@ -1810,15 +1801,17 @@ mod tests {
                 );
                 MonitorRef::new(
                     fixture
-                        .core
-                        .monitor_borrow(),
+                        .events
+                        .borrow()
+                        .monitors(),
                     fixture.key,
                 )
                 .remove_subscription(b"stale");
                 MonitorRef::new(
                     fixture
-                        .core
-                        .monitor_borrow(),
+                        .events
+                        .borrow()
+                        .monitors(),
                     fixture.key,
                 )
                 .remove();
@@ -1826,8 +1819,9 @@ mod tests {
                 assert_eq!(
                     MonitorRef::new(
                         fixture
-                            .core
-                            .monitor_borrow(),
+                            .events
+                            .borrow()
+                            .monitors(),
                         fixture.key
                     )
                     .fire_count(b"stale"),
@@ -1836,8 +1830,9 @@ mod tests {
                 assert_eq!(
                     MonitorRef::new(
                         fixture
-                            .core
-                            .monitor_borrow(),
+                            .events
+                            .borrow()
+                            .monitors(),
                         fixture.key
                     )
                     .fire_time(b"stale"),
@@ -1847,8 +1842,9 @@ mod tests {
             assert!(
                 MonitorRef::new(
                     fixture
-                        .core
-                        .monitor_borrow(),
+                        .events
+                        .borrow()
+                        .monitors(),
                     fixture.key
                 )
                 .with(|_| ())

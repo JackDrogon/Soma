@@ -21,20 +21,25 @@ src/events/payload/notification_data.rs	nam
 src/format/callbacks/format_table.rs	caf
 src/format/expander.rs	caf
 src/mux/session/session.rs	tio
-src/mux/session/sessions.rs	tio
+# 2026-10-27 LIA-272: the same termios identifier moved with the session-creation test to the server use case.
+src/server/session_lifecycle.rs	tio
 # 2026-10-17 B5a: the same termios identifier moved with spawn_context.rs to the command context.
 src/command/spawn/spawn_context.rs	tio
-crates/soma-text/src/base64.rs	fo
 src/platform/fnmatch.rs	ba
-# Parser test input: a truncated `infinity` must not read as a number.
+# 2026-10-24 LIA-173/LIA-174: the same base64 identifier moved with base64.rs from platform to text, then with text
+# to the standalone crate.
+crates/soma-text/src/base64.rs	fo
+# Parser test input: a truncated `infinity` must not read as a number (moved with text to the standalone crate).
 crates/soma-text/src/float.rs	infinit
-src/process/pane/pane_spawn_data.rs	tio
+# 2026-10-24 LIA-176: the same identifier moved with database.rs to the standalone terminfo crate.
 crates/soma-terminfo/src/database.rs	descriptio
 src/tty/term.rs	KEND
 src/tty/term.rs	RIN
 src/tty/client_tty/tty_command.rs	RIN
 src/tty/client_tty/tty.rs	tio
 src/tty/features.rs	Sxl
+# 2026-10-27 LIA-273: the same sixel capability name moved with the capability-snapshot test to the server use case.
+src/server/client_terminal.rs	Sxl
 src/tty/keys/tables.rs	KEND
 src/tty/keys/key_trie.rs	kend
 src/tty/term.rs	HOM

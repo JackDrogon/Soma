@@ -141,9 +141,9 @@ fn cmd_show_messages_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdRes
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::test_support::register_test_client;
-    use crate::emulator::test_support::input::PaneFixture;
-    use crate::server::client_terminal::create_term;
+    use crate::command::test_support::root::PaneFixture;
+    use crate::command::test_support::root::clients::register_test_client;
+    use crate::server::test_support::client_terminal::create_term;
     use bstr::BString;
 
     /// Given two clients and an unowned term, when listed, then owned terms follow creation order and target keys.

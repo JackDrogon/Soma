@@ -202,6 +202,30 @@ impl ClientRegistry {
     }
 }
 
+/// Test hooks other contexts' tests use; the registry's storage steps are not widened for them.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    use super::ClientRegistry;
+    use crate::client::Client;
+    use crate::kernel::model_key::ClientKey;
+    use crate::kernel::owners::PinError;
+
+    /// `ClientRegistry::insert_client`: stores the owner with its initial pin and accept order.
+    pub fn insert_client(registry: &mut ClientRegistry, value: Client) -> ClientKey {
+        registry.insert_client(value)
+    }
+
+    /// `ClientRegistry::pin_client`.
+    pub fn pin_client(registry: &mut ClientRegistry, key: ClientKey) -> std::result::Result<usize, PinError> {
+        registry.pin_client(key)
+    }
+
+    /// `ClientRegistry::unpin_client`.
+    pub fn unpin_client(registry: &mut ClientRegistry, key: ClientKey) -> std::result::Result<usize, PinError> {
+        registry.unpin_client(key)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::ClientRegistry;

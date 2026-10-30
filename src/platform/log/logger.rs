@@ -332,11 +332,13 @@ mod tests {
     /// Ownership of the logfile (who opens it, how it is written, when its
     /// descriptor goes away) and the output of the native macro entries.
     mod ownership {
+        use soma_test_harness::ChildTest;
         use std::fs;
         use std::os::fd::AsRawFd;
         use std::os::unix::ffi::OsStrExt;
         use std::path::{Path, PathBuf};
-        use std::process::{Command, Output};
+        use std::process::Output;
+        use std::time::Duration;
 
         use rustix::io::{FdFlags, fcntl_getfd};
         use std::io;
@@ -738,22 +740,18 @@ mod tests {
 
         impl Scenario {
             fn run(name: &'static str) -> Self {
-                let run_root = crate::test_support::repo_root()
+                let run_root = soma_test_harness::repo_root()
                     .join("_ref/tmp")
                     .join(format!("log-ownership-{name}-{}", std::process::id()));
                 fs::remove_dir_all(&run_root).ok();
                 fs::create_dir_all(&run_root).expect("failed to create the scenario directory");
 
-                let executable = std::env::current_exe().expect("missing current unit-test executable");
-                let output = Command::new("/usr/bin/timeout")
-                    .args(["--signal=TERM", "--kill-after=1s", "5s"])
-                    .arg(executable)
-                    .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
+                let output = ChildTest::new(CHILD_TEST)
                     .env(CHILD_ENV, name)
                     .env("LC_ALL", "C")
                     .current_dir(&run_root)
-                    .output()
-                    .expect("failed to launch the scenario child");
+                    .timeout(Duration::from_secs(5))
+                    .output();
 
                 Self {
                     name,

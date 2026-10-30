@@ -148,17 +148,16 @@ fn print_to_view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::command::interaction::mode::dispatch::ModeInitCallback;
     use crate::deadline::DeadlineKind;
     use crate::emulator::screen::Screen;
-    use crate::emulator::test_support::input::{PaneFixture, registered_parser_count};
-    use crate::events::{Events, probe};
-    use crate::mux::window::test_support::{TestMode, install_mode_screen};
+    use crate::events::Events;
     use crate::server::pane_mode::reset_pane;
+    use crate::server::test_support::probe;
+    use crate::server::test_support::{PaneFixture, registered_parser_count};
     use crate::ui::mode::copy::copy_mode_state::CopyModeState;
     use crate::ui::mode::descriptor::probe::ModeFixture;
     use crate::ui::mode::panes::WindowPanesFlags;
+    use crate::ui::mode::test_support::{TestMode, install_mode_screen};
     use crate::ui::mode::{ModeCtx, Modes};
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -197,8 +196,9 @@ mod tests {
     static NONSTACK: ModeFixture = ModeFixture::new(&NONSTACK, "nonstack", WindowPanesFlags::NO_STACK, free);
     static REJECTED: ModeFixture = ModeFixture::new(&REJECTED, "rejected", WindowPanesFlags::empty(), free);
 
-    fn attached_client(core: &CoreState, pane: crate::kernel::model_key::PaneKey) -> ClientKey {
-        core.mux_borrow()
+    fn attached_client(server: ServerBorrow<'_>, pane: crate::kernel::model_key::PaneKey) -> ClientKey {
+        server
+            .mux()
             .with_registry_mut(|models| {
                 let window = models
                     .pane(pane)
@@ -210,7 +210,8 @@ mod tests {
                     .unwrap()
                     .set_active(Some(pane));
             });
-        core.client_borrow()
+        server
+            .clients()
             .with_clients(|clients| clients.client_keys()[0])
     }
 
@@ -219,10 +220,11 @@ mod tests {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let fixture = PaneFixture::new(1);
-        let core = fixture.core();
+        let server = fixture
+            .fixture()
+            .borrow();
         let pane = fixture.pane();
-        let client = attached_client(core, pane);
-        let server = core.server_borrow();
+        let client = attached_client(server, pane);
         assert!(pane_mode::enter(
             server,
             pane,
@@ -236,10 +238,10 @@ mod tests {
             },
             false,
         ));
-        let old_state = Modes::new(core.ui_borrow())
+        let old_state = Modes::new(server.ui())
             .with_current(pane, |mode| mode.state::<TestMode>())
             .unwrap();
-        let parsers = registered_parser_count(core);
+        let parsers = registered_parser_count(server);
         let trace = Rc::new(RefCell::new(Vec::new()));
         let mut sinks = Vec::new();
         for name in ["pane-mode-exited", "pane-mode-entered", "pane-mode-changed"] {
@@ -247,7 +249,8 @@ mod tests {
             let old_state = Rc::clone(&old_state);
             sinks.push(
                 Events::new(
-                    core.events_borrow()
+                    server
+                        .events()
                         .dispatch(),
                 )
                 .add_sink(
@@ -294,10 +297,11 @@ mod tests {
                 ("pane-mode-changed", true)
             ]
         );
-        assert_eq!(line(core.format_borrow(), pane, 0), b"first");
+        assert_eq!(line(server.formats(), pane, 0), b"first");
         for sink in sinks {
             Events::new(
-                core.events_borrow()
+                server
+                    .events()
                     .dispatch(),
             )
             .remove_sink(sink);
@@ -310,13 +314,14 @@ mod tests {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let fixture = PaneFixture::new(1);
-        let core = fixture.core();
+        let server = fixture
+            .fixture()
+            .borrow();
         let pane = fixture.pane();
-        let client = attached_client(core, pane);
-        let parsers = registered_parser_count(core);
-        let server = core.server_borrow();
+        let client = attached_client(server, pane);
+        let parsers = registered_parser_count(server);
         print_client(server, Some(client), false, b"first");
-        let ui = core.ui_borrow();
+        let ui = server.ui();
         let (id, state) = Modes::new(ui)
             .with_current(pane, |mode| (mode.id(), mode.state::<CopyModeState>()))
             .unwrap();
@@ -333,7 +338,8 @@ mod tests {
             .into_iter()
             .zip(orders)
         {
-            core.mux_borrow()
+            server
+                .mux()
                 .deadlines()
                 .arm(
                     id.deadline_owner(),
@@ -343,7 +349,7 @@ mod tests {
                 );
         }
         print_client(server, Some(client), false, b"second");
-        let covering = install_mode_screen(core, pane, Screen::default());
+        let covering = install_mode_screen(server.ui(), pane, Screen::default());
         print_client(server, Some(client), false, b"third");
         Modes::new(ui)
             .with_current(pane, |mode| {
@@ -351,10 +357,10 @@ mod tests {
                 assert!(Rc::ptr_eq(&state, &mode.state::<CopyModeState>()));
             })
             .unwrap();
-        assert_eq!(registered_parser_count(core), parsers + 1);
-        assert_eq!(line(core.format_borrow(), pane, 0), b"first");
-        assert_eq!(line(core.format_borrow(), pane, 1), b"second");
-        assert_eq!(line(core.format_borrow(), pane, 2), b"third");
+        assert_eq!(registered_parser_count(server), parsers + 1);
+        assert_eq!(line(server.formats(), pane, 0), b"first");
+        assert_eq!(line(server.formats(), pane, 1), b"second");
+        assert_eq!(line(server.formats(), pane, 2), b"third");
         assert_eq!(
             [
                 state
@@ -372,11 +378,11 @@ mod tests {
             weak.upgrade()
                 .is_none()
         );
-        assert_eq!(registered_parser_count(core), parsers);
+        assert_eq!(registered_parser_count(server), parsers);
         for kind in [DeadlineKind::CopyDrag, DeadlineKind::CopyRefresh] {
             assert!(
-                !core
-                    .mux_borrow()
+                !server
+                    .mux()
                     .deadlines()
                     .is_armed(id.deadline_owner(), kind)
             );
@@ -384,22 +390,22 @@ mod tests {
         assert_eq!(ui.with_pane_ui(pane, |ui| ui.current_mode_id()), Some(Some(covering)));
         reset_pane(server, pane);
         reset_pane(server, pane);
-        assert_eq!(registered_parser_count(core), parsers, "later resets cannot release the view parser again");
+        assert_eq!(
+            registered_parser_count(server),
+            parsers,
+            "later resets cannot release the view parser again"
+        );
     }
 
     #[test]
     fn rejected_and_reentrantly_removed_entries_do_not_replace_or_reinitialize_the_view() {
-        fn reject(_: crate::command::CommandBorrow<'_>, _: &mut ModeCtx<'_>, _: ModeInitArgs<'_>) -> bool {
+        fn reject(_: ServerBorrow<'_>, _: &mut ModeCtx<'_>, _: ModeInitArgs<'_>) -> bool {
             false
         }
-        fn remove(
-            command: crate::command::CommandBorrow<'_>,
-            context: &mut ModeCtx<'_>,
-            args: ModeInitArgs<'_>,
-        ) -> bool {
+        fn remove(server: ServerBorrow<'_>, context: &mut ModeCtx<'_>, args: ModeInitArgs<'_>) -> bool {
             init(context, args);
             let state = context.state::<TestMode>();
-            reset_pane(command.server(), context.pane_key());
+            reset_pane(server, context.pane_key());
             assert!(
                 state
                     .borrow()
@@ -411,24 +417,25 @@ mod tests {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let fixture = PaneFixture::new(1);
-        let core = fixture.core();
+        let server = fixture
+            .fixture()
+            .borrow();
         let pane = fixture.pane();
-        let client = attached_client(core, pane);
-        let server = core.server_borrow();
+        let client = attached_client(server, pane);
         print_client(server, Some(client), false, b"retained");
-        let ui = core.ui_borrow();
+        let ui = server.ui();
         let id = ui
             .with_pane_ui(pane, |ui| ui.current_mode_id())
             .unwrap()
             .unwrap();
-        let parsers = registered_parser_count(core);
-        for initialize in [reject as ModeInitCallback, remove] {
+        let parsers = registered_parser_count(server);
+        for initialize in [reject as fn(ServerBorrow<'_>, &mut ModeCtx<'_>, ModeInitArgs<'_>) -> bool, remove] {
             assert!(!pane_mode::enter(
                 server,
                 pane,
                 None,
                 REJECTED.descriptor(),
-                |context, args| initialize(core.command_borrow(), context, args),
+                |context, args| initialize(server, context, args),
                 ModeInitArgs {
                     item: None,
                     target: None,
@@ -442,11 +449,11 @@ mod tests {
                     .to_vec()),
                 Some(vec![id])
             );
-            assert_eq!(registered_parser_count(core), parsers);
-            assert_eq!(line(core.format_borrow(), pane, 0), b"retained");
+            assert_eq!(registered_parser_count(server), parsers);
+            assert_eq!(line(server.formats(), pane, 0), b"retained");
         }
         print_client(server, Some(client), false, b"after");
-        assert_eq!(line(core.format_borrow(), pane, 1), b"after");
+        assert_eq!(line(server.formats(), pane, 1), b"after");
         reset_pane(server, pane);
     }
 }

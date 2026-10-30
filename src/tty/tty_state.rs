@@ -2,9 +2,9 @@ use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::rc::{Rc, Weak};
 
+use crate::terminfo::tparm::Variables;
 use crate::tty::TermId;
 use crate::tty::term::TermRegistration;
-use crate::terminfo::tparm::Variables;
 
 /// Role-owned terminal diagnostics, debug log and shared parameter variables.
 /// Terminal IDs name list entries; they do not own terminal descriptors.
@@ -76,5 +76,23 @@ impl TtyState {
     /// Lends live restore data without extending the role-owned variable store's lifetime.
     pub(crate) fn weak_tparm_variables(&self) -> Weak<Variables> {
         Rc::downgrade(&self.tparm_variables)
+    }
+}
+
+/// Test hooks other crates' tests use; nothing here is widened for them.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    use super::TtyState;
+    use std::cell::RefCell;
+    use std::fs::File;
+
+    /// `TtyState::set_tty_log`: replaces the owned debug log.
+    pub fn set_tty_log(state: &TtyState, log: Option<File>) {
+        state.set_tty_log(log);
+    }
+
+    /// `TtyState::tty_log`: the debug log cell, lent without borrowing it.
+    pub fn tty_log(state: &TtyState) -> &RefCell<Option<File>> {
+        state.tty_log()
     }
 }

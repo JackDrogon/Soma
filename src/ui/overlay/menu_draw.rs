@@ -84,12 +84,11 @@ pub fn draw_menu(
 mod tests {
     use super::*;
     use crate::emulator::screen::Screen;
-    use crate::emulator::test_support::screen_write::ScreenOptions;
     use crate::kernel::colour::Colour;
+    use crate::ui::test_support::ScreenOptions;
 
     mod drawing {
         use super::*;
-        use crate::client::test_support::register_test_client;
         use crate::kernel::colour::AnsiColour;
         use crate::kernel::key::Key;
         use crate::ui::overlay::menu::MenuItemSpec;
@@ -105,8 +104,8 @@ mod tests {
                 ..crate::kernel::cell::GRID_DEFAULT_CELL
             };
             let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = options.ui();
+            let ui = fixture.borrow();
             let mut screen = Screen::default();
             screen.init(ui.screen_resources(), 40, 7, 0);
             {
@@ -118,8 +117,8 @@ mod tests {
                             writer.put_char(&Cell::default(), b'.');
                         }
                     }
-                    let client = register_test_client(core, b"borderless-menu");
-                    core.client_borrow()
+                    let client = fixture.client(b"borderless-menu");
+                    ui.clients()
                         .with_clients_mut(|clients| {
                             let tty = clients
                                 .client_mut(client)
@@ -134,7 +133,7 @@ mod tests {
                             );
                         });
                     let mut menu = Menu::new(
-                        core.mux_borrow()
+                        ui.mux()
                             .widths(),
                         b"This title must not reserve width",
                     );
@@ -154,8 +153,8 @@ mod tests {
                     writer.cursor_move(Some(2), Some(1), false);
                     draw_menu(
                         &FormatDrawInputs {
-                            style_links: core
-                                .format_borrow()
+                            style_links: ui
+                                .formats()
                                 .style_links(),
                             screen_resources: ui.screen_resources(),
                         },
@@ -229,15 +228,15 @@ mod tests {
         fn disabled_labels_keep_their_style_and_the_cursor_stays_put() {
             // Given
             let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = options.ui();
+            let ui = fixture.borrow();
             let mut screen = Screen::default();
             screen.init(ui.screen_resources(), 40, 8, 0);
             {
                 ui.with_writer(|borrow| {
                     let mut writer = ScreenWriter::start(borrow, &mut screen);
-                    let client = register_test_client(core, b"menu");
-                    core.client_borrow()
+                    let client = fixture.client(b"menu");
+                    ui.clients()
                         .with_clients_mut(|clients| {
                             let tty = clients
                                 .client_mut(client)
@@ -248,7 +247,7 @@ mod tests {
                             tty.set_size(size, tty.cell_pixels());
                         });
                     let mut menu = Menu::new(
-                        core.mux_borrow()
+                        ui.mux()
                             .widths(),
                         b"title",
                     );
@@ -278,8 +277,8 @@ mod tests {
                     // When
                     draw_menu(
                         &FormatDrawInputs {
-                            style_links: core
-                                .format_borrow()
+                            style_links: ui
+                                .formats()
                                 .style_links(),
                             screen_resources: ui.screen_resources(),
                         },

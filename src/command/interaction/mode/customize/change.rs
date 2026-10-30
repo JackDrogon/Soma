@@ -138,15 +138,16 @@ mod tests {
     use crate::kernel::target::ResolvedTarget;
     use crate::ui::mode::list::test_support;
     use crate::ui::prompt::PromptFlags;
+    use crate::ui::test_support as U;
 
     /// Given a new row without a live binding, when unset or reset, then no key table is created.
     #[test]
     fn changes_to_missing_targets_leave_key_tables_empty() {
         // Given
-        let core = crate::app::core::test_support::test_core();
+        let core = crate::command::test_support::test_core();
         let mut state =
             CustomizeModeState::new(test_support::tree(), None, PromptFlags::empty(), ResolvedTarget::ZEROED);
-        let mut item = state.new_item();
+        let mut item = U::customize_mode::new_item(&state);
         item.set_type(CustomizeItemKind::Key);
         // When
         window_customize_change_item(core.command_borrow(), &state, &item);

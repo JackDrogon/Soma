@@ -597,10 +597,10 @@ mod tests {
     use std::os::unix::net::UnixStream;
 
     use super::{CONTROL_BUFFER_LOW, ControlOutputQueue};
-    use crate::client::test_support::register_test_client;
     use crate::control::ControlState;
     use crate::control::control_replies::ControlLine;
     use crate::control::control_state::ControlBlockKind;
+    use crate::control::test_support::ControlFixture;
     use crate::control::transport::ControlOutput;
 
     mod backpressure {
@@ -634,19 +634,25 @@ mod tests {
         state.install_endpoints(None, output);
         let line = ControlLine::new(|writer| writer.bytes(b"%pause %7"));
         state.append_block(ControlBlockKind::Reply(line));
-        let core = crate::app::core::test_support::test_core();
-        let key = register_test_client(&core, b"control-alloc");
-        let store = core
-            .control_borrow()
+        let fixture = ControlFixture::new();
+        let key = fixture.client(b"control-alloc");
+        let store = fixture
+            .borrow()
             .store();
         store.install(key, state);
         ControlOutputQueue::new(
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .clients(),
             store,
-            core.mux_borrow()
+            fixture
+                .borrow()
+                .mux()
                 .mux(),
-            core.mux_borrow()
+            fixture
+                .borrow()
+                .mux()
                 .process(),
             key,
         )

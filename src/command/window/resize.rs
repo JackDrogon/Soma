@@ -156,10 +156,12 @@ mod tests {
 
     mod client_size_selection {
         use super::*;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support::{self, register_test_client_with_flags_and_session};
         use crate::command::queue::cmdq_next;
         use crate::command::target::{FindFlags, FindState};
+        use crate::command::test_support::root::clients::{
+            self as test_support, register_test_client_with_flags_and_session,
+        };
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::config::options::{OPTIONS_TABLE, OptionScope};
         use crate::kernel::client_flags::ClientFlags;
         use crate::kernel::geometry::Size;
@@ -172,11 +174,11 @@ mod tests {
         fn largest_and_smallest_flags_select_client_sizes_and_manual_policy() {
             run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let mux = core.mux_borrow();
-                let mut driver = RoleDriver::start(owner).unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
                 for definition in OPTIONS_TABLE {
                     // Command defaults parse text and would re-enter the borrowed option store.
                     if definition

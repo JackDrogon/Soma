@@ -28,3 +28,10 @@ use soma_ui::ui;
 
 #[path = "mod.rs"]
 pub mod app;
+
+// The fork tests' allocation trap and the allocation counters need the fork-aware allocator as this binary's allocator.
+#[cfg(test)]
+mod test_allocator {
+    #[global_allocator]
+    static ALLOCATOR: soma_test_harness::ForkAwareTestAllocator = soma_test_harness::ForkAwareTestAllocator;
+}

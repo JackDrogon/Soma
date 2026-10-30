@@ -811,7 +811,7 @@ impl ModelRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::test_support::{insert_session, link_window};
+    use crate::mux::test_support::{MuxFixture, indexed_session};
 
     #[test]
     fn public_identity_counters_start_at_zero_and_are_role_local() {
@@ -837,13 +837,14 @@ mod tests {
 
     #[test]
     fn target_liveness_requires_current_model_relationships_not_the_snapshot_index() {
-        let core = crate::app::core::test_support::test_core();
-        let session = core
-            .mux_borrow()
-            .with_registry_mut(|registry| insert_session(registry, b"target", 0, 0));
-        let winlink = link_window(&core, session, 3, b"window");
-        let other_link = link_window(&core, session, 9, b"other");
-        core.mux_borrow()
+        let fixture = MuxFixture::new();
+        let session = fixture
+            .mux()
+            .with_registry_mut(|registry| indexed_session(registry, b"target", 0, 0));
+        let winlink = fixture.link_window(session, 3, b"window");
+        let other_link = fixture.link_window(session, 9, b"other");
+        fixture
+            .mux()
             .with_registry_mut(|registry| {
                 let window = registry
                     .winlink(winlink)

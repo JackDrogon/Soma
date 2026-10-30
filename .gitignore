@@ -1,3 +1,6 @@
 /target/
+# Source modules named `target` (such as `src/command/target/`) are code, not Cargo output; this re-includes them
+# against an unanchored global `target` ignore, which would otherwise hide them from git and from rg.
+!/src/**/target/
 _ref
 .omo

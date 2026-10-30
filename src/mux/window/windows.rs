@@ -1765,16 +1765,12 @@ fn contains_point(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::events::{Events, probe};
     use crate::kernel::geometry::Point;
-    use crate::kernel::model_key::SessionKey;
     use crate::kernel::mux_id::WindowId;
-    use crate::mux::window::{Pane, Panes, Screen, WinLinkMap, test_support};
+    use crate::mux::test_support;
+    use crate::mux::test_support::MuxFixture;
+    use crate::mux::window::{Pane, Panes, Screen};
     use crate::process::PaneProcessRegistry;
-    use crate::server::window_lifecycle::{release_window, remove_link, set_link_window};
-    use crate::server::window_name::set_window_name;
-    use std::sync::Arc;
 
     /// These synchronous flag writes have no callback; pin their effect points without production hooks.
     #[test]
@@ -1850,508 +1846,11 @@ mod tests {
         );
     }
 
-    mod zoom_effects {
-        use super::*;
-        use crate::events::probe;
-        use crate::mux::window::LayoutGeometry;
-        use std::cell::RefCell;
-        use std::rc::Rc;
-
-        /// A real floating leaf above a split, with the same assignment effects as a new float.
-        fn add_float(core: &CoreState, window: WindowKey, after: PaneKey) -> PaneKey {
-            let pane = crate::server::pane_create::add_pane(
-                core.server_borrow(),
-                window,
-                Some(after),
-                0,
-                Default::default(),
-            );
-            let cell = core
-                .mux_borrow()
-                .with_registry_mut(|registry| {
-                    layout_floating_pane(
-                        registry
-                            .window_mut(window)
-                            .unwrap(),
-                        None,
-                        LayoutGeometry {
-                            sx: 18,
-                            sy: 6,
-                            xoff: 4,
-                            yoff: 2,
-                        },
-                    )
-                });
-            crate::server::layout_fix::assign_pane(core.server_borrow(), window, cell, pane, false);
-            core.mux_borrow()
-                .with_registry_mut(|registry| {
-                    registry
-                        .pane_mut(pane)
-                        .unwrap()
-                        .insert_flags(PaneFlags::FLOATOVERZOOM);
-                    registry
-                        .window_mut(window)
-                        .unwrap()
-                        .move_pane_in_z_order(pane, 0);
-                });
-            pane
-        }
-
-        /// Zoom commits precede notifications; invalidation follows them, even for a floating target.
-        #[test]
-        fn zoom_restores_floating_stacking_and_publishes_committed_state_in_order() {
-            for floating_target in [false, true] {
-                for overlay_active in [false, true] {
-                    let core = crate::app::core::test_support::test_core();
-                    let mux = core.mux_borrow();
-                    crate::command::test_support::initialize_options(&core);
-                    let (window, left, right) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-                    let target = if floating_target {
-                        add_float(&core, window, right)
-                    } else {
-                        right
-                    };
-                    let overlay = add_float(&core, window, target);
-                    mux.with_registry_mut(|registry| {
-                        registry
-                            .window_mut(window)
-                            .unwrap()
-                            .set_active_key(Some(if overlay_active { overlay } else { left }));
-                    });
-                    let events = Rc::new(RefCell::new(Vec::new()));
-                    for name in [
-                        b"window-pane-changed".as_slice(),
-                        b"window-zoomed",
-                        b"window-unzoomed",
-                        b"window-layout-changed",
-                    ] {
-                        let events = Rc::clone(&events);
-                        Events::new(
-                            core.events_borrow()
-                                .dispatch(),
-                        )
-                        .add_sink(
-                            name,
-                            probe::sink(move |event| {
-                                let mux = event
-                                    .server()
-                                    .mux();
-                                let state = mux.with_registry(|registry| {
-                                    let owner = registry
-                                        .window(window)
-                                        .unwrap();
-                                    (
-                                        owner
-                                            .flags()
-                                            .contains(WindowFlags::ZOOMED),
-                                        owner.redraw_scene_generation(),
-                                    )
-                                });
-                                events
-                                    .borrow_mut()
-                                    .push((name, state));
-                            }),
-                        );
-                    }
-                    assert!(crate::server::window_zoom::zoom(core.server_borrow(), target));
-                    assert!(!crate::server::window_zoom::zoom(core.server_borrow(), target));
-                    let expected = if overlay_active {
-                        vec![b"window-zoomed".as_slice(), b"window-layout-changed"]
-                    } else {
-                        vec![b"window-pane-changed".as_slice(), b"window-zoomed", b"window-layout-changed"]
-                    };
-                    assert_eq!(
-                        events
-                            .borrow()
-                            .iter()
-                            .map(|entry| entry.0)
-                            .collect::<Vec<_>>(),
-                        expected
-                    );
-                    let zoom_generation = events
-                        .borrow()
-                        .last()
-                        .unwrap()
-                        .1
-                        .1;
-                    mux.with_registry(|registry| {
-                        let owner = registry
-                            .window(window)
-                            .unwrap();
-                        assert_eq!(owner.active_key(), Some(if overlay_active { overlay } else { target }));
-                        assert_eq!(owner.redraw_scene_generation(), zoom_generation + 1);
-                        assert!(
-                            registry
-                                .pane(overlay)
-                                .unwrap()
-                                .layout_cell()
-                                .is_some()
-                        );
-                        if floating_target {
-                            assert_eq!(
-                                owner
-                                    .z_order_keys()
-                                    .last(),
-                                Some(target)
-                            );
-                        }
-                    });
-                    events
-                        .borrow_mut()
-                        .clear();
-                    assert!(crate::server::window_zoom::unzoom(core.server_borrow(), window, true));
-                    assert!(!crate::server::window_zoom::unzoom(core.server_borrow(), window, true));
-                    let restored = events.borrow();
-                    assert_eq!(
-                        restored
-                            .iter()
-                            .map(|entry| entry.0)
-                            .collect::<Vec<_>>(),
-                        [b"window-unzoomed".as_slice(), b"window-layout-changed"]
-                    );
-                    assert!(
-                        restored
-                            .iter()
-                            .all(|entry| !entry
-                                .1
-                                .0)
-                    );
-                    let generation = restored
-                        .last()
-                        .unwrap()
-                        .1
-                        .1;
-                    drop(restored);
-                    mux.with_registry(|registry| {
-                        let owner = registry
-                            .window(window)
-                            .unwrap();
-                        assert_eq!(owner.redraw_scene_generation(), generation + 1);
-                        assert!(
-                            owner
-                                .saved_layout_root()
-                                .is_none()
-                        );
-                        for pane in owner.pane_keys() {
-                            let pane = registry
-                                .pane(pane)
-                                .unwrap();
-                            assert!(
-                                pane.saved_layout_cell()
-                                    .is_none()
-                            );
-                            assert!(
-                                !pane
-                                    .flags()
-                                    .contains(PaneFlags::ZOOMED)
-                            );
-                        }
-                        if floating_target {
-                            let floats: Vec<_> = owner
-                                .z_order_keys()
-                                .take(2)
-                                .collect();
-                            assert_eq!(
-                                floats,
-                                if overlay_active {
-                                    vec![overlay, target]
-                                } else {
-                                    vec![target, overlay]
-                                }
-                            );
-                        }
-                    });
-                    assert!(crate::server::window_zoom::zoom(core.server_borrow(), target));
-                    events
-                        .borrow_mut()
-                        .clear();
-                    assert!(crate::server::window_zoom::unzoom(core.server_borrow(), window, false));
-                    assert!(
-                        events
-                            .borrow()
-                            .is_empty()
-                    );
-                }
-            }
-        }
-
-        /// Old damage is queued before new damage, including the selected scrollbar side and clipped borders.
-        #[test]
-        fn floating_damage_keeps_old_new_order_and_scrollbar_edges() {
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let (window, _, right) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-            let pane = add_float(&core, window, right);
-            let session = crate::client::test_support::session(&core, b"floating-damage");
-            crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
-            let client =
-                crate::client::test_support::register_test_client_with_session(&core, b"floating", session);
-            let old = Rect {
-                origin: Point {
-                    x: 0,
-                    y: 0,
-                },
-                size: Size {
-                    width: 8,
-                    height: 3,
-                },
-            };
-            for position in [ScrollbarPosition::Left, ScrollbarPosition::Right] {
-                let width = mux.with_registry_mut(|registry| {
-                    let owner = registry
-                        .window_mut(window)
-                        .unwrap();
-                    owner.set_scrollbar(ScrollbarMode::On, position);
-                    owner.clear_damage();
-                    let pane = registry
-                        .pane_mut(pane)
-                        .unwrap();
-                    pane.set_position(Point {
-                        x: 60,
-                        y: 10,
-                    });
-                    let style = pane.scrollbar_style();
-                    style.scrollbar_width() + style.scrollbar_pad()
-                });
-                core.client_borrow()
-                    .with_clients_mut(|clients| {
-                        clients
-                            .client_mut(client)
-                            .unwrap()
-                            .apply_flags(
-                                crate::kernel::client_flags::ClientFlags::empty(),
-                                crate::kernel::client_flags::ClientFlags::ALL_REDRAW,
-                            );
-                    });
-                let mut fx = MuxEffects::new();
-                Windows::new(mux).redraw_floating_pane(pane, old, &mut fx);
-                crate::server::mux_effects::flush(core.server_borrow(), &mut fx);
-                core.client_borrow()
-                    .with_clients(|clients| {
-                        assert_eq!(
-                            clients
-                                .client(client)
-                                .unwrap()
-                                .flags()
-                                & crate::kernel::client_flags::ClientFlags::ALL_REDRAW,
-                            crate::kernel::client_flags::ClientFlags::REDRAW_STATUS
-                        );
-                    });
-                mux.with_registry(|registry| {
-                    let owner = registry
-                        .window(window)
-                        .unwrap();
-                    let left = if position == ScrollbarPosition::Left {
-                        width as u32
-                    } else {
-                        0
-                    };
-                    let right = if position == ScrollbarPosition::Right {
-                        width as u32
-                    } else {
-                        0
-                    };
-                    assert_eq!(
-                        owner.damage(),
-                        &[
-                            Rect {
-                                origin: Point {
-                                    x: 0,
-                                    y: 0
-                                },
-                                size: Size {
-                                    width: 9 + right,
-                                    height: 4
-                                }
-                            },
-                            Rect {
-                                origin: Point {
-                                    x: 59 - left,
-                                    y: 9
-                                },
-                                size: Size {
-                                    width: 20 + left + right,
-                                    height: 8
-                                }
-                            },
-                        ]
-                    );
-                });
-            }
-        }
-    }
-
-    /// Mode transitions publish scrollbar admission before callbacks; hit testing reads mux, not UI storage.
-    #[test]
-    fn mode_enter_exit_updates_mux_scrollbar_geometry_for_pane_at() {
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::server::layout_fix::resize_pane;
-        use crate::ui::mode::descriptor::ModeInitArgs;
-        use crate::ui::mode::descriptor::probe::ModeFixture;
-        use crate::ui::mode::panes::WindowPanesFlags;
-
-        static HIDDEN: ModeFixture =
-            ModeFixture::new(&HIDDEN, "hide-scrollbars", WindowPanesFlags::HIDE_SCROLLBARS, |context, ()| {
-                context
-                    .ui()
-                    .mux()
-                    .with_registry(|registry| {
-                        let pane = registry
-                            .pane(context.pane_key())
-                            .unwrap();
-                        assert!(
-                            !pane
-                                .scrollbar_mode()
-                                .hides
-                        );
-                    });
-            });
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let fixture = PaneFixture::new(0);
-        let core = fixture.core();
-        let mux = core.mux_borrow();
-        let key = fixture.pane();
-        let window = mux.with_registry_mut(|registry| {
-            let window = registry
-                .pane(key)
-                .unwrap()
-                .window_key()
-                .unwrap();
-            let owner = registry
-                .window_mut(window)
-                .unwrap();
-            owner.set_scrollbar(ScrollbarMode::On, ScrollbarPosition::Right);
-            owner.set_zoomed(true);
-            // Hiding follows the window's active pane, so the fixture pane must be the active one.
-            owner.set_active_key(Some(key));
-            window
-        });
-        for (phase, hidden) in [(0, false), (1, true), (2, false)] {
-            if phase == 1 {
-                assert!(crate::server::pane_mode::enter(
-                    core.server_borrow(),
-                    key,
-                    None,
-                    HIDDEN.descriptor(),
-                    |context, _| {
-                        context
-                            .ui()
-                            .mux()
-                            .with_registry(|registry| {
-                                let pane = registry
-                                    .pane(context.pane_key())
-                                    .unwrap();
-                                assert!(
-                                    pane.scrollbar_mode()
-                                        .hides
-                                );
-                            });
-                        context.install_state(test_support::TestMode::new(Some(Box::default())), false);
-                        true
-                    },
-                    ModeInitArgs {
-                        item: None,
-                        target: None,
-                        arguments: None
-                    },
-                    false,
-                ));
-            } else if phase == 2 {
-                crate::server::pane_mode::reset_pane(core.server_borrow(), key);
-            }
-            // Hold content geometry fixed so the hit witnesses scrollbar admission, not layout resizing.
-            resize_pane(
-                core.server_borrow(),
-                key,
-                Size {
-                    width: 8,
-                    height: 3,
-                },
-            );
-            let hit_x = mux.with_registry_mut(|registry| {
-                let pane = registry
-                    .pane_mut(key)
-                    .unwrap();
-                pane.set_position(Point {
-                    x: 4,
-                    y: 1,
-                });
-                assert_eq!(
-                    pane.scrollbar_mode()
-                        .hides,
-                    hidden
-                );
-                let style = pane.scrollbar_style();
-                let width = style.scrollbar_width() + style.scrollbar_pad();
-                assert!(width > 0);
-                12 + width as u32
-            });
-            core.ui_borrow()
-                .with_pane_ui_mut(key, |_| {
-                    assert_eq!(Windows::new(mux).pane_at(window, hit_x, 2), (!hidden).then_some(key));
-                });
-        }
-    }
-
-    #[test]
-    fn destroying_a_zoomed_window_discards_snapshots_without_restoring_pane_geometry() {
-        let core = crate::app::core::test_support::test_core();
-        let (window, left, right) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-        assert!(crate::server::window_zoom::zoom(core.server_borrow(), left));
-        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
-        let observed = std::rc::Rc::clone(&changes);
-        Events::new(
-            core.events_borrow()
-                .dispatch(),
-        )
-        .add_sink(b"window-layout-changed", probe::sink(move |_| observed.set(observed.get() + 1)));
-
-        release_window(core.server_borrow(), window, b"zoom teardown");
-
-        assert_eq!(changes.get(), 0);
-        core.mux_borrow()
-            .with_registry(|registry| {
-                let owner = registry
-                    .window_storage(window)
-                    .unwrap();
-                assert!(owner.destroyed());
-                assert!(
-                    !owner
-                        .flags()
-                        .contains(WindowFlags::ZOOMED)
-                );
-                assert_eq!(owner.layout_root(), None);
-                assert_eq!(owner.saved_layout_root(), None);
-                for (key, width) in [(left, 81), (right, 40)] {
-                    let pane = registry
-                        .pane(key)
-                        .unwrap();
-                    assert_eq!(
-                        pane.size()
-                            .width,
-                        width
-                    );
-                    assert_eq!(pane.layout_cell(), None);
-                    assert_eq!(pane.saved_layout_cell(), None);
-                    assert!(
-                        !pane
-                            .flags()
-                            .contains(PaneFlags::ZOOMED)
-                    );
-                    assert!(
-                        pane.flags()
-                            .contains(PaneFlags::DESTROYED)
-                    );
-                }
-            });
-    }
-
     #[test]
     fn floating_top_borders_win_over_tiled_status_lines_but_not_modal_panes() {
-        let core = crate::app::core::test_support::test_core();
-        let mux = core.mux_borrow();
-        let (window, tiled, floating) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+        let fixture = MuxFixture::new();
+        let mux = fixture.mux();
+        let (window, tiled, floating) = fixture.split_window(81, 24);
         mux.with_registry_mut(|registry| {
             let cell = registry
                 .pane(floating)
@@ -2372,16 +1871,10 @@ mod tests {
                 .set_size(cell, 20, 6, 5, 1);
             owner.move_pane_in_z_order(floating, 0);
         });
-        crate::server::layout_fix::fix_panes(core.server_borrow(), window, None);
+        fixture.fix_panes(window);
 
         assert_eq!(Windows::new(mux).pane_at(window, 10, 0), Some(floating));
-        let modal = crate::server::pane_create::add_pane(
-            core.server_borrow(),
-            window,
-            Some(floating),
-            0,
-            Default::default(),
-        );
+        let modal = fixture.add_pane(window, Some(floating), Default::default());
         let cell = mux.with_registry_mut(|registry| {
             crate::mux::layout::layout_floating_pane(
                 registry
@@ -2396,7 +1889,8 @@ mod tests {
                 },
             )
         });
-        crate::server::layout_fix::assign_pane(core.server_borrow(), window, cell, modal, false);
+        crate::mux::layout::step_layout_assign_pane(mux, window, cell, modal);
+        fixture.fix_panes(window);
         assert_eq!(Windows::new(mux).pane_at(window, 10, 0), Some(floating));
 
         mux.with_registry_mut(|registry| {
@@ -2425,9 +1919,9 @@ mod tests {
         #[test]
         fn default_name_uses_the_active_panes_shell() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let pane = crate::mux::window::test_support::pane(&core, Size::default());
+            let fixture = MuxFixture::bare();
+            let mux = fixture.mux();
+            let pane = crate::mux::test_support::model_pane(mux, Size::default());
             mux.with_pane_process_mut(pane, |record| {
                 record
                     .process_mut()
@@ -2455,8 +1949,8 @@ mod tests {
         #[test]
         fn elapsed_time_crosses_seconds_and_expires_at_the_exact_interval() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mut window = crate::mux::window::test_support::window(&core, Size::default());
+            let fixture = MuxFixture::bare();
+            let mut window = crate::mux::test_support::window(fixture.mux(), Size::default());
             window.touch_name_time(Timestamp::new(123, 800_000_000).unwrap());
             let cases = [
                 (123, 800_000, 500_000),
@@ -2480,20 +1974,19 @@ mod tests {
 
     mod command_names {
         use super::*;
-        use crate::app::core::test_support::test_core;
 
         /// Given UTF-8 commands, naming preserves interior characters and trims non-ASCII suffix bytes.
         #[test]
         fn four_byte_characters_follow_command_name_boundaries() {
             // Given
-            let ctype = test_core();
+            let fixture = MuxFixture::bare();
             let cases = [("exec /bin/w😀x arg", "w😀x"), ("\"w😀x arg\"", "w😀x"), ("w😀", "w")];
 
             for (input, expected) in cases {
                 // When
                 let name = parse_window_name(
-                    ctype
-                        .mux_borrow()
+                    fixture
+                        .mux()
                         .widths(),
                     input.as_bytes(),
                 );
@@ -2506,7 +1999,7 @@ mod tests {
         #[test]
         fn quoting_prefixes_basename_and_trimming_match_c() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = MuxFixture::bare();
             let cases: &[(&[u8], &[u8])] = &[
                 (b"vim", b"vim"),
                 (b"\"exec  -vim foo\"", b"vim"),
@@ -2536,7 +2029,8 @@ mod tests {
             for &(input, expected) in cases {
                 // When
                 let name = parse_window_name(
-                    core.mux_borrow()
+                    fixture
+                        .mux()
                         .widths(),
                     input,
                 );
@@ -2566,389 +2060,16 @@ mod tests {
         assert!(contains_point(geometry, 3, 3, false, border, true));
     }
 
-    mod menu_lifecycle {
-        use super::*;
-        use crate::app::core::test_support::test_core;
-        use crate::client::test_support::register_test_client;
-        use crate::config::options::OptionDef;
-        use crate::events::probe;
-        use crate::kernel::border::BoxLines;
-        use crate::kernel::geometry::Point;
-        use crate::kernel::key::Key;
-        use crate::kernel::target::ResolvedTarget;
-        use crate::server::window_menu::display_menu as menu_display;
-        use crate::ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
-        use crate::ui::pane::prompt::PanePrompt;
-        use crate::ui::prompt::options::PromptOptions;
-        use crate::ui::prompt::{
-            Prompt, PromptContinuation, PromptFlags, PromptKind, PromptResult, continuation::probe::PromptProbe,
-        };
-        use std::cell::RefCell;
-        use std::rc::{Rc, Weak};
-
-        fn window_with_pane(core: &CoreState) -> (WindowKey, PaneKey) {
-            let mux = core.mux_borrow();
-            let globals = mux.globals();
-            for name in [
-                b"pane-scrollbars".as_slice(),
-                b"pane-scrollbars-position",
-                b"monitor-silence",
-                b"monitor-activity",
-            ] {
-                globals
-                    .global_window_options()
-                    .borrow_mut()
-                    .set_default(OptionDef::find(name).unwrap(), None);
-            }
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_default(OptionDef::find(b"extended-keys").unwrap(), None);
-            let window = crate::server::window_lifecycle::create_window(core.server_borrow(), 80, 24, 0, 0);
-            let pane = mux.with_registry_and_screens_mut(|registry, records| {
-                let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
-                let (pane, screens, _, _) = Pane::new(mux, window, 80, 24, settings);
-                let pane = PaneRecordsMut::new(registry).create_pane(pane);
-                records
-                    .register(pane, screens)
-                    .unwrap();
-                let window = registry
-                    .window_mut(window)
-                    .unwrap();
-                window.insert_pane_at(0, 0, pane);
-                let root = window
-                    .layout_mut()
-                    .create(None);
-                window
-                    .layout_mut()
-                    .set_size(root, 80, 24, 0, 0);
-                window
-                    .layout_mut()
-                    .make_leaf(root, pane);
-                window.set_layout_root(Some(root));
-                registry
-                    .pane_mut(pane)
-                    .unwrap()
-                    .set_layout_cell(Some(root));
-                pane
-            });
-            core.ui_borrow()
-                .panes()
-                .register(pane);
-            (window, pane)
-        }
-
-        fn install_menu(
-            core: &CoreState,
-            window: WindowKey,
-            callback: Box<crate::ui::overlay::probe::CompletionObserver>,
-        ) {
-            let client = register_test_client(core, b"menu-lifecycle");
-            let target = ResolvedTarget {
-                window: Some(window),
-                ..ResolvedTarget::ZEROED
-            };
-            assert_eq!(
-                menu_display(
-                    core.server_borrow(),
-                    Menu::new(
-                        core.mux_borrow()
-                            .widths(),
-                        b"lifecycle"
-                    ),
-                    client,
-                    MenuDisplayOptions {
-                        flags: MenuFlags::empty(),
-                        starting_choice: -1,
-                        event: None,
-                        position: Point::default(),
-                        lines: BoxLines::BOX_LINES_SINGLE,
-                        styles: [None; 3],
-                        target: Some(&target),
-                        callback: Some(crate::ui::overlay::probe::completion(callback)),
-                    },
-                ),
-                Some(())
-            );
-        }
-
-        fn install_prompt_witness(
-            core: &CoreState,
-            pane: PaneKey,
-            on_free: impl FnOnce() + 'static,
-        ) -> Weak<PanePrompt> {
-            let callbacks = PromptContinuation::Probe(PromptProbe::new(
-                Box::new(|_, _, _, _| PromptResult::PROMPT_CONTINUE),
-                Some(Box::new(on_free)),
-            ));
-            install_prompt_callbacks_witness(core, pane, callbacks)
-        }
-
-        fn install_prompt_callbacks_witness(
-            core: &CoreState,
-            pane: PaneKey,
-            callbacks: PromptContinuation,
-        ) -> Weak<PanePrompt> {
-            let prompt = Prompt::new(
-                core.ui_borrow()
-                    .prompt(),
-                PromptOptions {
-                    flags: PromptFlags::NO_FORMAT,
-                    continuation: Some(callbacks),
-                    ..PromptOptions::default()
-                },
-            );
-            let data = Rc::new(PanePrompt::new(None, PromptKind::default()));
-            let witness = Rc::downgrade(&data);
-            let replaced = core
-                .ui_borrow()
-                .with_pane_ui_mut(pane, |ui| ui.install_prompt(prompt, data))
-                .unwrap();
-            assert!(replaced.is_none());
-            witness
-        }
-
-        #[test]
-        fn destroying_a_window_cancels_its_menu_after_layout_clear_and_before_pane_teardown() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let core = test_core();
-            let (window, pane) = window_with_pane(&core);
-            Windows::new(core.mux_borrow()).retain_window(window, b"menu lifecycle");
-            let log = Rc::new(RefCell::new(Vec::new()));
-            let notification_log = Rc::clone(&log);
-            Events::new(
-                core.events_borrow()
-                    .dispatch(),
-            )
-            .add_sink(
-                b"window-closed",
-                probe::sink(move |context| {
-                    let mux = context
-                        .server()
-                        .mux();
-                    mux.with_registry(|registry| {
-                        let window_state = registry
-                            .window_storage(window)
-                            .unwrap();
-                        assert_eq!(registry.window_key_by_id(window_state.id()), Some(window));
-                        assert!(
-                            window_state
-                                .layout_root()
-                                .is_some()
-                        );
-                        assert!(!window_state.destroyed());
-                        let pane_state = registry
-                            .pane(pane)
-                            .unwrap();
-                        assert!(
-                            pane_state
-                                .layout_cell()
-                                .is_some()
-                        );
-                        assert!(
-                            !pane_state
-                                .flags()
-                                .contains(PaneFlags::DESTROYED)
-                        );
-                    });
-                    notification_log
-                        .borrow_mut()
-                        .push("window-closed");
-                }),
-            );
-            let prompt_log = Rc::clone(&log);
-            let prompt_root = Arc::downgrade(&core.shared_state());
-            let prompt_alive = install_prompt_witness(&core, pane, move || {
-                let core = prompt_root
-                    .upgrade()
-                    .unwrap();
-                core.mux_borrow()
-                    .with_registry(|registry| {
-                        let pane_state = registry
-                            .pane(pane)
-                            .unwrap();
-                        assert!(
-                            pane_state
-                                .flags()
-                                .contains(PaneFlags::DESTROYED)
-                        );
-                        let window_state = registry
-                            .window_storage(window)
-                            .unwrap();
-                        assert!(
-                            !window_state
-                                .panes()
-                                .contains(&pane)
-                        );
-                        assert!(!window_state.destroyed());
-                    });
-                prompt_log
-                    .borrow_mut()
-                    .push("pane-prompt-free");
-            });
-            let cancel_log = Rc::clone(&log);
-            let cancel_root = Arc::downgrade(&core.shared_state());
-            install_menu(
-                &core,
-                window,
-                Box::new(move |supplied_server, index, key| {
-                    assert!(supplied_server.is_none());
-                    assert_eq!((index, key), (u32::MAX, Key::NONE));
-                    let core = cancel_root
-                        .upgrade()
-                        .unwrap();
-                    assert_eq!(
-                        core.ui_borrow()
-                            .with_pane_ui(pane, |ui| ui.has_prompt()),
-                        Some(true)
-                    );
-                    core.mux_borrow()
-                        .with_registry(|registry| {
-                            let window_state = registry
-                                .window_storage(window)
-                                .unwrap();
-                            assert_eq!(registry.window_key_by_id(window_state.id()), None);
-                            assert_eq!(window_state.layout_root(), None);
-                            assert_eq!(window_state.saved_layout_root(), None);
-                            assert!(!window_state.destroyed());
-                            assert!(
-                                window_state
-                                    .panes()
-                                    .contains(&pane)
-                            );
-                            let pane_state = registry
-                                .pane(pane)
-                                .unwrap();
-                            assert_eq!(pane_state.layout_cell(), None);
-                            assert!(
-                                !pane_state
-                                    .flags()
-                                    .contains(PaneFlags::DESTROYED)
-                            );
-                        });
-                    assert!(
-                        prompt_alive
-                            .upgrade()
-                            .is_some()
-                    );
-                    cancel_log
-                        .borrow_mut()
-                        .push("menu-cancel");
-                }),
-            );
-
-            release_window(core.server_borrow(), window, b"menu lifecycle");
-
-            assert_eq!(*log.borrow(), ["window-closed", "menu-cancel", "pane-prompt-free"]);
-            assert_eq!(
-                core.ui_borrow()
-                    .with_pane_ui(pane, |ui| ui.has_prompt()),
-                Some(false)
-            );
-            core.mux_borrow()
-                .with_registry(|registry| {
-                    let window_state = registry
-                        .window_storage(window)
-                        .unwrap();
-                    assert!(window_state.destroyed());
-                    assert_eq!(registry.window_key_by_id(window_state.id()), None);
-                    let pane_state = registry
-                        .pane(pane)
-                        .unwrap();
-                    assert!(
-                        pane_state
-                            .flags()
-                            .contains(PaneFlags::DESTROYED)
-                    );
-                });
-            drop(core);
-            assert_eq!(*log.borrow(), ["window-closed", "menu-cancel", "pane-prompt-free"]);
-        }
-
-        #[test]
-        fn dropping_the_root_with_a_live_menu_cancels_before_pane_prompt_drop_without_a_live_root() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let core = test_core();
-            let (window, pane) = window_with_pane(&core);
-            let root = Arc::downgrade(&core.shared_state());
-            let log = Rc::new(RefCell::new(Vec::new()));
-            let prompt_log = Rc::clone(&log);
-            // Bare root drop runs no prompt `on_free`; the prompt's capture release marks its drop.
-            let callbacks = crate::app::test_support::prompt_release_witness(move || {
-                prompt_log
-                    .borrow_mut()
-                    .push("pane-prompt-dropped");
-            });
-            let prompt_alive = install_prompt_callbacks_witness(&core, pane, callbacks);
-            let cancel_prompt = prompt_alive.clone();
-            let cancel_root = root.clone();
-            let cancel_log = Rc::clone(&log);
-            install_menu(
-                &core,
-                window,
-                Box::new(move |supplied_server, index, key| {
-                    assert!(supplied_server.is_none());
-                    assert_eq!((index, key), (u32::MAX, Key::NONE));
-                    cancel_log
-                        .borrow_mut()
-                        .push("menu-cancel");
-                    assert!(
-                        cancel_root
-                            .upgrade()
-                            .is_none()
-                    );
-                    cancel_log
-                        .borrow_mut()
-                        .push("root-unavailable");
-                    assert!(
-                        cancel_prompt
-                            .upgrade()
-                            .is_some()
-                    );
-                    cancel_log
-                        .borrow_mut()
-                        .push("pane-prompt-still-owned");
-                }),
-            );
-            assert!(
-                log.borrow()
-                    .is_empty()
-            );
-            assert!(
-                root.upgrade()
-                    .is_some()
-            );
-
-            drop(core);
-
-            assert_eq!(
-                *log.borrow(),
-                ["menu-cancel", "root-unavailable", "pane-prompt-still-owned", "pane-prompt-dropped"]
-            );
-            assert!(
-                root.upgrade()
-                    .is_none()
-            );
-            assert!(
-                prompt_alive
-                    .upgrade()
-                    .is_none()
-            );
-        }
-    }
-
     mod pane_status {
         use super::{PaneStatus, Windows, test_support};
-        use crate::app::core::test_support::test_core;
         use crate::config::options::OptionDef;
+        use crate::mux::test_support::MuxFixture;
 
         /// Global fallback and a window-local override both keep floating-only status disabled.
         #[test]
         fn local_and_inherited_choices_use_the_tiled_policy() {
-            let core = test_core();
-            let mux = core.mux_borrow();
+            let fixture = MuxFixture::bare();
+            let mux = fixture.mux();
             let globals = mux.globals();
             globals
                 .global_window_options()
@@ -3002,182 +2123,15 @@ mod tests {
 
     mod links {
         use super::*;
-        use crate::mux::window::test_support::window_empty;
-
-        /// A pinned empty window and a registered session link, before attaching either side.
-        fn window_and_link(core: &CoreState, session: SessionKey, index: i32) -> (WindowKey, WinLinkKey) {
-            core.mux_borrow()
-                .with_registry_mut(|registry| {
-                    let window = registry
-                        .window_registry_mut()
-                        .create_window(window_empty());
-                    registry
-                        .pin_window(window)
-                        .unwrap();
-                    let link = registry
-                        .winlinks_mut()
-                        .add_winlink(session, index)
-                        .unwrap();
-                    (window, link)
-                })
-        }
-
-        /// Given pinned windows, when a link is attached twice, rebound and removed, then ownership balances.
-        #[test]
-        fn rebinding_and_removing_preserve_pins_and_reverse_links() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let session = crate::mux::session::fixtures::register_session(&core, 0, b"rebind", 0);
-            let (first, link) = window_and_link(&core, session, 0);
-            let (second, _) = window_and_link(&core, session, 1);
-
-            // When
-            set_link_window(core.server_borrow(), link, first);
-            set_link_window(core.server_borrow(), link, first);
-            mux.with_registry(|registry| {
-                assert_eq!(
-                    registry
-                        .window_usage(first)
-                        .unwrap()
-                        .links,
-                    1,
-                    "same-window attach is a no-op"
-                );
-                assert_eq!(
-                    registry
-                        .window(first)
-                        .unwrap()
-                        .winlinks(),
-                    &[link]
-                );
-            });
-            set_link_window(core.server_borrow(), link, second);
-
-            // Then
-            mux.with_registry(|registry| {
-                assert_eq!(
-                    registry
-                        .window_usage(first)
-                        .unwrap()
-                        .links,
-                    0
-                );
-                assert_eq!(
-                    registry
-                        .window_usage(first)
-                        .unwrap()
-                        .pins,
-                    1
-                );
-                let first_window = registry
-                    .window(first)
-                    .unwrap();
-                assert!(
-                    first_window
-                        .winlinks()
-                        .is_empty()
-                );
-                assert_eq!(
-                    registry
-                        .window(second)
-                        .unwrap()
-                        .winlinks(),
-                    &[link]
-                );
-                assert_eq!(
-                    registry
-                        .winlink(link)
-                        .unwrap()
-                        .window_key(),
-                    Some(second)
-                );
-            });
-
-            // When / Then
-            remove_link(core.server_borrow(), link, None);
-            mux.with_registry(|registry| {
-                assert_eq!(
-                    registry
-                        .session(session)
-                        .unwrap()
-                        .winlink_at_index(0),
-                    None
-                );
-                assert_eq!(
-                    registry
-                        .window_usage(second)
-                        .unwrap()
-                        .links,
-                    0
-                );
-                assert_eq!(
-                    registry
-                        .window_usage(second)
-                        .unwrap()
-                        .pins,
-                    1
-                );
-                let second_window = registry
-                    .window(second)
-                    .unwrap();
-                assert!(
-                    second_window
-                        .winlinks()
-                        .is_empty()
-                );
-            });
-        }
-
-        /// Given a detached map, when its link is removed, then only that map loses the index.
-        #[test]
-        fn detached_removal_leaves_the_session_map_untouched() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = crate::mux::session::fixtures::register_session(&core, 0, b"detached", 0);
-            let (window, link) = window_and_link(&core, session, 3);
-            set_link_window(core.server_borrow(), link, window);
-            let mut detached = WinLinkMap::from([(3, link)]);
-
-            // When
-            remove_link(core.server_borrow(), link, Some(&mut detached));
-
-            // Then
-            assert!(detached.is_empty());
-            core.mux_borrow()
-                .with_registry(|registry| {
-                    assert_eq!(
-                        registry
-                            .session(session)
-                            .unwrap()
-                            .winlink_at_index(3),
-                        Some(link)
-                    );
-                    assert_eq!(
-                        registry
-                            .window_usage(window)
-                            .unwrap()
-                            .links,
-                        0
-                    );
-                    assert_eq!(
-                        registry
-                            .window_usage(window)
-                            .unwrap()
-                            .pins,
-                        1
-                    );
-                });
-        }
 
         /// Given two alerted links to one window, when alerts clear, then both links keep their visited bits.
         #[test]
         fn clearing_alerts_fans_out_without_clearing_visits() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let session = crate::mux::session::fixtures::register_session(&core, 0, b"alerts", 0);
-            let (window, first) = window_and_link(&core, session, 0);
+            let fixture = MuxFixture::bare();
+            let mux = fixture.mux();
+            let session = crate::mux::test_support::register_session(mux, 0, b"alerts", 0);
+            let (window, first) = crate::mux::test_support::window_and_link(mux, session, 0);
             let second = mux.with_registry_mut(|registry| {
                 registry
                     .winlinks_mut()
@@ -3185,7 +2139,7 @@ mod tests {
                     .unwrap()
             });
             for link in [first, second] {
-                set_link_window(core.server_borrow(), link, window);
+                Windows::new(mux).bind_link(link, window);
                 mux.with_registry_mut(|registry| {
                     let link = registry
                         .winlink_mut(link)
@@ -3198,7 +2152,7 @@ mod tests {
             // When
             let mut fx = MuxEffects::new();
             Windows::new(mux).clear_link_flags(first, &mut fx);
-            crate::server::mux_effects::flush(core.server_borrow(), &mut fx);
+            fx.discard();
 
             // Then
             mux.with_registry(|registry| {
@@ -3228,456 +2182,13 @@ mod tests {
                 );
             });
         }
-
-        /// Only links with alert changes refresh their containing session; visits survive every pass.
-        #[test]
-        fn clearing_alerts_refreshes_only_changed_sessions_in_link_order() {
-            use crate::kernel::client_flags::ClientFlags;
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let window = crate::mux::test_support::quiet_window(&core);
-            let mut links = Vec::new();
-            let mut clients = Vec::new();
-            for (index, flags) in [WinLinkFlags::BELL, WinLinkFlags::empty(), WinLinkFlags::ACTIVITY]
-                .into_iter()
-                .enumerate()
-            {
-                let session =
-                    crate::mux::session::fixtures::register_session(&core, index as u32, b"alert-witness", 0);
-                let link =
-                    crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
-                mux.with_registry_mut(|registry| {
-                    let owner = registry
-                        .winlink_mut(link)
-                        .unwrap();
-                    owner.add_alerts(flags);
-                    owner.mark_visited();
-                });
-                links.push(link);
-                clients.push(crate::client::test_support::register_test_client_with_session(
-                    &core,
-                    b"alert-witness",
-                    session,
-                ));
-            }
-            let mut fx = MuxEffects::new();
-            Windows::new(mux).clear_link_flags(links[0], &mut fx);
-            let invalidations: Vec<_> = fx
-                .drain()
-                .map(|effect| match effect {
-                    MuxEffect::Invalidate(invalidation) => invalidation,
-                    MuxEffect::Notice(_) => panic!("clearing alerts must only invalidate status"),
-                })
-                .collect();
-            let expected = mux.with_registry(|registry| {
-                [links[0], links[2]].map(|link| {
-                    let owner = registry
-                        .winlink(link)
-                        .unwrap();
-                    Invalidation::StatusSession(
-                        owner
-                            .session_key()
-                            .unwrap(),
-                    )
-                })
-            });
-            assert_eq!(invalidations, expected);
-            for invalidation in invalidations {
-                fx.push(MuxEffect::Invalidate(invalidation));
-            }
-            crate::server::mux_effects::flush(core.server_borrow(), &mut fx);
-            for (index, client) in clients
-                .into_iter()
-                .enumerate()
-            {
-                core.client_borrow()
-                    .with_clients(|clients| {
-                        let expected = if index == 1 {
-                            ClientFlags::empty()
-                        } else {
-                            ClientFlags::REDRAW_STATUS
-                        };
-                        assert_eq!(
-                            clients
-                                .client(client)
-                                .unwrap()
-                                .flags()
-                                & ClientFlags::ALL_REDRAW,
-                            expected
-                        );
-                    });
-            }
-            mux.with_registry(|registry| {
-                assert_eq!(
-                    registry
-                        .window(window)
-                        .unwrap()
-                        .winlinks(),
-                    links
-                );
-                for link in links {
-                    assert_eq!(
-                        registry
-                            .winlink(link)
-                            .unwrap()
-                            .flags(),
-                        WinLinkFlags::VISITED
-                    );
-                }
-            });
-        }
     }
 
     mod lifecycle {
         use super::*;
         use crate::kernel::owners::WindowRemoveError;
         use crate::mux::ModelRegistry;
-        use crate::mux::window::test_support::window_empty;
-
-        mod advancement {
-            use super::{
-                PaneCloseAction, Panes, Size, WindowPendingLifecycle, WindowQueuedAction, Windows, test_support,
-            };
-            use crate::app::core::test_support::test_core;
-            use crate::app::driver::{RoleDriver, run_role};
-
-            /// A later window respawn keeps the lifecycle pin until the new barrier and commit finish.
-            #[test]
-            fn queued_respawn_starts_a_fresh_barrier_before_releasing_the_lifecycle_pin() {
-                run_role(|| async {
-                    let core = test_core();
-                    let mux = core.mux_borrow();
-                    crate::command::test_support::initialize_options(&core);
-                    let (window, first, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-                    mux.with_pane_process_mut(first, |record| {
-                        let process = record.process_mut();
-                        process.set_shell(b"/bin/sh".into());
-                        process.set_cwd(b"/".into());
-                    })
-                    .unwrap();
-                    let session = crate::client::test_support::session(&core, b"queued-respawn");
-                    let link =
-                        crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
-                    mux.with_registry_mut(|registry| {
-                        registry
-                            .session_mut(session)
-                            .unwrap()
-                            .set_current_key(Some(link))
-                    });
-                    Windows::new(mux).retain_window(window, b"window lifecycle");
-                    mux.with_registry_mut(|registry| {
-                        registry
-                            .window_mut(window)
-                            .unwrap()
-                            .start_pending_lifecycle(WindowPendingLifecycle::new(window, None));
-                    });
-                    let root = core.shared_state();
-                    let mux = root.mux_borrow();
-                    let mut driver = RoleDriver::start(core).unwrap();
-                    crate::config::test_support::finish_loading(&root, &mut driver.io_context());
-                    let list = crate::command::parser::parse(
-                        root.command_borrow(),
-                        b"respawn-window -Ek -t queued-respawn:0",
-                        None,
-                    )
-                    .unwrap();
-                    root.client_borrow()
-                        .admission()
-                        .append(None, crate::queue::cmdq_get_command(list, None));
-                    assert_eq!(
-                        crate::command::queue::cmdq_next(root.command_borrow(), None, &mut driver.io_context()),
-                        0
-                    );
-                    mux.with_registry_mut(|registry| {
-                        let pending = registry
-                            .window_mut(window)
-                            .unwrap()
-                            .pending_lifecycle_mut()
-                            .as_mut()
-                            .unwrap();
-                        assert!(!pending.has_respawn());
-                        let queued = pending
-                            .next_action()
-                            .expect("one queued respawn");
-                        assert!(matches!(&queued, WindowQueuedAction::Respawn(_)));
-                        assert!(
-                            pending
-                                .next_action()
-                                .is_none()
-                        );
-                        pending.enqueue(queued);
-                    });
-                    crate::command::pane_lifecycle::advance_window_lifecycle(
-                        root.command_borrow(),
-                        window,
-                        &mut driver.io_context(),
-                    );
-                    mux.with_registry_mut(|registry| {
-                        let pending = registry
-                            .window_mut(window)
-                            .unwrap()
-                            .pending_lifecycle_mut()
-                            .as_mut()
-                            .unwrap();
-                        assert!(pending.has_respawn());
-                        assert!(
-                            pending
-                                .next_action()
-                                .is_none()
-                        );
-                        assert_eq!(
-                            registry
-                                .window_usage(window)
-                                .unwrap()
-                                .pins,
-                            3
-                        );
-                    });
-                    crate::command::pane_lifecycle::respawn_window(
-                        root.command_borrow(),
-                        window,
-                        &mut driver.io_context(),
-                    );
-                    mux.with_registry(|registry| {
-                        let owner = registry
-                            .window(window)
-                            .unwrap();
-                        assert!(
-                            owner
-                                .pending_lifecycle()
-                                .is_none()
-                        );
-                        assert_eq!(
-                            owner
-                                .pane_keys()
-                                .count(),
-                            1
-                        );
-                        assert_eq!(
-                            registry
-                                .window_usage(window)
-                                .unwrap()
-                                .pins,
-                            1
-                        );
-                    });
-                    driver
-                        .shutdown()
-                        .await
-                        .unwrap();
-                })
-                .unwrap();
-            }
-
-            /// An empty queue releases its lifecycle pin; a forwarded pane queue keeps FIFO order.
-            #[test]
-            fn empty_and_queued_advancement_balance_pins_and_preserve_actions() {
-                run_role(|| async {
-                    let core = test_core();
-                    let pane = test_support::pane(&core, Size::default());
-                    let window = core
-                        .mux_borrow()
-                        .with_registry(|registry| {
-                            registry
-                                .pane(pane)
-                                .unwrap()
-                                .window_key()
-                                .unwrap()
-                        });
-                    Windows::new(core.mux_borrow()).retain_window(window, b"test owner");
-                    let root = core.shared_state();
-                    let mux = root.mux_borrow();
-                    let mut driver = RoleDriver::start(core).unwrap();
-                    assert!(
-                        Windows::new(mux)
-                            .step_window_respawn(
-                                window,
-                                driver
-                                    .io_context()
-                                    .io()
-                                    .resources_mut()
-                            )
-                            .is_none()
-                    );
-                    for queued in [false, true] {
-                        Windows::new(mux).retain_window(window, b"window lifecycle");
-                        mux.with_registry_mut(|registry| {
-                            let mut pending = WindowPendingLifecycle::new(window, None);
-                            if queued {
-                                for action in [
-                                    PaneCloseAction::PipeClose,
-                                    PaneCloseAction::ServerDestroy {
-                                        notify: false,
-                                    },
-                                ] {
-                                    pending.enqueue(WindowQueuedAction::Pane {
-                                        pane,
-                                        action,
-                                    });
-                                }
-                            }
-                            registry
-                                .window_mut(window)
-                                .unwrap()
-                                .start_pending_lifecycle(pending);
-                        });
-                        crate::command::pane_lifecycle::advance_window_lifecycle(
-                            root.command_borrow(),
-                            window,
-                            &mut driver.io_context(),
-                        );
-                        mux.with_registry(|registry| {
-                            assert!(
-                                registry
-                                    .window(window)
-                                    .unwrap()
-                                    .pending_lifecycle()
-                                    .is_none()
-                            );
-                            assert_eq!(
-                                registry
-                                    .window_usage(window)
-                                    .unwrap()
-                                    .pins,
-                                1
-                            );
-                            assert_eq!(
-                                registry
-                                    .pane(pane)
-                                    .unwrap()
-                                    .pending_lifecycle()
-                                    .is_some(),
-                                queued
-                            );
-                        });
-                    }
-                    for first in [true, false] {
-                        let completion = Panes::new(mux)
-                            .step_pane_lifecycle(
-                                pane,
-                                driver
-                                    .io_context()
-                                    .io()
-                                    .resources_mut(),
-                            )
-                            .unwrap();
-                        assert_eq!(completion.pane, pane);
-                        if first {
-                            assert!(matches!(completion.action, PaneCloseAction::PipeClose));
-                        } else {
-                            assert!(matches!(
-                                completion.action,
-                                PaneCloseAction::ServerDestroy {
-                                    notify: false
-                                }
-                            ));
-                        }
-                        crate::mux::window::Panes::finish_pane_close_set(mux, completion.close);
-                        mux.with_registry_and_pane_process_mut(|registry, processes| {
-                            registry
-                                .pane_mut(pane)
-                                .unwrap()
-                                .advance_lifecycle(
-                                    processes
-                                        .get(pane)
-                                        .unwrap()
-                                        .io(),
-                                )
-                        });
-                    }
-                    mux.with_registry(|registry| {
-                        assert!(
-                            registry
-                                .pane(pane)
-                                .unwrap()
-                                .pending_lifecycle()
-                                .is_none()
-                        )
-                    });
-                    driver
-                        .shutdown()
-                        .await
-                        .unwrap();
-                })
-                .unwrap();
-            }
-        }
-
-        mod orchestration {
-            use super::*;
-
-            /// Given a retained window, when a temporary pin is released, then its original ownership remains.
-            #[test]
-            fn temporary_pins_balance_without_destroying_the_window() {
-                // Given
-                let core = crate::app::core::test_support::test_core();
-                let mux = core.mux_borrow();
-                let key = mux.with_registry_mut(|registry| {
-                    let key = registry
-                        .window_registry_mut()
-                        .create_window(window_empty());
-                    registry
-                        .pin_window(key)
-                        .unwrap();
-                    key
-                });
-
-                // When
-                Windows::new(mux).retain_window(key, b"temporary");
-                release_window(core.server_borrow(), key, b"temporary");
-
-                // Then
-                mux.with_registry(|registry| {
-                    assert_eq!(
-                        registry
-                            .window_registry()
-                            .window_references(key),
-                        1,
-                        "original pin remains"
-                    );
-                    assert!(
-                        registry
-                            .window(key)
-                            .is_some(),
-                        "window is still registered"
-                    );
-                });
-            }
-
-            /// Given a registered window, when renamed with a C-string suffix, then only bytes before NUL survive.
-            #[test]
-            fn renaming_truncates_at_the_c_string_boundary() {
-                // Given
-                let core = crate::app::core::test_support::test_core();
-                let key = core
-                    .mux_borrow()
-                    .with_registry_mut(|registry| {
-                        let key = registry
-                            .window_registry_mut()
-                            .create_window(window_empty());
-                        registry
-                            .pin_window(key)
-                            .unwrap();
-                        key
-                    });
-
-                // When
-                set_window_name(core.server_borrow(), key, b"new name\0ignored", false);
-
-                // Then
-                core.mux_borrow()
-                    .with_registry(|registry| {
-                        assert_eq!(
-                            registry
-                                .window(key)
-                                .unwrap()
-                                .name(),
-                            b"new name",
-                            "renamed bytes"
-                        );
-                    });
-            }
-        }
+        use crate::mux::test_support::window_empty;
 
         mod link_retention {
             use super::*;
@@ -3795,10 +2306,10 @@ mod tests {
             use super::*;
 
             /// A split with initialized pane screens so the real layout-fix phase can resize them safely.
-            fn split_with_screens(core: &CoreState) -> (WindowKey, PaneKey, PaneKey) {
-                let (window, left, right) = crate::mux::layout::test_support::split_window(core, 81, 24);
-                let globals = core
-                    .mux_borrow()
+            fn split_with_screens(fixture: &MuxFixture) -> (WindowKey, PaneKey, PaneKey) {
+                let (window, left, right) = fixture.split_window(81, 24);
+                let globals = fixture
+                    .mux()
                     .globals();
                 globals
                     .global_options()
@@ -3807,13 +2318,15 @@ mod tests {
                 for key in [left, right] {
                     let mut screen = Screen::default();
                     screen.init(
-                        core.ui_borrow()
+                        fixture
+                            .emulator()
                             .screen_resources(),
                         40,
                         24,
                         0,
                     );
-                    core.mux_borrow()
+                    fixture
+                        .mux()
                         .with_registry_and_screens_mut(|_, screens| {
                             *screens
                                 .get_mut(key)
@@ -3821,7 +2334,7 @@ mod tests {
                                 .base_mut() = screen;
                         });
                 }
-                crate::server::layout_fix::fix_panes(core.server_borrow(), window, None);
+                fixture.fix_panes(window);
                 (window, left, right)
             }
 
@@ -3829,9 +2342,9 @@ mod tests {
             #[test]
             fn named_targets_hit_panes_by_key() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mux = core.mux_borrow();
-                let (window, left, right) = split_with_screens(&core);
+                let fixture = MuxFixture::new();
+                let mux = fixture.mux();
+                let (window, left, right) = split_with_screens(&fixture);
 
                 // When / Then
                 assert_eq!(Windows::new(mux).find_string(window, b"top-right"), Some(right));
@@ -3844,9 +2357,9 @@ mod tests {
             #[test]
             fn modal_panes_reject_hits_on_other_panes() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mux = core.mux_borrow();
-                let (window, left, _) = split_with_screens(&core);
+                let fixture = MuxFixture::new();
+                let mux = fixture.mux();
+                let (window, left, _) = split_with_screens(&fixture);
                 mux.with_registry_mut(|registry| {
                     registry
                         .window_mut(window)
@@ -3864,7 +2377,7 @@ mod tests {
     mod respawn {
         use super::*;
         use crate::mux::ModelRegistry;
-        use crate::mux::window::test_support::window_empty;
+        use crate::mux::test_support::window_empty;
 
         mod close_requirements {
             use super::*;
@@ -3873,9 +2386,9 @@ mod tests {
             #[test]
             fn root_queries_follow_the_parent_barrier() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mux = core.mux_borrow();
-                let pane = test_support::pane(&core, Size::default());
+                let fixture = MuxFixture::bare();
+                let mux = fixture.mux();
+                let pane = crate::mux::test_support::model_pane(mux, Size::default());
                 let window = mux.with_registry(|registry| {
                     let pane = registry
                         .pane(pane)
@@ -3933,366 +2446,6 @@ mod tests {
                         .is_none()
                 );
             }
-        }
-    }
-
-    mod creation {
-        use super::*;
-
-        /// Given inherited window options, when created, then identity, geometry and timers are initialized.
-        #[test]
-        fn creation_initializes_owned_state_and_registration() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let globals = mux.globals();
-            for name in [
-                b"pane-scrollbars".as_slice(),
-                b"pane-scrollbars-position",
-                b"monitor-silence",
-                b"monitor-activity",
-            ] {
-                globals
-                    .global_window_options()
-                    .borrow_mut()
-                    .set_default(crate::config::options::OptionDef::find(name).unwrap(), None);
-            }
-            let expected_scrollbar = (ScrollbarMode::Off, ScrollbarPosition::Right);
-            globals
-                .global_window_options()
-                .borrow_mut()
-                .set_number(b"monitor-activity", 1);
-
-            // When
-            let first = crate::server::window_lifecycle::create_window(core.server_borrow(), 81, 25, 0, 7);
-            let second = crate::server::window_lifecycle::create_window(core.server_borrow(), 40, 12, 9, 0);
-
-            // Then
-            for key in [first, second] {
-                assert_eq!(
-                    core.ui_borrow()
-                        .with_window_ui(key, |_| ()),
-                    Some(())
-                );
-                assert!(mux.with_registry(|registry| {
-                    registry
-                        .window(key)
-                        .unwrap()
-                        .alerts_queued()
-                }));
-            }
-            mux.with_registry(|registry| {
-                let window = registry
-                    .window(first)
-                    .unwrap();
-                assert_eq!(window.key(), Some(first), "registered key");
-                assert_eq!(registry.window_key_by_id(window.id()), Some(first), "public index");
-                assert_eq!(
-                    window.size(),
-                    Size {
-                        width: 81,
-                        height: 25
-                    },
-                    "cell dimensions"
-                );
-                assert_eq!(window.manual_size(), window.size(), "manual dimensions start at cell size");
-                assert_eq!(
-                    window.pixels(),
-                    Size {
-                        width: 16,
-                        height: 7
-                    },
-                    "defaults apply per axis"
-                );
-                assert_eq!(window.scrollbar(), expected_scrollbar, "inherited scrollbar options");
-                assert_eq!(window.last_layout(), None, "no previous layout");
-                assert!(
-                    window
-                        .silence_deadline_order()
-                        .is_some(),
-                    "silence timer order"
-                );
-                assert!(
-                    window
-                        .name_deadline_order()
-                        .is_some(),
-                    "name timer order"
-                );
-                assert!(
-                    window
-                        .offset_deadline_order()
-                        .is_some(),
-                    "offset timer order"
-                );
-                assert!(
-                    window
-                        .creation_time()
-                        .as_second()
-                        > 0,
-                    "creation timestamp"
-                );
-                assert!(
-                    window
-                        .activity_time()
-                        .as_second()
-                        > 0,
-                    "activity timestamp"
-                );
-                let other = registry
-                    .window(second)
-                    .unwrap();
-                assert_ne!(window.id(), other.id(), "distinct public IDs");
-                assert_eq!(
-                    other.pixels(),
-                    Size {
-                        width: 9,
-                        height: 32
-                    },
-                    "vertical default"
-                );
-            });
-        }
-    }
-
-    mod resize {
-        use super::*;
-
-        /// Menu clipping requests the full redraw; the menu-free path only commits geometry and scene.
-        #[test]
-        fn menu_resize_requests_full_redraw_and_commits_pixels_then_scene() {
-            use crate::emulator::test_support::input::PaneFixture;
-            use crate::kernel::border::BoxLines;
-            use crate::kernel::client_flags::ClientFlags;
-            use crate::server::window_menu::display_menu;
-            use crate::ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
-            for menu in [false, true] {
-                let fixture = PaneFixture::new(1);
-                let core = fixture.core();
-                let mux = core.mux_borrow();
-                let clients = core.client_borrow();
-                let key = mux.with_registry(|registry| {
-                    let pane = registry
-                        .pane(fixture.pane())
-                        .unwrap();
-                    pane.window_key()
-                        .unwrap()
-                });
-                let client = clients.with_clients(|clients| clients.client_keys()[0]);
-                if menu {
-                    display_menu(
-                        core.server_borrow(),
-                        Menu::new(mux.widths(), b"menu"),
-                        client,
-                        MenuDisplayOptions {
-                            flags: MenuFlags::empty(),
-                            starting_choice: -1,
-                            event: None,
-                            position: Point {
-                                x: 6,
-                                y: 1,
-                            },
-                            lines: BoxLines::BOX_LINES_SINGLE,
-                            styles: [None; 3],
-                            target: None,
-                            callback: None,
-                        },
-                    )
-                    .unwrap();
-                }
-                clients.with_clients_mut(|clients| {
-                    clients
-                        .client_mut(client)
-                        .unwrap()
-                        .apply_flags(ClientFlags::empty(), ClientFlags::ALL_REDRAW)
-                });
-                let generation = mux.with_registry(|registry| {
-                    registry
-                        .window(key)
-                        .unwrap()
-                        .redraw_scene_generation()
-                });
-                let size = Size {
-                    width: 10,
-                    height: 2,
-                };
-                crate::server::window_resizes::resize_window(core.server_borrow(), key, size, Some(7), Some(13));
-                clients.with_clients(|clients| {
-                    assert_eq!(
-                        clients
-                            .client(client)
-                            .unwrap()
-                            .flags()
-                            & ClientFlags::ALL_REDRAW,
-                        if menu {
-                            ClientFlags::ALL_REDRAW
-                        } else {
-                            ClientFlags::empty()
-                        }
-                    );
-                });
-                mux.with_registry(|registry| {
-                    let window = registry
-                        .window(key)
-                        .unwrap();
-                    assert_eq!(window.size(), size);
-                    assert_eq!(
-                        window.pixels(),
-                        Size {
-                            width: 7,
-                            height: 13
-                        }
-                    );
-                    assert_eq!(window.redraw_scene_generation(), generation + 1);
-                });
-                let area = core
-                    .ui_borrow()
-                    .with_window_ui(key, |ui| ui.menu_area())
-                    .flatten();
-                assert_eq!(
-                    area.map(|area| area.origin),
-                    if menu {
-                        Some(Point {
-                            x: 2,
-                            y: 0,
-                        })
-                    } else {
-                        None
-                    }
-                );
-            }
-        }
-
-        /// A registered window with explicit pixel sizes and no menu or pane callbacks.
-        fn window(core: &CoreState) -> WindowKey {
-            core.mux_borrow()
-                .with_registry_mut(|registry| {
-                    let mut window = test_support::window(core, Size::default());
-                    window.set_pixels(Size {
-                        width: 9,
-                        height: 11,
-                    });
-                    WindowRegistryMut::new(registry).create_window(window)
-                })
-        }
-
-        /// Given zero pixel sizes, when resized, then the upstream defaults replace them.
-        #[test]
-        fn zero_pixels_select_the_defaults() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = window(&core);
-            // When
-            crate::server::window_resizes::resize_window(
-                core.server_borrow(),
-                key,
-                Size {
-                    width: 81,
-                    height: 25,
-                },
-                Some(0),
-                Some(0),
-            );
-            // Then
-            core.mux_borrow()
-                .with_registry(|registry| {
-                    let window = registry
-                        .window(key)
-                        .unwrap();
-                    assert_eq!(
-                        window.size(),
-                        Size {
-                            width: 81,
-                            height: 25
-                        },
-                        "requested cell dimensions"
-                    );
-                    assert_eq!(
-                        window.pixels(),
-                        Size {
-                            width: 16,
-                            height: 32
-                        },
-                        "default pixel dimensions"
-                    );
-                });
-        }
-
-        /// Given existing pixel sizes, when no update is supplied, then each pixel size stays unchanged.
-        #[test]
-        fn absent_updates_preserve_the_pixels() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = window(&core);
-            // When
-            crate::server::window_resizes::resize_window(
-                core.server_borrow(),
-                key,
-                Size {
-                    width: 40,
-                    height: 12,
-                },
-                None,
-                None,
-            );
-            // Then
-            core.mux_borrow()
-                .with_registry(|registry| {
-                    let window = registry
-                        .window(key)
-                        .unwrap();
-                    assert_eq!(
-                        window.size(),
-                        Size {
-                            width: 40,
-                            height: 12
-                        },
-                        "requested cell dimensions"
-                    );
-                    assert_eq!(
-                        window.pixels(),
-                        Size {
-                            width: 9,
-                            height: 11
-                        },
-                        "retained pixel dimensions"
-                    );
-                });
-        }
-
-        /// Given independent pixel requests, when resized, then each axis follows its own request.
-        #[test]
-        fn pixel_axes_are_independent() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = window(&core);
-            // When
-            crate::server::window_resizes::resize_window(
-                core.server_borrow(),
-                key,
-                Size {
-                    width: 40,
-                    height: 12,
-                },
-                Some(7),
-                None,
-            );
-            // Then
-            core.mux_borrow()
-                .with_registry(|registry| {
-                    let window = registry
-                        .window(key)
-                        .unwrap();
-                    assert_eq!(
-                        window.pixels(),
-                        Size {
-                            width: 7,
-                            height: 11
-                        },
-                        "only the requested axis changes"
-                    );
-                });
         }
     }
 }

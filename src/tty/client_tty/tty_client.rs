@@ -3,9 +3,9 @@
 use crate::emulator::screen::CursorStyle;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::colour::Colour;
+use crate::terminfo::tparm::Variables;
 use crate::tty::driver::RestorePlan;
 use crate::tty::term::{TermCapValue, TermFlags};
-use crate::terminfo::tparm::Variables;
 use crate::tty::tty_state::TtyState;
 use crate::tty::{Tty, TtyCode};
 use std::fs::OpenOptions;
@@ -127,17 +127,16 @@ mod tests {
     use super::*;
     use crate::config::options::OptionDef;
     use crate::runtime::QuiesceIntent;
-    use crate::server::client_terminal::create_term;
     use crate::tty::TtyFlags;
-    use crate::tty::test_support::Fixture;
+    use crate::tty::test_support::TtyFixture;
     use std::os::fd::AsFd;
 
     mod restoration {
         use super::*;
 
         /// An identified terminal with distinguishable restore capabilities and saved PTY settings.
-        fn terminal(clear_on_attach: bool) -> Fixture {
-            let mut fixture = Fixture::new();
+        fn terminal(clear_on_attach: bool) -> TtyFixture {
+            let fixture = TtyFixture::new();
             let (_master, slave) = crate::platform::pty::open_pty(None, None)
                 .expect("restore PTY")
                 .into_parts();
@@ -145,9 +144,8 @@ mod tests {
                 .tty_mut()
                 .initialize_from_fd(slave.as_fd())
                 .expect("saved PTY settings");
-            let core = fixture.core();
-            let globals = core
-                .mux_borrow()
+            let globals = fixture
+                .mux()
                 .globals();
             let mut options = globals
                 .global_options()
@@ -159,12 +157,13 @@ mod tests {
             let capabilities =
                 [b"clear=clear".as_slice(), b"cup=cursor", b"XT=1", b"Cmg=margins", b"Clmg=margins"]
                     .map(bstr::BString::from);
-            let mut term = create_term(core.server_borrow(), fixture.client_key(), b"test", &capabilities)
+            let mut term = fixture
+                .create_term(b"test", &capabilities)
                 .expect("restore terminal capabilities");
             term.apply(b"rmacs=acs:sgr0=attrs:rmkx=keys:clear=clear:cnorm=cursor:rmcup=screen:csr=%p1%d;%p2%d:kmous=mouse:Dsbp=paste:Dsesc=\x1b[?7727l:Dsfcs=focus:Dseks=extended:Dsmg=margins", true);
             term.apply_overrides(
-                core.client_borrow()
-                    .tty()
+                fixture
+                    .state()
                     .tparm_variables(),
                 &[],
             );
@@ -178,17 +177,18 @@ mod tests {
         #[test]
         fn close_keeps_the_stop_restore_plan_and_order() {
             // Given
-            let mut fixture = terminal(true);
+            let fixture = terminal(true);
             fixture
                 .tty_mut()
                 .insert_flags(TtyFlags::STARTED | TtyFlags::BLOCK);
             // When
-            fixture.with_tty(|core, tty| {
+            fixture.with_tty(|tty| {
                 tty.stop(
-                    core.mux_borrow()
+                    fixture
+                        .mux()
                         .deadlines(),
-                    core.client_borrow()
-                        .tty()
+                    fixture
+                        .state()
                         .tparm_variables(),
                     true,
                     ClientFlags::empty(),
@@ -210,11 +210,8 @@ mod tests {
                 Some(QuiesceIntent::Suspend),
                 "stop intent"
             );
-            let tty_state = fixture
-                .core()
-                .client_borrow()
-                .tty();
-            let plan = tty_restore_plan(tty_state.tparm_variables(), fixture.tty(), true, ClientFlags::empty())
+            let tty_state = fixture.state();
+            let plan = tty_restore_plan(tty_state.tparm_variables(), &fixture.tty(), true, ClientFlags::empty())
                 .expect("restore plan");
             assert_eq!(plan.csr_format(), Some(b"%p1%d;%p2%d".as_slice()), "restore region");
             assert_eq!(
@@ -238,16 +235,18 @@ mod tests {
                 "restore controls"
             );
             // When
-            fixture.with_tty(|core, tty| {
+            fixture.with_tty(|tty| {
                 tty.retire_deadlines(
-                    core.mux_borrow()
+                    fixture
+                        .mux()
                         .deadlines(),
                 );
                 tty.request_close(
-                    core.mux_borrow()
+                    fixture
+                        .mux()
                         .deadlines(),
-                    core.client_borrow()
-                        .tty()
+                    fixture
+                        .state()
                         .tparm_variables(),
                     true,
                     ClientFlags::empty(),
@@ -278,12 +277,10 @@ mod tests {
             // Given
             let fixture = terminal(false);
             // When
-            let tty_state = fixture
-                .core()
-                .client_borrow()
-                .tty();
-            let plan = tty_restore_plan(tty_state.tparm_variables(), fixture.tty(), false, ClientFlags::empty())
-                .expect("restore plan");
+            let tty_state = fixture.state();
+            let plan =
+                tty_restore_plan(tty_state.tparm_variables(), &fixture.tty(), false, ClientFlags::empty())
+                    .expect("restore plan");
             // Then
             let controls = plan.controls();
             assert_eq!(
@@ -301,16 +298,13 @@ mod tests {
 
         #[test]
         fn vt100_restoration_without_application_escape_does_not_disable_it() {
-            let mut fixture = terminal(true);
+            let fixture = terminal(true);
             fixture
                 .tty_mut()
                 .term_mut()
                 .apply(b"Dsesc@", true);
-            let tty_state = fixture
-                .core()
-                .client_borrow()
-                .tty();
-            let plan = tty_restore_plan(tty_state.tparm_variables(), fixture.tty(), true, ClientFlags::empty())
+            let tty_state = fixture.state();
+            let plan = tty_restore_plan(tty_state.tparm_variables(), &fixture.tty(), true, ClientFlags::empty())
                 .expect("restore plan");
             assert!(
                 !plan

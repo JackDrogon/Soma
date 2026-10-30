@@ -286,12 +286,12 @@ mod tests {
     use super::{
         instantiate_selection, reset_pane, restore_selection, window_panes_init, window_panes_run_command,
     };
-    use crate::app::core::CoreState;
-    use crate::app::driver::{RoleDriver, run_role};
-    use crate::client::test_support::{
+    use crate::command::queue::cmdq_next;
+    use crate::command::test_support::CommandFixture;
+    use crate::command::test_support::root::clients::{
         install_status_deadline_orders, register_test_client_with_session, session,
     };
-    use crate::command::queue::cmdq_next;
+    use crate::command::test_support::{IoFixture, run_role};
     use crate::kernel::model_key::{ClientKey, PaneKey};
     use crate::kernel::pane_id::PaneId;
     use crate::kernel::target::ResolvedTarget;
@@ -305,10 +305,10 @@ mod tests {
     use std::rc::Rc;
 
     /// A live session whose single window's active pane hosts the mode.
-    fn mode_pane(core: &CoreState, name: &[u8]) -> (ResolvedTarget, PaneKey) {
-        crate::command::test_support::initialize_options(core);
+    fn mode_pane(core: &CommandFixture, name: &[u8]) -> (ResolvedTarget, PaneKey) {
+        crate::command::test_support::initialize_options(core.mux_borrow());
         let session = session(core, name);
-        let link = crate::command::test_support::link_window(core, session, 0, b"panes");
+        let link = crate::command::test_support::link_window(core.server_borrow(), session, 0, b"panes");
         let target = core
             .mux_borrow()
             .with_registry(|registry| {
@@ -340,7 +340,7 @@ mod tests {
     /// Initializes through the real entry use case with a queued, not yet executing, invocation.
     fn exercise_init(command: &[u8], accepted: bool) {
         run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
             let ui = core.ui_borrow();
             let clients = core.client_borrow();
@@ -394,7 +394,7 @@ mod tests {
                 screens,
                 "rejected or torn-down screen releases its resources"
             );
-            let mut driver = RoleDriver::start(owner).unwrap();
+            let mut driver = IoFixture::start(owner).unwrap();
             cmdq_next(core.command_borrow(), None, &mut driver.io_context());
             driver
                 .shutdown()
@@ -415,9 +415,9 @@ mod tests {
     }
 
     /// Enters display-panes through a queued command with a pinned target client, then resets it.
-    fn with_prepared_mode(command: &[u8], run: impl FnOnce(&CoreState, &mut ModeCtx<'_>, ClientKey)) {
+    fn with_prepared_mode(command: &[u8], run: impl FnOnce(&CommandFixture, &mut ModeCtx<'_>, ClientKey)) {
         run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
             let ui = core.ui_borrow();
             let (target, pane) = mode_pane(&core, b"panes-prepared");
@@ -433,7 +433,7 @@ mod tests {
             core.client_borrow()
                 .admission()
                 .append(Some(client), cmdq_get_command(list, None));
-            let mut driver = RoleDriver::start(owner).unwrap();
+            let mut driver = IoFixture::start(owner).unwrap();
             assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
             assert!(Modes::new(ui).is_current(pane, &WINDOW_PANES_MODE));
             let clients = core.client_borrow();
@@ -537,7 +537,10 @@ mod tests {
     #[test]
     fn pane_destruction_releases_the_selection_owner() {
         with_prepared_mode(b"display-panes -Z -d 0", |core, context, client| {
-            crate::server::window_lifecycle::free_pane_modes(core.server_borrow(), context.pane_key());
+            crate::server::test_support::window_lifecycle::free_pane_modes(
+                core.server_borrow(),
+                context.pane_key(),
+            );
             let state = context.state::<DisplayPanesModeState>();
             assert!(
                 state

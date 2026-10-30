@@ -1289,7 +1289,7 @@ mod tests {
         /// Immediate service and shutdown retirement need only the original file owner and resource table.
         #[test]
         fn writes_drain_before_close_and_reads_reach_eof_without_a_root() {
-            let root = crate::app::test_support::new_run_root("file-immediate-owner");
+            let root = soma_test_harness::new_run_root("file-immediate-owner");
             let path = root.join("payload");
             let files = ClientFileOwners::new();
             let mut resources = IoResources::default();
@@ -1397,7 +1397,7 @@ mod tests {
 
         #[test]
         fn pollable_read_publishes_data_before_eof() {
-            crate::app::driver::run_role(|| async {
+            crate::runtime::test_support::run_local(|| async {
                 let (_resources, source, lease, mut peer) = pollable_fixture();
                 let (events, mut received) = file_event_channel();
                 let (_cancel, cancel) = watch::channel(false);
@@ -1476,7 +1476,7 @@ mod tests {
         #[cfg(soma_internal_resource_probe)]
         #[test]
         fn a_blocked_write_chunk_stays_counted_until_the_task_is_cancelled() {
-            crate::app::driver::run_role(|| async {
+            crate::runtime::test_support::run_local(|| async {
                 let (_resources, source, lease, _peer) = pollable_fixture();
                 let (events, _received) = file_event_channel();
                 let (output, output_receiver) = file_output_channel();
@@ -1532,7 +1532,7 @@ mod tests {
 
         #[test]
         fn pollable_write_drains_before_done() {
-            crate::app::driver::run_role(|| async {
+            crate::runtime::test_support::run_local(|| async {
                 let (_resources, source, lease, mut peer) = pollable_fixture();
                 let (events, mut received) = file_event_channel();
                 let (output, output_receiver) = file_output_channel();
@@ -1627,11 +1627,10 @@ mod tests {
 
     mod open_targets {
         use super::super::*;
-        use crate::app::core::CoreState;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::app::test_support::connect_client;
         use crate::client::file::file_protocol::{STDIN_FD, STDOUT_FD};
+        use crate::client::test_support::{ClientFixture, ClientIoFixture};
         use crate::client::{Client, ClientView};
+        use crate::runtime::test_support::run_local;
         use crate::tmux_transport::test_support::{closed_sender, received_message};
         use soma_tmux_ipc::{FrameHeader, MessageType, WIRE_HEADER_LEN};
         use std::io::Read;
@@ -1653,12 +1652,15 @@ mod tests {
         }
 
         /// Uses the existing client connection fixture to observe replies on a real peer.
-        fn connect_file_peer(core: &CoreState, driver: &mut RoleDriver) -> (PeerSender, UnixStream) {
+        fn connect_file_peer(
+            clients: ClientBorrow<'_>,
+            transport: &mut ClientIoFixture,
+        ) -> (PeerSender, UnixStream) {
             let (socket, peer) = UnixStream::pair().unwrap();
             peer.set_nonblocking(true)
                 .unwrap();
-            let client = connect_client(core, driver, socket.into());
-            let sender = ClientView::new(core.client_borrow(), client)
+            let client = transport.connect(clients, socket.into());
+            let sender = ClientView::new(clients, client)
                 .read(Client::peer_sender)
                 .unwrap();
             (sender, peer)
@@ -1686,11 +1688,9 @@ mod tests {
             (kind, payload)
         }
 
-        /// Pending file completions bypass readiness waits until the role dispatches them.
-        async fn flush_file_replies(driver: &mut RoleDriver, sender: &PeerSender) {
-            let mut remaining = driver.file_done_turn_cutoff();
-            driver.dispatch_file_work(&mut remaining);
-            tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(sender.id()))
+        /// Frames are queued synchronously; completion delivery is outside these wire assertions.
+        async fn flush_file_replies(transport: &mut ClientIoFixture, sender: &PeerSender) {
+            tokio::time::timeout(Duration::from_secs(2), transport.flush_outbound(sender.id()))
                 .await
                 .unwrap()
                 .unwrap();
@@ -1699,12 +1699,11 @@ mod tests {
         /// Successful and rejected write opens send the requested stream and their exact errno.
         #[test]
         fn write_ready_frames_preserve_stream_and_open_result() {
-            run_role(|| async {
+            run_local(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).unwrap();
-                let (sender, mut peer) = connect_file_peer(&core, &mut driver);
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
+                let (sender, mut peer) = connect_file_peer(clients, transport);
                 let cases: &[(i32, i32, &[u8], i32)] = &[(23, -1, b"/dev/null\0", 0), (24, 99, b"-\0", 9)];
                 for &(stream, descriptor, path, error) in cases {
                     let mut payload =
@@ -1713,10 +1712,10 @@ mod tests {
                     let open_message = message(&payload);
 
                     // When
-                    let mut io = driver.io_context();
+                    let mut io = transport.io_context();
                     let events = io.file_events();
                     file_write_open(
-                        core.client_borrow(),
+                        clients,
                         io.io(),
                         events,
                         &sender,
@@ -1726,7 +1725,7 @@ mod tests {
                         false,
                         spawn_file_task,
                     );
-                    tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(sender.id()))
+                    tokio::time::timeout(Duration::from_secs(2), transport.flush_outbound(sender.id()))
                         .await
                         .unwrap()
                         .unwrap();
@@ -1735,10 +1734,6 @@ mod tests {
                     let expected = [stream.to_ne_bytes(), error.to_ne_bytes()].concat();
                     assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_WRITE_READY), expected));
                 }
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
         }
@@ -1746,17 +1741,16 @@ mod tests {
         /// Write completion sends success or the first recorded error, not a later failure.
         #[test]
         fn write_done_frames_preserve_the_first_error() {
-            run_role(|| async {
+            run_local(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).unwrap();
-                let (sender, mut peer) = connect_file_peer(&core, &mut driver);
-                let files = ClientFiles::new(core.client_borrow());
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
+                let (sender, mut peer) = connect_file_peer(clients, transport);
+                let files = ClientFiles::new(clients);
                 for (stream, error) in [(23_i32, 0_i32), (24, 28)] {
                     let key = files.create_with_peer(Some(sender.clone()), FileStream::new(stream), false);
                     if error != 0 {
-                        core.client_borrow()
+                        clients
                             .files()
                             .with_client_file(key, |file| {
                                 file.record_error(io::Error::from_raw_os_error(error));
@@ -1766,22 +1760,18 @@ mod tests {
 
                     // When
                     file_write_close(
-                        core.client_borrow(),
-                        driver
+                        clients,
+                        transport
                             .io_context()
                             .io(),
                         &message(&stream.to_ne_bytes()),
                     );
-                    flush_file_replies(&mut driver, &sender).await;
+                    flush_file_replies(transport, &sender).await;
 
                     // Then
                     let expected = [stream.to_ne_bytes(), error.to_ne_bytes()].concat();
                     assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_WRITE_DONE), expected));
                 }
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
         }
@@ -1789,17 +1779,16 @@ mod tests {
         /// A retired read sends success or its retained first error through the normal service path.
         #[test]
         fn read_finished_frames_preserve_the_first_error() {
-            run_role(|| async {
+            run_local(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).unwrap();
-                let (sender, mut peer) = connect_file_peer(&core, &mut driver);
-                let files = ClientFiles::new(core.client_borrow());
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
+                let (sender, mut peer) = connect_file_peer(clients, transport);
+                let files = ClientFiles::new(clients);
                 for (stream, error) in [(23_i32, 0_i32), (24, 9)] {
                     let key = files.create_with_peer(Some(sender.clone()), FileStream::new(stream), false);
                     if error != 0 {
-                        core.client_borrow()
+                        clients
                             .files()
                             .with_client_file(key, |file| {
                                 file.record_error(io::Error::from_raw_os_error(error));
@@ -1814,22 +1803,18 @@ mod tests {
 
                     // When
                     file_service_io(
-                        core.client_borrow(),
-                        driver
+                        clients,
+                        transport
                             .io_context()
                             .io(),
                         key,
                     );
-                    flush_file_replies(&mut driver, &sender).await;
+                    flush_file_replies(transport, &sender).await;
 
                     // Then
                     let expected = [stream.to_ne_bytes(), error.to_ne_bytes()].concat();
                     assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_READ_DONE), expected));
                 }
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
         }
@@ -1837,21 +1822,20 @@ mod tests {
         /// A rejected read descriptor replies with EBADF and the original stream.
         #[test]
         fn failed_read_open_frame_preserves_errno() {
-            run_role(|| async {
+            run_local(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).unwrap();
-                let (sender, mut peer) = connect_file_peer(&core, &mut driver);
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
+                let (sender, mut peer) = connect_file_peer(clients, transport);
                 let mut payload = [23_i32.to_ne_bytes(), 99_i32.to_ne_bytes()].concat();
                 payload.extend_from_slice(b"-\0");
                 let open_message = message(&payload);
 
                 // When
-                let mut io = driver.io_context();
+                let mut io = transport.io_context();
                 let events = io.file_events();
                 file_read_open(
-                    core.client_borrow(),
+                    clients,
                     io.io(),
                     events,
                     &sender,
@@ -1861,15 +1845,11 @@ mod tests {
                     false,
                     spawn_file_task,
                 );
-                flush_file_replies(&mut driver, &sender).await;
+                flush_file_replies(transport, &sender).await;
 
                 // Then
                 let expected = [23_i32.to_ne_bytes(), 9_i32.to_ne_bytes()].concat();
                 assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_READ_DONE), expected));
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
         }
@@ -1877,21 +1857,20 @@ mod tests {
         /// An immediate reader reaching EOF during open replies with zero errno and no data frame.
         #[test]
         fn immediate_read_open_frame_reports_eof() {
-            run_role(|| async {
+            run_local(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).unwrap();
-                let (sender, mut peer) = connect_file_peer(&core, &mut driver);
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
+                let (sender, mut peer) = connect_file_peer(clients, transport);
                 let mut payload = [23_i32.to_ne_bytes(), (-1_i32).to_ne_bytes()].concat();
                 payload.extend_from_slice(b"/dev/null\0");
                 let open_message = message(&payload);
 
                 // When
-                let mut io = driver.io_context();
+                let mut io = transport.io_context();
                 let events = io.file_events();
                 file_read_open(
-                    core.client_borrow(),
+                    clients,
                     io.io(),
                     events,
                     &sender,
@@ -1901,15 +1880,11 @@ mod tests {
                     false,
                     spawn_file_task,
                 );
-                flush_file_replies(&mut driver, &sender).await;
+                flush_file_replies(transport, &sender).await;
 
                 // Then
                 let expected = [23_i32.to_ne_bytes(), 0_i32.to_ne_bytes()].concat();
                 assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_READ_DONE), expected));
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
         }
@@ -1917,15 +1892,14 @@ mod tests {
         /// Cancel without a pollable task replies with successful ReadDone, not the stored error.
         #[test]
         fn canceled_read_without_task_frame_reports_success() {
-            run_role(|| async {
+            run_local(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).unwrap();
-                let (sender, mut peer) = connect_file_peer(&core, &mut driver);
-                let files = ClientFiles::new(core.client_borrow());
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
+                let (sender, mut peer) = connect_file_peer(clients, transport);
+                let files = ClientFiles::new(clients);
                 let key = files.create_with_peer(Some(sender.clone()), FileStream::new(23), false);
-                core.client_borrow()
+                clients
                     .files()
                     .with_client_file(key, |file| {
                         file.record_error(io::Error::from(rustix::io::Errno::IO));
@@ -1933,21 +1907,17 @@ mod tests {
 
                 // When
                 file_read_cancel(
-                    core.client_borrow(),
-                    driver
+                    clients,
+                    transport
                         .io_context()
                         .io(),
                     &message(&23_i32.to_ne_bytes()),
                 );
-                flush_file_replies(&mut driver, &sender).await;
+                flush_file_replies(transport, &sender).await;
 
                 // Then
                 let expected = [23_i32.to_ne_bytes(), 0_i32.to_ne_bytes()].concat();
                 assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_READ_DONE), expected));
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
         }
@@ -1956,13 +1926,12 @@ mod tests {
         #[test]
         fn path_target_creates_and_writes_raw_bytes() {
             // Given
-            let root = crate::app::test_support::new_run_root("file-open-target");
+            let root = soma_test_harness::new_run_root("file-open-target");
             let path = root.join("payload");
-            run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).unwrap();
-                let (mut io, peers) = driver.io_context_and_peers();
+            run_local(|| async {
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
+                let (mut io, peers) = transport.io_context_and_peers();
                 let peer = closed_sender(
                     peers,
                     io.io()
@@ -1982,10 +1951,10 @@ mod tests {
                 .to_vec();
                 let open_message = message(&payload);
                 // When
-                let mut io = driver.io_context();
+                let mut io = transport.io_context();
                 let events = io.file_events();
                 file_write_open(
-                    core.client_borrow(),
+                    clients,
                     io.io(),
                     events,
                     &peer,
@@ -2003,18 +1972,14 @@ mod tests {
                 .payload()
                 .to_vec();
                 file_write_data(
-                    core.client_borrow(),
-                    driver
+                    clients,
+                    transport
                         .io_context()
                         .io(),
                     &message(&payload),
                 );
                 // Then
                 assert_eq!(std::fs::read(&path).unwrap(), b"raw\0\xff", "path target changed output bytes");
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
             std::fs::remove_dir_all(root).unwrap();
@@ -2023,13 +1988,11 @@ mod tests {
         /// Given wrong-direction or unknown wire descriptors, when opened, then no descriptor is installed.
         #[test]
         fn wrong_direction_and_unknown_streams_are_rejected() {
-            run_role(|| async {
+            run_local(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let clients = core.client_borrow();
-                let mut driver = RoleDriver::start(owner).unwrap();
-                let (mut io, peers) = driver.io_context_and_peers();
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
+                let (mut io, peers) = transport.io_context_and_peers();
                 let peer = closed_sender(
                     peers,
                     io.io()
@@ -2060,7 +2023,7 @@ mod tests {
                         };
                         let message = message(&payload);
                         // When
-                        let mut io = driver.io_context();
+                        let mut io = transport.io_context();
                         let events = io.file_events();
                         if write {
                             file_write_open(
@@ -2105,10 +2068,6 @@ mod tests {
                         stream += 1;
                     }
                 }
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
         }

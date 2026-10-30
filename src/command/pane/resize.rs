@@ -775,12 +775,12 @@ mod tests {
 
     #[test]
     fn resizing_over_zoom_floats_keeps_zoom_and_saves_the_new_geometry() {
-        crate::app::driver::run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
+        crate::command::test_support::run_role(|| async {
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
             let mux = core.mux_borrow();
-            crate::command::test_support::initialize_options(&core);
-            let (window, base, other) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            crate::command::test_support::initialize_options(core.mux_borrow());
+            let (window, base, other) = crate::command::test_support::root::split_window(&core, 81, 24);
             let floating = crate::server::pane_create::add_pane(
                 core.server_borrow(),
                 window,
@@ -810,7 +810,7 @@ mod tests {
                     .unwrap()
                     .insert_flags(crate::mux::window::PaneFlags::FLOATOVERZOOM)
             });
-            let session = crate::client::test_support::session(&core, b"over-zoom");
+            let session = crate::command::test_support::root::clients::session(&core, b"over-zoom");
             let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
             mux.with_registry_mut(|registry| {
                 registry
@@ -819,8 +819,8 @@ mod tests {
                     .set_current_key(Some(link))
             });
             assert!(crate::server::window_zoom::zoom(core.server_borrow(), base));
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            crate::config::test_support::finish_loading(&core, &mut driver.io_context());
+            let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+            crate::command::test_support::finish_loading(core.command_borrow(), &mut driver.io_context());
             for command in
                 ["resize-pane -t over-zoom:0.2 -x 30 -y 10", "resize-pane -t over-zoom:0.2 -x invalid"]
             {
@@ -865,23 +865,23 @@ mod tests {
     }
 
     mod failures {
-        use crate::client::test_support;
         use crate::command::queue::cmdq_next;
+        use crate::command::test_support::finish_loading;
+        use crate::command::test_support::root::clients as test_support;
         use crate::config::options::OptionDef;
-        use crate::config::test_support::finish_loading;
         use crate::kernel::geometry::Size;
         use crate::language::CmdListPrint;
         use crate::queue::cmdq_get_command;
 
         /// Runs a real queued command against linked panes without starting a pane process.
         fn check_messages(cases: &[(&[u8], &[u8])], floating: bool, size: Size) {
-            crate::app::driver::run_role(|| async {
+            crate::command::test_support::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let mux = core.mux_borrow();
                 let (window, pane, _) =
-                    crate::mux::layout::test_support::split_window(&core, size.width, size.height);
+                    crate::command::test_support::root::split_window(&core, size.width, size.height);
                 let session = test_support::session(&core, b"layout-errors");
                 let link = mux.with_registry_mut(|registry| {
                     let link = registry
@@ -892,7 +892,7 @@ mod tests {
                         .session_mut(session)
                         .unwrap()
                         .set_current_key(Some(link));
-                    let _ = registry.index_pane(pane);
+                    let _ = crate::mux::test_support::model_registry::index_pane(registry, pane);
                     let pane = registry
                         .pane(pane)
                         .unwrap();
@@ -913,8 +913,8 @@ mod tests {
                     .global_options()
                     .borrow_mut()
                     .set_default(OptionDef::find(b"message-limit").unwrap(), None);
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                finish_loading(&core, &mut driver.io_context());
+                let mut driver = crate::command::test_support::IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 for &(command, expected) in cases {
                     let list = crate::command::parser::parse(core.command_borrow(), command, None)
                         .unwrap_or_else(|_| panic!("invalid command fixture: {command:?}"));
@@ -1058,13 +1058,13 @@ mod tests {
 
     mod rules {
         use super::*;
-        use crate::app::core::test_support::test_core;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support::session;
         use crate::command::queue::cmdq_next;
+        use crate::command::test_support::finish_loading;
+        use crate::command::test_support::root::clients::session;
+        use crate::command::test_support::root::split_window;
+        use crate::command::test_support::test_core;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::config::options::OptionDef;
-        use crate::config::test_support::finish_loading;
-        use crate::mux::layout::test_support::split_window;
         use crate::queue::cmdq_get_command;
 
         /// Given conflicting flags and a floating pane, queued resizing preserves guards, axis order and sticky U/L.
@@ -1080,7 +1080,7 @@ mod tests {
                 let link =
                     crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
                 mux.with_registry_mut(|registry| {
-                    let _ = registry.index_pane(pane);
+                    let _ = crate::mux::test_support::model_registry::index_pane(registry, pane);
                     registry
                         .session_mut(session)
                         .unwrap()
@@ -1091,8 +1091,8 @@ mod tests {
                     .global_options()
                     .borrow_mut()
                     .set_default(OptionDef::find(b"message-limit").unwrap(), None);
-                let mut driver = RoleDriver::start(owner).unwrap();
-                finish_loading(&core, &mut driver.io_context());
+                let mut driver = IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
 
                 let ui = core.ui_borrow();
                 for (command, zoomed) in [
@@ -1217,13 +1217,13 @@ mod tests {
 
     mod mouse_targets {
         use super::*;
-        use crate::client::test_support::register_test_client;
+        use crate::command::test_support::root::clients::register_test_client;
 
         /// Given an invalid mouse report, when a drag continues, then both resize callbacks clear the drag.
         #[test]
         fn invalid_reports_stop_tiled_and_floating_drags() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let client = register_test_client(&core, b"resize");
             let mouse = MouseEvent::default();
             for action in [DragAction::ResizeTiled, DragAction::ResizeFloating] {
@@ -1259,8 +1259,8 @@ mod tests {
         /// Given a floating border snapshot, corners precede edges and undersized edge drags are refused.
         #[test]
         fn corners_edges_and_top_border_keep_the_original_geometry_rules() {
-            let core = crate::app::core::test_support::test_core();
-            let (window, pane, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            let core = crate::command::test_support::test_core();
+            let (window, pane, _) = crate::command::test_support::root::split_window(&core, 81, 24);
             let cell = core
                 .mux_borrow()
                 .with_registry(|registry| {

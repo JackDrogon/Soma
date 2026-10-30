@@ -344,6 +344,7 @@ impl Drop for Hyperlinks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::emulator::test_support::EmulatorFixture;
 
     fn link(raw: u32) -> LinkId {
         LinkId::try_from(raw).unwrap()
@@ -576,12 +577,8 @@ mod tests {
     #[test]
     fn handles_keep_their_store_after_the_role_root_is_gone() {
         let (hyperlinks, stored) = {
-            let _core = crate::app::core::test_support::test_core();
-            let hyperlinks = Hyperlinks::new(Rc::clone(
-                _core
-                    .ui_borrow()
-                    .hyperlinks(),
-            ));
+            let fixture = EmulatorFixture::new();
+            let hyperlinks = Hyperlinks::new(Rc::clone(fixture.hyperlink_store()));
             let stored = hyperlinks
                 .put(b"https://example.invalid/", Some(b"id"))
                 .expect("the link is stored");
@@ -606,12 +603,8 @@ mod tests {
     }
 
     fn role_first_external_id() -> BString {
-        let _core = crate::app::core::test_support::test_core();
-        let hyperlinks = Hyperlinks::new(Rc::clone(
-            _core
-                .ui_borrow()
-                .hyperlinks(),
-        ));
+        let fixture = EmulatorFixture::new();
+        let hyperlinks = Hyperlinks::new(Rc::clone(fixture.hyperlink_store()));
         let stored = hyperlinks
             .put(b"https://example.invalid/", None)
             .expect("the link is stored");

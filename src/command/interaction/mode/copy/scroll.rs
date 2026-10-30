@@ -783,3 +783,279 @@ pub(super) fn window_copy_scroll_lines(
     }
     scroll_copy_pane(context, delete_lines, count, screen_height, selection_active, (cursor_x, cursor_y));
 }
+
+#[cfg(test)]
+mod tests {
+    mod scrollbar {
+        /// Redraw reads the current copy viewport at each draw, not the base extent or a scene snapshot.
+        #[test]
+        fn redraw_reads_the_live_copy_offset() {
+            use crate::command::interaction::mode::copy::window_copy_pageup;
+            use crate::command::test_support::root::PaneFixture;
+            use crate::emulator::grid::GridFlags;
+            use crate::language::Args;
+            use crate::ui::mode::copy::WINDOW_COPY_MODE;
+            use crate::ui::test_support as U;
+
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(1);
+            let core = fixture.core();
+            let pane = fixture.pane();
+            core.mux_borrow()
+                .screens()
+                .with_pane_mut(pane, |screens| {
+                    let grid = screens
+                        .base_mut()
+                        .grid_mut();
+                    grid.set_history_limit(20);
+                    grid.insert_grid_flags(GridFlags::HISTORY);
+                });
+            fixture.parse(b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n10\r\n11\r\n12\r\n13\r\n14");
+            let client = core
+                .client_borrow()
+                .with_clients(|clients| clients.client_keys()[0]);
+            let scene = U::screen_redraw::make_scene(core.ui_borrow(), client).unwrap();
+            let context = U::screen_redraw::redraw_context(core.ui_borrow(), &scene);
+            let data = U::screen_redraw::RedrawScrollbarCell {
+                pane: Some(pane),
+                y: 0,
+                height: 5,
+                left: false,
+                overlay: false,
+            };
+            assert_eq!(
+                U::screen_redraw::scrollbar_slider(&context, data),
+                U::screen_redraw::ScrollbarSlider::new(5, 15, None)
+            );
+
+            let mut arguments = Args::default();
+            assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
+                pane,
+                Some(pane),
+                &WINDOW_COPY_MODE,
+                None,
+                None,
+                Some(&mut arguments),
+            ));
+            assert_eq!(
+                U::screen_redraw::scrollbar_slider(&context, data),
+                U::screen_redraw::ScrollbarSlider::new(5, 15, Some(10))
+            );
+            window_copy_pageup(core.command_borrow(), pane, 0);
+            assert_eq!(
+                U::screen_redraw::scrollbar_slider(&context, data),
+                U::screen_redraw::ScrollbarSlider::new(5, 15, Some(7))
+            );
+            window_copy_pageup(core.command_borrow(), pane, 0);
+            assert_eq!(
+                U::screen_redraw::scrollbar_slider(&context, data),
+                U::screen_redraw::ScrollbarSlider::new(5, 15, Some(4))
+            );
+            crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
+            assert_eq!(
+                U::screen_redraw::scrollbar_slider(&context, data),
+                U::screen_redraw::ScrollbarSlider::new(5, 15, None)
+            );
+        }
+    }
+
+    use crate::command::test_support::{insert_session, link_window};
+    use crate::emulator::test_support::grid::{scroll_history, set_cell};
+    use crate::format::test_support::format_tree;
+    use crate::kernel::mouse::MouseEvent;
+    use crate::ui::test_support as U;
+
+    /// C format.c:1310,1335,1360 reads the live base/copy/view mode; window-copy.c:1076 uses display coordinates.
+    #[test]
+    fn mouse_text_reads_mode_and_scroll_changes_after_tree_construction() {
+        let format_cb_mouse_word = crate::format::test_support::callbacks::string_builtin(b"mouse_word");
+        let format_cb_mouse_line = crate::format::test_support::callbacks::string_builtin(b"mouse_line");
+        let format_cb_mouse_hyperlink =
+            crate::format::test_support::callbacks::string_builtin(b"mouse_hyperlink");
+        use crate::command::interaction::mode::copy::{window_copy_pagedown, window_copy_pageup};
+        use crate::kernel::cell::Cell;
+        use crate::kernel::colour::Colour;
+        use crate::language::Args;
+        use crate::text::utf8::Utf8Char;
+        use crate::ui::mode::Modes;
+        use crate::ui::mode::clock::WINDOW_CLOCK_MODE;
+        use crate::ui::mode::copy::mode::window_copy_add;
+        use crate::ui::mode::copy::{CopyModeState, WINDOW_COPY_MODE, WINDOW_VIEW_MODE};
+
+        let runtime = crate::runtime::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let core = crate::command::test_support::test_core();
+        let ui = core.ui_borrow();
+        let mux = core.mux_borrow();
+        let session = mux.with_registry_mut(|registry| insert_session(registry, b"mouse-text", 0, 0));
+        let link = link_window(core.server_borrow(), session, 0, b"mouse-text");
+        let globals = mux.globals();
+        globals
+            .global_session_options()
+            .borrow_mut()
+            .set_string(b"word-separators", b" ", false);
+        let (pane, session_id) = mux.with_registry(|registry| {
+            let window = registry
+                .winlink(link)
+                .unwrap()
+                .window_key()
+                .unwrap();
+            (
+                registry
+                    .window(window)
+                    .unwrap()
+                    .active_key()
+                    .unwrap(),
+                registry
+                    .session(session)
+                    .unwrap()
+                    .id(),
+            )
+        });
+        let mut tree = crate::command::test_support::root::formats::tree(&core);
+        tree.defaults_by_key(None, Some(session), Some(link), Some(pane));
+        let mouse = MouseEvent {
+            valid: true,
+            session_id: Some(session_id),
+            x: 2,
+            y: 1,
+            ..MouseEvent::default()
+        };
+        format_tree::set_queue_mouse(&mut tree, mouse);
+        tree.add_callback(b"saved_mouse_line", format_cb_mouse_line);
+
+        mux.with_registry_and_screens_mut(|_, screens| {
+            let screen = screens
+                .get_mut(pane)
+                .unwrap()
+                .base_mut();
+            let history_link = screen
+                .hyperlinks()
+                .unwrap()
+                .put(b"https://history/", None);
+            let base_link = screen
+                .hyperlinks()
+                .unwrap()
+                .put(b"https://base/", None);
+            let grid = screen.grid_mut();
+            let clock = U::ui_borrow::history_clock(ui);
+            scroll_history(grid, clock, Colour::Default);
+            scroll_history(grid, clock, Colour::Default);
+            for (row, bytes, link) in
+                [(1, b"history-\xff".as_slice(), history_link), (3, b"base-\xfe".as_slice(), base_link)]
+            {
+                for (column, &byte) in bytes
+                    .iter()
+                    .enumerate()
+                {
+                    set_cell(
+                        grid,
+                        column as u32,
+                        row,
+                        &Cell {
+                            character: Utf8Char::from_byte(byte),
+                            link,
+                            ..Cell::default()
+                        },
+                    );
+                }
+            }
+        });
+        assert_eq!(format_cb_mouse_word(&mut tree), Some(b"base-\xfe".into()));
+        assert_eq!(format_cb_mouse_line(&mut tree), Some(b"base-\xfe".into()));
+        assert_eq!(format_cb_mouse_hyperlink(&mut tree), Some(b"https://base/".into()));
+
+        let mut arguments = Args::default();
+        assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
+            pane,
+            Some(pane),
+            &WINDOW_COPY_MODE,
+            None,
+            None,
+            Some(&mut arguments)
+        ));
+        window_copy_pageup(core.command_borrow(), pane, 0);
+        assert_eq!(format_cb_mouse_word(&mut tree), Some(b"history-\xff".into()));
+        assert_eq!(format_cb_mouse_line(&mut tree), Some(b"history-\xff".into()));
+        Modes::new(ui).with_current(pane, |context| {
+            let state = context.state::<CopyModeState>();
+            let data = state.borrow();
+            assert_eq!(data.history_offset(), 2);
+            let display = data.screen();
+            assert_eq!(
+                display
+                    .grid()
+                    .history_size(),
+                0
+            );
+        });
+        // The display already contains the scrolled row; applying the backing offset again is incorrect.
+        assert_eq!(format_cb_mouse_hyperlink(&mut tree), Some(b"https://history/".into()));
+        assert_eq!(tree.expand(b"#{mouse_hyperlink}"), b"https://history/");
+        assert_eq!(format_tree::get(&mut tree, b"saved_mouse_line"), Some(b"history-\xff".into()));
+        format_tree::set_queue_mouse(
+            &mut tree,
+            MouseEvent {
+                y: 2,
+                ..mouse
+            },
+        );
+        assert_eq!(format_cb_mouse_word(&mut tree), None);
+        assert_eq!(format_cb_mouse_line(&mut tree), None);
+        assert_eq!(format_cb_mouse_hyperlink(&mut tree), None);
+        assert_eq!(tree.expand(b"#{mouse_word}|#{mouse_line}|#{mouse_hyperlink}"), b"||");
+        format_tree::set_queue_mouse(&mut tree, mouse);
+        window_copy_pagedown(core.command_borrow(), pane, 0, 0);
+        assert_eq!(format_cb_mouse_line(&mut tree), Some(b"base-\xfe".into()));
+        assert_eq!(format_tree::get(&mut tree, b"saved_mouse_line"), Some(b"history-\xff".into()));
+
+        crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
+        assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
+            pane,
+            None,
+            &WINDOW_VIEW_MODE,
+            None,
+            None,
+            None
+        ));
+        for row in 0..26 {
+            window_copy_add(ui, pane, false, |message| write!(message, "view-{row:02}"));
+        }
+        window_copy_pagedown(core.command_borrow(), pane, 0, 0);
+        assert_eq!(format_cb_mouse_line(&mut tree), Some(b"view-03".into()));
+        window_copy_pageup(core.command_borrow(), pane, 0);
+        assert_eq!(format_cb_mouse_word(&mut tree), Some(b"view-01".into()));
+        assert_eq!(format_cb_mouse_line(&mut tree), Some(b"view-01".into()));
+        assert_eq!(format_cb_mouse_hyperlink(&mut tree), None);
+
+        crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
+        assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
+            pane,
+            None,
+            &WINDOW_CLOCK_MODE,
+            None,
+            None,
+            None
+        ));
+        assert_eq!(format_cb_mouse_word(&mut tree), None);
+        assert_eq!(format_cb_mouse_line(&mut tree), None);
+        assert_eq!(format_cb_mouse_hyperlink(&mut tree), None);
+        crate::server::pane_mode::reset_pane(core.server_borrow(), pane);
+        for event in [
+            MouseEvent {
+                valid: false,
+                ..mouse
+            },
+            MouseEvent {
+                x: 80,
+                ..mouse
+            },
+        ] {
+            format_tree::set_queue_mouse(&mut tree, event);
+            assert_eq!(format_cb_mouse_word(&mut tree), None);
+            assert_eq!(format_cb_mouse_line(&mut tree), None);
+            assert_eq!(format_cb_mouse_hyperlink(&mut tree), None);
+        }
+    }
+}

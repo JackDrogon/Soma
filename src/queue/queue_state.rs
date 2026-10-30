@@ -294,35 +294,26 @@ mod tests {
 
     mod copy_snapshots {
         use super::super::*;
-        use crate::app::core::CoreState;
-        use crate::client::test_support::{register_test_client, session};
-        use crate::command::target::FindState;
-        use crate::command::test_support::has_no_identity;
         use crate::kernel::key::Key;
+        use crate::kernel::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
         use std::rc::Rc;
 
-        fn live_targets(core: &CoreState) -> [FindState; 2] {
-            let (window, first, second) = crate::mux::layout::test_support::split_window(core, 80, 24);
-            let session = session(core, b"queue-state-copy");
-            let link = crate::server::session_links::attach(core.server_borrow(), session, window, 7).unwrap();
-            [first, second].map(|pane| {
-                let mut target = FindState::default();
-                core.mux_borrow()
-                    .with_registry(|registry| {
-                        target.fill_from_winlink_pane(registry, link, pane, FindFlags::QUIET)
-                    });
-                assert!(target.is_valid(core.command_borrow()));
-                target
+        /// Two full targets in one window link, as a split window's two panes give.
+        fn targets() -> [ResolvedTarget; 2] {
+            [2, 3].map(|pane| ResolvedTarget {
+                session: SessionKey::from_parts(1, 1),
+                winlink: WinLinkKey::from_parts(1, 1),
+                window: WindowKey::from_parts(1, 1),
+                pane: PaneKey::from_parts(pane, 1),
+                index: Some(7),
             })
         }
 
         #[test]
         fn copying_snapshots_current_and_event_but_starts_with_fresh_formats() {
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let [current, override_current] = live_targets(&core);
+            let [current, override_current] = targets();
             let event = KeyEvent {
-                client: Some(register_test_client(&core, b"copy-event")),
+                client: ClientKey::from_parts(1, 1),
                 key: Key::from_char('x'),
                 m: MouseEvent {
                     valid: true,
@@ -333,8 +324,7 @@ mod tests {
                 bytes: Rc::from(b"raw-\xff\0bytes".as_slice()),
             };
             let flags = QueueStateFlags::REPEAT | QueueStateFlags::CONTROL | QueueStateFlags::NO_HOOKS;
-            let state = mux
-                .with_registry(|registry| QueueState::new(current.live_snapshot(registry), Some(&event), flags));
+            let state = QueueState::new(Some(current), Some(&event), flags);
             state.add_format(b"original", |value| value.bytes(b"not-copied"));
             assert_eq!(Rc::strong_count(&event.bytes), 2);
 
@@ -344,18 +334,12 @@ mod tests {
                     .formats
                     .borrow_mut();
                 let selected = match requested {
-                    Some(target) => target.snapshot(),
+                    Some(target) => *target,
                     None => state.current_target(),
                 };
-                let copied = mux.with_registry(|registry| {
-                    state.copy(
-                        registry
-                            .target_is_live(&selected)
-                            .then_some(selected),
-                    )
-                });
+                let copied = state.copy(Some(selected));
                 drop(formats);
-                assert_eq!(copied.current_target(), expected.snapshot());
+                assert_eq!(copied.current_target(), expected);
                 assert_eq!(copied.current_flags(), FindFlags::empty());
                 assert_eq!(copied.flags(), flags);
                 assert_eq!(*copied.event(), event);
@@ -380,15 +364,8 @@ mod tests {
             }
             assert_eq!(Rc::strong_count(&event.bytes), 2);
 
-            let copied = mux.with_registry(|registry| {
-                let current = state.current_target();
-                state.copy(
-                    registry
-                        .target_is_live(&current)
-                        .then_some(current),
-                )
-            });
-            state.set_current(override_current.snapshot());
+            let copied = state.copy(Some(state.current_target()));
+            state.set_current(override_current);
             state
                 .event_mut()
                 .key = Key::from_char('y');
@@ -396,7 +373,7 @@ mod tests {
                 .event_mut()
                 .m
                 .x = 99;
-            assert_eq!(copied.current_target(), current.snapshot());
+            assert_eq!(copied.current_target(), current);
             assert_eq!(*copied.event(), event);
             assert_eq!(
                 state
@@ -404,62 +381,6 @@ mod tests {
                     .len(),
                 1
             );
-        }
-
-        #[test]
-        fn copying_revalidates_current_and_an_invalid_override_does_not_fall_back() {
-            let core = crate::app::core::test_support::test_core();
-            let [current, _] = live_targets(&core);
-            let flags = QueueStateFlags::REPEAT;
-            let state = core
-                .mux_borrow()
-                .with_registry(|registry| QueueState::new(current.live_snapshot(registry), None, flags));
-            let invalid = FindState::from_target(
-                ResolvedTarget {
-                    index: Some(23),
-                    ..ResolvedTarget::ZEROED
-                },
-                FindFlags::QUIET,
-            );
-            let overridden = core
-                .mux_borrow()
-                .with_registry(|registry| state.copy(invalid.live_snapshot(registry)));
-            let overridden_current =
-                FindState::from_target(overridden.current_target(), overridden.current_flags());
-            assert!(has_no_identity(&overridden_current));
-            assert_eq!(overridden_current.index(), None);
-            assert_eq!(overridden_current.flags(), FindFlags::empty());
-
-            // The stored keys cannot resolve in an empty root; copying must validate again.
-            let empty_core = crate::app::core::test_support::test_core();
-            assert!(!current.is_valid(empty_core.command_borrow()));
-            let copied = empty_core
-                .mux_borrow()
-                .with_registry(|registry| {
-                    let current = state.current_target();
-                    state.copy(
-                        registry
-                            .target_is_live(&current)
-                            .then_some(current),
-                    )
-                });
-            let new = empty_core
-                .mux_borrow()
-                .with_registry(|registry| QueueState::new(current.live_snapshot(registry), None, flags));
-            for cleared in [&copied, &new] {
-                let current = FindState::from_target(cleared.current_target(), cleared.current_flags());
-                assert!(has_no_identity(&current));
-                assert_eq!(current.index(), None);
-                assert_eq!(current.flags(), FindFlags::empty());
-                assert_eq!(cleared.flags(), flags);
-                assert_eq!(*cleared.event(), KeyEvent::default());
-                assert!(
-                    cleared
-                        .formats()
-                        .is_empty()
-                );
-            }
-            assert_eq!(state.current_target(), current.snapshot());
         }
     }
 }

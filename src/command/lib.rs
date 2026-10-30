@@ -25,3 +25,9 @@ use soma_ui::ui;
 
 #[path = "mod.rs"]
 pub mod command;
+
+#[cfg(test)]
+mod test_allocator {
+    #[global_allocator]
+    static ALLOCATOR: soma_test_harness::ForkAwareTestAllocator = soma_test_harness::ForkAwareTestAllocator;
+}

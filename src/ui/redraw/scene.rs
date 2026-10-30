@@ -132,3 +132,28 @@ pub struct RedrawSpan {
     pub width: u32,
     pub data: RedrawSpanContent,
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{Cell, Rect, RedrawLine, RedrawScene};
+
+    /// The scene's fill cell outside the window.
+    pub fn outside_cell(scene: &RedrawScene) -> Cell {
+        scene.outside_cell()
+    }
+
+    /// The window menu geometry captured by the scene.
+    pub fn menu_geometry(scene: &RedrawScene) -> Option<Rect> {
+        scene.menu_geometry()
+    }
+
+    /// The scene's fill cell for unoccupied positions inside the window.
+    pub fn inside_cell(scene: &RedrawScene) -> Cell {
+        scene.inside_cell()
+    }
+
+    /// The scene's cached rows in drawing order.
+    pub fn lines(scene: &RedrawScene) -> &Vec<RedrawLine> {
+        scene.lines()
+    }
+}

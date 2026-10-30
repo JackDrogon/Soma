@@ -17,3 +17,9 @@ use soma_tty::tty;
 
 #[path = "mod.rs"]
 pub mod client;
+
+#[cfg(test)]
+mod test_allocator {
+    #[global_allocator]
+    static ALLOCATOR: soma_test_harness::ForkAwareTestAllocator = soma_test_harness::ForkAwareTestAllocator;
+}

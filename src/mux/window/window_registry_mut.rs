@@ -169,8 +169,10 @@ mod tests {
     use super::*;
     use crate::kernel::mux_id::WindowId;
     use crate::kernel::pane_id::PaneId;
-    use crate::mux::window::test_support::window_empty;
-    use crate::mux::window::{Pane, PaneRecordsMut, test_support};
+    use crate::mux::test_support;
+    use crate::mux::test_support::MuxFixture;
+    use crate::mux::test_support::window_empty;
+    use crate::mux::window::{Pane, PaneRecordsMut};
 
     mod registration {
         use super::*;
@@ -180,21 +182,22 @@ mod tests {
         #[test]
         fn registration_binds_and_indexes_window_and_pane_identities() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = MuxFixture::bare();
             let size = Size {
                 width: 80,
                 height: 24,
             };
             for id in 0..2 {
-                let window = test_support::window(&core, size);
+                let window = test_support::window(fixture.mux(), size);
 
                 // When
-                core.mux_borrow()
+                fixture
+                    .mux()
                     .with_registry_mut(|registry| {
                         let window = WindowRegistryMut::new(registry).create_window(window);
                         let settings =
                             crate::mux::emulator_settings::default_emulator_settings().window_defaults;
-                        let pane = Pane::new(core.mux_borrow(), window, size.width, size.height, settings).0;
+                        let pane = Pane::new(fixture.mux(), window, size.width, size.height, settings).0;
                         let pane = PaneRecordsMut::new(registry).create_pane(pane);
 
                         // Then

@@ -214,11 +214,10 @@ enum FlagWord {
 #[cfg(test)]
 mod tests {
     use super::{ArgumentParseKind, ArgumentParseSpec};
-    use crate::app::core::test_support::test_core;
-    use crate::command::test_support::parse_command;
     use crate::kernel::error::{CommandError, Message};
     use crate::language::CmdList;
     use crate::language::catalogue::display::CMD_DISPLAY_MENU_ENTRY;
+    use crate::language::test_support::{LanguageFixture, parse_command};
     use crate::language::{ArgString, ArgValue, Args};
     use crate::text::width::WidthTable;
     use bstr::BStr;
@@ -226,11 +225,11 @@ mod tests {
 
     mod flag_rules {
         use super::{
-            ArgString, ArgValue, Args, ArgumentParseSpec, BStr, CmdList, CommandError, Message, Rc,
-            parse_command, test_core,
+            ArgString, ArgValue, Args, ArgumentParseSpec, BStr, CmdList, CommandError, LanguageFixture, Message,
+            Rc, parse_command,
         };
-        use crate::command::table::CMD_TABLE;
         use crate::kernel::error::{Code, Result};
+        use crate::language::catalogue::registration::CMD_TABLE;
 
         fn spec(template: &'static str) -> ArgumentParseSpec {
             ArgumentParseSpec {
@@ -372,18 +371,12 @@ mod tests {
                 assert_eq!(args.get(b'o'), Some(BStr::new(word)));
                 assert_eq!(args.count(), 0);
             }
-            let core = test_core();
+            let core = LanguageFixture::new();
             for flag in *b"to" {
                 let mut values = [
                     ArgValue::from("cmd"),
                     ArgValue::String(ArgString::from([b'-', flag].as_slice())),
-                    ArgValue::Commands(Rc::new(CmdList::new(
-                        core.client_borrow()
-                            .queue()
-                            .list_groups(),
-                        core.mux_borrow()
-                            .widths(),
-                    ))),
+                    ArgValue::Commands(Rc::new(CmdList::new(core.groups(), core.widths()))),
                 ];
                 let error = spec
                     .parse(&mut values, b"cmd", b"")
@@ -399,7 +392,7 @@ mod tests {
         /// Given every registered command and flag byte, when parsed through either entry, then results agree.
         #[test]
         fn registry() {
-            let core = test_core();
+            let core = LanguageFixture::new();
             for entry in CMD_TABLE {
                 for flag in 0..=u8::MAX {
                     let mut values = [
@@ -421,16 +414,10 @@ mod tests {
                     let registered = parse_command(&mut values, None, 0, Default::default());
                     match (direct, registered) {
                         (Ok(args), Ok(command)) => assert_eq!(
-                            args.print(
-                                core.mux_borrow()
-                                    .widths()
-                            ),
+                            args.print(core.widths()),
                             command
                                 .args()
-                                .print(
-                                    core.mux_borrow()
-                                        .widths()
-                                )
+                                .print(core.widths())
                         ),
                         (Err(expected), Err(actual)) => {
                             let cause = match actual.code() {
@@ -480,14 +467,8 @@ mod tests {
             }
         }
 
-        let core = test_core();
-        let block = Rc::new(CmdList::new(
-            core.client_borrow()
-                .queue()
-                .list_groups(),
-            core.mux_borrow()
-                .widths(),
-        ));
+        let core = LanguageFixture::new();
+        let block = Rc::new(CmdList::new(core.groups(), core.widths()));
         let callback = CMD_DISPLAY_MENU_ENTRY
             .args
             .cb
@@ -517,14 +498,8 @@ mod tests {
     /// Given owned words and a block, when parsed, then consumed slots empty without cloning their storage.
     #[test]
     fn moves() {
-        let core = test_core();
-        let block = Rc::new(CmdList::new(
-            core.client_borrow()
-                .queue()
-                .list_groups(),
-            core.mux_borrow()
-                .widths(),
-        ));
+        let core = LanguageFixture::new();
+        let block = Rc::new(CmdList::new(core.groups(), core.widths()));
         let mut values = [
             ArgValue::from("cmd"),
             ArgValue::from("-a"),
@@ -585,19 +560,13 @@ mod tests {
     }
 
     mod positional_kinds {
-        use super::{ArgString, ArgValue, ArgumentParseKind, BStr, CmdList, Rc, test_core};
+        use super::{ArgString, ArgValue, ArgumentParseKind, BStr, CmdList, LanguageFixture, Rc};
 
         /// Given a string or command block, when checked, then each accepted kind retains its original value.
         #[test]
         fn accepted_kinds_preserve_strings_and_command_identity() {
-            let core = test_core();
-            let list = Rc::new(CmdList::new(
-                core.client_borrow()
-                    .queue()
-                    .list_groups(),
-                core.mux_borrow()
-                    .widths(),
-            ));
+            let core = LanguageFixture::new();
+            let list = Rc::new(CmdList::new(core.groups(), core.widths()));
             let commands = ArgValue::from(Rc::clone(&list));
             let string = ArgValue::String(ArgString::from(b"raw-\xff"));
             for kind in [ArgumentParseKind::ARGS_PARSE_STRING, ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING]

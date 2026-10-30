@@ -1005,15 +1005,1094 @@ impl ResetState {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{ClientKey, ResetState, ScreenMode, ServerBorrow};
+
+    /// A captured terminal reset for tests above the server: the private snapshot, read through named facts and
+    /// applied as `reset_state` applies it.
+    pub struct ResetProbe(ResetState);
+
+    impl ResetProbe {
+        /// `ResetState::capture`: `None` for a client whose terminal state is left untouched.
+        pub fn capture(server: ServerBorrow<'_>, key: ClientKey) -> Option<Self> {
+            ResetState::capture(server, key).map(Self)
+        }
+
+        /// Whether a pane's cursor and area were captured.
+        pub fn has_pane(&self) -> bool {
+            self.0
+                .pane
+                .is_some()
+        }
+
+        /// The captured screen's modes.
+        pub fn screen_mode(&self) -> ScreenMode {
+            self.0
+                .screen
+                .mode
+        }
+
+        /// The captured screen's cursor, `(x, y)`.
+        pub fn screen_cursor(&self) -> (u32, u32) {
+            let screen = &self
+                .0
+                .screen;
+            (screen.cursor_x, screen.cursor_y)
+        }
+
+        /// Applies the captured reset to `key`'s terminal.
+        pub fn apply(self, server: ServerBorrow<'_>, key: ClientKey) {
+            self.0
+                .apply(server, key);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::client::test_support::{client, client_registry};
+    use crate::kernel::error::{ClientError, Code};
+    use crate::server::test_support as S;
+
+    mod opening {
+        use crate::client::test_support::{client, client_registry};
+        use crate::kernel::client_flags::ClientFlags;
+        use crate::kernel::error::Message;
+        use crate::server::test_support as S;
+        use bstr::BString;
+
+        /// Given a control client without a terminal, when opened, then no terminal is required.
+        #[test]
+        fn control_clients_skip_terminal_open() {
+            // Given
+            let mut client = client::empty();
+            client.apply_flags(ClientFlags::CONTROL, ClientFlags::empty());
+            let fixture = S::ServerFixture::new();
+            let key = fixture
+                .borrow()
+                .clients()
+                .with_clients_mut(|clients| client_registry::insert_client(clients, client));
+
+            // When / Then
+            crate::server::client_terminal::open(fixture.borrow(), key).unwrap();
+        }
+
+        /// Given the server's controlling-terminal path, when opened, then the exact rejection bytes survive.
+        #[test]
+        fn server_terminal_refused() {
+            // Given
+            let mut client = client::empty();
+            client
+                .terminal_mut()
+                .set_ttyname(BString::from("/dev/tty"));
+            let fixture = S::ServerFixture::new();
+            let key = fixture
+                .borrow()
+                .clients()
+                .with_clients_mut(|clients| client_registry::insert_client(clients, client));
+
+            // When / Then
+            let error = crate::server::client_terminal::open(fixture.borrow(), key).unwrap_err();
+            assert_eq!(error.message(), b"can't use /dev/tty");
+        }
+    }
+
+    #[test]
+    fn terminal_required() {
+        use crate::kernel::error::Message;
+        let fixture = S::ServerFixture::new();
+        let key = fixture
+            .borrow()
+            .clients()
+            .with_clients_mut(|clients| client_registry::insert_client(clients, client::empty()));
+
+        let error =
+            crate::server::client_terminal::open(fixture.borrow(), key).expect_err("non-terminal client opened");
+
+        assert!(matches!(error.code(), Code::Client(ClientError::ConnectionTerminalRequired)));
+        assert_eq!(error.message(), b"not a terminal");
+    }
+
+    /// Given the server's controlling terminal, when opened, then rejection precedes terminal flags.
+    #[test]
+    fn server_terminal_refused() {
+        use crate::kernel::error::Message;
+        let fixture = S::ServerFixture::new();
+        let mut client = client::empty();
+        client
+            .terminal_mut()
+            .set_ttyname(BString::from("/dev/tty"));
+        let key = fixture
+            .borrow()
+            .clients()
+            .with_clients_mut(|clients| client_registry::insert_client(clients, client));
+
+        let error = crate::server::client_terminal::open(fixture.borrow(), key).unwrap_err();
+
+        assert!(matches!(error.code(), Code::Client(ClientError::ConnectionTerminalInUse { .. })));
+        assert_eq!(error.message(), b"can't use /dev/tty");
+    }
+
+    mod retirement {
+        use crate::client::test_support::client;
+        use crate::config::options::OptionDef;
+        use crate::kernel::error::Message;
+        use crate::server::client_terminal::create_term;
+        use crate::server::test_support as S;
+        use crate::tty::features::tty_get_features;
+        use bstr::BString;
+
+        #[test]
+        fn missing_required_capabilities_leave_no_registered_id() {
+            let fixture = S::ServerFixture::new();
+            let client = fixture
+                .ui()
+                .client(b"incomplete");
+            let tty = fixture
+                .borrow()
+                .clients()
+                .tty();
+            for (capability, message) in [
+                (b"cup=cursor".as_slice(), b"terminal does not support clear".as_slice()),
+                (b"clear=clear", b"terminal does not support cup"),
+            ] {
+                let result = create_term(fixture.borrow(), client, b"incomplete", &[BString::from(capability)]);
+                let Err(error) = result else {
+                    panic!("incomplete terminal unexpectedly succeeded");
+                };
+                assert_eq!(error.message(), message);
+                assert!(
+                    tty.terms_newest_first()
+                        .is_empty()
+                );
+            }
+        }
+
+        /// C tty-term.c:576,618-658,696,713 keeps failed-discovery features but removes only its list entry.
+        #[test]
+        fn failed_discovery_keeps_features_and_surviving_term_order() {
+            let fixture = S::ServerFixture::new();
+            let client = fixture
+                .ui()
+                .client(b"retirement");
+            let clients = fixture
+                .borrow()
+                .clients();
+            let create = |name: &[u8], capabilities: &[BString]| {
+                create_term(fixture.borrow(), client, name, capabilities)
+            };
+            let capabilities = [BString::from(b"clear=clear"), BString::from(b"cup=cursor")];
+            let first = create(b"first", &capabilities).unwrap();
+            let middle = create(b"middle", &capabilities).unwrap();
+            let newest = create(b"newest", &capabilities).unwrap();
+            let ids = [
+                newest
+                    .term_id()
+                    .unwrap(),
+                middle
+                    .term_id()
+                    .unwrap(),
+                first
+                    .term_id()
+                    .unwrap(),
+            ];
+            assert_eq!(
+                clients
+                    .tty()
+                    .terms_newest_first(),
+                ids
+            );
+            {
+                let globals = fixture
+                    .borrow()
+                    .mux()
+                    .globals();
+                let mut options = globals
+                    .global_options()
+                    .borrow_mut();
+                let definition = OptionDef::find(b"terminal-features").unwrap();
+                options
+                    .set_default(definition, None)
+                    .array_set(b"0", b"failed:RGB:sync", false)
+                    .unwrap();
+            }
+
+            let Err(error) = create(b"failed", &[BString::from(b"cup=cursor")]) else {
+                panic!("incomplete terminal unexpectedly succeeded");
+            };
+            assert_eq!(error.message(), b"terminal does not support clear");
+            clients.with_clients(|clients| {
+                let client = clients
+                    .client(client)
+                    .unwrap();
+                assert_eq!(tty_get_features(client::term_features(client)), b"RGB,sync");
+                assert_eq!(client.effective_features(), client::term_features(client));
+                assert!(
+                    !client
+                        .tty()
+                        .has_term(),
+                    "failed discovery installed capabilities"
+                );
+            });
+            assert_eq!(
+                clients
+                    .tty()
+                    .terms_newest_first(),
+                ids,
+                "failed registration leaked or reordered terms"
+            );
+
+            middle.release(clients.tty());
+            assert_eq!(
+                clients
+                    .tty()
+                    .terms_newest_first(),
+                [ids[0], ids[2]]
+            );
+            first.release(clients.tty());
+            assert_eq!(
+                clients
+                    .tty()
+                    .terms_newest_first(),
+                [ids[0]]
+            );
+            newest.release(clients.tty());
+            assert!(
+                clients
+                    .tty()
+                    .terms_newest_first()
+                    .is_empty()
+            );
+        }
+    }
+
+    mod capability_snapshot {
+        //! What a terminal description ends up holding for a fixed corpus of client
+        //! capability snapshots, `terminal-overrides` and `terminal-features`.
+        //!
+        //! Every observable result (each code as `show-messages -T` describes it,
+        //! flags, applied features, the ACS table, parameterised expansions, feature
+        //! queries, a later feature update and the registry order) is rendered into
+        //! one transcript whose hash is pinned. The hash was recorded from the
+        //! C-shaped `tty_term` before its representation changed.
+
+        use crate::kernel::error::Message;
+        use crate::kernel::model_key::ClientKey;
+        use bstr::BString;
+        use std::fmt::Write as _;
+
+        use crate::client::Client;
+        use crate::client::test_support::client;
+        use crate::config::options::OptionDef;
+        use crate::tty::TtyCode;
+        use crate::tty::features::{
+            TerminalFeatures, tty_feature_present, tty_get_features, tty_parse_features,
+        };
+        use crate::tty::test_support::tparm::{Param, Variables};
+
+        use crate::server::ServerBorrow;
+        use crate::server::client_terminal::create_term;
+        use crate::server::test_support as S;
+        use crate::tty::term::TermCaps;
+        use crate::tty::test_support::{client_terminal as terminal_hooks, term_caps};
+
+        /// The FNV-1a hash of the transcript the C-shaped `tty_term` produced.
+        const EXPECTED_TRANSCRIPT_HASH: u64 = 15_763_162_889_560_861_672;
+
+        /// Set to a file path to keep the transcript for inspection.
+        const TRANSCRIPT_ENV: &str = "SOMA_TTY_TERM_SNAPSHOT_TRANSCRIPT";
+
+        const FEATURE_NAMES: [&str; 24] = [
+            "256",
+            "bpaste",
+            "ccolour",
+            "clipboard",
+            "hyperlinks",
+            "cstyle",
+            "extkeys",
+            "focus",
+            "ignorefkeys",
+            "margins",
+            "mouse",
+            "osc7",
+            "overline",
+            "progressbar",
+            "rectfill",
+            "RGB",
+            "sixel",
+            "strikethrough",
+            "sync",
+            "title",
+            "usstyle",
+            "utf8",
+            "rgb",
+            "nonsense",
+        ];
+
+        const OVERRIDES: [&str; 8] = [
+            "snap-*:colors=88:U8=0",
+            "snap-over*:Tc:Ms@:Cs=\\E]12;%p1%s\\007:smso=a::b:kf1@:bogus=1",
+            "snap-over*:acsc=jxqyzz:colors=abc:am@:Rect::",
+            "snap-over*:setrgbf=\\E[38;2;%p1%d;%p2%d;%p3%dm:setrgbb=\\E[48;2;%p1%d;%p2%d;%p3%dm",
+            "snap-over*:Cmg=\\E[%i%p1%d;%p2%ds:Clmg=\\E[s:rmcup=bad\\",
+            "[unterminated:colors=1",
+            "snap-full:Ms=:Sync@",
+            "snap-malformed:blink=\\E[5m:ich@",
+        ];
+
+        const FEATURES: [&str; 3] = [
+            "snap-feat*:sync:usstyle:margins:rectfill:hyperlinks",
+            "snap-feat*:title@:bogusfeature:mouse",
+            "snap-feat-sixel:sixel:RGB",
+        ];
+
+        struct Case {
+            name: &'static str,
+            colorterm: Option<&'static str>,
+            capabilities: Vec<Vec<u8>>,
+        }
+
+        fn case(name: &'static str, colorterm: Option<&'static str>, capabilities: &[&[u8]]) -> Case {
+            Case {
+                name,
+                colorterm,
+                capabilities: capabilities
+                    .iter()
+                    .map(|value| value.to_vec())
+                    .collect(),
+            }
+        }
+
+        const XTERM_CAPABILITIES: &[&[u8]] = &[
+            b"am=1",
+            b"bce=1",
+            b"colors=256",
+            b"clear=\x1b[H\x1b[2J",
+            b"cup=\x1b[%i%p1%d;%p2%dH",
+            b"csr=\x1b[%i%p1%d;%p2%dr",
+            b"acsc=``aaffggiijjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~",
+            b"smacs=\x1b(0",
+            b"rmacs=\x1b(B",
+            b"setaf=\x1b[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m",
+            b"setab=\x1b[%?%p1%{8}%<%t4%p1%d%e%p1%{16}%<%t10%p1%{8}%-%d%e48;5;%p1%d%;m",
+            b"sgr0=\x1b(B\x1b[m",
+            b"bold=\x1b[1m",
+            b"smcup=\x1b[?1049h\x1b[22;0;0t",
+            b"rmcup=\x1b[?1049l\x1b[23;0;0t",
+            b"kmous=\x1b[M",
+            b"el=\x1b[K",
+            b"el1=\x1b[1K",
+            b"ech=\x1b[%p1%dX",
+            b"indn=\x1b[%p1%dS",
+            b"cnorm=\x1b[?12l\x1b[?25h",
+            b"civis=\x1b[?25l",
+            b"smkx=\x1b[?1h\x1b=",
+            b"rmkx=\x1b[?1l\x1b>",
+            b"kcuu1=\x1bOA",
+            b"kf1=\x1bOP",
+            b"kf63=\x1b[1;4R",
+            b"XT=1",
+        ];
+
+        fn corpus() -> Vec<Case> {
+            // Longer than `show-messages -T` shows of a string.
+            let long_value = [b"smso=\x01".as_slice(), &[b'x'; 300]].concat();
+            let mut malformed = case(
+                "snap-malformed",
+                None,
+                &[
+                    b"clear=\x1b[H\x1b[J",
+                    b"cup=\x1b[%i%p1%d;%p2%dH",
+                    b"colors=8",
+                    b"colors=16",
+                    b"=novalue",
+                    b"U8=abc",
+                    b"cols=-1",
+                    b"it=99999999999",
+                    b"am=0",
+                    b"bce=yes",
+                    b"unknowncap=1",
+                    b"smcup=a$<5>b$<10/>c",
+                    b"rmcup=x$<unterminated",
+                    b"sgr0=$",
+                    b"bold=\t\n\x01\x7f\xe9\\",
+                    b"ich=\x1b[%p1%d@",
+                    b"Ms=\x1b]52;%p1%s;%p2%s\x07",
+                ],
+            );
+            malformed
+                .capabilities
+                .push(long_value);
+            vec![
+                case("xterm-256color", None, XTERM_CAPABILITIES),
+                case(
+                    "screen",
+                    None,
+                    &[
+                        b"am=1",
+                        b"AX=1",
+                        b"colors=8",
+                        b"clear=\x1b[H\x1b[J",
+                        b"cup=\x1b[%i%p1%d;%p2%dH",
+                        b"acsc=++,,--..00``aaffgghhiijjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~",
+                        b"smso=\x1b[3m",
+                        b"setaf=\x1b[3%p1%dm",
+                        b"setab=\x1b[4%p1%dm",
+                    ],
+                ),
+                case("dumb", None, &[b"am=1", b"bel=\x07", b"cud1=\n"]),
+                case("snap-nocup", None, &[b"clear=\x0c"]),
+                case(
+                    "snap-rgb",
+                    Some("truecolor"),
+                    &[b"clear=\x1b[H\x1b[2J", b"cup=\x1b[%i%p1%d;%p2%dH", b"colors=256", b"Tc=1"],
+                ),
+                case(
+                    "snap-full",
+                    Some("256color"),
+                    &[
+                        b"clear=\x1b[H\x1b[2J",
+                        b"cup=\x1b[%i%p1%d;%p2%dH",
+                        b"Sync=\x1b[?2026%?%p1%{1}%-%tl%eh%;",
+                        b"Ms=\x1b]52;%p1%s;%p2%s\x07",
+                        b"Smulx=\x1b[4::%p1%dm",
+                        b"Setulc=\x1b[58::2::%p1%{65536}%/%d::%p1%{256}%/%{255}%&%d::%p1%{255}%&%d%;m",
+                        b"Setulc1=\x1b[58::5::%p1%dm",
+                        b"Cs=\x1b]12;%p1%s\x07",
+                        b"Cr=\x1b]112\x07",
+                        b"Ss=\x1b[%p1%d q",
+                        b"Se=\x1b[2 q",
+                        b"Cmg=\x1b[%i%p1%d;%p2%ds",
+                        b"Clmg=\x1b[s",
+                        b"Enmg=\x1b[?69h",
+                        b"Dsmg=\x1b[?69l",
+                        b"Rect=\x1b[%p1%d;%p2%d;%p3%d;%p4%d;%p5%d$x",
+                        b"setrgbf=\x1b[38;2;%p1%d;%p2%d;%p3%dm",
+                        b"setrgbb=\x1b[48;2;%p1%d;%p2%d;%p3%dm",
+                        b"Hls=\x1b]8;%?%p1%l%tid=%p1%s%;;%p2%s\x1b\\",
+                        b"Spb=\x1b]9;4;%p1%d;%p2%d\x1b\\",
+                        b"Swd=\x1b]7;",
+                        b"tsl=\x1b]0;",
+                        b"fsl=\x07",
+                        b"Sxl=1",
+                        b"Bidi=\x1b[8l",
+                        b"E3=\x1b[3J",
+                        b"Smol=\x1b[53m",
+                        b"smxx=\x1b[9m",
+                        b"U8=0",
+                        b"kmous=\x1b[<",
+                        b"Enbp=\x1b[?2004h",
+                        b"Dsbp=\x1b[?2004l",
+                        b"Enfcs=\x1b[?1004h",
+                        b"Dsfcs=\x1b[?1004l",
+                        b"Eneks=\x1b[>4;2m",
+                        b"Dseks=\x1b[>4m",
+                        b"ech=\x1b[%p1%dX",
+                        b"indn=\x1b[%p1%dS",
+                    ],
+                ),
+                malformed,
+                case(
+                    "snap-overrides",
+                    None,
+                    &[
+                        b"clear=\x1b[H\x1b[2J",
+                        b"cup=\x1b[%i%p1%d;%p2%dH",
+                        b"Ms=\x1b]52;%p1%s;%p2%s\x07",
+                        b"kf1=\x1bOP",
+                        b"am=1",
+                        b"rmcup=\x1b[?1049l",
+                    ],
+                ),
+                case(
+                    "snap-feat-sixel",
+                    None,
+                    &[b"clear=\x1b[H\x1b[2J", b"cup=\x1b[%i%p1%d;%p2%dH", b"colors=8"],
+                ),
+                case("rxvt-unicode-256color", None, XTERM_CAPABILITIES),
+            ]
+        }
+
+        type Expander = fn(&Variables, &TermCaps, TtyCode) -> Vec<u8>;
+
+        /// Parameterised string capabilities and the arguments they are expanded with.
+        fn expansions() -> Vec<(&'static str, TtyCode, Expander)> {
+            vec![
+                ("cup 3 4", TtyCode::TTYC_CUP, |vars, term, code| {
+                    term_caps::expand_capability(term, vars, code, &[Param::Number(3), Param::Number(4)])
+                }),
+                ("csr 0 23", TtyCode::TTYC_CSR, |vars, term, code| {
+                    term_caps::expand_capability(term, vars, code, &[Param::Number(0), Param::Number(23)])
+                }),
+                ("setaf 1", TtyCode::TTYC_SETAF, |vars, term, code| term_caps::string_i(term, vars, code, 1)),
+                ("setaf 12", TtyCode::TTYC_SETAF, |vars, term, code| term_caps::string_i(term, vars, code, 12)),
+                ("setaf 200", TtyCode::TTYC_SETAF, |vars, term, code| {
+                    term_caps::string_i(term, vars, code, 200)
+                }),
+                ("setab 3", TtyCode::TTYC_SETAB, |vars, term, code| term_caps::string_i(term, vars, code, 3)),
+                ("setrgbf 1 2 3", TtyCode::TTYC_SETRGBF, |vars, term, code| {
+                    term_caps::expand_capability(
+                        term,
+                        vars,
+                        code,
+                        &[Param::Number(1), Param::Number(2), Param::Number(3)],
+                    )
+                }),
+                ("setrgbb 255 0 128", TtyCode::TTYC_SETRGBB, |vars, term, code| {
+                    term_caps::expand_capability(
+                        term,
+                        vars,
+                        code,
+                        &[Param::Number(255), Param::Number(0), Param::Number(128)],
+                    )
+                }),
+                ("Ms c YWJj", TtyCode::TTYC_MS, |vars, term, code| {
+                    term_caps::string_ss(term, vars, code, b"c", b"YWJj")
+                }),
+                ("Cs red", TtyCode::TTYC_CS, |vars, term, code| {
+                    term_caps::expand_capability(term, vars, code, &[Param::String(b"red")])
+                }),
+                ("Smulx 3", TtyCode::TTYC_SMULX, |vars, term, code| term_caps::string_i(term, vars, code, 3)),
+                ("Setulc 0x123456", TtyCode::TTYC_SETULC, |vars, term, code| {
+                    term_caps::string_i(term, vars, code, 0x123456)
+                }),
+                ("Setulc1 5", TtyCode::TTYC_SETULC1, |vars, term, code| {
+                    term_caps::string_i(term, vars, code, 5)
+                }),
+                ("Sync 1", TtyCode::TTYC_SYNC, |vars, term, code| term_caps::string_i(term, vars, code, 1)),
+                ("Sync 2", TtyCode::TTYC_SYNC, |vars, term, code| term_caps::string_i(term, vars, code, 2)),
+                ("Ss 4", TtyCode::TTYC_SS, |vars, term, code| term_caps::string_i(term, vars, code, 4)),
+                ("Hls id1 url", TtyCode::TTYC_HLS, |vars, term, code| {
+                    term_caps::string_ss(term, vars, code, b"id1", b"https://x")
+                }),
+                ("Spb 1 50", TtyCode::TTYC_SPB, |vars, term, code| {
+                    term_caps::expand_capability(term, vars, code, &[Param::Number(1), Param::Number(50)])
+                }),
+                ("Cmg 0 79", TtyCode::TTYC_CMG, |vars, term, code| {
+                    term_caps::expand_capability(term, vars, code, &[Param::Number(0), Param::Number(79)])
+                }),
+                ("ech 5", TtyCode::TTYC_ECH, |vars, term, code| term_caps::string_i(term, vars, code, 5)),
+                ("indn 2", TtyCode::TTYC_INDN, |vars, term, code| term_caps::string_i(term, vars, code, 2)),
+                ("tsl", TtyCode::TTYC_TSL, |_, term, code| {
+                    term.string(code)
+                        .to_vec()
+                }),
+                ("smcup", TtyCode::TTYC_SMCUP, |_, term, code| {
+                    term.string(code)
+                        .to_vec()
+                }),
+            ]
+        }
+
+        fn escaped(bytes: &[u8]) -> String {
+            bytes
+                .iter()
+                .flat_map(|byte| std::ascii::escape_default(*byte))
+                .map(char::from)
+                .collect()
+        }
+
+        fn term_name(term: &TermCaps) -> String {
+            escaped(term.name())
+        }
+
+        fn term_flags(term: &TermCaps) -> u32 {
+            term.flags()
+                .bits()
+        }
+
+        /// Registered terminal names, in the order `show-messages -T` lists them.
+        fn registered_names(server: ServerBorrow<'_>, terms: &[Box<TermCaps>]) -> Vec<String> {
+            let mut names = Vec::new();
+            let tty = server
+                .clients()
+                .tty();
+            for registered in tty.terms_newest_first() {
+                let term = terms
+                    .iter()
+                    .find(|term| term.term_id() == Some(registered))
+                    .expect("registered terminal is owned by the corpus");
+                names.push(term_name(term));
+            }
+            names
+        }
+
+        struct Terminal<'a> {
+            core: &'a S::ServerFixture,
+            client: ClientKey,
+        }
+
+        impl<'a> Terminal<'a> {
+            fn new(core: &'a S::ServerFixture) -> Self {
+                let key = core
+                    .ui()
+                    .client(b"snapshot");
+                Self {
+                    core,
+                    client: key,
+                }
+            }
+
+            fn read_client<R>(&self, read: impl FnOnce(&Client) -> R) -> R {
+                self.core
+                    .borrow()
+                    .clients()
+                    .with_clients(|clients| {
+                        read(
+                            clients
+                                .client(self.client)
+                                .expect("TTY client is not registered"),
+                        )
+                    })
+            }
+
+            fn update_client<R>(&self, update: impl FnOnce(&mut Client) -> R) -> R {
+                self.core
+                    .borrow()
+                    .clients()
+                    .with_clients_mut(|clients| {
+                        update(
+                            clients
+                                .client_mut(self.client)
+                                .expect("TTY client is not registered"),
+                        )
+                    })
+            }
+        }
+
+        fn render_term(out: &mut String, terminal: &mut Terminal, term: &TermCaps) {
+            let (client_features, client_effective_features, client_flags) = terminal.read_client(|client| {
+                (client::term_features(client), client.effective_features(), client.flags())
+            });
+            let _ = writeln!(
+                out,
+                "term {} flags=0x{:x} applied=0x{:x} features=0x{:x} effective=0x{:x} client_flags=0x{:x}",
+                term_name(term),
+                term_flags(term),
+                term.applied_features()
+                    .bits(),
+                client_features.bits(),
+                client_effective_features.bits(),
+                client_flags.bits(),
+            );
+            for code in TtyCode::all() {
+                let _ = writeln!(out, "{}", escaped(&term.describe(code)));
+            }
+            let _ = write!(out, "acs:");
+            for character in 0..=u8::MAX {
+                if let Some(drawn) = term.acs_mapping(character) {
+                    let _ = write!(out, " {character:02x}={drawn:02x}");
+                }
+            }
+            let _ = writeln!(out);
+            let tty = terminal
+                .core
+                .borrow()
+                .clients()
+                .tty();
+            for (label, code, expand) in expansions() {
+                if term.has(code) {
+                    let _ =
+                        writeln!(out, "expand {label}: {}", escaped(&expand(tty.tparm_variables(), term, code)));
+                }
+            }
+            let _ = write!(out, "has_name:");
+            for name in ["clear", "Tc", "kf1", "Ms", "nonexistent", "KF1"] {
+                let _ = write!(out, " {}={}", name, i32::from(term.has_name(name.as_bytes())));
+            }
+            let _ = writeln!(out);
+            let _ = write!(out, "present:");
+            for name in FEATURE_NAMES {
+                let _ = write!(
+                    out,
+                    " {}={}",
+                    name,
+                    i32::from(tty_feature_present(term, client_flags, name.as_bytes()))
+                );
+            }
+            let _ = writeln!(out);
+            let _ = writeln!(out, "client features: {}", escaped(&tty_get_features(client_features)));
+        }
+
+        /// Builds the case's terminal, renders it, then applies a later feature
+        /// update the way `tty_update_features` does and renders it again.
+        fn run(
+            server: ServerBorrow<'_>,
+            out: &mut String,
+            case: &Case,
+            terminal: &mut Terminal,
+        ) -> Option<Box<TermCaps>> {
+            let _ = writeln!(out, "== {} ==", case.name);
+            let capabilities: Vec<BString> = case
+                .capabilities
+                .iter()
+                .map(|value| BString::from(value.as_slice()))
+                .collect();
+            let mut term = match create_term(
+                server,
+                terminal.client,
+                case.name
+                    .as_bytes(),
+                &capabilities,
+            ) {
+                Ok(term) => term,
+                Err(cause) => {
+                    let _ = writeln!(out, "cause: {}", escaped(&cause.message()));
+                    return None;
+                }
+            };
+            render_term(out, terminal, &term);
+
+            let features = terminal.update_client(|client| {
+                terminal_hooks::add_terminal_features(client.terminal_mut(), b"sync,title@,utf8", b",");
+                client.effective_features()
+            });
+            let (changed, enable_utf8) = term.apply_features(features);
+            if enable_utf8 {
+                terminal.update_client(|client| client.mark_utf8());
+            }
+            if changed {
+                let globals = server
+                    .mux()
+                    .globals();
+                let override_entries = globals
+                    .global_options()
+                    .borrow()
+                    .array_items(b"terminal-overrides");
+                let tty = server
+                    .clients()
+                    .tty();
+                term_caps::apply_configured_overrides(&mut term, tty.tparm_variables(), override_entries);
+            }
+            let _ = writeln!(out, "-- update changed={} --", i32::from(changed));
+            render_term(out, terminal, &term);
+            Some(term)
+        }
+
+        fn render_default_features(fixture: &S::ServerFixture, out: &mut String) {
+            let names = [
+                "mintty",
+                "tmux",
+                "rxvt-unicode",
+                "iTerm2",
+                "foot",
+                "WezTerm",
+                "ghostty",
+                "Rio",
+                "XTerm",
+                "xterm",
+                "unknown",
+            ];
+            for name in names {
+                for version in [0, 5] {
+                    let terminal = Terminal::new(fixture);
+                    let features = terminal.update_client(|client| {
+                        terminal_hooks::apply_default_features(client.terminal_mut(), name.as_bytes(), version);
+                        client::term_features(client)
+                    });
+                    let _ = writeln!(
+                        out,
+                        "default {} {version}: 0x{:x} {}",
+                        name,
+                        features.bits(),
+                        escaped(&tty_get_features(features)),
+                    );
+                }
+            }
+        }
+
+        fn render_parse_features(out: &mut String) {
+            let inputs: [(&str, &str, i32, Option<i32>); 8] = [
+                ("RGB,256", ",", 0, None),
+                ("rgb,SYNC", ",", 0, Some(0)),
+                ("title,bogus,mouse", ",", 0, Some(0)),
+                ("mouse@,title", ",", 0x800, Some(0)),
+                (",,title,", ",", 0, None),
+                ("title", ",", 0, Some(1 << 20)),
+                ("sync:usstyle@:margins", ":", 1 << 21, Some(0)),
+                ("@", ",", 0, Some(0)),
+            ];
+            for (text, separator, enabled, disabled) in inputs {
+                let mut enabled = TerminalFeatures::from_bits_retain(enabled);
+                let mut disabled_value = TerminalFeatures::from_bits_retain(disabled.unwrap_or(0));
+                let disabled_reference = if disabled.is_some() {
+                    Some(&mut disabled_value)
+                } else {
+                    None
+                };
+                tty_parse_features(text.as_bytes(), separator.as_bytes(), &mut enabled, disabled_reference);
+                let _ = writeln!(
+                    out,
+                    "parse {:?} {:?}: enabled=0x{:x} disabled=0x{:x}",
+                    text,
+                    separator,
+                    enabled.bits(),
+                    disabled_value.bits()
+                );
+            }
+        }
+
+        /// The options the terminal description reads, set for the corpus.
+        fn install_options(server: ServerBorrow<'_>) {
+            let globals = server
+                .mux()
+                .globals();
+            let mut global_options = globals
+                .global_options()
+                .borrow_mut();
+            for (name, values, first) in
+                [("terminal-overrides", &OVERRIDES[..], 1), ("terminal-features", &FEATURES[..], 3)]
+            {
+                let definition = OptionDef::find(name.as_bytes()).expect("terminal option is in the schema");
+                let entry = global_options.set_default(definition, None);
+                for (index, value) in values
+                    .iter()
+                    .enumerate()
+                {
+                    let key = (first + index).to_string();
+                    entry
+                        .array_set(key.as_bytes(), value.as_bytes(), false)
+                        .unwrap();
+                }
+            }
+        }
+
+        fn fnv1a(bytes: &[u8]) -> u64 {
+            bytes
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                    // FNV-1a mix is modular by definition.
+                    (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+                })
+        }
+
+        #[test]
+        fn corpus_transcript_matches_the_c_shaped_term() {
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = S::ServerFixture::new();
+            install_options(fixture.borrow());
+
+            let mut transcript = String::new();
+            let cases = corpus();
+            let mut terminals: Vec<Terminal> = Vec::new();
+            let mut terms = Vec::new();
+            for case in &cases {
+                let mut terminal = Terminal::new(&fixture);
+                if let Some(value) = case.colorterm {
+                    let entry = [b"COLORTERM=".as_slice(), value.as_bytes(), b"\0"].concat();
+                    let key = terminal.client;
+                    crate::client::ClientIdentify::new(
+                        fixture
+                            .borrow()
+                            .clients(),
+                        key,
+                    )
+                    .environ(&entry);
+                }
+                let term = run(fixture.borrow(), &mut transcript, case, &mut terminal);
+                if let Some(term) = term {
+                    terms.push(term);
+                }
+                terminals.push(terminal);
+            }
+
+            let _ = writeln!(transcript, "registered: {:?}", registered_names(fixture.borrow(), &terms));
+            let middle = terms.remove(terms.len() / 2);
+            let tty = fixture
+                .borrow()
+                .clients()
+                .tty();
+            middle.release(tty);
+            let _ = writeln!(transcript, "after one free: {:?}", registered_names(fixture.borrow(), &terms));
+            for term in terms.drain(..) {
+                term.release(tty);
+            }
+            let _ = writeln!(transcript, "after all freed: {:?}", registered_names(fixture.borrow(), &terms));
+            drop(terminals);
+
+            render_default_features(&fixture, &mut transcript);
+            render_parse_features(&mut transcript);
+
+            if let Some(path) = std::env::var_os(TRANSCRIPT_ENV) {
+                std::fs::write(path, &transcript).expect("failed to write the transcript");
+            }
+            assert_eq!(
+                fnv1a(transcript.as_bytes()),
+                EXPECTED_TRANSCRIPT_HASH,
+                "terminal description transcript changed; set {TRANSCRIPT_ENV} to inspect it",
+            );
+        }
+
+        /// DIFF.md: a snapshot entry without `=` is ignored, where C read past the entry's terminator.
+        /// (A client environment never holds a cleared `COLORTERM`: identify stores only `name=value`.)
+        #[test]
+        fn entries_without_equals_are_ignored() {
+            let fixture = S::ServerFixture::new();
+            install_options(fixture.borrow());
+
+            let terminal = Terminal::new(&fixture);
+            let capabilities = [BString::from(b"colors"), BString::from(b"clear=x"), BString::from(b"cup=y")];
+            let term = create_term(fixture.borrow(), terminal.client, b"no-equals", &capabilities)
+                .expect("terminal description");
+            assert!(!term.has(TtyCode::TTYC_COLORS));
+            assert!(term.has(TtyCode::TTYC_CLEAR));
+            term.release(
+                fixture
+                    .borrow()
+                    .clients()
+                    .tty(),
+            );
+        }
+    }
+
+    mod tty_deadlines {
+        use crate::deadline::{DeadlineKind, DueDeadline};
+        use crate::runtime::DeadlineDispatchOrder;
+        use crate::server::client_terminal;
+        use crate::server::test_support::client_tty::Fixture;
+        use crate::tty::TtyFlags;
+        use crate::tty::test_support::tty;
+        use std::time::Duration;
+        use tokio::time::Instant;
+
+        mod clipboard_timeout {
+            use super::*;
+
+            /// Given an outstanding clipboard and size query, when the clipboard deadline expires, then only it ends.
+            #[test]
+            fn expiration_keeps_other_queries_pending() {
+                // Given
+                let runtime = crate::runtime::build_current_thread().unwrap();
+                let _entered = runtime.enter();
+                let fixture = Fixture::new();
+                fixture.with_registered_tty(|tty| {
+                    tty.insert_flags(TtyFlags::OSC52_QUERY | TtyFlags::WINSIZE_QUERY)
+                });
+                let owner = fixture.owner();
+                let mux = fixture
+                    .fixture()
+                    .borrow()
+                    .mux();
+                let revision = mux
+                    .deadlines()
+                    .arm(
+                        owner,
+                        DeadlineKind::TtyClipboard,
+                        DeadlineDispatchOrder::new(99).unwrap(),
+                        Instant::now(),
+                    );
+                let due = DueDeadline {
+                    owner,
+                    kind: DeadlineKind::TtyClipboard,
+                    revision,
+                };
+                // When
+                client_terminal::handle_deadline(
+                    fixture
+                        .fixture()
+                        .borrow(),
+                    fixture.client_key(),
+                    due,
+                );
+                // Then
+                let flags = fixture.with_registered_tty(|tty| tty.flags());
+                assert!(!flags.contains(TtyFlags::OSC52_QUERY), "clipboard wait ended");
+                assert!(flags.contains(TtyFlags::WINSIZE_QUERY), "size wait remains");
+            }
+        }
+
+        #[test]
+        fn callback_rearm_and_cancel_are_immediate() {
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let mut fixture = Fixture::new();
+            let owner = fixture.owner();
+            fixture.with_tty(|fixture, tty| {
+                tty.arm_deadline(
+                    fixture
+                        .borrow()
+                        .mux()
+                        .deadlines(),
+                    DeadlineKind::TtyBlock,
+                    Duration::from_secs(1),
+                )
+            });
+            let orders = tty::deadline_orders(fixture.tty());
+            let mux = fixture
+                .fixture()
+                .borrow()
+                .mux();
+            assert!(
+                mux.deadlines()
+                    .is_armed(owner, DeadlineKind::TtyBlock),
+                "initial block deadline"
+            );
+            assert!(
+                mux.deadlines()
+                    .disarm(owner, DeadlineKind::TtyBlock),
+                "initial disarm"
+            );
+            let revision = mux
+                .deadlines()
+                .arm(owner, DeadlineKind::TtyBlock, DeadlineDispatchOrder::new(99).unwrap(), Instant::now());
+            assert!(
+                mux.deadlines()
+                    .disarm(owner, DeadlineKind::TtyBlock),
+                "due block deadline disarm"
+            );
+            fixture.with_registered_tty(|tty| {
+                tty::queue_output(tty, &[0; 300], true);
+            });
+            client_terminal::handle_deadline(
+                fixture
+                    .fixture()
+                    .borrow(),
+                fixture.client_key(),
+                DueDeadline {
+                    owner,
+                    kind: DeadlineKind::TtyBlock,
+                    revision,
+                },
+            );
+            let mux = fixture
+                .fixture()
+                .borrow()
+                .mux();
+            assert!(
+                mux.deadlines()
+                    .is_armed(owner, DeadlineKind::TtyBlock),
+                "callback rearm"
+            );
+            fixture.with_tty(|fixture, tty| {
+                tty.cancel_deadline(
+                    fixture
+                        .borrow()
+                        .mux()
+                        .deadlines(),
+                    DeadlineKind::TtyBlock,
+                )
+            });
+            assert_eq!(tty::deadline_orders(fixture.tty()), orders, "disarm retains dispatch ranks");
+            let mux = fixture
+                .fixture()
+                .borrow()
+                .mux();
+            assert!(
+                !mux.deadlines()
+                    .is_armed(owner, DeadlineKind::TtyBlock),
+                "callback cancel"
+            );
+        }
+    }
+
     mod reset_state {
         use super::super::{
-            ClientView, Point, ResetScreen, ResetState, Screen, ScreenMode, TtyFlags, TtyOutputCommand,
-            reset_state,
+            ClientView, Point, ResetScreen, Screen, ScreenMode, TtyFlags, TtyOutputCommand, reset_state,
         };
-        use crate::tty::term::TermCaps;
-        use crate::tty::test_support::Fixture;
+        use crate::server::test_support::client_tty::Fixture;
+        use crate::tty::test_support::term_caps;
 
         #[test]
         fn cursor_and_modes_are_copied_before_terminal_dispatch() {
@@ -1031,105 +2110,25 @@ mod tests {
         }
 
         #[test]
-        fn base_sync_does_not_defer_copy_mode_cursor() {
-            use crate::emulator::test_support::input::PaneFixture;
-            use crate::language::Args;
-            use crate::ui::mode::copy::WINDOW_COPY_MODE;
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let pane = fixture.pane();
-            let client = core
-                .client_borrow()
-                .with_clients(|clients| clients.client_keys()[0]);
-            core.mux_borrow()
-                .with_registry_mut(|registry| {
-                    let window = registry
-                        .pane(pane)
-                        .unwrap()
-                        .window_key()
-                        .unwrap();
-                    registry
-                        .window_mut(window)
-                        .unwrap()
-                        .set_active_key(Some(pane));
-                });
-            fixture.parse(b"copy cursor");
-            let mut args = Args::default();
-            assert!(crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
-                pane,
-                Some(pane),
-                &WINDOW_COPY_MODE,
-                None,
-                None,
-                Some(&mut args)
-            ));
-            core.mux_borrow()
-                .with_registry_and_screens_mut(|_, screens| {
-                    screens
-                        .get_mut(pane)
-                        .unwrap()
-                        .base_mut()
-                        .insert_mode(ScreenMode::SYNC)
-                });
-            core.client_borrow()
-                .output()
-                .send(client, TtyOutputCommand::Cursor(0, 4));
-            let before = fixture
-                .tty_bytes(0)
-                .len();
-            let reset = ResetState::capture(core.server_borrow(), client).unwrap();
-            assert!(
-                reset
-                    .pane
-                    .is_some()
-            );
-            assert!(
-                !reset
-                    .screen
-                    .mode
-                    .contains(ScreenMode::SYNC)
-            );
-            let expected = format!(
-                "C{};{};",
-                reset
-                    .screen
-                    .cursor_y
-                    + 1,
-                reset
-                    .screen
-                    .cursor_x
-                    + 1
-            );
-            reset.apply(core.server_borrow(), client);
-            let output = fixture.tty_bytes(0);
-            assert!(
-                output[before..]
-                    .windows(expected.len())
-                    .any(|bytes| bytes == expected.as_bytes()),
-                "copy cursor not sent during base sync: {:?}",
-                &output[before..]
-            );
-        }
-
-        #[test]
         fn suspended_client_keeps_its_terminal() {
             let fixture = Fixture::new();
-            let core = fixture.core();
+            let server = fixture
+                .fixture()
+                .borrow();
             let key = fixture.client_key();
-            fixture.with_registered_tty(|tty| tty.install_term(Box::new(TermCaps::new(b"test", None))));
-            core.client_borrow()
+            fixture.with_registered_tty(|tty| tty.install_term(Box::new(term_caps::unregistered(b"test"))));
+            server
+                .clients()
                 .output()
                 .send(key, TtyOutputCommand::Mode(ScreenMode::CURSOR | ScreenMode::MOUSE_ALL, None));
-            ClientView::new(core.client_borrow(), key).update(|client| {
+            ClientView::new(server.clients(), key).update(|client| {
                 client.suspend();
                 client
                     .tty_mut()
                     .insert_flags(TtyFlags::BLOCK);
             });
             let before = fixture.with_registered_tty(|tty| (tty.flags(), tty.mode(), tty.output_len()));
-            reset_state(core.server_borrow(), key);
+            reset_state(server, key);
             let after = fixture.with_registered_tty(|tty| (tty.flags(), tty.mode(), tty.output_len()));
             assert_eq!(after, before, "suspended terminal was changed");
             assert_eq!(after.2, before.2, "suspended client received terminal output");
@@ -1139,31 +2138,35 @@ mod tests {
     use super::*;
     use crate::config::options::OptionDef;
     use crate::runtime::{QuiesceIntent, QuiesceOutcome};
-    use crate::tty::test_support::{self, Fixture};
+    use crate::server::test_support::client_tty::{Fixture, tty_bytes};
+    use crate::tty::test_support::tty;
     use crate::tty::{Tty, TtyDriver};
 
     mod client_features {
         use super::*;
-        use crate::client::test_support::register_test_client;
         use crate::tty::features::tty_get_features;
+        use crate::tty::test_support::client_terminal as terminal_hooks;
 
         /// Given an explicit exclusion, when later feature replies add it, then it remains disabled.
         #[test]
         fn exclusions_survive_later_feature_replies() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = register_test_client(&core, b"features\xff");
-            let client = ClientView::new(core.client_borrow(), key);
+            let fixture = S::ServerFixture::new();
+            let key = fixture
+                .ui()
+                .client(b"features\xff");
+            let client = ClientView::new(
+                fixture
+                    .borrow()
+                    .clients(),
+                key,
+            );
             client.update(|client| {
-                client
-                    .terminal_mut()
-                    .add_terminal_features(b"256,clipboard@", b",");
+                terminal_hooks::add_terminal_features(client.terminal_mut(), b"256,clipboard@", b",");
             });
             // When
             client.update(|client| {
-                client
-                    .terminal_mut()
-                    .add_terminal_features(b"clipboard,focus", b",");
+                terminal_hooks::add_terminal_features(client.terminal_mut(), b"clipboard,focus", b",");
             });
             // Then
             let names = client.read(|client| tty_get_features(client.effective_features()));
@@ -1174,14 +2177,19 @@ mod tests {
         #[test]
         fn unknown_feature_ends_the_reply() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = register_test_client(&core, b"features");
-            let client = ClientView::new(core.client_borrow(), key);
+            let fixture = S::ServerFixture::new();
+            let key = fixture
+                .ui()
+                .client(b"features");
+            let client = ClientView::new(
+                fixture
+                    .borrow()
+                    .clients(),
+                key,
+            );
             // When
             client.update(|client| {
-                client
-                    .terminal_mut()
-                    .add_terminal_features(b"256,unknown,focus", b",");
+                terminal_hooks::add_terminal_features(client.terminal_mut(), b"256,unknown,focus", b",");
             });
             // Then
             let names = client.read(|client| tty_get_features(client.effective_features()));
@@ -1189,24 +2197,121 @@ mod tests {
         }
     }
 
+    /// Given the same terminal name, capabilities and configured `terminal-overrides`/`terminal-features`, the
+    /// tty fixture's discovery and the server's `create_term` agree on every capability, the flags, the applied
+    /// features and the ACS table, and fail with the same message; the fixture leaves out only the client records
+    /// (name, environment, UTF-8 flag) that `create_term` reads around tty discovery.
+    #[test]
+    fn tty_fixture_term_matches_the_server_created_term() {
+        use crate::kernel::error::Message;
+        use crate::mux::MuxBorrow;
+        use crate::tty::TtyCode;
+        use crate::tty::test_support::{CLIENT_NAME, TtyFixture};
+        use bstr::BString;
+
+        fn configure(mux: MuxBorrow<'_>) {
+            let globals = mux.globals();
+            let mut options = globals
+                .global_options()
+                .borrow_mut();
+            for (name, values) in [
+                ("terminal-overrides", ["cmp-*:colors=88:Tc:Ms@", "cmp-acs:acsc=jxqyzz:smso=a::b:kf1@"]),
+                ("terminal-features", ["cmp-*:sync:margins:title@", "cmp-acs:RGB:mouse"]),
+            ] {
+                let definition = OptionDef::find(name.as_bytes()).expect("terminal option is in the schema");
+                let entry = options.set_default(definition, None);
+                for (index, value) in values
+                    .iter()
+                    .enumerate()
+                {
+                    entry
+                        .array_set(
+                            index
+                                .to_string()
+                                .as_bytes(),
+                            value.as_bytes(),
+                            false,
+                        )
+                        .unwrap();
+                }
+            }
+        }
+
+        // Given
+        let fixture = S::ServerFixture::new();
+        configure(
+            fixture
+                .borrow()
+                .mux(),
+        );
+        let client = fixture
+            .ui()
+            .client(CLIENT_NAME);
+        let tty_fixture = TtyFixture::new();
+        configure(tty_fixture.mux());
+        let cases: [(&[u8], &[&[u8]]); 4] = [
+            (b"cmp-plain", &[b"clear=clear", b"cup=cursor"]),
+            (b"cmp-acs", &[b"clear=clear", b"cup=cursor", b"acsc=``aaffgg", b"colors=256", b"Ms=%p1%s"]),
+            (b"cmp-feat", &[b"clear=\x1b[H\x1b[2J", b"cup=\x1b[%i%p1%d;%p2%dH", b"XT=1", b"setaf=\x1b[3%p1%dm"]),
+            (b"cmp-missing", &[b"cup=cursor"]),
+        ];
+        for (name, capabilities) in cases {
+            let capabilities: Vec<BString> = capabilities
+                .iter()
+                .map(|value| BString::from(*value))
+                .collect();
+
+            // When
+            let server = create_term(fixture.borrow(), client, name, &capabilities);
+            let tty = tty_fixture.create_term(name, &capabilities);
+
+            // Then
+            match (server, tty) {
+                (Ok(server), Ok(tty)) => {
+                    assert_eq!(tty.name(), server.name());
+                    assert_eq!(tty.flags(), server.flags(), "flags of {name:?}");
+                    assert_eq!(tty.applied_features(), server.applied_features(), "features of {name:?}");
+                    for code in TtyCode::all() {
+                        assert_eq!(tty.describe(code), server.describe(code), "{code:?} of {name:?}");
+                    }
+                    for character in 0..=u8::MAX {
+                        assert_eq!(tty.acs_mapping(character), server.acs_mapping(character), "ACS {character}");
+                    }
+                    tty.release(tty_fixture.state());
+                    server.release(
+                        fixture
+                            .borrow()
+                            .clients()
+                            .tty(),
+                    );
+                }
+                (Err(server), Err(tty)) => assert_eq!(tty.message(), server.message(), "failure of {name:?}"),
+                (server, tty) => panic!("{name:?}: server {:?}, fixture {:?}", server.is_ok(), tty.is_ok()),
+            }
+        }
+    }
+
     /// C tty.c:278-282 and tty-term.c:696,713 release failed discovery before closing the old terminal.
     #[test]
     fn failed_open_releases_new_and_old_registrations_before_close_completes() {
-        use crate::app::core::test_support::test_core;
-        use crate::app::driver::RoleDriver;
         use crate::client::ClientView;
-        use crate::client::test_support::register_test_client;
         use crate::kernel::error::Message;
 
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let owner = test_core();
-        let core = owner.shared_state();
-        crate::command::test_support::initialize_options(&core);
-        let key = register_test_client(&core, b"failed-open");
-        let _driver = RoleDriver::start(owner).unwrap();
+        let fixture = S::ServerFixture::new();
+        crate::config::test_support::install_non_command_defaults(
+            fixture
+                .borrow()
+                .mux()
+                .globals(),
+        );
+        let key = fixture
+            .ui()
+            .client(b"failed-open");
+        let _io = S::ServerIoFixture::new();
         let term = create_term(
-            core.server_borrow(),
+            fixture.borrow(),
             key,
             b"old",
             &[BString::from(b"clear=clear"), BString::from(b"cup=cursor")],
@@ -1215,7 +2320,9 @@ mod tests {
         let id = term
             .term_id()
             .unwrap();
-        let clients = core.client_borrow();
+        let clients = fixture
+            .borrow()
+            .clients();
         let client = ClientView::new(clients, key);
         client.update(|client| {
             let tty = client.tty_mut();
@@ -1231,7 +2338,7 @@ mod tests {
             [id]
         );
 
-        let error = open_terminal(core.server_borrow(), key).unwrap_err();
+        let error = open_terminal(fixture.borrow(), key).unwrap_err();
 
         assert_eq!(error.message(), b"terminal does not support clear");
         assert!(
@@ -1252,7 +2359,7 @@ mod tests {
                 tty.flags()
                     .contains(TtyFlags::OPENED)
             );
-            assert_eq!(tty.input(), b"retained-input");
+            assert_eq!(tty::input(tty), b"retained-input");
         });
     }
 
@@ -1263,8 +2370,9 @@ mod tests {
         let fixture = Fixture::new();
         ClientView::new(
             fixture
-                .core()
-                .client_borrow(),
+                .fixture()
+                .borrow()
+                .clients(),
             fixture.client_key(),
         )
         .update(crate::client::Client::forget_fd);
@@ -1283,8 +2391,8 @@ mod tests {
         // When
         resize(
             fixture
-                .core()
-                .server_borrow(),
+                .fixture()
+                .borrow(),
             fixture.client_key(),
             &IoResources::default(),
         );
@@ -1323,8 +2431,8 @@ mod tests {
                 .map(BString::from);
             let term = create_term(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
                 b"test",
                 &capabilities,
@@ -1342,8 +2450,9 @@ mod tests {
         fn read<R>(fixture: &Fixture, read: impl FnOnce(&Tty) -> R) -> R {
             ClientView::new(
                 fixture
-                    .core()
-                    .client_borrow(),
+                    .fixture()
+                    .borrow()
+                    .clients(),
                 fixture.client_key(),
             )
             .read(|client| read(client.tty()))
@@ -1353,8 +2462,9 @@ mod tests {
         fn update(fixture: &Fixture, update: impl FnOnce(&mut Tty)) {
             ClientView::new(
                 fixture
-                    .core()
-                    .client_borrow(),
+                    .fixture()
+                    .borrow()
+                    .clients(),
                 fixture.client_key(),
             )
             .update(|client| update(client.tty_mut()));
@@ -1370,13 +2480,20 @@ mod tests {
         }
 
         fn output_bytes(fixture: &Fixture) -> Vec<u8> {
-            test_support::tty_bytes(fixture.core(), fixture.client_key())
+            tty_bytes(
+                fixture
+                    .fixture()
+                    .borrow()
+                    .clients(),
+                fixture.client_key(),
+            )
         }
 
         fn prepare_start(fixture: &Fixture, save_termios: bool) {
-            let core = fixture.core();
-            let globals = core
-                .mux_borrow()
+            let globals = fixture
+                .fixture()
+                .borrow()
+                .mux()
                 .globals();
             let mut options = globals
                 .global_options()
@@ -1406,23 +2523,23 @@ mod tests {
             prepare_start(&fixture, true);
             send_requests(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
             );
             send_requests(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
             );
             assert_eq!(read(&fixture, Tty::output_len), 0);
-            assert_eq!(read(&fixture, Tty::last_requests), 0);
+            assert_eq!(read(&fixture, tty::last_requests), 0);
 
             start(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
                 &IoResources::default(),
             );
@@ -1436,7 +2553,7 @@ mod tests {
                     .count(),
                 1
             );
-            assert!(read(&fixture, |tty| tty.last_requests() > 0));
+            assert!(read(&fixture, |tty| tty::last_requests(tty) > 0));
         }
 
         #[test]
@@ -1444,8 +2561,8 @@ mod tests {
             let fixture = terminal();
             send_requests(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
             );
             assert_eq!(
@@ -1462,14 +2579,14 @@ mod tests {
             prepare_start(&fixture, true);
             send_requests(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
             );
             start(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
                 &IoResources::default(),
             );
@@ -1477,8 +2594,8 @@ mod tests {
 
             stop(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
             );
             update(&fixture, |tty| {
@@ -1487,8 +2604,8 @@ mod tests {
             });
             start(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
                 &IoResources::default(),
             );
@@ -1514,14 +2631,14 @@ mod tests {
             prepare_start(&fixture, false);
             send_requests(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
             );
             start(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
                 &IoResources::default(),
             );
@@ -1529,8 +2646,8 @@ mod tests {
             prepare_start(&fixture, true);
             start(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
                 &IoResources::default(),
             );
@@ -1551,37 +2668,37 @@ mod tests {
                 prepare_start(&fixture, true);
                 send_requests(
                     fixture
-                        .core()
-                        .server_borrow(),
+                        .fixture()
+                        .borrow(),
                     fixture.client_key(),
                 );
                 if release {
                     free(
                         fixture
-                            .core()
-                            .server_borrow(),
+                            .fixture()
+                            .borrow(),
                         fixture.client_key(),
                     );
                 } else {
                     close(
                         fixture
-                            .core()
-                            .server_borrow(),
+                            .fixture()
+                            .borrow(),
                         fixture.client_key(),
                     );
                 }
                 send_requests(
                     fixture
-                        .core()
-                        .server_borrow(),
+                        .fixture()
+                        .borrow(),
                     fixture.client_key(),
                 );
                 update(&fixture, |tty| TtyDriver::finish_stop(tty, &QuiesceOutcome::Suspended));
                 prepare_start(&fixture, true);
                 start(
                     fixture
-                        .core()
-                        .server_borrow(),
+                        .fixture()
+                        .borrow(),
                     fixture.client_key(),
                     &IoResources::default(),
                 );
@@ -1604,8 +2721,8 @@ mod tests {
             // When
             send_requests(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
             );
             // Then
@@ -1617,7 +2734,7 @@ mod tests {
                     .contains(TtyFlags::WAIT_BACKGROUND | TtyFlags::WAIT_FOREGROUND)),
                 "colour waits"
             );
-            assert!(read(&fixture, |tty| tty.last_requests() > 0), "request timestamp");
+            assert!(read(&fixture, |tty| tty::last_requests(tty) > 0), "request timestamp");
         }
 
         /// Given no startup request, when queries are requested, then neither bytes nor flags change.
@@ -1629,26 +2746,26 @@ mod tests {
             // When
             send_requests(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
             );
             repeat_requests(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
                 true,
             );
             clipboard_query(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
             );
             // Then
             assert_eq!(read(&fixture, Tty::output_len), 0, "unstarted output");
-            assert_eq!(read(&fixture, Tty::last_requests), 0, "unstarted timestamp");
+            assert_eq!(read(&fixture, tty::last_requests), 0, "unstarted timestamp");
             assert!(!read(&fixture, Tty::pending_requests));
             assert!(
                 read(&fixture, |tty| tty
@@ -1666,8 +2783,9 @@ mod tests {
             let _entered = runtime.enter();
             let fixture = terminal();
             let clients = fixture
-                .core()
-                .client_borrow();
+                .fixture()
+                .borrow()
+                .clients();
             clients
                 .output()
                 .send(fixture.client_key(), TtyOutputCommand::SendRequests(request_time()));
@@ -1675,8 +2793,8 @@ mod tests {
             // When
             repeat_requests(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
                 false,
             );
@@ -1685,8 +2803,8 @@ mod tests {
             // When
             repeat_requests(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
                 true,
             );
@@ -1694,8 +2812,9 @@ mod tests {
             let bytes = output_bytes(&fixture);
             assert_eq!(bytes, COLOUR_QUERIES, "forced repeat");
             let mux = fixture
-                .core()
-                .mux_borrow();
+                .fixture()
+                .borrow()
+                .mux();
             assert!(
                 mux.deadlines()
                     .is_armed(owner(&fixture), DeadlineKind::TtyStart),
@@ -1713,14 +2832,14 @@ mod tests {
             // When
             clipboard_query(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
             );
             clipboard_query(
                 fixture
-                    .core()
-                    .server_borrow(),
+                    .fixture()
+                    .borrow(),
                 fixture.client_key(),
             );
             // Then
@@ -1733,13 +2852,149 @@ mod tests {
                 "clipboard pending"
             );
             let mux = fixture
-                .core()
-                .mux_borrow();
+                .fixture()
+                .borrow()
+                .mux();
             assert!(
                 mux.deadlines()
                     .is_armed(owner(&fixture), DeadlineKind::TtyClipboard),
                 "clipboard deadline"
             );
+        }
+    }
+
+    mod notifications {
+        use crate::control::ControlClients;
+        use crate::control::test_support as C;
+        use crate::kernel::client_flags::ClientFlags;
+        use crate::kernel::model_key::{ClientKey, SessionKey};
+        use crate::server::test_support as S;
+        use crate::server::test_support::control::replies;
+
+        /// A client whose notifications stay observable in its ordinary reply queue.
+        fn client(fixture: &S::ServerFixture, flags: ClientFlags, session: Option<SessionKey>) -> ClientKey {
+            let key = fixture
+                .ui()
+                .client_with(b"client-\xff", flags, session);
+            C::install_queued(
+                fixture
+                    .borrow()
+                    .control(),
+                key,
+            );
+            key
+        }
+
+        /// A terminal reply with get-clipboard=both preserves capture, ordinary query storage and wire order.
+        #[test]
+        fn clipboard_reply_capture_preserves_buffers_control_order_and_pane_bytes() {
+            use crate::runtime::flow::TransportProgress;
+            use crate::runtime::test_support;
+            use crate::server::test_support::PaneFixture;
+            use crate::tty::TtyFlags;
+            use std::rc::Rc;
+
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(1);
+            let server = fixture
+                .fixture()
+                .borrow();
+            let inputs = server.clients();
+            let terminal = inputs.with_clients(|clients| clients.client_keys()[0]);
+            let observer = client(fixture.fixture(), ClientFlags::CONTROL, None);
+            ControlClients::new(server.control()).build_events();
+            let globals = server
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_number(b"buffer-limit", 1);
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_number(b"get-clipboard", 3);
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_number(b"set-clipboard", 2);
+            S::refresh_settings(server);
+            inputs.with_clients_mut(|clients| {
+                let tty = clients
+                    .client_mut(terminal)
+                    .unwrap()
+                    .tty_mut();
+                tty.insert_flags(TtyFlags::STARTED);
+                tty.term_mut()
+                    .apply(b"Ms=M%p1%s;%p2%s;", false);
+                tty.native_mut()
+                    .register(
+                        test_support::resource_epoch(test_support::resource(1), test_support::INITIAL_EPOCH),
+                        Rc::new(TransportProgress::default()),
+                    );
+            });
+            server
+                .buffer_use_case()
+                .add(None, b"old".to_vec());
+
+            // Replies queued behind the request must not overtake its captured binary clipboard.
+            fixture.parse(b"\x1b[5n\x1b]52;c;?\x07\x1b[5n");
+            crate::server::client_terminal::clipboard_query(server, terminal);
+            inputs.with_clients_mut(|clients| {
+                let client = clients
+                    .client_mut(terminal)
+                    .unwrap();
+                assert_eq!(
+                    client
+                        .input_requests()
+                        .len(),
+                    1
+                );
+                let tty = client.tty_mut();
+                assert!(
+                    tty.flags()
+                        .contains(TtyFlags::OSC52_QUERY)
+                );
+                tty.feed_input(b"\x1b]52;c;AP8=\x07");
+            });
+            assert!(S::terminal_input_next(server, terminal));
+
+            assert_eq!(fixture.replies(), b"\x1b[0n\x1b]52;c;AP8=\x07\x1b[0n");
+            let buffers = server
+                .formats()
+                .buffers()
+                .buffers();
+            assert_eq!(buffers.len(), 1);
+            assert_eq!(buffers[0].name(), b"buffer2");
+            assert_eq!(buffers[0].data(), b"\0\xff");
+            assert_eq!(
+                replies(server, observer),
+                [
+                    b"%paste-buffer-changed buffer0".to_vec(),
+                    b"%paste-buffer-deleted buffer0".to_vec(),
+                    b"%paste-buffer-changed buffer1".to_vec(),
+                    b"%paste-buffer-deleted buffer1".to_vec(),
+                    b"%paste-buffer-changed buffer2".to_vec(),
+                ]
+            );
+            inputs.with_clients(|clients| {
+                let client = clients
+                    .client(terminal)
+                    .unwrap();
+                assert!(
+                    client
+                        .input_requests()
+                        .is_empty()
+                );
+                assert!(
+                    !client
+                        .tty()
+                        .flags()
+                        .contains(TtyFlags::OSC52_QUERY)
+                );
+                assert!(crate::tty::test_support::tty::input(client.tty()).is_empty());
+            });
         }
     }
 }

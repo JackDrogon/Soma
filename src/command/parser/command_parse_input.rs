@@ -23,10 +23,196 @@ pub struct CommandParseInput {
     pub target: FindState,
 }
 
+/// Parser adapters for the parser bench and its untimed preflight; the private parser state they read stays in
+/// this file, re-exported through `command::test_support`.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_hooks {
+    use crate::command::parser::CommandParseInput;
+    use crate::command::parser::entry::Context;
+    use crate::command::test_support::CommandFixture;
+    use crate::kernel::error::Result;
+    use crate::language::ArgValue;
+    use crate::language::CmdList;
+    use crate::parser::lexer::Source;
+    use crate::parser::parse_tree::{ParseArgument, ParseTree};
+
+    /// Exact, non-rendered AST comparison, used only by untimed preflight.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum ParserNode {
+        Command(usize, usize),
+        Text(Vec<u8>),
+        Block(usize, usize),
+    }
+
+    /// A prepared pure-parser input: lexer source plus parse context, consumed by one `parse`.
+    pub struct ParserInput<'a> {
+        context: Context<'a>,
+        source: Option<Source<'a>>,
+    }
+
+    impl<'a> ParserInput<'a> {
+        /// Prepares `bytes` for one parse under `input`.
+        pub fn new(core: &'a CommandFixture, bytes: &'a [u8], input: &'a CommandParseInput) -> Self {
+            Self {
+                context: Context::new(core.command_borrow(), input),
+                source: Some(Source::buffer(bytes)),
+            }
+        }
+
+        /// Runs lexer and grammar once, returning the owned raw AST.
+        pub fn parse(&mut self) -> Result<ParserAst> {
+            let source = self
+                .source
+                .take()
+                .expect("one parse per prepared input");
+            self.context
+                .parse(source)
+                .map(ParserAst)
+        }
+    }
+
+    /// The field stays private so the pure-parser routine cannot accidentally build a CmdList.
+    pub struct ParserAst(ParseTree);
+
+    /// A fresh raw AST and build context; prepare this before starting the build timer.
+    pub struct ParserBuildInput<'a> {
+        context: Context<'a>,
+        commands: Option<ParseTree>,
+    }
+
+    impl<'a> ParserBuildInput<'a> {
+        /// Parses `bytes` outside the build timer and keeps the AST for one `build`.
+        pub fn new(core: &'a CommandFixture, bytes: &'a [u8], input: &'a CommandParseInput) -> Result<Self> {
+            let ast = ParserInput::new(core, bytes, input).parse()?;
+            Ok(Self {
+                context: Context::new(core.command_borrow(), input),
+                commands: Some(ast.0),
+            })
+        }
+
+        /// Builds the command list from the prepared AST once.
+        pub fn build(&mut self) -> Result<CmdList> {
+            let commands = self
+                .commands
+                .take()
+                .expect("one build per prepared AST");
+            self.context
+                .build(commands)
+        }
+    }
+
+    impl ParserAst {
+        /// The AST's command/word/block shape in depth-first order.
+        pub fn topology(&self) -> Vec<ParserNode> {
+            let mut nodes = Vec::new();
+            let tree = &self.0;
+            let mut pending = vec![(
+                tree.root()
+                    .clone(),
+                0,
+            )];
+            while let Some((commands, depth)) = pending.pop() {
+                for command in &tree.commands()[commands] {
+                    let words = command
+                        .words()
+                        .clone();
+                    nodes.push(ParserNode::Command(depth, words.len()));
+                    for argument in &tree.arguments()[words] {
+                        push_argument(argument, depth, &mut nodes, &mut pending);
+                    }
+                }
+            }
+            nodes
+        }
+    }
+
+    /// Records one command word; a nested block is also queued for its own walk one level deeper.
+    fn push_argument(
+        argument: &ParseArgument,
+        depth: usize,
+        nodes: &mut Vec<ParserNode>,
+        pending: &mut Vec<(std::ops::Range<usize>, usize)>,
+    ) {
+        match argument {
+            ParseArgument::Value(ArgValue::String(text)) => nodes.push(ParserNode::Text(text.to_vec())),
+            ParseArgument::Commands(block) => {
+                nodes.push(ParserNode::Block(depth + 1, block.len()));
+                pending.push((block.clone(), depth + 1));
+            }
+            ParseArgument::Value(ArgValue::Commands(_)) => unreachable!("buffer parsing does not hold CmdList"),
+            ParseArgument::Empty | ParseArgument::Value(ArgValue::None) => {
+                unreachable!("preflight precedes building")
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
+    mod admission {
+        use crate::events::test_support as E;
+        use crate::kernel::error::Message;
+        use crate::language::CmdListPrint;
+
+        /// The old hook port used default command parse input, including the alias/condition environment boundary.
+        #[test]
+        fn hook_driver_matches_default_command_input_for_conditions_aliases_and_errors() {
+            for bytes in [
+                b"".as_slice(),
+                b"display-message before\0not-a-command",
+                b"HOOK_SEEN=before\n%if #{==:$HOOK_SEEN,before}\nprobe\n%else\ndisplay-message wrong\n%endif",
+                b"%if 0\ndisplay-message skipped\n%elif 1\nprobe\n%endif",
+                b"HOOK_SEEN=failed\nif -x {",
+                b"%if 1\nnot-a-command\n%endif",
+            ] {
+                let hook_core = crate::command::test_support::test_core();
+                let command_core = crate::command::test_support::test_core();
+                for core in [&hook_core, &command_core] {
+                    let globals = core
+                        .mux_borrow()
+                        .globals();
+                    let mut options = globals
+                        .global_options()
+                        .borrow_mut();
+                    let definition = crate::config::options::OptionDef::find(b"command-alias").unwrap();
+                    options
+                        .set_default(definition, None)
+                        .array_set(b"100", b"probe=display-message $HOOK_SEEN", false)
+                        .unwrap();
+                }
+                let hook = E::hooks::compile(hook_core.events_borrow(), bytes);
+                let old = crate::command::parser::parse(command_core.command_borrow(), bytes, None);
+                let printed = |result: crate::kernel::error::Result<std::rc::Rc<crate::language::CmdList>>| {
+                    result
+                        .map(|list| list.print(CmdListPrint::empty()))
+                        .map_err(|error| error.message())
+                };
+                assert_eq!(printed(hook), printed(old), "input {bytes:?}");
+                let hook_globals = hook_core
+                    .mux_borrow()
+                    .globals();
+                let hook_environment = hook_globals
+                    .global_environment()
+                    .borrow();
+                let command_globals = command_core
+                    .mux_borrow()
+                    .globals();
+                let old_environment = command_globals
+                    .global_environment()
+                    .borrow();
+                let hook_seen = hook_environment
+                    .find(b"HOOK_SEEN")
+                    .map(|entry| entry.value());
+                let old_seen = old_environment
+                    .find(b"HOOK_SEEN")
+                    .map(|entry| entry.value());
+                assert_eq!(hook_seen, old_seen, "environment after {bytes:?}");
+            }
+        }
+    }
+
     use super::*;
-    use crate::app::core::CoreState;
+    use crate::command::test_support::CommandFixture;
     use crate::kernel::error::Message;
     use crate::kernel::error::Result;
     use crate::language::ArgValue;
@@ -36,131 +222,12 @@ pub(crate) mod tests {
     use std::fs::File;
     use std::rc::Rc;
 
-    // Cargo sets cfg(test) for harness=false benches too; private parser state stays in this file.
-    pub(crate) mod benchmark_adapter {
-        use crate::app::core::CoreState;
-        use crate::command::parser::CommandParseInput;
-        use crate::command::parser::entry::Context;
-        use crate::kernel::error::Result;
-        use crate::language::ArgValue;
-        use crate::language::CmdList;
-        use crate::parser::lexer::Source;
-        use crate::parser::parse_tree::{ParseArgument, ParseTree};
-
-        /// Exact, non-rendered AST comparison, used only by untimed preflight.
-        #[derive(Debug, PartialEq, Eq)]
-        pub(crate) enum ParserNode {
-            Command(usize, usize),
-            Text(Vec<u8>),
-            Block(usize, usize),
-        }
-
-        pub(crate) struct ParserInput<'a> {
-            context: Context<'a>,
-            source: Option<Source<'a>>,
-        }
-
-        impl<'a> ParserInput<'a> {
-            pub(crate) fn new(core: &'a CoreState, bytes: &'a [u8], input: &'a CommandParseInput) -> Self {
-                Self {
-                    context: Context::new(core.command_borrow(), input),
-                    source: Some(Source::buffer(bytes)),
-                }
-            }
-
-            pub(crate) fn parse(&mut self) -> Result<ParserAst> {
-                let source = self
-                    .source
-                    .take()
-                    .expect("one parse per prepared input");
-                self.context
-                    .parse(source)
-                    .map(ParserAst)
-            }
-        }
-
-        /// The field stays private so the pure-parser routine cannot accidentally build a CmdList.
-        pub(crate) struct ParserAst(ParseTree);
-
-        /// A fresh raw AST and build context; prepare this before starting the build timer.
-        pub(crate) struct ParserBuildInput<'a> {
-            context: Context<'a>,
-            commands: Option<ParseTree>,
-        }
-
-        impl<'a> ParserBuildInput<'a> {
-            pub(crate) fn new(
-                core: &'a CoreState,
-                bytes: &'a [u8],
-                input: &'a CommandParseInput,
-            ) -> Result<Self> {
-                let ast = ParserInput::new(core, bytes, input).parse()?;
-                Ok(Self {
-                    context: Context::new(core.command_borrow(), input),
-                    commands: Some(ast.0),
-                })
-            }
-
-            pub(crate) fn build(&mut self) -> Result<CmdList> {
-                let commands = self
-                    .commands
-                    .take()
-                    .expect("one build per prepared AST");
-                self.context
-                    .build(commands)
-            }
-        }
-
-        impl ParserAst {
-            pub(crate) fn topology(&self) -> Vec<ParserNode> {
-                let mut nodes = Vec::new();
-                let tree = &self.0;
-                let mut pending = vec![(
-                    tree.root()
-                        .clone(),
-                    0,
-                )];
-                while let Some((commands, depth)) = pending.pop() {
-                    for command in &tree.commands()[commands] {
-                        nodes.push(ParserNode::Command(
-                            depth,
-                            command
-                                .words()
-                                .len(),
-                        ));
-                        for argument in &tree.arguments()[command
-                            .words()
-                            .clone()]
-                        {
-                            match argument {
-                                ParseArgument::Value(ArgValue::String(text)) => {
-                                    nodes.push(ParserNode::Text(text.to_vec()))
-                                }
-                                ParseArgument::Commands(block) => {
-                                    nodes.push(ParserNode::Block(depth + 1, block.len()));
-                                    pending.push((block.clone(), depth + 1));
-                                }
-                                ParseArgument::Value(ArgValue::Commands(_)) => {
-                                    unreachable!("buffer parsing does not hold CmdList")
-                                }
-                                ParseArgument::Empty | ParseArgument::Value(ArgValue::None) => {
-                                    unreachable!("preflight precedes building")
-                                }
-                            }
-                        }
-                    }
-                }
-                nodes
-            }
-        }
-    }
-
     /// Given prepared parser adapters, when parsing then building, the raw AST and command stages stay separate.
     #[test]
     fn owned_adapters_preserve_raw_topology_and_build_rules() {
         use crate::command::test_support::{ParserAst, ParserBuildInput, ParserInput, ParserNode};
 
-        let core = crate::app::core::test_support::test_core();
+        let core = crate::command::test_support::test_core();
         let input = CommandParseInput {
             flags: CmdParseFlags::PARSE_ONLY | CmdParseFlags::NO_ALIAS,
             ..Default::default()
@@ -222,7 +289,7 @@ pub(crate) mod tests {
                 .stdout
                 .split(|byte| *byte == b':')
                 .collect();
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let globals = core
                 .mux_borrow()
                 .globals();
@@ -263,7 +330,7 @@ pub(crate) mod tests {
         #[test]
         fn parse_only_checks_length() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let globals = core
                 .mux_borrow()
                 .globals();
@@ -298,7 +365,7 @@ pub(crate) mod tests {
         #[test]
         fn errors_preserve_source_and_flags() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let mut input = CommandParseInput {
                 flags: CmdParseFlags::NO_ALIAS,
                 file: Some(BString::from(b"raw\xff\0hidden")),
@@ -332,7 +399,7 @@ pub(crate) mod tests {
         #[test]
         fn buffer_end_marker_and_high_bytes_keep_their_distinction() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             for (source, expected) in
                 [(b"send-keys a\xffignored".as_slice(), b"a".as_slice()), (b"send-keys a\x80b", b"a\x80b")]
             {
@@ -354,7 +421,7 @@ pub(crate) mod tests {
         #[test]
         fn backslashes_keep_quote_and_continuation_rules() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let source = b"send-keys a\\\nb \\\\ 'a\\b' \"a\\\\b\"";
             // When
             let list = crate::command::parser::parse(core.command_borrow(), source, None)
@@ -371,7 +438,7 @@ pub(crate) mod tests {
     }
 
     fn parse_error(source: &[u8], file: Option<&[u8]>, line: u32) -> Vec<u8> {
-        let core = crate::app::core::test_support::test_core();
+        let core = crate::command::test_support::test_core();
         let mut pi = CommandParseInput {
             file: file.map(BString::from),
             line,
@@ -469,7 +536,6 @@ pub(crate) mod tests {
         use std::path::{Path, PathBuf};
 
         use super::*;
-        use crate::app::role::server::tests::message::global_options_guard;
         use crate::command::queue::queues::CommandQueues;
         use crate::config::options::{OPTIONS_TABLE, OptionStore};
         use crate::kernel::environment::Environment;
@@ -767,7 +833,7 @@ pub(crate) mod tests {
         }
 
         /// The environment every case starts from. The borrow ends before parsing.
-        fn prepare_environment(core: &CoreState) {
+        fn prepare_environment(core: &CommandFixture) {
             let globals = core
                 .mux_borrow()
                 .globals();
@@ -780,7 +846,7 @@ pub(crate) mod tests {
             environment.set(b"EMPTY", b"", false);
         }
 
-        fn record_environment(core: &CoreState, out: &mut String) {
+        fn record_environment(core: &CommandFixture, out: &mut String) {
             let globals = core
                 .mux_borrow()
                 .globals();
@@ -818,7 +884,7 @@ pub(crate) mod tests {
         }
 
         fn scratch_file() -> PathBuf {
-            let directory = crate::test_support::repo_root()
+            let directory = soma_test_harness::repo_root()
                 .join("_ref/tmp")
                 .join(format!("cmd-parse-snapshot-{}", std::process::id()));
             std::fs::create_dir_all(&directory).expect("failed to create scratch directory");
@@ -827,7 +893,7 @@ pub(crate) mod tests {
 
         /// Runs one parse against a fresh environment and records it.
         fn record_case(
-            core: &CoreState,
+            core: &CommandFixture,
             out: &mut String,
             label: &str,
             parse: impl FnOnce() -> Result<Rc<CmdList>>,
@@ -854,7 +920,7 @@ pub(crate) mod tests {
         }
 
         /// The located entry points also record the line they leave in their input.
-        fn record_source(core: &CoreState, out: &mut String, source: &[u8], scratch: &Path) {
+        fn record_source(core: &CommandFixture, out: &mut String, source: &[u8], scratch: &Path) {
             let text = shown(source);
             let end_line = std::cell::Cell::new(0);
             record_case(core, out, &format!("string {text}"), || {
@@ -883,7 +949,7 @@ pub(crate) mod tests {
             writeln!(out, " end line: {}", end_line.get()).unwrap();
         }
 
-        fn record_argv(core: &CoreState, out: &mut String, argv: &[Word]) {
+        fn record_argv(core: &CommandFixture, out: &mut String, argv: &[Word]) {
             let mut words = Vec::new();
             let mut values = Vec::new();
             for word in argv {
@@ -919,7 +985,7 @@ pub(crate) mod tests {
         }
 
         /// Parsing and the production queueing entry point report the same diagnostics.
-        fn record_queueing_errors(core: &CoreState, out: &mut String) {
+        fn record_queueing_errors(core: &CommandFixture, out: &mut String) {
             let state = Rc::new(
                 core.mux_borrow()
                     .with_registry(|_registry| QueueState::new(None, None, QueueStateFlags::empty())),
@@ -935,8 +1001,7 @@ pub(crate) mod tests {
         }
 
         fn transcript() -> String {
-            let _options_guard = global_options_guard();
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let mut out = String::new();
             let scratch = scratch_file();
             {

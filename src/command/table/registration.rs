@@ -120,7 +120,7 @@ command_dispatch! {
 }
 
 /// Production specs all come from the catalogue, so no synthetic binding exists.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 mod probe {
     use super::CmdExec;
     use crate::language::CommandSpec;
@@ -132,7 +132,7 @@ mod probe {
 }
 
 /// Test fixtures bind their synthetic specs by address in `command::test_support`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod probe {
-    pub(super) use crate::command::test_support::synthetic_handler as handler;
+    pub(super) use crate::command::test_support::synthetic::synthetic_handler as handler;
 }

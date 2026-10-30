@@ -222,9 +222,9 @@ fn customize_editor_input(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreState;
+    use crate::command::test_support::CommandFixture;
+    use crate::command::test_support::root::PaneFixture;
     use crate::config::options::OptionOwner;
-    use crate::emulator::test_support::input::PaneFixture;
     use crate::kernel::model_key::PaneKey;
     use crate::language::Args;
     use crate::mux::SessionChoice;
@@ -232,10 +232,11 @@ mod tests {
     use crate::ui::mode::customize::customize_item::CustomizeScope;
     use crate::ui::mode::customize::customize_owner::{CustomizeOwner, CustomizeOwnerName};
     use crate::ui::mode::customize::lifecycle::WINDOW_CUSTOMIZE_MODE;
+    use crate::ui::test_support as U;
     use std::cell::RefCell;
 
     /// Exercises the real continuation's latch cleanup and command dispatch without spawning a child.
-    fn complete_edit(core: &CoreState, value: Vec<u8>, edit: CustomizeEditState) {
+    fn complete_edit(core: &CommandFixture, value: Vec<u8>, edit: CustomizeEditState) {
         let continuation = EditorContinuation::CustomizeEdit(edit);
         core.ui_borrow()
             .with_mode(|input| continuation.close(input));
@@ -250,7 +251,7 @@ mod tests {
     }
 
     /// Opens the real customize tree with a complete target, without starting an editor process.
-    fn open_customize(core: &CoreState, pane: PaneKey) -> Rc<RefCell<CustomizeModeState>> {
+    fn open_customize(core: &CommandFixture, pane: PaneKey) -> Rc<RefCell<CustomizeModeState>> {
         let target = core
             .mux_borrow()
             .with_registry_mut(|registry| {
@@ -259,10 +260,12 @@ mod tests {
                     .unwrap()
                     .window_key()
                     .unwrap();
-                registry
-                    .window_mut(window)
-                    .unwrap()
-                    .set_active_key(Some(pane));
+                crate::mux::test_support::window::set_active_key(
+                    registry
+                        .window_mut(window)
+                        .unwrap(),
+                    Some(pane),
+                );
                 registry
                     .targets()
                     .pane_target(pane, SessionChoice::MostRecent)
@@ -284,9 +287,7 @@ mod tests {
 
     /// Retains the same weak mode and server-option identity as a row copied for the editor.
     fn server_edit(state: &Rc<RefCell<CustomizeModeState>>, name: &[u8]) -> CustomizeEditState {
-        let mut item = state
-            .borrow()
-            .new_item();
+        let mut item = U::customize_mode::new_item(&state.borrow());
         item.set_scope(CustomizeScope::Server);
         item.set_owner(CustomizeOwner::new(CustomizeOwnerName::Server));
         item.set_name(BString::from(name));

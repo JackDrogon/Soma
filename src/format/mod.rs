@@ -23,8 +23,15 @@ mod syntax;
 mod time;
 mod value;
 
-#[cfg(test)]
-pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    pub use super::callbacks::test_hooks::{history_counts, string_builtin};
+    pub use super::format_tree::test_hooks::{context, create_child, flags, has_entry, queue_item, tag};
+    pub use super::jobs::test_hooks::{is_idle, retire_format_job, retiring_job, running_job, set_running};
+}
 
 pub use draw::{FormatDrawInputs, format_draw};
 pub(crate) use expander::Expander;

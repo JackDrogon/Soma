@@ -188,13 +188,10 @@ mod tests {
     use super::{
         Utf8Char, Utf8CharExt, Utf8DecodeStatus, VisFlags, WidthTable, WidthTableExt, character_to_wide,
     };
-    use crate::app::core::test_support::test_core;
     use std::collections::BTreeMap;
 
     mod character_decoding {
-        use super::{
-            Utf8Char, Utf8CharExt, Utf8DecodeStatus, WidthTable, WidthTableExt, character_to_wide, test_core,
-        };
+        use super::{Utf8Char, Utf8CharExt, Utf8DecodeStatus, WidthTable, WidthTableExt, character_to_wide};
         use std::collections::BTreeMap;
 
         /// Feeds `bytes` through [`Utf8Char::open`]/[`Utf8Char::append`] the way the input parsers do,
@@ -218,12 +215,12 @@ mod tests {
         }
 
         mod decode_status {
-            use super::{Utf8DecodeStatus, decode, test_core};
+            use super::{Utf8DecodeStatus, WidthTable, decode};
 
             /// Given valid, incomplete and invalid UTF-8, when decoded, then terminal decode states remain distinct.
             #[test]
             fn complete_incomplete_and_invalid_sequences_keep_their_status() {
-                let fixture = test_core();
+                let widths = WidthTable::default();
                 for (bytes, expected) in [
                     (b"\xc2".as_slice(), Utf8DecodeStatus::UTF8_MORE),
                     (b"\xe4\xb8", Utf8DecodeStatus::UTF8_MORE),
@@ -233,36 +230,26 @@ mod tests {
                     (b"\xc2X", Utf8DecodeStatus::UTF8_ERROR),
                     (b"\xe0\x80\x80", Utf8DecodeStatus::UTF8_ERROR),
                 ] {
-                    assert!(
-                        decode(
-                            fixture
-                                .mux_borrow()
-                                .widths(),
-                            bytes
-                        )
-                        .0 == expected,
-                        "{bytes:?}"
-                    );
+                    assert!(decode(&widths, bytes).0 == expected, "{bytes:?}");
                 }
             }
         }
 
         #[test]
         fn decodes_multibyte_characters_with_their_width() {
-            let _ctype = test_core();
-            let mux = _ctype.mux_borrow();
-            let (state, accent) = decode(mux.widths(), "é".as_bytes());
+            let widths = WidthTable::default();
+            let (state, accent) = decode(&widths, "é".as_bytes());
             assert!(state == Utf8DecodeStatus::UTF8_DONE);
             assert_eq!(accent.as_bytes(), "é".as_bytes());
             assert_eq!(accent.width(), 1);
             assert_eq!(accent.decoded_len(), 2);
 
-            let (state, wide) = decode(mux.widths(), "世".as_bytes());
+            let (state, wide) = decode(&widths, "世".as_bytes());
             assert!(state == Utf8DecodeStatus::UTF8_DONE);
             assert_eq!(wide.as_bytes(), "世".as_bytes());
             assert_eq!(wide.width(), 2);
 
-            let (state, emoji) = decode(mux.widths(), "😀".as_bytes());
+            let (state, emoji) = decode(&widths, "😀".as_bytes());
             assert!(state == Utf8DecodeStatus::UTF8_DONE);
             assert_eq!(emoji.len(), 4);
             assert_eq!(emoji.width(), 2);
@@ -270,23 +257,22 @@ mod tests {
 
         #[test]
         fn reports_how_far_a_broken_sequence_got() {
-            let _ctype = test_core();
-            let mux = _ctype.mux_borrow();
+            let widths = WidthTable::default();
             // A non-continuation byte is only reported once the expected length is in.
-            let (state, broken) = decode(mux.widths(), b"\xe4A");
+            let (state, broken) = decode(&widths, b"\xe4A");
             assert!(state == Utf8DecodeStatus::UTF8_MORE);
             assert_eq!(broken.decoded_len(), 2);
-            let (state, broken) = decode(mux.widths(), b"\xe4AB");
+            let (state, broken) = decode(&widths, b"\xe4AB");
             assert!(state == Utf8DecodeStatus::UTF8_ERROR);
             assert_eq!(broken.len(), 3);
             assert_eq!(broken.decoded_len(), 3);
             // Cut short: still waiting, with the expected length already known.
-            let (state, short) = decode(mux.widths(), b"\xe4\xb8");
+            let (state, short) = decode(&widths, b"\xe4\xb8");
             assert!(state == Utf8DecodeStatus::UTF8_MORE);
             assert_eq!(short.len(), 3);
             assert_eq!(short.decoded_len(), 2);
             // Well formed bytes that encode no character (a UTF-16 surrogate).
-            let (state, surrogate) = decode(mux.widths(), b"\xed\xa0\x80");
+            let (state, surrogate) = decode(&widths, b"\xed\xa0\x80");
             assert!(state == Utf8DecodeStatus::UTF8_ERROR);
             assert_eq!(surrogate.decoded_len(), 3);
         }
@@ -295,44 +281,33 @@ mod tests {
         #[test]
         fn decoding_uses_the_role_width_overrides() {
             // Given
-            let ctype = test_core();
-            let mux = ctype.mux_borrow();
-            mux.widths()
-                .replace_overrides(BTreeMap::from([(0x1f600, 1)]));
+            let widths = WidthTable::default();
+            widths.replace_overrides(BTreeMap::from([(0x1f600, 1)]));
             // When
-            let (status, grin) = decode(mux.widths(), "😀".as_bytes());
-            let (other_status, other) = decode(mux.widths(), "世".as_bytes());
+            let (status, grin) = decode(&widths, "😀".as_bytes());
+            let (other_status, other) = decode(&widths, "世".as_bytes());
             // Then
             assert!(status == Utf8DecodeStatus::UTF8_DONE, "override character did not finish decoding");
             assert_eq!(grin.width(), 1);
             assert_eq!(
-                Utf8Char::from_wide(mux.widths(), 0x1f600)
+                Utf8Char::from_wide(&widths, 0x1f600)
                     .unwrap()
                     .width(),
                 1
             );
-            assert_eq!(
-                mux.widths()
-                    .width("😀".as_bytes()),
-                1
-            );
-            assert_eq!(
-                mux.widths()
-                    .sanitize("😀".as_bytes()),
-                b"_"
-            );
+            assert_eq!(widths.width("😀".as_bytes()), 1);
+            assert_eq!(widths.sanitize("😀".as_bytes()), b"_");
             assert!(other_status == Utf8DecodeStatus::UTF8_DONE, "other character did not finish decoding");
             assert_eq!(other.width(), 2);
         }
 
         mod locale_conversion {
-            use super::{Utf8Char, Utf8CharExt, character_to_wide, test_core};
+            use super::{Utf8Char, Utf8CharExt, WidthTable, character_to_wide};
 
             /// Given complete, malformed and truncated sequences, decoding keeps libc's first-character semantics.
             #[test]
             fn decoding_recovers_after_invalid_and_truncated_input() {
                 // Given
-                let _ctype = test_core();
                 let cases: &[(&[u8], Option<u32>)] = &[
                     (b"A", Some(0x41)),
                     (b"\xc3\xa9", Some(0xe9)),
@@ -373,8 +348,7 @@ mod tests {
             #[test]
             fn encoding_preserves_widths_and_recovers_after_rejection() {
                 // Given
-                let ctype = test_core();
-                let mux = ctype.mux_borrow();
+                let widths = WidthTable::default();
                 let cases: &[(u32, &[u8], u8)] = &[
                     (0x41, b"A", 1),
                     (0xe9, b"\xc3\xa9", 1),
@@ -395,16 +369,16 @@ mod tests {
                 ];
                 for &(codepoint, bytes, width) in cases {
                     // When
-                    let character = Utf8Char::from_wide(mux.widths(), codepoint).expect("locale encodes it");
+                    let character = Utf8Char::from_wide(&widths, codepoint).expect("locale encodes it");
                     // Then
                     assert_eq!(character.as_bytes(), bytes, "U+{codepoint:X}");
                     assert_eq!(character.width(), width, "U+{codepoint:X}");
                 }
                 for codepoint in [0, 0xd800, 0xdfff, u32::MAX] {
                     // When / Then
-                    assert!(Utf8Char::from_wide(mux.widths(), codepoint).is_none(), "U+{codepoint:X}");
+                    assert!(Utf8Char::from_wide(&widths, codepoint).is_none(), "U+{codepoint:X}");
                     assert_eq!(
-                        Utf8Char::from_wide(mux.widths(), 0x41)
+                        Utf8Char::from_wide(&widths, 0x41)
                             .unwrap()
                             .as_bytes(),
                         b"A",
@@ -419,9 +393,9 @@ mod tests {
     #[test]
     fn diagnostic_bytes_and_fatal_exits_are_preserved() {
         use crate::platform::log::{log_add_level, log_close, log_open};
+        use soma_test_harness::ChildTest;
         use std::fs;
-        use std::process::Command;
-        use std::time::{SystemTime, UNIX_EPOCH};
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
         const CHILD_ENV: &str = "SOMA_UTF8_DIAGNOSTIC_CHILD";
         const CHILD_TEST: &str =
@@ -459,18 +433,15 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let run_root = crate::test_support::repo_root()
+            let run_root = soma_test_harness::repo_root()
                 .join("_ref/tmp")
                 .join(format!("utf8-diagnostics-{}-{nonce}", std::process::id()));
             fs::create_dir(&run_root).unwrap();
-            let output = Command::new("/usr/bin/timeout")
-                .args(["--signal=TERM", "--kill-after=1s", "5s"])
-                .arg(std::env::current_exe().unwrap())
-                .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
+            let output = ChildTest::new(CHILD_TEST)
                 .env(CHILD_ENV, scenario)
                 .current_dir(&run_root)
-                .output()
-                .unwrap();
+                .timeout(Duration::from_secs(5))
+                .output();
             assert_eq!(
                 output
                     .status
@@ -478,7 +449,6 @@ mod tests {
                 Some(code),
                 "{scenario}: {output:?}; {run_root:?}"
             );
-            assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"), "{output:?}");
             let files: Vec<_> = fs::read_dir(&run_root)
                 .unwrap()
                 .map(|entry| {
@@ -507,12 +477,9 @@ mod tests {
 
     #[test]
     fn character_arrays_end_with_an_empty_entry() {
-        let _ctype = test_core();
+        let widths = WidthTable::default();
         let text = "a世b".as_bytes();
-        let characters = _ctype
-            .mux_borrow()
-            .widths()
-            .characters(text);
+        let characters = widths.characters(text);
         assert_eq!(characters.len(), 4);
         assert_eq!(characters[1].as_bytes(), "世".as_bytes());
         assert!(characters[3].is_empty());
@@ -544,11 +511,8 @@ mod tests {
 
     #[test]
     fn strvis_passes_characters_and_escapes_bytes_and_variables() {
-        let _ctype = test_core();
         let log = VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL;
-        let utf8 = _ctype
-            .mux_borrow()
-            .widths();
+        let utf8 = WidthTable::default();
         assert_eq!(utf8.strvis("a\u{4e16}\u{e9}".as_bytes(), log), "a\u{4e16}\u{e9}".as_bytes());
         assert_eq!(utf8.strvis(b"\xe4A\xff", log), b"\\344A\\377");
         assert_eq!(utf8.strvis(b"\xff", VisFlags::empty()), b"\\M^?");
@@ -562,7 +526,7 @@ mod tests {
     /// Given terminal bytes and existing output, when strvis appends, then flags and lookahead stay identical.
     #[test]
     fn strvis_append() {
-        let fixture = test_core();
+        let widths = WidthTable::default();
         let flags = VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL;
         for flags in [
             VisFlags::empty(),
@@ -582,14 +546,8 @@ mod tests {
             ] {
                 let prefix = b"existing\0$";
                 let mut out = prefix.to_vec();
-                let expected = fixture
-                    .mux_borrow()
-                    .widths()
-                    .strvis(text, flags);
-                fixture
-                    .mux_borrow()
-                    .widths()
-                    .strvis_into(&mut out, text, flags);
+                let expected = widths.strvis(text, flags);
+                widths.strvis_into(&mut out, text, flags);
                 assert_eq!(&out[..prefix.len()], prefix);
                 assert_eq!(
                     &out[prefix.len()..],
@@ -606,17 +564,11 @@ mod tests {
     #[test]
     fn strvis_output_does_not_depend_on_width_overrides() {
         // Given
-        let ctype = test_core();
-        ctype
-            .mux_borrow()
-            .widths()
-            .replace_overrides(BTreeMap::from([(0x1f600, 0), (0xe9, 2)]));
+        let widths = WidthTable::default();
+        widths.replace_overrides(BTreeMap::from([(0x1f600, 0), (0xe9, 2)]));
 
         // When
-        let escaped = ctype
-            .mux_borrow()
-            .widths()
-            .strvis(b"\xc3\xa9\xf0\x9f\x98\x80\xff", VisFlags::OCTAL | VisFlags::CSTYLE);
+        let escaped = widths.strvis(b"\xc3\xa9\xf0\x9f\x98\x80\xff", VisFlags::OCTAL | VisFlags::CSTYLE);
 
         // Then
         assert_eq!(escaped, b"\xc3\xa9\xf0\x9f\x98\x80\\377");
@@ -626,178 +578,74 @@ mod tests {
     #[test]
     fn text_helpers_follow_the_role_width_overrides() {
         // Given
-        let ctype = test_core();
-        let mux = ctype.mux_borrow();
-        mux.widths()
-            .replace_overrides(BTreeMap::from([(0xe9, 2)]));
+        let widths = WidthTable::default();
+        widths.replace_overrides(BTreeMap::from([(0xe9, 2)]));
         let text = "é".as_bytes();
 
         // When
-        let characters = mux
-            .widths()
-            .characters(text);
+        let characters = widths.characters(text);
 
         // Then
-        assert_eq!(
-            mux.widths()
-                .width(text),
-            2
-        );
-        assert_eq!(
-            mux.widths()
-                .pad(text, 3),
-            "é ".as_bytes()
-        );
-        assert_eq!(
-            mux.widths()
-                .rpad(text, 3),
-            " é".as_bytes()
-        );
-        assert_eq!(
-            mux.widths()
-                .sanitize(text),
-            b"__"
-        );
+        assert_eq!(widths.width(text), 2);
+        assert_eq!(widths.pad(text, 3), "é ".as_bytes());
+        assert_eq!(widths.rpad(text, 3), " é".as_bytes());
+        assert_eq!(widths.sanitize(text), b"__");
         assert_eq!(characters[0].width(), 2);
-        assert!(
-            mux.widths()
-                .is_valid(text),
-            "override character was rejected"
-        );
-        assert!(
-            mux.widths()
-                .contains(text, &characters[0]),
-            "override character was not found"
-        );
+        assert!(widths.is_valid(text), "override character was rejected");
+        assert!(widths.contains(text, &characters[0]), "override character was not found");
     }
 
     #[test]
     fn text_helpers_read_characters_and_printable_bytes() {
-        let _ctype = test_core();
-        let mux = _ctype.mux_borrow();
+        let widths = WidthTable::default();
         let wide = "a\u{4e16}b".as_bytes();
-        assert!(
-            mux.widths()
-                .is_valid(wide)
-        );
-        assert_eq!(
-            mux.widths()
-                .sanitize(wide),
-            b"a__b"
-        );
-        assert_eq!(
-            mux.widths()
-                .width(wide),
-            4
-        );
-        assert_eq!(
-            mux.widths()
-                .pad(wide, 6),
-            "a\u{4e16}b  ".as_bytes()
-        );
-        assert_eq!(
-            mux.widths()
-                .rpad(wide, 6),
-            "  a\u{4e16}b".as_bytes()
-        );
-        assert_eq!(
-            mux.widths()
-                .pad(wide, 3),
-            "a\u{4e16}b".as_bytes()
-        );
+        assert!(widths.is_valid(wide));
+        assert_eq!(widths.sanitize(wide), b"a__b");
+        assert_eq!(widths.width(wide), 4);
+        assert_eq!(widths.pad(wide, 6), "a\u{4e16}b  ".as_bytes());
+        assert_eq!(widths.rpad(wide, 6), "  a\u{4e16}b".as_bytes());
+        assert_eq!(widths.pad(wide, 3), "a\u{4e16}b".as_bytes());
         let han = Utf8Char::from_parts("\u{4e16}".as_bytes(), 2);
-        assert!(
-            mux.widths()
-                .contains(wide, &han)
-        );
+        assert!(widths.contains(wide, &han));
 
         // A broken sequence falls back to its first byte, then reading resumes.
         let broken = b"\xe4A";
-        assert!(
-            !mux.widths()
-                .is_valid(broken)
-        );
-        assert_eq!(
-            mux.widths()
-                .sanitize(broken),
-            b"_A"
-        );
-        assert_eq!(
-            mux.widths()
-                .width(broken),
-            1
-        );
+        assert!(!widths.is_valid(broken));
+        assert_eq!(widths.sanitize(broken), b"_A");
+        assert_eq!(widths.width(broken), 1);
         let lead = Utf8Char::from_byte(0xe4);
-        assert!(
-            mux.widths()
-                .contains(broken, &lead)
-        );
+        assert!(widths.contains(broken, &lead));
 
         let control = b"\x7f\t";
-        assert!(
-            !mux.widths()
-                .is_valid(control)
-        );
-        assert_eq!(
-            mux.widths()
-                .sanitize(control),
-            b"__"
-        );
-        assert_eq!(
-            mux.widths()
-                .width(control),
-            0
-        );
+        assert!(!widths.is_valid(control));
+        assert_eq!(widths.sanitize(control), b"__");
+        assert_eq!(widths.width(control), 0);
     }
 
     #[test]
     fn c_string_text_helpers_stop_at_the_first_nul() {
-        let _ctype = test_core();
-        let mux = _ctype.mux_borrow();
+        let widths = WidthTable::default();
         let text = b"a\0\xe4\xb8\x96";
 
-        assert!(
-            mux.widths()
-                .is_valid(text)
-        );
-        assert_eq!(
-            mux.widths()
-                .sanitize(text),
-            b"a"
-        );
-        assert_eq!(
-            mux.widths()
-                .width(text),
-            1
-        );
-        assert_eq!(
-            mux.widths()
-                .pad(text, 3),
-            b"a  "
-        );
-        assert!(
-            !mux.widths()
-                .contains(text, &Utf8Char::from_parts("世".as_bytes(), 2))
-        );
+        assert!(widths.is_valid(text));
+        assert_eq!(widths.sanitize(text), b"a");
+        assert_eq!(widths.width(text), 1);
+        assert_eq!(widths.pad(text, 3), b"a  ");
+        assert!(!widths.contains(text, &Utf8Char::from_parts("世".as_bytes(), 2)));
 
-        let characters = mux
-            .widths()
-            .characters(text);
+        let characters = widths.characters(text);
         assert_eq!(characters.len(), 2);
     }
 
     mod text_buffer_growth {
-        use super::{VisFlags, WidthTableExt, test_core};
+        use super::{VisFlags, WidthTable, WidthTableExt};
 
         /// Given many invalid bytes, when escaped or sanitized, then every byte retains its conversion.
         #[test]
         fn sized_text_buffers_preserve_every_invalid_byte() {
             // Given
-            let fixture = test_core();
             let text = vec![0xff; 4096];
-            let utf8 = fixture
-                .mux_borrow()
-                .widths();
+            let utf8 = WidthTable::default();
             // When / Then
             assert_eq!(utf8.sanitize(&text), vec![b'_'; text.len()]);
             assert_eq!(utf8.strvis(&text, VisFlags::OCTAL), b"\\377".repeat(text.len()));
@@ -808,8 +656,9 @@ mod tests {
     #[test]
     fn packed_diagnostic_bytes_and_rejection_order_are_preserved() {
         use super::LoggedCharacterTable;
-        use crate::app::test_support::{child_log, new_run_root, run_child};
+        use crate::kernel::test_support::pack;
         use crate::platform::log::{log_add_level, log_open};
+        use soma_test_harness::{child_log, new_run_root, run_child};
 
         const CHILD_ENV: &str = "SOMA_PACKED_DIAGNOSTIC_CHILD";
         const CHILD_TEST: &str =
@@ -819,10 +668,8 @@ mod tests {
             log_open(b"packed");
             let table = LoggedCharacterTable::default();
             let character = Utf8Char::from_parts("😀".as_bytes(), 2);
-            let packed = table
-                .pack(&character)
-                .unwrap();
-            assert_eq!(table.pack(&character), Some(packed));
+            let packed = pack(&table, &character).unwrap();
+            assert_eq!(pack(&table, &character), Some(packed));
             assert_eq!(
                 table
                     .unpack(packed)
@@ -830,7 +677,7 @@ mod tests {
                 character.as_bytes()
             );
             let invalid = Utf8Char::from_parts("👋".as_bytes(), 3);
-            let _ = table.pack(&invalid);
+            let _ = pack(&table, &invalid);
             unreachable!("invalid packed width must exit");
         }
 

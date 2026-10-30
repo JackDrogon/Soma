@@ -1,3 +1,4 @@
+use crate::emulator::screen_output::clip_window_span;
 use crate::kernel::border::PaneBorderLines;
 use crate::kernel::geometry::Rect;
 use crate::kernel::model_key::PaneKey;
@@ -59,22 +60,14 @@ fn remove_visible_columns(ranges: &mut SmallVec<[VisibleRange; 2]>, position_x: 
 pub fn window_visible_ranges(
     target: Option<(MuxBorrow<'_>, PaneKey)>,
     menu_area: Option<Rect>,
-    mut position_x: i32,
+    position_x: i32,
     position_y: i32,
-    mut width: u32,
+    width: u32,
 ) -> SmallVec<[VisibleRange; 2]> {
-    if position_y < 0 || width == 0 {
+    let Some((position_x, mut width)) = clip_window_span(position_x, position_y, width) else {
         return SmallVec::new();
-    }
-    if position_x < 0 {
-        // A negative pane offset clips the visible range from the left.
-        let clipped_width = (-position_x) as u32;
-        if clipped_width >= width {
-            return SmallVec::new();
-        }
-        width -= clipped_width;
-        position_x = 0;
-    }
+    };
+    let position_x = position_x as i32;
     let Some((input, base_pane)) = target else {
         return smallvec![VisibleRange {
             px: position_x as u32,
@@ -229,7 +222,6 @@ pub fn window_visible_ranges(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emulator::test_support::input::PaneFixture;
 
     #[test]
     fn removing_covered_columns_splits_trims_and_empties_ranges() {
@@ -269,159 +261,6 @@ mod tests {
             .map(|range| (range.px, range.nx))
             .collect();
         assert_eq!(spans, [(0, 2), (8, 2)]);
-    }
-
-    fn display_menu(fixture: &PaneFixture) {
-        use crate::kernel::border::BoxLines;
-        use crate::kernel::geometry::Point;
-        use crate::server::window_menu::display_menu as menu_display;
-        use crate::ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
-
-        let core = fixture.core();
-        let client = core
-            .client_borrow()
-            .with_clients(|clients| clients.client_keys()[0]);
-        menu_display(
-            core.server_borrow(),
-            Menu::new(
-                core.mux_borrow()
-                    .widths(),
-                b"menu",
-            ),
-            client,
-            MenuDisplayOptions {
-                flags: MenuFlags::empty(),
-                starting_choice: -1,
-                event: None,
-                position: Point {
-                    x: 6,
-                    y: 1,
-                },
-                lines: BoxLines::BOX_LINES_SINGLE,
-                styles: [None; 3],
-                target: None,
-                callback: None,
-            },
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn visible_ranges_exclude_menu_columns_only_on_covered_rows() {
-        let fixture = PaneFixture::new(1);
-        let core = fixture.core();
-        display_menu(&fixture);
-        let input = core.mux_borrow();
-        let window = input.with_registry(|registry| {
-            registry
-                .pane(fixture.pane())
-                .unwrap()
-                .window_key()
-                .unwrap()
-        });
-        let menu_area = core
-            .ui_borrow()
-            .with_window_ui(window, |ui| ui.menu_area())
-            .flatten();
-
-        for row in 0..5 {
-            let ranges = window_visible_ranges(Some((input, fixture.pane())), menu_area, 0, row, 20);
-            let spans: Vec<_> = ranges
-                .iter()
-                .map(|range| (range.px, range.nx))
-                .collect();
-            if (1..3).contains(&row) {
-                assert_eq!(spans, [(0, 6), (14, 6)]);
-            } else {
-                assert_eq!(spans, [(0, 20)]);
-            }
-        }
-    }
-
-    #[test]
-    fn borrowed_input_reads_latest_menu_and_border_policy() {
-        use crate::kernel::geometry::{Point, Size};
-        use crate::mux::spawn::SpawnFlags;
-        use crate::server::layout_fix::resize_pane;
-
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let fixture = PaneFixture::new(1);
-        let core = fixture.core();
-        let input = core.mux_borrow();
-        let window = input.with_registry(|registry| {
-            registry
-                .pane(fixture.pane())
-                .unwrap()
-                .window_key()
-                .unwrap()
-        });
-        let spans = |row| {
-            let menu_area = core
-                .ui_borrow()
-                .with_window_ui(window, |ui| ui.menu_area())
-                .flatten();
-            window_visible_ranges(Some((input, fixture.pane())), menu_area, 0, row, 20)
-                .iter()
-                .map(|range| (range.px, range.nx))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(spans(1), [(0, 20)]);
-        display_menu(&fixture);
-        assert_eq!(spans(1), [(0, 6), (14, 6)]);
-        let window = input.with_registry(|registry| {
-            registry
-                .pane(fixture.pane())
-                .unwrap()
-                .window_key()
-                .unwrap()
-        });
-        crate::ui::overlay::menu::take_menu(core.ui_borrow(), window);
-        assert_eq!(spans(1), [(0, 20)]);
-
-        let floating =
-            crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, SpawnFlags::FLOATING);
-        input.with_registry_mut(|registry| {
-            let window = registry
-                .window_mut(window)
-                .unwrap();
-            let cell = window
-                .layout_mut()
-                .create(None);
-            window
-                .layout_mut()
-                .set_floating(cell, true);
-            let pane = registry
-                .pane_mut(floating)
-                .unwrap();
-            pane.set_layout_cell(Some(cell));
-            pane.set_position(Point {
-                x: 3,
-                y: 3,
-            });
-        });
-        resize_pane(
-            core.server_borrow(),
-            floating,
-            Size {
-                width: 4,
-                height: 1,
-            },
-        );
-        for (lines, expected) in [
-            (PaneBorderLines::PANE_LINES_SINGLE, [(0, 2), (8, 12)]),
-            (PaneBorderLines::PANE_LINES_NONE, [(0, 3), (7, 13)]),
-            (PaneBorderLines::PANE_LINES_SINGLE, [(0, 2), (8, 12)]),
-        ] {
-            input.with_registry_mut(|registry| {
-                registry
-                    .pane_mut(floating)
-                    .unwrap()
-                    .options_mut()
-                    .set_number(b"pane-border-lines", lines.choice());
-            });
-            assert_eq!(spans(3), expected);
-        }
     }
 
     #[test]

@@ -138,28 +138,36 @@ fn write_client_error(server: ServerBorrow<'_>, client_key: ClientKey, text: &[u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::test_support::finish_loading;
-    use crate::language::catalogue::display::CMD_DISPLAY_MESSAGE_ENTRY;
+    use crate::language::test_support::{CMD_DISPLAY_MESSAGE_ENTRY, command_from_spec};
+    use crate::server::test_support as S;
     use std::rc::Rc;
 
     /// Given a source command, when a clientless error is reported, then its position and raw bytes survive.
     #[test]
     fn source_position_and_nul_cut_are_preserved() {
-        crate::app::driver::run_role(|| async {
+        crate::runtime::test_support::run_local(|| async {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let root = core.shared_state();
-            let mut driver = crate::app::driver::RoleDriver::start(core).unwrap();
-            let core = root.as_ref();
-            finish_loading(core, &mut driver.io_context());
-            let globals = core
-                .mux_borrow()
+            let fixture = S::ServerFixture::new();
+            let globals = fixture
+                .borrow()
+                .mux()
                 .globals();
             globals
                 .global_options()
                 .borrow_mut()
+                .set_default(crate::config::options::OptionDef::find(b"history-file").unwrap(), None);
+            globals.set_cfg_client(None);
+            let config = fixture
+                .borrow()
+                .clients()
+                .config();
+            assert!(config.mark_started());
+            assert!(config.mark_finished());
+            globals
+                .global_options()
+                .borrow_mut()
                 .set_default(crate::config::options::OptionDef::find(b"message-limit").unwrap(), None);
-            let command = Command::new(
+            let command = command_from_spec(
                 &CMD_DISPLAY_MESSAGE_ENTRY,
                 Default::default(),
                 Some(Rc::from(b"source-\xff.conf".as_slice())),
@@ -168,13 +176,12 @@ mod tests {
             );
 
             // When
-            report_error(core.server_borrow(), None, Some(&command), |message| {
-                message.bytes(b"bad-\xfe\0hidden")
-            });
+            report_error(fixture.borrow(), None, Some(&command), |message| message.bytes(b"bad-\xfe\0hidden"));
 
             // Then
-            let messages = core
-                .ui_borrow()
+            let messages = fixture
+                .borrow()
+                .ui()
                 .message_log()
                 .newest_first();
             assert_eq!(
@@ -183,10 +190,6 @@ mod tests {
                     .as_slice(),
                 b"message: source-\xff.conf:17: bad-\xfe"
             );
-            driver
-                .shutdown()
-                .await
-                .unwrap();
         })
         .unwrap();
     }

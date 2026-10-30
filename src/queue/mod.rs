@@ -21,3 +21,6 @@ pub use queue_state::{QueueState, QueueStateFlags};
 pub use queue_store::QueueStore;
 pub use wait_for_state::{WaitEventItem, WaitForState};
 pub use wait_state::WaitState;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;

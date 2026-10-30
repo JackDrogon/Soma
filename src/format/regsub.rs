@@ -88,14 +88,14 @@ mod tests {
     use super::regsub;
 
     mod format_modifiers {
-        use crate::format::test_support::tree;
+        use crate::format::test_support::FormatFixture;
 
         /// Given capture and empty-match patterns, when substitutions expand, then tmux's byte rules survive.
         #[test]
         fn substitutions_preserve_captures_empty_matches_and_anchors() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mut tree = tree(&core);
+            let fixture = FormatFixture::new();
+            let mut tree = fixture.tree();
             for (text, format, expected) in [
                 (b"ab ab".as_slice(), b"#{s/a(b)/\\1x/:value}".as_slice(), b"bx bx".as_slice()),
                 (b"abc", b"#{s/x*/-/:value}", b"a-b-c-"),
@@ -119,8 +119,8 @@ mod tests {
         #[test]
         fn matching_preserves_case_flags_and_empty_matches() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mut tree = tree(&core);
+            let fixture = FormatFixture::new();
+            let mut tree = fixture.tree();
             for (format, expected) in [
                 (b"#{m/r:^a(b)$,ab}".as_slice(), b"1".as_slice()),
                 (b"#{m/r:^a(b)$,AB}", b"0"),

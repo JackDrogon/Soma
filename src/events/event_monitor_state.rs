@@ -22,3 +22,17 @@ impl EventMonitorState {
         &self.registry
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::EventMonitorState;
+    use crate::events::monitor::MonitorSet;
+    use crate::kernel::model_key::MonitorKey;
+    use crate::kernel::slots::SlotMap;
+    use std::cell::RefCell;
+
+    /// `EventMonitorState::registry`.
+    pub fn registry(monitors: &EventMonitorState) -> &RefCell<SlotMap<MonitorKey, MonitorSet>> {
+        monitors.registry()
+    }
+}

@@ -114,18 +114,18 @@ fn cmd_list_commands(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::driver::{RoleDriver, run_role};
     use crate::command::queue::cmdq_next;
     use crate::command::test_support::initialize_options;
-    use crate::control::test_support::{queued_client, replies};
+    use crate::command::test_support::root::control::{queued_client, replies};
+    use crate::command::test_support::{IoFixture, run_role};
     use crate::kernel::client_flags::ClientFlags;
     use crate::queue::cmdq_get_command;
 
     fn command_replies(commands: &[&[u8]]) -> Vec<(Vec<u8>, bool)> {
         run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
-            initialize_options(&core);
+            initialize_options(core.mux_borrow());
             let client = queued_client(&core);
             core.client_borrow()
                 .with_clients_mut(|clients| {
@@ -134,7 +134,7 @@ mod tests {
                         .unwrap()
                         .apply_flags(ClientFlags::CONTROL | ClientFlags::UTF8, ClientFlags::empty());
                 });
-            let mut driver = RoleDriver::start(owner).unwrap();
+            let mut driver = IoFixture::start(owner).unwrap();
             let mut output = Vec::new();
             for command in commands {
                 let before = replies(&core, client).len();

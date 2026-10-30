@@ -707,16 +707,17 @@ mod tests {
 
     mod command_values {
         use super::*;
-        use crate::app::driver::{RoleDriver, run_role};
         use crate::command::queue::cmdq_next;
-        use crate::config::options::{OptionDef, OptionOwner};
+        use crate::command::test_support::{IoFixture, run_role};
+        use crate::config::options::{OptionDef, OptionOwner, OptionStore};
+        use crate::config::test_support::empty_option;
         use crate::language::CmdList;
         use std::rc::Rc;
 
         /// C creates arrays before parsing and preserves refused items; this port parses before rejecting keys.
         #[test]
         fn command_array_creation_and_parse_errors_precede_key_errors() {
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let globals = core
                 .mux_borrow()
                 .globals();
@@ -819,7 +820,7 @@ mod tests {
 
         #[test]
         fn command_array_parse_runs_after_clear_and_before_key_validation() {
-            let core = crate::app::core::test_support::test_core();
+            let core = crate::command::test_support::test_core();
             let definition = OptionDef::find(b"alert-bell").unwrap();
             let store = core
                 .mux_borrow()
@@ -889,10 +890,13 @@ mod tests {
         #[test]
         fn array_replacement_and_clear_keep_queued_commands_alive() {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
-                crate::config::test_support::install_non_command_defaults(&core);
-                let mut driver = RoleDriver::start(owner).unwrap();
+                crate::config::test_support::install_non_command_defaults(
+                    core.mux_borrow()
+                        .globals(),
+                );
+                let mut driver = IoFixture::start(owner).unwrap();
                 let definition = OptionDef::find(b"alert-bell").unwrap();
                 let mux = core.mux_borrow();
                 let store = mux
@@ -989,8 +993,11 @@ mod tests {
 
         #[test]
         fn failed_command_parsing_preserves_scalar_and_array_values() {
-            let core = crate::app::core::test_support::test_core();
-            crate::config::test_support::install_non_command_defaults(&core);
+            let core = crate::command::test_support::test_core();
+            crate::config::test_support::install_non_command_defaults(
+                core.mux_borrow()
+                    .globals(),
+            );
             let original = crate::command::parser::parse(core.command_borrow(), b"new-window", None).unwrap();
             let mut options = crate::config::options::OptionStore::new(Some(OptionScope::SERVER));
             options.set_command(b"default-client-command", original.clone());
@@ -1038,21 +1045,92 @@ mod tests {
                 .unwrap();
             assert!(Rc::ptr_eq(&stored, &original), "parse failure replaced the array allocation");
         }
+
+        /// Given a command option, when command text is stored, then it is parsed and
+        /// prints back as the same command bytes.
+        #[test]
+        fn command_text_is_parsed_into_a_command_option() {
+            // Given
+            let core = crate::command::test_support::test_core();
+            let globals = core
+                .mux_borrow()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(OptionDef::find(b"command-alias").unwrap(), None);
+            let definition = OptionDef::find(b"default-client-command").unwrap();
+            let mut options = OptionStore::new(None);
+            empty_option(&mut options, definition);
+
+            // When
+            let result =
+                crate::command::parser::parse(core.command_borrow(), b"new-session", None).map(|command| {
+                    options.set_command(b"default-client-command", command);
+                });
+
+            // Then
+            assert!(result.is_ok(), "{result:?}");
+            let command = options
+                .get_only(b"default-client-command")
+                .unwrap()
+                .to_bytes(
+                    core.format_borrow()
+                        .characters(),
+                    None,
+                    false,
+                );
+            assert_eq!(command, b"new-session", "{command:?}");
+        }
+
+        #[test]
+        fn compiled_command_admission_rejects_before_replacing_array_items() {
+            let core = crate::command::test_support::test_core();
+            let mut options = OptionStore::new(None);
+            let definition = OptionDef::find(b"after-bind-key").unwrap();
+            let entry = options.set_default(definition, None);
+            let command =
+                crate::command::parser::parse(core.command_borrow(), b"display-message original", None).unwrap();
+            entry
+                .array_set_command(b"0", command)
+                .unwrap();
+            let before = entry.to_bytes(
+                core.format_borrow()
+                    .characters(),
+                Some(b"0"),
+                false,
+            );
+
+            assert!(
+                crate::command::parser::parse(core.command_borrow(), b"if -x {", None)
+                    .and_then(|command| entry.array_set_command(b"0", command))
+                    .is_err()
+            );
+            assert_eq!(
+                entry.to_bytes(
+                    core.format_borrow()
+                        .characters(),
+                    Some(b"0"),
+                    false
+                ),
+                before
+            );
+        }
     }
 
     mod reports {
         use super::*;
-        use crate::app::driver::{RoleDriver, run_role};
         use crate::command::queue::cmdq_next;
+        use crate::command::test_support::finish_loading;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::config::options::OptionDef;
-        use crate::config::test_support::finish_loading;
         use crate::language::CmdListPrint;
         use crate::queue::cmdq_get_command;
 
         /// Runs a real queue item and checks its sole diagnostic, separately from the command log.
         fn execute(
-            core: &crate::app::core::CoreState,
-            driver: &mut RoleDriver,
+            core: &crate::command::test_support::CommandFixture,
+            driver: &mut IoFixture,
             text: &[u8],
             error: Option<&[u8]>,
         ) {
@@ -1083,11 +1161,11 @@ mod tests {
 
         /// Supplies the complete target chain required by the real pane-targeted set-option command.
         fn option_session(
-            core: &crate::app::core::CoreState,
+            core: &crate::command::test_support::CommandFixture,
             name: &[u8],
         ) -> crate::kernel::model_key::SessionKey {
-            let (window, _, _) = crate::mux::layout::test_support::split_window(core, 81, 24);
-            let session = crate::client::test_support::session(core, name);
+            let (window, _, _) = crate::command::test_support::root::split_window(core, 81, 24);
+            let session = crate::command::test_support::root::clients::session(core, name);
             let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
             core.mux_borrow()
                 .with_registry_mut(|registry| {
@@ -1103,11 +1181,14 @@ mod tests {
         #[test]
         fn name_scope_shape_and_local_presence_precede_value_errors() {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
-                crate::config::test_support::install_non_command_defaults(&core);
-                let mut driver = RoleDriver::start(owner).unwrap();
-                finish_loading(&core, &mut driver.io_context());
+                crate::config::test_support::install_non_command_defaults(
+                    core.mux_borrow()
+                        .globals(),
+                );
+                let mut driver = IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 for (text, error) in [
                     (
                         b"set-option no-such-option[0]".as_slice(),
@@ -1136,13 +1217,19 @@ mod tests {
         #[test]
         fn quiet_refusals_and_absent_unsets_leave_values_and_caches_untouched() {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
                 let mux = core.mux_borrow();
-                crate::config::test_support::install_non_command_defaults(&core);
+                crate::config::test_support::install_non_command_defaults(
+                    core.mux_borrow()
+                        .globals(),
+                );
                 let session = option_session(&core, b"quiet-options");
-                let client =
-                    crate::client::test_support::register_test_client_with_session(&core, b"observer", session);
+                let client = crate::command::test_support::root::clients::register_test_client_with_session(
+                    &core,
+                    b"observer",
+                    session,
+                );
                 let store = mux
                     .globals()
                     .global_session_options();
@@ -1155,8 +1242,8 @@ mod tests {
                         .unwrap()
                         .set_status_geometry(4, 0)
                 });
-                let mut driver = RoleDriver::start(owner).unwrap();
-                finish_loading(&core, &mut driver.io_context());
+                let mut driver = IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 for text in [
                     b"set-option -qg no-such-option ignored".as_slice(),
                     b"set-option -qg status-l ignored",
@@ -1200,9 +1287,12 @@ mod tests {
         #[test]
         fn scalar_failures_keep_old_values_through_the_command_path() {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
-                crate::config::test_support::install_non_command_defaults(&core);
+                crate::config::test_support::install_non_command_defaults(
+                    core.mux_borrow()
+                        .globals(),
+                );
                 let globals = core
                     .mux_borrow()
                     .globals();
@@ -1210,8 +1300,8 @@ mod tests {
                     .global_session_options()
                     .borrow_mut()
                     .set_string(b"status-style", b"fg=red", false);
-                let mut driver = RoleDriver::start(owner).unwrap();
-                finish_loading(&core, &mut driver.io_context());
+                let mut driver = IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 for (name, text, error) in [
                     (
                         b"history-limit".as_slice(),
@@ -1268,12 +1358,15 @@ mod tests {
         #[test]
         fn only_if_unset_ignores_inherited_entries_and_other_array_keys() {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
-                crate::config::test_support::install_non_command_defaults(&core);
+                crate::config::test_support::install_non_command_defaults(
+                    core.mux_borrow()
+                        .globals(),
+                );
                 let session = option_session(&core, b"local-options");
-                let mut driver = RoleDriver::start(owner).unwrap();
-                finish_loading(&core, &mut driver.io_context());
+                let mut driver = IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 for text in [
                     b"set-option -o -t local-options status-left local".as_slice(),
                     b"set-option -o -t local-options update-environment[0] first",
@@ -1318,11 +1411,14 @@ mod tests {
         #[test]
         fn window_wide_unset_validates_before_committing_pane_removals() {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
-                crate::config::test_support::install_non_command_defaults(&core);
-                let (window, first, second) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-                let session = crate::client::test_support::session(&core, b"unset-prefix");
+                crate::config::test_support::install_non_command_defaults(
+                    core.mux_borrow()
+                        .globals(),
+                );
+                let (window, first, second) = crate::command::test_support::root::split_window(&core, 81, 24);
+                let session = crate::command::test_support::root::clients::session(&core, b"unset-prefix");
                 let link =
                     crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
                 core.mux_borrow()
@@ -1347,8 +1443,8 @@ mod tests {
                             .options_mut()
                             .set_string(b"@kept", b"second", false);
                     });
-                let mut driver = RoleDriver::start(owner).unwrap();
-                finish_loading(&core, &mut driver.io_context());
+                let mut driver = IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 for (text, error) in [
                     (
                         b"set-option -oUw -t unset-prefix:0 @kept".as_slice(),
@@ -1408,9 +1504,12 @@ mod tests {
         fn messages_and_quiet() {
             // Given
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
-                crate::config::test_support::install_non_command_defaults(&core);
+                crate::config::test_support::install_non_command_defaults(
+                    core.mux_borrow()
+                        .globals(),
+                );
                 let globals = core
                     .mux_borrow()
                     .globals();
@@ -1418,8 +1517,8 @@ mod tests {
                     .global_options()
                     .borrow_mut()
                     .set_default(OptionDef::find(b"message-limit").unwrap(), None);
-                let mut driver = RoleDriver::start(owner).unwrap();
-                finish_loading(&core, &mut driver.io_context());
+                let mut driver = IoFixture::start(owner).unwrap();
+                finish_loading(core.command_borrow(), &mut driver.io_context());
                 let cases: &[(&[u8], Option<&[u8]>)] = &[
                     (b"set-option -g no-such-option x", Some(b"invalid option: no-such-option")),
                     (b"show-options -g no-such-option", Some(b"invalid option: no-such-option")),
@@ -1513,17 +1612,20 @@ mod tests {
 
     mod user_options {
         use super::*;
-        use crate::app::driver::{RoleDriver, run_role};
         use crate::command::queue::cmdq_next;
+        use crate::command::test_support::{IoFixture, run_role};
         use crate::queue::cmdq_get_command;
 
         #[test]
         fn command_unsets_release_monitored_hook_sink_and_set() {
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
-                crate::config::test_support::install_non_command_defaults(&core);
-                let mut driver = RoleDriver::start(owner).unwrap();
+                crate::config::test_support::install_non_command_defaults(
+                    core.mux_borrow()
+                        .globals(),
+                );
+                let mut driver = IoFixture::start(owner).unwrap();
                 for unset in
                     [b"set-option -ug @probe".as_slice(), b"set-hook -ug @probe", b"set-hook -ug -B @probe"]
                 {
@@ -1555,7 +1657,7 @@ mod tests {
                         .admission()
                         .append(None, cmdq_get_command(list, None));
                     assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
-                    assert!(crate::app::core::test_support::with_monitors_mut(&core, |sets| {
+                    assert!(crate::command::test_support::with_monitors_mut(&core, |sets| {
                         sets.get_mut(key)
                             .is_none()
                     }));
@@ -1573,9 +1675,9 @@ mod tests {
         fn append_and_only_if_unset_preserve_existing_values() {
             // Given
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).expect("test driver");
+                let mut driver = IoFixture::start(owner).expect("test driver");
                 let commands = crate::command::parser::parse(
                     core.command_borrow(),
                     b"set-option -g @probe first; set-option -ag @probe second; set-option -oqg @probe ignored",
@@ -1616,9 +1718,9 @@ mod tests {
         fn unset_removes_user_entries() {
             // Given
             run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
+                let owner = crate::command::test_support::test_core();
                 let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).expect("test driver");
+                let mut driver = IoFixture::start(owner).expect("test driver");
                 let commands = crate::command::parser::parse(
                     core.command_borrow(),
                     b"set-option -g @probe value; set-option -ug @probe",
@@ -1648,6 +1750,207 @@ mod tests {
                     .expect("test shutdown");
             })
             .expect("test runtime");
+        }
+    }
+
+    mod emulator_settings {
+        use crate::command::test_support::CommandFixture;
+        use crate::command::test_support::{IoFixture, run_role};
+        use crate::config::options::OptionOwner;
+        use crate::emulator::pane_settings::PaneSettings;
+        use crate::emulator::test_support::pane_screens;
+        use crate::kernel::model_key::PaneKey;
+        use crate::server::option_changes::OptionChanges;
+
+        const PANE: &[(&[u8], &[i64])] = &[
+            (b"allow-set-title", &[0, 1]),
+            (b"cursor-style", &[0, 1, 2, 3, 4, 5, 6]),
+            (b"allow-passthrough", &[0, 1, 2]),
+            (b"allow-rename", &[0, 1]),
+            (b"scroll-on-clear", &[0, 1]),
+            (b"alternate-screen", &[0, 1]),
+        ];
+
+        /// Checks all pane rules with an independent field-to-option mapping.
+        fn assert_resolved(actual: PaneSettings, options: crate::mux::options::OptionView<'_>) {
+            let numbers = [
+                i64::from(actual.allow_set_title),
+                actual.cursor_style as i64,
+                actual.allow_passthrough as i64,
+                i64::from(actual.allow_rename),
+                i64::from(actual.scroll_on_clear),
+                i64::from(actual.alternate_screen),
+            ];
+            for ((name, _), actual) in PANE
+                .iter()
+                .zip(numbers)
+            {
+                assert_eq!(actual, options.number(name), "pane {}", String::from_utf8_lossy(name));
+            }
+        }
+
+        /// Observes only emulator-owned data; a missing maintenance hook cannot be repaired by this assertion.
+        fn assert_pane(core: &CommandFixture, pane: PaneKey) {
+            let mux = core.mux_borrow();
+            let settings = mux
+                .screens()
+                .with_pane(pane, pane_screens::settings)
+                .unwrap();
+            assert_resolved(settings, core.options(OptionOwner::Pane(pane)));
+        }
+
+        /// Executes the real command/queue path, including option set/unset propagation and pane lifecycle hooks.
+        fn command(core: &CommandFixture, driver: &mut IoFixture, text: &str) {
+            let list = crate::command::parser::parse(core.command_borrow(), text.as_bytes(), None).unwrap();
+            core.client_borrow()
+                .admission()
+                .append(None, crate::queue::cmdq_get_command(list, None));
+            assert_eq!(
+                crate::command::queue::cmdq_next(core.command_borrow(), None, &mut driver.io_context()),
+                1,
+                "{text}"
+            );
+        }
+
+        /// Commits a numeric fixture edit in the selected store; publication is explicit at each call site.
+        fn set_number(core: &CommandFixture, owner: OptionOwner, name: &[u8], value: i64) {
+            let mux = core.mux_borrow();
+            let globals = mux.globals();
+            match owner {
+                OptionOwner::Global => {
+                    globals
+                        .global_options()
+                        .borrow_mut()
+                        .set_number(name, value);
+                }
+                OptionOwner::GlobalWindow => {
+                    globals
+                        .global_window_options()
+                        .borrow_mut()
+                        .set_number(name, value);
+                }
+                OptionOwner::Window(window) => mux.with_registry_mut(|registry| {
+                    let window = registry
+                        .window_mut(window)
+                        .unwrap();
+                    window
+                        .options_mut()
+                        .set_number(name, value);
+                }),
+                OptionOwner::Pane(pane) => mux.with_registry_mut(|registry| {
+                    let pane = registry
+                        .pane_mut(pane)
+                        .unwrap();
+                    pane.options_mut()
+                        .set_number(name, value);
+                }),
+                _ => unreachable!("emulator settings have no session scope"),
+            }
+        }
+
+        /// Real swap, join/move and break commands must update every inherited rule before returning.
+        #[test]
+        fn reparent_commands_and_absent_window_unset_preserve_consistency() {
+            run_role(|| async {
+                let owner = crate::command::test_support::test_core();
+                let core = owner.shared_state();
+                crate::command::test_support::initialize_options(core.mux_borrow());
+                let (first, moving, anchor) = crate::command::test_support::root::split_window(&core, 81, 24);
+                let (second, other, _) = crate::command::test_support::root::split_window(&core, 81, 24);
+                let session = crate::command::test_support::root::clients::session(&core, b"em-settings");
+                let server = core.server_borrow();
+                let first_link = crate::server::session_links::attach(server, session, first, 0).unwrap();
+                crate::server::session_links::attach(server, session, second, 1).unwrap();
+                let mux = core.mux_borrow();
+                mux.with_registry_mut(|registry| {
+                    registry
+                        .session_mut(session)
+                        .unwrap()
+                        .set_current_key(Some(first_link))
+                });
+                mux.with_pane_process_mut(moving, |record| {
+                    record
+                        .process_mut()
+                        .set_shell(b"/bin/sh".into())
+                })
+                .unwrap();
+                let mut driver = IoFixture::start(owner).unwrap();
+                crate::command::test_support::finish_loading(core.command_borrow(), &mut driver.io_context());
+                for &(name, values) in PANE {
+                    set_number(&core, OptionOwner::Window(first), name, values[0]);
+                    set_number(
+                        &core,
+                        OptionOwner::Window(second),
+                        name,
+                        *values
+                            .last()
+                            .unwrap(),
+                    );
+                    OptionChanges::new(server).push(name);
+                }
+                let target = |pane| {
+                    mux.with_registry(|registry| {
+                        format!(
+                            "{}",
+                            registry
+                                .pane(pane)
+                                .unwrap()
+                                .id()
+                        )
+                    })
+                };
+                command(&core, &mut driver, &format!("swap-pane -d -s {} -t {}", target(moving), target(other)));
+                assert_pane(&core, moving);
+                assert_pane(&core, other);
+                assert_eq!(
+                    mux.with_registry(|registry| registry
+                        .pane(moving)
+                        .unwrap()
+                        .window_key()),
+                    Some(second)
+                );
+                command(
+                    &core,
+                    &mut driver,
+                    &format!("join-pane -d -h -s {} -t {}", target(moving), target(anchor)),
+                );
+                assert_pane(&core, moving);
+                assert_eq!(
+                    mux.with_registry(|registry| registry
+                        .pane(moving)
+                        .unwrap()
+                        .window_key()),
+                    Some(first)
+                );
+                command(&core, &mut driver, &format!("break-pane -d -s {} -t em-settings:2", target(moving)));
+                assert_pane(&core, moving);
+                let third = mux.with_registry(|registry| {
+                    registry
+                        .pane(moving)
+                        .unwrap()
+                        .window_key()
+                        .unwrap()
+                });
+                assert_ne!(third, first);
+                assert_ne!(third, second);
+                command(
+                    &core,
+                    &mut driver,
+                    &format!("move-pane -d -h -s {} -t {}", target(moving), target(anchor)),
+                );
+                assert_pane(&core, moving);
+                // The window has no local entry: -U still commits the pane unset before its no-op return.
+                command(&core, &mut driver, "set-option -w -u -t em-settings:0 allow-rename");
+                command(&core, &mut driver, &format!("set-option -p -t {} allow-rename on", target(moving)));
+                command(&core, &mut driver, "set-option -w -U -t em-settings:0 allow-rename");
+                assert_pane(&core, moving);
+                assert_pane(&core, anchor);
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
         }
     }
 }

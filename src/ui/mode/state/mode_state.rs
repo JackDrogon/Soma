@@ -76,3 +76,13 @@ impl ModeState {
         self.supports_command
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{ModeState, ModeStateScreen, Rc, RefCell};
+
+    /// Owns typed mode state with its screen projection and shared typed handle.
+    pub fn new<T: ModeStateScreen + 'static>(value: T, supports_command: bool) -> (ModeState, Rc<RefCell<T>>) {
+        ModeState::new(value, supports_command)
+    }
+}

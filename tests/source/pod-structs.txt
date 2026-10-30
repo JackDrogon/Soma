@@ -76,6 +76,7 @@ src/platform/era.rs	Era	R2
 src/platform/spec.rs	Spec	R3
 src/process/job.rs	JobNotifications	R2
 src/process/job_launch.rs	JobSpec	R1
+src/process/job_launch.rs	JobLaunchFacts	R2
 src/process/job_launch.rs	JobLaunchFailure	R5
 src/process/pane/pane_spawn_data.rs	PaneSpawnData	R1
 src/queue/prepared_command.rs	PreparedOrigin	R2

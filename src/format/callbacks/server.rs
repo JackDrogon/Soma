@@ -135,18 +135,20 @@ pub(super) fn format_cb_user(_tree: &mut FormatTree) -> Option<BString> {
 #[cfg(test)]
 mod tests {
     use super::{BString, format_cb_config_files};
+    use crate::format::test_support::FormatFixture;
 
     mod system_bytes {
         use super::super::{
             BString, format_cb_host, format_cb_host_short, format_cb_pid, format_cb_user, getuid,
         };
+        use super::FormatFixture;
 
         /// Given the running server process, when its PID builtin is read, then it keeps decimal spelling.
         #[test]
         fn pid_builtin_keeps_the_process_id_bytes() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mut tree = crate::format::test_support::tree(&core);
+            let fixture = FormatFixture::new();
+            let mut tree = fixture.tree();
             // When / Then
             assert_eq!(format_cb_pid(&mut tree), Some(BString::from(std::process::id().to_string())));
         }
@@ -155,8 +157,8 @@ mod tests {
         #[test]
         fn hostname_builtins_keep_the_system_bytes() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mut tree = crate::format::test_support::tree(&core);
+            let fixture = FormatFixture::new();
+            let mut tree = fixture.tree();
             let expected = std::fs::read("/proc/sys/kernel/hostname").expect("kernel hostname is readable");
             let expected = expected
                 .strip_suffix(b"\n")
@@ -175,8 +177,8 @@ mod tests {
         #[test]
         fn user_cache_keeps_the_password_database_bytes() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mut tree = crate::format::test_support::tree(&core);
+            let fixture = FormatFixture::new();
+            let mut tree = fixture.tree();
             let output = std::process::Command::new("/usr/bin/timeout")
                 .args(["2", "/usr/bin/getent", "passwd"])
                 .arg(
@@ -209,13 +211,14 @@ mod tests {
 
     mod uid {
         use super::super::{BString, format_cb_uid, getuid};
+        use super::FormatFixture;
 
         /// Given the process credentials, when the UID builtin is read, then its decimal bytes match libc.
         #[test]
         fn uid_keeps_the_real_user_id_spelling() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mut tree = crate::format::test_support::tree(&core);
+            let fixture = FormatFixture::new();
+            let mut tree = fixture.tree();
             let expected = getuid()
                 .as_raw()
                 .to_string();
@@ -224,7 +227,6 @@ mod tests {
             assert_eq!(format_cb_uid(&mut tree), Some(BString::from(expected)));
         }
     }
-    use crate::format::test_support::tree;
 
     #[test]
     fn no_config_file_joins_to_an_empty_value() {
@@ -249,15 +251,17 @@ mod tests {
     }
 
     fn config_files(names: &[&[u8]]) -> Option<Vec<u8>> {
-        let core = crate::app::core::test_support::test_core();
+        let fixture = FormatFixture::new();
         let files = names
             .iter()
             .map(|name| BString::from(*name))
             .collect();
-        core.client_borrow()
+        fixture
+            .clients()
+            .borrow()
             .config()
             .replace_files(files);
-        let mut tree = tree(&core);
+        let mut tree = fixture.tree();
         format_cb_config_files(&mut tree).map(Into::into)
     }
 }

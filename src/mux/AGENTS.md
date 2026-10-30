@@ -48,7 +48,7 @@
 | window 尺寸上限 `WINDOW_MINIMUM`/`WINDOW_MAXIMUM`（`Window` 的不变量）；按 client 尺寸与策略决定 window 尺寸的 `WindowResizes`、`ClientSizes`、`default_window_size` 是 server 用例 | `window/window.rs`；`src/server/window_resizes.rs`（策略枚举 `WindowSizePolicy` 在 `src/kernel/option_choices.rs`） |
 | 告警数据与规则步骤 `Alerts`：flags、FIFO 队列与 silence deadline、`reset_session_alerts`、逐 link 的规则判定（状态失效与 alert notice 作为有序效果追加）、`mark_alerted`、finish/出队；投递编排在 `src/server/alerts.rs` | `alerts.rs` |
 | 有序效果缓冲 `MuxEffects`（`MuxEffect::{Notice, Invalidate}`、封闭 `MuxNotice`）：步骤只追加、按记录序由 `src/server/mux_effects.rs::flush` 执行，未清空即 drop 在 debug 下断言失败，有意丢弃用 `discard` | `mux_effects.rs` |
-| mux 测试 fixture | `test_support.rs` |
+| mux 唯一共享 fixture 入口（`cfg(any(test, feature = "test-support"))` 的 `pub mod`，别的 crate 的测试经 `test-support` feature 使用）：无根夹具 `MuxFixture`（emulator 夹具 + mux 状态段；模型只用 mux 数据步骤建，不注册 UI、不展开格式、不发通知）与收 `MuxBorrow` 的 helper；末尾按定义类型分组的转调模块（`model_registry`、`window`、`pane`、`layout_tree`、`session` 等），每个只调用同名 `pub(crate)` 项，原项可见性不变；读私有字段的转调写在定义处的 `test_hooks` 里。本 crate 的测试在 soma-mux 自己的 lib 测试目标里运行，只用本层与下层；断言上层用例效果的测试放在定义该用例的上层文件 | `test_support.rs` |
 
 ## 局部约束
 

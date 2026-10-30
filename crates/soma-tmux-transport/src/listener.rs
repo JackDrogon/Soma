@@ -112,7 +112,7 @@ mod tests {
     use std::os::unix::fs::MetadataExt;
     use std::path::PathBuf;
 
-    use crate::runtime::test_support::run_isolated_child;
+    use soma_test_harness::run_isolated_child;
 
     /// `create_listener` changes the process-wide umask for the length of a bind. Run beside other tests
     /// in one process, that mask leaks into them: into their umask reads, the modes of files and

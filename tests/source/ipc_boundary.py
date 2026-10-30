@@ -3,9 +3,9 @@
 
 Usage: python3 tests/source/ipc_boundary.py [--root REPO] [--run-root ABS_PATH] [--only RULE,...]
 
-The compiler prints the soma-unit crate (the whole tree as one crate) as typed HIR (`-Zunpretty=hir,typed`): every
-expression carries the type rustc inferred for it. That is done for every build the repository checks — test and
-non-test, without and with the `usdt-probes` feature, without and with the resource-probe cfg. Then:
+The compiler prints typed HIR (`-Zunpretty=hir,typed`): every expression carries the type rustc inferred for it. That
+is done for every build the repository checks — the whole tree without `cfg(test)` (soma-reach) and each context
+crate's unit-test build, without and with the `usdt-probes` feature, without and with the resource-probe cfg. Then:
 
 - handle-flow: no expression in a module outside the endpoints has a type that is, or contains, a type of the tmux
   transport or protocol. However an endpoint API is shaped (returns, callbacks, aliases, traits, generics, defaults,
@@ -121,7 +121,7 @@ def inventory(unit_hir, protocol_hir, unit_declarations):
 
 
 def declarations_elsewhere(unit_hir):
-    """Names declared in soma-unit outside the transport: items, and the variants of item enums (a variant such as
+    """Names declared in the tree outside the transport: items, and the variants of item enums (a variant such as
     `OwnerFamily::Peer` is that context's own name, not the transport's `Peer`)."""
     names = set()
     enum_indent = None
@@ -298,44 +298,64 @@ def scan_protocol_boundary(root, names, deadline):
     return "".join(f"{row}\n" for row in sorted(rows))
 
 
-@dataclass
+WHOLE_TREE = "soma-reach"
+
+
+@dataclass(frozen=True)
 class Configuration:
-    """One build of the soma-unit crate the boundary must hold for."""
+    """One checked build: a package, with or without `cfg(test)`, the `usdt-probes` feature and the resource-probe cfg."""
 
     test: bool
     usdt: bool
     probe: bool
+    package: str = WHOLE_TREE
 
     @property
     def label(self):
-        return "-".join(("test" if self.test else "lib", "usdt" if self.usdt else "default",
-                         "probe" if self.probe else "plain"))
+        flags = "-".join(("test" if self.test else "lib", "usdt" if self.usdt else "default",
+                          "probe" if self.probe else "plain"))
+        return f"{flags}-{self.package}" if self.test else flags
 
     @property
     def target(self):
-        """Builds that differ only in soma-unit's own `--cfg test` share their dependency artifacts."""
+        """Builds that differ only in `cfg(test)` or package share their dependency artifacts."""
         return f"ipc-boundary/{'usdt' if self.usdt else 'default'}-{'probe' if self.probe else 'plain'}"
 
 
-def configurations():
-    return [Configuration(test, usdt, probe) for usdt in (False, True) for probe in (False, True) for test in (False, True)]
+def configurations(contexts, usdt_contexts):
+    """soma-reach is the whole tree without `cfg(test)`; each context crate's unit-test build holds its own tests. A
+    crate without a `usdt-probes` feature of its own compiles the same either way, so only those declaring it get a
+    usdt test build."""
+    builds = []
+    for usdt in (False, True):
+        for probe in (False, True):
+            builds.append(Configuration(False, usdt, probe))
+            builds += [Configuration(True, usdt, probe, package) for package in (usdt_contexts if usdt else contexts)]
+    return builds
+
+
+def context_packages(packages):
+    """(context crates, those with a `usdt-probes` feature) among the workspace members in `cargo metadata`."""
+    contexts = [package for package in packages
+                if package["name"].startswith("soma-") and package["name"] not in check.STANDALONE_PACKAGES
+                and package["name"].removeprefix("soma-").replace("-", "_") in check.ALLOWED_DEPS]
+    return (sorted(package["name"] for package in contexts),
+            sorted(package["name"] for package in contexts if "usdt-probes" in package["features"]))
 
 
 def typed_hir(root, target_root, package, configuration, log):
     """The compiler's typed HIR printout of `package` in one configuration, as lines."""
     environment = dict(os.environ, RUSTC_WRAPPER="", CARGO_TARGET_DIR=str(target_root / configuration.target))
-    flags = []
     if configuration.probe:
         environment["RUSTFLAGS"] = f"--cfg {PROBE_CFG}"
-    if configuration.test:
-        flags.append("--cfg=test")
     command = ["cargo", "rustc", "--locked", "-p", package, "--lib"]
-    if package == "soma-unit":
-        # The unit tests' tokio clock control and runtime fixtures are soma-unit's dev-dependency features, which a
-        # `--lib` build does not apply on its own.
-        command += ["--features", "tokio/test-util,soma-runtime/test-support,soma-tmux-transport/test-support"
-                    + (",usdt-probes" if configuration.usdt else "")]
-    command += ["--", *flags, "-Zunpretty=hir,typed"]
+    if configuration.test:
+        # The test profile builds the lib as its unit-test harness (`--test`, so `cfg(test)`) with the package's
+        # dev-dependencies and their features: the fixtures and the test harness crate exist only there.
+        command += ["--profile", "test"]
+    if configuration.usdt:
+        command += ["--features", "usdt-probes"]
+    command += ["--", "-Zunpretty=hir,typed"]
     trace(f"{configuration.label} {package}: {' '.join(command)}")
     started = time.monotonic()
     result = subprocess.run(command, cwd=root, env=environment, capture_output=True, timeout=CARGO_TIMEOUT,
@@ -344,7 +364,11 @@ def typed_hir(root, target_root, package, configuration, log):
     trace(f"{configuration.label} {package}: exit {result.returncode} after {time.monotonic() - started:.1f}s")
     if result.returncode != 0:
         raise ValueError(f"typed HIR failed for {configuration.label} {package} (exit {result.returncode}); see {log}")
-    return result.stdout.decode("utf-8").splitlines()
+    lines = result.stdout.decode("utf-8").splitlines()
+    # A test configuration built without the test harness would scan only production code.
+    if configuration.test and not any("test::TestDescAndFn" in line for line in lines):
+        raise ValueError(f"typed HIR of {configuration.label} {package} holds no unit tests; see {log}")
+    return lines
 
 
 def collect(root, run_root):
@@ -352,13 +376,14 @@ def collect(root, run_root):
     crates together: their declarations are the handles."""
     metadata = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--offline"],
                               cwd=root, capture_output=True, timeout=60, check=True)
-    target_root = Path(json.loads(metadata.stdout)["target_directory"])
+    metadata = json.loads(metadata.stdout)
+    target_root = Path(metadata["target_directory"])
     groups = {}
-    for configuration in configurations():
+    for configuration in configurations(*context_packages(metadata["packages"])):
         groups.setdefault(configuration.target, []).append(configuration)
 
     def build_group(members):
-        return [(member, typed_hir(root, target_root, "soma-unit", member, run_root / f"hir-{member.label}.log"))
+        return [(member, typed_hir(root, target_root, member.package, member, run_root / f"hir-{member.label}.log"))
                 for member in members]
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(groups)) as workers:
@@ -389,8 +414,10 @@ def main():
     # Step 1: compiler facts for every configuration; any failure leaves every rule without facts.
     try:
         built, protocol = collect(root, run_root)
-        test_hir = next(hir for configuration, hir in built if configuration.label == "test-usdt-probe")
-        facts = inventory(test_hir, protocol, declarations_elsewhere(test_hir))
+        # The whole tree's declarations, test modules included, are spread over the builds.
+        reach_hir = next(hir for configuration, hir in built if configuration.label == "lib-usdt-probe")
+        elsewhere = set().union(*(declarations_elsewhere(hir) for _, hir in built))
+        facts = inventory(reach_hir, protocol, elsewhere)
         types = set().union(*(inventory(hir, protocol, set()).types for _, hir in built))
         trace(f"inventory: {len(types)} transport/protocol types, {len(facts.names)} names only they declare")
     except (OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError) as error:

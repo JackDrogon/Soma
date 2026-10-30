@@ -442,24 +442,347 @@ mod tests {
 
     mod pane_input {
         use super::*;
-        use crate::app::core::CoreState;
-        use crate::app::driver::RoleDriver;
+        use crate::command::test_support::CommandFixture;
+        use crate::command::test_support::IoFixture;
         use crate::emulator::keys::{UnencodableKey, input_key_build};
         use crate::emulator::screen::{Screen, ScreenMode};
         use crate::kernel::geometry::Size;
         use crate::kernel::model_key::ClientKey;
         use crate::kernel::mouse::MouseEvent;
         use crate::runtime::NativeEndpoint;
+        use crate::ui::mode::ModeCtx;
         use crate::ui::mode::descriptor::ModeKeyArgs;
         use crate::ui::mode::descriptor::probe::ModeFixture;
         use crate::ui::mode::panes::WindowPanesFlags;
-        use crate::ui::mode::state::{ModeState, ModeStateScreen};
-        use crate::ui::mode::{ModeCtx, WindowModeEntry};
+        use crate::ui::test_support as U;
+        use crate::ui::test_support::mode_state::ModeStateScreen;
         use std::cell::RefCell;
         use std::io::{ErrorKind, Read};
         use std::os::unix::net::UnixStream;
         use std::rc::Rc;
         use std::time::Duration;
+
+        /// Builds a linked command target and role without starting a server or child process.
+        fn input_command_fixture()
+        -> (std::rc::Rc<CommandFixture>, IoFixture, crate::kernel::model_key::SessionKey, PaneKey) {
+            let owner = crate::command::test_support::test_core();
+            crate::config::test_support::install_non_command_defaults(
+                owner
+                    .mux_borrow()
+                    .globals(),
+            );
+            let (window, pane, _) = crate::command::test_support::root::split_window(&owner, 80, 24);
+            let session = crate::command::test_support::root::clients::session(&owner, b"keys");
+            let link = crate::server::session_links::attach(owner.server_borrow(), session, window, 0).unwrap();
+            crate::server::session_links::set_current(owner.server_borrow(), session, Some(link));
+            let parser = owner
+                .server_borrow()
+                .with_input(None, |input| {
+                    crate::emulator::input::InputParserHandle::new(
+                        input,
+                        crate::emulator::input::InputOwner::Pane(pane),
+                    )
+                });
+            owner
+                .mux_borrow()
+                .screens()
+                .with_pane_mut(pane, |screens| {
+                    assert!(
+                        screens
+                            .install_input_parser(parser)
+                            .is_none()
+                    );
+                });
+            let core = owner.shared_state();
+            let mut driver = IoFixture::start(owner).unwrap();
+            crate::command::test_support::finish_loading(core.command_borrow(), &mut driver.io_context());
+            (core, driver, session, pane)
+        }
+
+        /// Registers an attached destination with the presentation deadlines used by command reporting.
+        fn input_command_client(
+            core: &CommandFixture,
+            name: &[u8],
+            flags: ClientFlags,
+            session: crate::kernel::model_key::SessionKey,
+        ) -> ClientKey {
+            let client =
+                crate::command::test_support::root::clients::register_test_client_with_flags_and_session(
+                    core,
+                    name,
+                    flags,
+                    Some(session),
+                );
+            let [status, message] = [(); 2].map(|()| {
+                core.mux_borrow()
+                    .deadlines()
+                    .new_deadline_order()
+            });
+            core.ui_borrow()
+                .with_client_view_mut(client, |view| {
+                    view.set_status_deadline_order(status);
+                    view.set_message_deadline_order(message);
+                });
+            client
+        }
+
+        /// Runs a real command group and retains its input state for mouse writeback assertions.
+        fn run_input_command(
+            core: &CommandFixture,
+            driver: &mut IoFixture,
+            line: &[u8],
+            event: KeyEvent,
+        ) -> Rc<crate::queue::QueueState> {
+            let state = Rc::new(crate::queue::QueueState::new(
+                None,
+                Some(&event),
+                crate::queue::QueueStateFlags::empty(),
+            ));
+            let list = crate::command::parser::parse(core.command_borrow(), line, None).unwrap();
+            core.client_borrow()
+                .admission()
+                .append(None, crate::queue::cmdq_get_command(list, Some(Rc::clone(&state))));
+            crate::command::queue::cmdq_next(core.command_borrow(), None, &mut driver.io_context());
+            state
+        }
+
+        /// Given repeats and an implicit key, when sent, then argument order and no-argument suppression survive.
+        #[tokio::test(flavor = "current_thread")]
+        async fn command_repeats_strings_and_only_injects_unsuppressed_implicit_events() {
+            // Given
+            let (core, mut driver, _, pane) = input_command_fixture();
+            let mut socket = application_socket(&core, pane);
+            let event = KeyEvent {
+                key: Key::from_char('q'),
+                ..Default::default()
+            };
+            // When
+            for line in [
+                b"send-keys -t keys:0.0 -l -N 2 ab cd".as_slice(),
+                b"send-keys -t keys:0.0 -N 3",
+                b"send-keys -t keys:0.0",
+            ] {
+                run_input_command(&core, &mut driver, line, event.clone());
+            }
+            // Then
+            assert_eq!(application_bytes(&core, &mut driver, pane, &mut socket).await, b"abcdabcdq");
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        }
+
+        /// Given a read-only destination and bad repeats, when sent, then refusal precedes reset and injection.
+        #[tokio::test(flavor = "current_thread")]
+        async fn command_validation_refuses_before_reset_or_input() {
+            // Given
+            let (core, mut driver, session, pane) = input_command_fixture();
+            input_command_client(&core, b"readonly", ClientFlags::READ_ONLY, session);
+            let mut socket = application_socket(&core, pane);
+            core.mux_borrow()
+                .screens()
+                .with_pane_mut(pane, |screens| {
+                    screens
+                        .colour_palette_mut()
+                        .set_foreground(crate::kernel::colour::Colour::Palette(42));
+                });
+            // When / Then
+            for (line, diagnostic) in [
+                (
+                    b"send-keys -t keys:0.0 -c readonly -RN 0 x".as_slice(),
+                    b"readonly message: Client is read-only".as_slice(),
+                ),
+                (b"send-keys -t keys:0.0 -c absent -RN 0 x", b"readonly message: Repeat count too small"),
+            ] {
+                run_input_command(&core, &mut driver, line, KeyEvent::default());
+                assert_eq!(
+                    core.ui_borrow()
+                        .message_log()
+                        .newest_first()[0]
+                        .text
+                        .as_slice(),
+                    diagnostic
+                );
+            }
+            assert_eq!(
+                core.mux_borrow()
+                    .screens()
+                    .with_pane(pane, |screens| screens
+                        .colour_palette()
+                        .foreground()),
+                Some(crate::kernel::colour::Colour::Palette(42))
+            );
+            assert_eq!(application_bytes(&core, &mut driver, pane, &mut socket).await, b"");
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        }
+
+        /// Given copy mode and a read-only client, when repeated mode input is sent, then prefix precedes dispatch.
+        #[tokio::test(flavor = "current_thread")]
+        async fn command_mode_prefix_and_dispatch_bypass_mouse_reset_and_client_refusal() {
+            // Given
+            let (core, mut driver, session, pane) = input_command_fixture();
+            input_command_client(&core, b"readonly", ClientFlags::READ_ONLY, session);
+            run_input_command(&core, &mut driver, b"copy-mode -t keys:0.0", KeyEvent::default());
+            // When / Then
+            run_input_command(&core, &mut driver, b"send-keys -t keys:0.0 -c absent -N 3", KeyEvent::default());
+            assert_eq!(Modes::new(core.ui_borrow()).with_current(pane, |mode| mode.prefix()), Some(3));
+            run_input_command(
+                &core,
+                &mut driver,
+                b"send-keys -t keys:0.0 -c readonly -XMR cancel",
+                KeyEvent::default(),
+            );
+            assert!(
+                !core
+                    .ui_borrow()
+                    .pane_mode_active(pane)
+            );
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        }
+
+        /// Given a valid mouse report and a mode, when -M is sent, then only the mouse routes and writes back.
+        #[tokio::test(flavor = "current_thread")]
+        async fn command_mouse_dispatch_preserves_priority_and_shared_event_writeback() {
+            // Given
+            let (core, mut driver, session, pane) = input_command_fixture();
+            let client = input_command_client(&core, b"mouse", ClientFlags::empty(), session);
+            let recorded = install_mode(&core, pane);
+            let (session_id, window_id, pane_id) = core
+                .mux_borrow()
+                .with_registry(|models| {
+                    let pane = models
+                        .pane(pane)
+                        .unwrap();
+                    (
+                        models
+                            .session(session)
+                            .unwrap()
+                            .id(),
+                        models
+                            .window(
+                                pane.window_key()
+                                    .unwrap(),
+                            )
+                            .unwrap()
+                            .id(),
+                        pane.id(),
+                    )
+                });
+            let event = KeyEvent {
+                key: Key::from_char('q'),
+                m: MouseEvent {
+                    valid: true,
+                    session_id: Some(session_id),
+                    window_id: Some(window_id),
+                    pane_id: Some(pane_id),
+                    key: Key::MOUSEDOWN1_PANE,
+                    x: 7,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            // When
+            let state =
+                run_input_command(&core, &mut driver, b"send-keys -t keys:0.0 -c mouse -MR ignored", event);
+            // Then
+            assert_eq!(
+                recorded
+                    .borrow()
+                    .keys,
+                [(Some(client), Key::MOUSEDOWN1_PANE)]
+            );
+            assert_eq!(
+                state
+                    .mouse_event()
+                    .x,
+                8
+            );
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        }
+
+        /// Given session prefixes, when either prefix is requested, then the selected key is injected once.
+        #[tokio::test(flavor = "current_thread")]
+        async fn command_prefix_selects_primary_and_secondary_session_options() {
+            // Given
+            let (core, mut driver, session, pane) = input_command_fixture();
+            core.mux_borrow()
+                .with_registry_mut(|models| {
+                    let options = models
+                        .session_mut(session)
+                        .unwrap()
+                        .options_mut();
+                    options.set_number(b"prefix", i64::from(b'p'));
+                    options.set_number(b"prefix2", i64::from(b'q'));
+                });
+            let mut socket = application_socket(&core, pane);
+            // When
+            for line in [b"send-prefix -t keys:0.0".as_slice(), b"send-prefix -2 -t keys:0.0"] {
+                run_input_command(&core, &mut driver, line, KeyEvent::default());
+            }
+            // Then
+            assert_eq!(application_bytes(&core, &mut driver, pane, &mut socket).await, b"pq");
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        }
+
+        /// Given application cursor mode and palette overrides, when reset with input, then encoding sees the reset.
+        #[tokio::test(flavor = "current_thread")]
+        async fn command_reset_precedes_key_encoding_and_suppresses_implicit_event() {
+            // Given
+            let (core, mut driver, _, pane) = input_command_fixture();
+            crate::command::test_support::root::refresh_settings(&core);
+            input_key_build(
+                core.format_borrow()
+                    .characters(),
+            );
+            let mut socket = application_socket(&core, pane);
+            core.mux_borrow()
+                .screens()
+                .with_pane_mut(pane, |screens| {
+                    screens
+                        .base_mut()
+                        .insert_mode(ScreenMode::CURSOR_KEYS);
+                    screens
+                        .colour_palette_mut()
+                        .set_foreground(crate::kernel::colour::Colour::Palette(42));
+                });
+            // When
+            run_input_command(&core, &mut driver, b"send-keys -t keys:0.0 -R Up", KeyEvent::default());
+            run_input_command(
+                &core,
+                &mut driver,
+                b"send-keys -t keys:0.0 -R",
+                KeyEvent {
+                    key: Key::from_char('q'),
+                    ..Default::default()
+                },
+            );
+            // Then
+            assert_eq!(application_bytes(&core, &mut driver, pane, &mut socket).await, b"\x1b[A");
+            assert_eq!(
+                core.mux_borrow()
+                    .screens()
+                    .with_pane(pane, |screens| screens
+                        .colour_palette()
+                        .foreground()),
+                Some(crate::kernel::colour::Colour::Default)
+            );
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        }
 
         /// Minimal mode state records exactly what reaches its key callback.
         #[derive(Default)]
@@ -496,16 +819,18 @@ mod tests {
             }
         }
 
+        static RECORD_KEY: crate::command::interaction::mode::dispatch::ModeKeyCallback = record_key;
+
         static INPUT_MODE: ModeFixture = {
             let mut fixture =
                 ModeFixture::new(&INPUT_MODE, "input-witness", WindowPanesFlags::empty(), free_mode);
-            fixture.set_key(Some(record_key));
+            fixture.set_key(&RECORD_KEY);
             fixture
         };
 
         /// Installs a normal initialized mode entry without invoking an unrelated production mode initializer.
-        fn install_mode(core: &CoreState, pane: PaneKey) -> Rc<RefCell<InputMode>> {
-            let (state, recorded) = ModeState::new(
+        fn install_mode(core: &CommandFixture, pane: PaneKey) -> Rc<RefCell<InputMode>> {
+            let (state, recorded) = U::mode_state::new(
                 InputMode {
                     screen: Some(Box::default()),
                     ..Default::default()
@@ -515,20 +840,19 @@ mod tests {
             let mut entry = core
                 .mux_borrow()
                 .with_registry(|models| {
-                    WindowModeEntry::new(
+                    U::mode_entry::new(
                         models
                             .pane(pane)
                             .unwrap(),
                         None,
                         INPUT_MODE.descriptor(),
-                        core.ui_borrow()
-                            .new_mode_instance(),
+                        U::ui_borrow::new_mode_instance(core.ui_borrow()),
                     )
                 });
-            entry.install_state(state);
-            entry.finish_initialization();
+            U::mode_entry::install_state(&mut entry, state);
+            U::mode_entry::finish_initialization(&mut entry);
             core.ui_borrow()
-                .with_pane_ui_mut(pane, |ui| ui.insert_mode_entry(0, entry))
+                .with_pane_ui_mut(pane, |ui| U::pane_ui::insert_mode_entry(ui, 0, entry))
                 .unwrap();
             recorded
         }
@@ -536,8 +860,8 @@ mod tests {
         /// C window.c:2134–2149: modes precede fd/INPUTOFF checks, require a client, drop MouseMove and strip flags.
         #[test]
         fn mode_input_precedes_application_gates_and_filters_client_motion_and_flags() {
-            let core = crate::app::core::test_support::test_core();
-            let pane = crate::mux::test_support::pane(
+            let core = crate::command::test_support::test_core();
+            let pane = crate::command::test_support::root::pane(
                 &core,
                 Size {
                     width: 20,
@@ -552,7 +876,7 @@ mod tests {
                         .insert_flags(PaneFlags::INPUTOFF)
                 });
             let recorded = install_mode(&core, pane);
-            let client = crate::client::test_support::register_test_client(&core, b"mode");
+            let client = crate::command::test_support::root::clients::register_test_client(&core, b"mode");
             let mut mouse = MouseEvent {
                 x: 7,
                 ..Default::default()
@@ -621,7 +945,7 @@ mod tests {
         }
 
         /// Installs a small real application socket; queued encoder output is flushed by the ordinary endpoint.
-        fn application_socket(core: &CoreState, pane: PaneKey) -> UnixStream {
+        fn application_socket(core: &CommandFixture, pane: PaneKey) -> UnixStream {
             let (writer, reader) = UnixStream::pair().unwrap();
             reader
                 .set_nonblocking(true)
@@ -637,8 +961,8 @@ mod tests {
 
         /// Drains a bounded small write through the real transport and returns the exact application bytes.
         async fn application_bytes(
-            core: &CoreState,
-            driver: &mut RoleDriver,
+            core: &CommandFixture,
+            driver: &mut IoFixture,
             pane: PaneKey,
             reader: &mut UnixStream,
         ) -> Vec<u8> {
@@ -679,10 +1003,10 @@ mod tests {
         /// C window.c:2149–2153: INPUTOFF suppresses real application writes, not merely endpointless input.
         #[tokio::test(flavor = "current_thread")]
         async fn inputoff_with_an_endpoint_suppresses_bytes_until_reenabled() {
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
-            let mut driver = RoleDriver::start(owner).unwrap();
-            let pane = crate::mux::test_support::pane(
+            let mut driver = IoFixture::start(owner).unwrap();
+            let pane = crate::command::test_support::root::pane(
                 &core,
                 Size {
                     width: 20,
@@ -721,20 +1045,20 @@ mod tests {
         /// C window.c:2095–2102,2152–2158: synchronization re-encodes each eligible peer and never fans out mouse.
         #[tokio::test(flavor = "current_thread")]
         async fn synchronization_preserves_per_pane_bytes_and_the_eligible_target_set() {
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
             let mux = core.mux_borrow();
-            let mut driver = RoleDriver::start(owner).unwrap();
-            crate::emulator::test_support::input::refresh_settings(&core);
+            let mut driver = IoFixture::start(owner).unwrap();
+            crate::command::test_support::root::refresh_settings(&core);
             input_key_build(
                 core.format_borrow()
                     .characters(),
             );
-            let (window, source, peer) = crate::mux::test_support::split_window(&core, 41, 5);
+            let (window, source, peer) = crate::command::test_support::root::split_window(&core, 41, 5);
             let [disabled, opted_out, mode, hidden, endpointless] = [(); 5].map(|_| {
                 crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default())
             });
-            let other_window = crate::mux::test_support::pane(
+            let other_window = crate::command::test_support::root::pane(
                 &core,
                 Size {
                     width: 20,
@@ -762,24 +1086,22 @@ mod tests {
                     let window = models
                         .window_mut(window)
                         .unwrap();
-                    let cell = window
-                        .layout_mut()
-                        .create(None);
+                    let cell = crate::mux::test_support::layout_tree::create(window.layout_mut(), None);
                     window
                         .layout_mut()
                         .set_size(cell, 5, 1, 0, 0);
-                    window
-                        .layout_mut()
-                        .make_leaf(cell, pane);
+                    crate::mux::test_support::layout_tree::make_leaf(window.layout_mut(), cell, pane);
                     models
                         .pane_mut(pane)
                         .unwrap()
                         .set_layout_cell(Some(cell));
                 }
-                models
-                    .window_mut(window)
-                    .unwrap()
-                    .set_zoomed(true);
+                crate::mux::test_support::window::set_zoomed(
+                    models
+                        .window_mut(window)
+                        .unwrap(),
+                    true,
+                );
             });
             let recorded = install_mode(&core, mode);
             mux.screens()
@@ -860,11 +1182,11 @@ mod tests {
         /// C window.c:2152–2158: source encoding errors stop synchronization, but peer encoding errors are ignored.
         #[tokio::test(flavor = "current_thread")]
         async fn source_encoding_failure_stops_fanout_but_peer_failure_does_not_escape() {
-            let owner = crate::app::core::test_support::test_core();
+            let owner = crate::command::test_support::test_core();
             let core = owner.shared_state();
-            let mut driver = RoleDriver::start(owner).unwrap();
-            crate::emulator::test_support::input::refresh_settings(&core);
-            let (_, source, peer) = crate::mux::test_support::split_window(&core, 41, 5);
+            let mut driver = IoFixture::start(owner).unwrap();
+            crate::command::test_support::root::refresh_settings(&core);
+            let (_, source, peer) = crate::command::test_support::root::split_window(&core, 41, 5);
             let mut source_socket = application_socket(&core, source);
             let mut peer_socket = application_socket(&core, peer);
             core.mux_borrow()

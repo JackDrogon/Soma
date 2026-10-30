@@ -21,8 +21,29 @@ mod tests {
     use super::from_terminal;
     use crate::kernel::key::Key;
     use crate::kernel::mouse::MouseEvent;
-    use crate::tty::terminal_key_input::TerminalKeyInput;
+    use crate::tty::test_support::terminal_key_input;
     use std::rc::Rc;
+
+    #[test]
+    fn key_event_keeps_its_own_terminal_bytes() {
+        let mut terminal_input = vec![0x1b, b'[', b'A'];
+        let event = crate::client::from_terminal(terminal_key_input::new(
+            Key::NONE,
+            MouseEvent::default(),
+            terminal_input
+                .as_slice()
+                .into(),
+        ));
+
+        terminal_input.fill(0);
+
+        assert_eq!(
+            event
+                .bytes
+                .as_ref(),
+            b"\x1b[A"
+        );
+    }
 
     #[test]
     fn terminal_conversion_retains_the_original_byte_owner_without_a_client() {
@@ -33,7 +54,7 @@ mod tests {
             y: 5,
             ..MouseEvent::default()
         };
-        let event = from_terminal(TerminalKeyInput::new(key, mouse, Rc::clone(&bytes)));
+        let event = from_terminal(terminal_key_input::new(key, mouse, Rc::clone(&bytes)));
 
         assert_eq!(event.client, None);
         assert_eq!(event.key, key);

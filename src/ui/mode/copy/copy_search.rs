@@ -840,11 +840,21 @@ impl CopySearch {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::CopySearch;
+
+    /// The match count and whether history counting ended early.
+    pub fn counts(search: &CopySearch) -> (Option<u32>, bool) {
+        search.counts()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support;
     use super::*;
-    use crate::emulator::test_support::grid::standalone_grid;
+    use crate::emulator::test_support::grid::{set_cell, standalone_grid};
     use crate::kernel::cell::Cell;
 
     use super::super::test_support::text_grid;
@@ -1158,7 +1168,8 @@ mod tests {
         let mut grid = standalone_grid(4, 6, 0);
         grid.set_history_size(2);
         grid.set_height(4);
-        grid.set_cell(
+        set_cell(
+            &mut grid,
             0,
             1,
             &Cell {

@@ -77,8 +77,17 @@
 - crate 内可见性只用私有、`pub(super)` 或 `pub(crate)`，不写 `pub(in …)`（用户裁定；`just lint` 检查）。
 - 结构体字段不跨 crate：除 `tests/source/pod-structs.txt` 登记的纯值记录外字段一律私有（`pub(crate)` 也不行），
   别的 crate 经 owner 的方法读写。
-- 单元测试在 `soma-unit`（`src/unit.rs` 把整棵源码编成一个 crate），`#[cfg(test)] mod tests` 照常放在实现文件末尾；
-  测试代码的仓库根路径用 `crate::test_support::repo_root()`（`src/unit.rs`），不直接用 `CARGO_MANIFEST_DIR`。
+- 单元测试在被测代码所在的 crate 运行，`#[cfg(test)] mod tests` 照常放在实现文件末尾。
+  测试进程工具都在只作开发依赖的 `soma-test-harness`（`crates/soma-test-harness/`），调用点直接写 `soma_test_harness::…`：
+  仓库根 `repo_root()`（不直接用 `CARGO_MANIFEST_DIR`）、在子进程或沙箱里单独重跑一个测试的 `ChildTest`/`run_isolated_child`、
+  fork 子进程的 `OwnedChild`/`SignalMaskGuard`/`_exit`、分配计数与 fork 后分配陷阱。用到陷阱或计数的测试二进制在 crate 根
+  声明 `#[global_allocator] static …: soma_test_harness::ForkAwareTestAllocator`（库不替进程选分配器；没声明时这两样直接失败）。
+  按[测试归位设计](../docs/test-placement-design.md)，每个上下文（justfile 的 `context_unit_tests`）在自己的 lib 测试目标里运行，只能用本 crate 与依赖；
+  给别的 crate 测试用的夹具放在 `cfg(any(test, feature = "test-support"))` 的 `pub mod test_support` 里，只为测试转调
+  `pub(crate)` 项的写成有名字的夹具函数，不放宽原项；这类夹具要用 harness 时，harness 写成只由本包 `test-support` 打开的可选依赖
+  （`crate-manifest` 的 `harness-edge` 只接受开发依赖与这一种）。
+- 跨 crate 的死代码由 `soma-reach`（`src/reach.rs`，整树只做 check，唯一的 `pub` 是二进制入口）暴露：别的 crate 都不用的
+  `pub` 项在 `just typecheck`（零 warning）里报 never used。新增的源码根要同时编进 `src/reach.rs`。
 - 改动 resource-probe 门控的代码后，`just typecheck-probe` 也要过；默认 cfg 编过不代表 probe cfg 编过。
 
 ## 终端、进程与资源

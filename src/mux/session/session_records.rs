@@ -201,14 +201,14 @@ impl<'a> SessionRecords<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::mux::test_support::register_session;
+    use crate::mux::test_support::{MuxFixture, register_session};
 
     #[test]
     fn key_by_id_text_preserves_number_bounds_and_byte_syntax() {
-        let core = crate::app::core::test_support::test_core();
-        let mux = core.mux_borrow();
-        let first = register_session(&core, 0, b"first", 0);
-        let last = register_session(&core, u32::MAX, b"last", 0);
+        let fixture = MuxFixture::bare();
+        let mux = fixture.mux();
+        let first = register_session(mux, 0, b"first", 0);
+        let last = register_session(mux, u32::MAX, b"last", 0);
         mux.with_registry_mut(|registry| {
             assert_eq!(registry.index_session(first), None);
             assert_eq!(registry.index_session(last), None);

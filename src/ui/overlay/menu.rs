@@ -885,43 +885,56 @@ fn prepare_menu(
     owned_menu
 }
 
+/// Test hooks other crates' tests use as well: a menu's rows are private, so tests build them here.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{Menu, MenuEntry};
+    use crate::kernel::key::Key;
+    use bstr::BString;
+
+    /// Appends a row as `menu_add_item()` commits one, without expanding or fitting its label.
+    pub fn push_entry(menu: &mut Menu, name: Option<&[u8]>, key: Key, command: Option<&[u8]>) {
+        menu.push(MenuEntry {
+            name: name.map(BString::from),
+            key,
+            command: command.map(BString::from),
+        });
+    }
+
+    /// A six-cell-wide untitled menu with rows `one`, a separator, `-disabled` and `four`, none with a command.
+    pub fn menu_fixture() -> Menu {
+        let mut menu = Menu {
+            count: 0,
+            width: 6,
+            item_width: 6,
+            title_bytes: BString::default(),
+            item_storage: Vec::new(),
+        };
+        for name in [Some(b"one".as_slice()), None, Some(b"-disabled".as_slice()), Some(b"four".as_slice())] {
+            push_entry(&mut menu, name, Key::NONE, None);
+        }
+        menu
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreState;
     use crate::client::KeyEvent;
-    use crate::command::queue::queues::CommandQueues;
-    use crate::server::window_menu::{close_menu as menu_close, display_menu as menu_display};
-    use crate::ui::overlay::probe;
+    use crate::ui::test_support::UiFixture;
     use bstr::BString;
-    use std::rc::Rc;
-    use std::sync::Arc;
 
     mod border_choices {
         use super::*;
-        use crate::emulator::screen_write::BorderCellType;
-        use crate::emulator::test_support::screen_write::ScreenOptions;
         use crate::kernel::attributes::CellAttributes;
-        use crate::text::utf8::Utf8Char;
-
-        #[test]
-        fn unknown_styles_leave_the_border_cell_unchanged() {
-            let template = Cell {
-                character: Utf8Char::from_byte(b'!'),
-                attributes: CellAttributes::BRIGHT | CellAttributes::CHARSET,
-                ..GRID_DEFAULT_CELL
-            };
-            let mut cell = template;
-            BorderCellType::DownRight.set_box_cell(BoxLines::from_option(99), &mut cell);
-            assert_eq!(cell, template);
-        }
+        use crate::ui::test_support::ScreenOptions;
 
         /// Given each border style, when a menu redraws, then its bottom edge keeps the drawn bytes.
         #[test]
         fn menu_redraw_keeps_every_border_style() {
             let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = options.ui();
+            let ui = fixture.borrow();
             for (lines, bytes, charset) in [
                 (BoxLines::BOX_LINES_DEFAULT, "mqqqj", true),
                 (BoxLines::BOX_LINES_SINGLE, "mqqqj", true),
@@ -934,7 +947,7 @@ mod tests {
             ] {
                 let mut state = MenuState::new(
                     Menu::new(
-                        core.mux_borrow()
+                        ui.mux()
                             .widths(),
                         b" ",
                     ),
@@ -951,8 +964,8 @@ mod tests {
                     state.update(
                         borrow,
                         &crate::format::FormatDrawInputs {
-                            style_links: core
-                                .format_borrow()
+                            style_links: ui
+                                .formats()
                                 .style_links(),
                             screen_resources: ui.screen_resources(),
                         },
@@ -980,466 +993,8 @@ mod tests {
         }
     }
 
-    mod key_dispatch {
-        use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
-
-        /// Given an installed menu, when keys keep, redraw or select it, then only dismissal reports close.
-        #[test]
-        fn navigation_keeps_the_menu_and_selection_runs_the_callback_once() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let (client, window) = core
-                .client_borrow()
-                .with_registry_and_clients(|models, clients| {
-                    let client = clients.client_keys()[0];
-                    let window = clients
-                        .client_current_window(models, client)
-                        .unwrap();
-                    (
-                        client,
-                        window
-                            .key()
-                            .unwrap(),
-                    )
-                });
-            let selected = Rc::new(std::cell::Cell::new(false));
-            let observed = Rc::clone(&selected);
-            let installed = menu_display(
-                core.server_borrow(),
-                menu_fixture(),
-                client,
-                MenuDisplayOptions {
-                    flags: MenuFlags::NO_MOUSE,
-                    starting_choice: 0,
-                    event: None,
-                    position: Point::default(),
-                    lines: BoxLines::BOX_LINES_SINGLE,
-                    styles: [None; 3],
-                    target: None,
-                    callback: Some(probe::completion(move |server, index, key| {
-                        assert!(server.is_some());
-                        assert_eq!((index, key), (3, Key::NONE));
-                        assert!(!observed.replace(true), "selection callback repeated");
-                    })),
-                },
-            );
-            assert_eq!(installed, Some(()));
-            // When / Then
-            for (key, close) in [(Key::from_char('x'), false), (Key::DOWN, false), (Key::from_char('\r'), true)]
-            {
-                let event = KeyEvent {
-                    key,
-                    ..KeyEvent::default()
-                };
-                let outcome = menu_key(
-                    core.ui_borrow(),
-                    window,
-                    MenuKeyInput {
-                        key: event.key,
-                        mouse: &event.m,
-                    },
-                );
-                assert!(!selected.get(), "UI must return completion without delivering it");
-                let outcome = deliver_selection(core, outcome);
-                assert_eq!(matches!(outcome, MenuKeyOutcome::Close), close);
-            }
-            assert!(selected.get(), "selection callback was not delivered");
-            menu_close(core.server_borrow(), window);
-            let event = KeyEvent::default();
-            assert!(matches!(
-                menu_key(
-                    core.ui_borrow(),
-                    window,
-                    MenuKeyInput {
-                        key: event.key,
-                        mouse: &event.m
-                    }
-                ),
-                MenuKeyOutcome::Close
-            ));
-        }
-    }
-
     mod display {
         use super::*;
-        use crate::client::test_support::register_test_client;
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::server::ServerActions;
-
-        #[test]
-        fn borderless_size_ignores_the_title_and_drives_placement_cursor_and_resize() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let (client, window) = core
-                .client_borrow()
-                .with_registry_and_clients(|models, clients| {
-                    let client = clients.client_keys()[0];
-                    let window = clients
-                        .client_current_window(models, client)
-                        .unwrap()
-                        .key()
-                        .unwrap();
-                    (client, window)
-                });
-            core.mux_borrow()
-                .with_registry_mut(|models| {
-                    models
-                        .window_mut(window)
-                        .unwrap()
-                        .options_mut()
-                        .set_number(b"menu-border-lines", 6);
-                });
-            for lines in [BoxLines::BOX_LINES_NONE, BoxLines::BOX_LINES_DEFAULT, BoxLines::BOX_LINES_SINGLE] {
-                let mut menu = Menu::new(
-                    core.mux_borrow()
-                        .widths(),
-                    b"This title must not reserve width",
-                );
-                for name in [b"one".as_slice(), b"", b"-disabled", b"four"] {
-                    menu.add_item(
-                        core.ui_borrow(),
-                        MenuItemSpec {
-                            name,
-                            key: Key::NONE,
-                            command: None,
-                        },
-                        None,
-                        client,
-                        None,
-                    );
-                }
-                assert_eq!(
-                    menu.size(BoxLines::BOX_LINES_NONE),
-                    Size {
-                        width: 10,
-                        height: 4
-                    }
-                );
-                assert_eq!(
-                    menu.size(BoxLines::BOX_LINES_SINGLE),
-                    Size {
-                        width: 37,
-                        height: 6
-                    }
-                );
-                assert_eq!(
-                    menu_display(
-                        core.server_borrow(),
-                        menu,
-                        client,
-                        MenuDisplayOptions {
-                            flags: MenuFlags::NO_MOUSE,
-                            starting_choice: 0,
-                            event: None,
-                            position: Point {
-                                x: 99,
-                                y: 99
-                            },
-                            lines,
-                            styles: [None; 3],
-                            target: None,
-                            callback: None,
-                        }
-                    ),
-                    Some(())
-                );
-                core.ui_borrow()
-                    .with_window_ui_mut(window, |ui| {
-                        let state = ui
-                            .menu_mut()
-                            .as_deref_mut()
-                            .unwrap();
-                        let borderless = lines != BoxLines::BOX_LINES_SINGLE;
-                        let expected_size = if borderless {
-                            Size {
-                                width: 10,
-                                height: 4,
-                            }
-                        } else {
-                            Size {
-                                width: 37,
-                                height: 6,
-                            }
-                        };
-                        assert_eq!(
-                            state
-                                .area()
-                                .size,
-                            expected_size
-                        );
-                        assert_eq!(
-                            (
-                                state
-                                    .screen()
-                                    .grid()
-                                    .width(),
-                                state
-                                    .screen()
-                                    .grid()
-                                    .height()
-                            ),
-                            (expected_size.width, expected_size.height)
-                        );
-                        assert_eq!(
-                            state
-                                .area()
-                                .origin,
-                            if borderless {
-                                Point {
-                                    x: 10,
-                                    y: 1,
-                                }
-                            } else {
-                                Point::default()
-                            }
-                        );
-                        assert_eq!(
-                            state.cursor(),
-                            if borderless {
-                                Point {
-                                    x: 11,
-                                    y: 1,
-                                }
-                            } else {
-                                Point {
-                                    x: 2,
-                                    y: 1,
-                                }
-                            }
-                        );
-                        state.select_initial(3);
-                        assert_eq!(
-                            state
-                                .cursor()
-                                .y,
-                            4
-                        );
-                        state.select_initial(-1);
-                        assert_eq!(
-                            state
-                                .cursor()
-                                .y,
-                            state
-                                .area()
-                                .origin
-                                .y
-                        );
-                        state.resize(Size {
-                            width: 9,
-                            height: 3,
-                        });
-                        assert_eq!(
-                            state
-                                .area()
-                                .origin,
-                            Point::default()
-                        );
-                        assert_eq!(
-                            state
-                                .area()
-                                .size,
-                            expected_size
-                        );
-                    })
-                    .unwrap();
-            }
-            menu_close(core.server_borrow(), window);
-        }
-
-        /// Given no current window, when a menu is displayed, then installation fails without creating state.
-        #[test]
-        fn missing_window_does_not_install_a_menu() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = register_test_client(&core, b"menu-missing");
-            // When
-            let result = menu_display(
-                core.server_borrow(),
-                menu_fixture(),
-                client,
-                MenuDisplayOptions {
-                    flags: MenuFlags::empty(),
-                    starting_choice: 0,
-                    event: None,
-                    position: Point::default(),
-                    lines: BoxLines::BOX_LINES_SINGLE,
-                    styles: [None; 3],
-                    target: None,
-                    callback: None,
-                },
-            );
-            // Then
-            assert_eq!(result, None);
-        }
-
-        #[test]
-        fn replacing_a_menu_can_destroy_its_window_from_the_cancel_callback_without_repeating_completion() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let (client, window) = core
-                .client_borrow()
-                .with_registry_and_clients(|models, clients| {
-                    let client = clients.client_keys()[0];
-                    let window = clients
-                        .client_current_window(models, client)
-                        .unwrap()
-                        .key()
-                        .unwrap();
-                    (client, window)
-                });
-            let log = Rc::new(std::cell::RefCell::new(Vec::new()));
-            let first_log = Rc::clone(&log);
-            let first_root = Arc::downgrade(&core.shared_state());
-            assert_eq!(
-                display_menu_with_callback(
-                    core.server_borrow(),
-                    client,
-                    Box::new(move |supplied_core, index, key| {
-                        assert!(supplied_core.is_none());
-                        assert_eq!((index, key), (u32::MAX, Key::NONE));
-                        first_log
-                            .borrow_mut()
-                            .push("first-cancel");
-                        let core = first_root
-                            .upgrade()
-                            .unwrap();
-                        menu_close(core.server_borrow(), window);
-                        ServerActions::new(core.server_borrow()).kill_window(window, false);
-                        core.mux_borrow()
-                            .with_registry(|registry| {
-                                assert!(
-                                    registry
-                                        .window(window)
-                                        .is_none()
-                                );
-                                assert!(
-                                    registry
-                                        .window_storage(window)
-                                        .unwrap()
-                                        .destroyed()
-                                );
-                            });
-                        first_log
-                            .borrow_mut()
-                            .push("destroy-returned");
-                    })
-                ),
-                Some(())
-            );
-            assert!(
-                log.borrow()
-                    .is_empty()
-            );
-            let second_log = Rc::clone(&log);
-            let second_root = Arc::downgrade(&core.shared_state());
-
-            let installed = display_menu_with_callback(
-                core.server_borrow(),
-                client,
-                Box::new(move |supplied_core, index, key| {
-                    assert!(supplied_core.is_none());
-                    assert_eq!((index, key), (u32::MAX, Key::NONE));
-                    let core = second_root
-                        .upgrade()
-                        .unwrap();
-                    core.mux_borrow()
-                        .with_registry(|registry| {
-                            assert!(
-                                registry
-                                    .window(window)
-                                    .is_none()
-                            )
-                        });
-                    second_log
-                        .borrow_mut()
-                        .push("second-cancel");
-                }),
-            );
-
-            assert_eq!(installed, None, "replacement must not revive the destroyed window");
-            assert_eq!(*log.borrow(), ["first-cancel", "destroy-returned", "second-cancel"]);
-            menu_close(core.server_borrow(), window);
-            drop(fixture);
-            assert_eq!(*log.borrow(), ["first-cancel", "destroy-returned", "second-cancel"]);
-        }
-
-        /// Given an attached client, when mouse input is disabled, then installation selects the next usable row.
-        #[test]
-        fn mouse_flags_control_initial_selection_and_screen_mode() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let (client, window) = core
-                .client_borrow()
-                .with_registry_and_clients(|models, clients| {
-                    let client = clients.client_keys()[0];
-                    (
-                        client,
-                        clients
-                            .client_current_window(models, client)
-                            .unwrap()
-                            .key()
-                            .unwrap(),
-                    )
-                });
-            for (flags, expected) in [(MenuFlags::empty(), None), (MenuFlags::NO_MOUSE, Some(3))] {
-                // When
-                let result = menu_display(
-                    core.server_borrow(),
-                    menu_fixture(),
-                    client,
-                    MenuDisplayOptions {
-                        flags,
-                        starting_choice: 2,
-                        event: None,
-                        position: Point {
-                            x: 99,
-                            y: 99,
-                        },
-                        lines: BoxLines::BOX_LINES_SINGLE,
-                        styles: [None; 3],
-                        target: None,
-                        callback: None,
-                    },
-                );
-                // Then
-                assert_eq!(result, Some(()));
-                core.ui_borrow()
-                    .with_window_ui_mut(window, |ui| {
-                        let menu = ui
-                            .menu_mut()
-                            .as_deref_mut()
-                            .unwrap();
-                        assert_eq!(menu.choice(), expected);
-                        assert_eq!(
-                            menu.screen()
-                                .mode()
-                                .contains(ScreenMode::MOUSE_ALL),
-                            flags.is_empty()
-                        );
-                        assert_eq!(
-                            menu.area()
-                                .origin,
-                            Point {
-                                x: 10,
-                                y: 0
-                            }
-                        );
-                    })
-                    .unwrap();
-            }
-            menu_close(core.server_borrow(), window);
-        }
 
         /// Given a release outside a menu, when stay-open is enabled, then the release does not dismiss it.
         #[test]
@@ -1504,16 +1059,17 @@ mod tests {
 
     mod commands {
         use super::*;
-        use crate::client::test_support::register_test_client;
 
         /// Given absent, empty and byte commands, when added, then expansion preserves their distinct values.
         #[test]
         fn expansion_keeps_absent_empty_and_non_utf8_commands_distinct() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let client = register_test_client(&core, b"menu-client");
+            let fixture = UiFixture::new();
+            let client = fixture.client(b"menu-client");
             let mut menu = Menu::new(
-                core.mux_borrow()
+                fixture
+                    .borrow()
+                    .mux()
                     .widths(),
                 b"menu",
             );
@@ -1522,7 +1078,7 @@ mod tests {
             // When
             for command in commands {
                 menu.add_item(
-                    core.ui_borrow(),
+                    fixture.borrow(),
                     MenuItemSpec {
                         name: b"item",
                         key: Key::NONE,
@@ -1550,7 +1106,6 @@ mod tests {
 
     mod ownership {
         use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
 
         /// Given a styled title, when an empty menu is created, then style markers do not contribute to width.
         #[test]
@@ -1606,96 +1161,6 @@ mod tests {
                 b"menu-\xff"
             );
         }
-
-        /// Replacement cancels the first owner once; closing cancels only the second owner, once.
-        #[test]
-        fn teardown_delivers_the_cancel_key_once() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let (client, window) = core
-                .client_borrow()
-                .with_registry_and_clients(|models, clients| {
-                    let client = clients.client_keys()[0];
-                    let window = clients
-                        .client_current_window(models, client)
-                        .unwrap()
-                        .key()
-                        .unwrap();
-                    (client, window)
-                });
-            let calls = Rc::new(std::cell::RefCell::new(Vec::new()));
-            for owner in ["first", "second"] {
-                let observed = Rc::clone(&calls);
-                assert_eq!(
-                    display_menu_with_callback(
-                        core.server_borrow(),
-                        client,
-                        Box::new(move |supplied_server, index, key| {
-                            assert!(supplied_server.is_none());
-                            observed
-                                .borrow_mut()
-                                .push((owner, index, key));
-                        })
-                    ),
-                    Some(())
-                );
-                let expected = if owner == "first" {
-                    Vec::new()
-                } else {
-                    vec![("first", u32::MAX, Key::NONE)]
-                };
-                assert_eq!(*calls.borrow(), expected);
-            }
-
-            menu_close(core.server_borrow(), window);
-            assert_eq!(*calls.borrow(), [("first", u32::MAX, Key::NONE), ("second", u32::MAX, Key::NONE)]);
-            menu_close(core.server_borrow(), window);
-            drop(fixture);
-            assert_eq!(*calls.borrow(), [("first", u32::MAX, Key::NONE), ("second", u32::MAX, Key::NONE)]);
-        }
-    }
-
-    fn display_menu_with_callback(
-        server: crate::server::ServerBorrow<'_>,
-        client: ClientKey,
-        callback: Box<probe::CompletionObserver>,
-    ) -> Option<()> {
-        menu_display(
-            server,
-            menu_fixture(),
-            client,
-            MenuDisplayOptions {
-                flags: MenuFlags::empty(),
-                starting_choice: 0,
-                event: None,
-                position: Point::default(),
-                lines: BoxLines::BOX_LINES_SINGLE,
-                styles: [None; 3],
-                target: None,
-                callback: Some(probe::completion(callback)),
-            },
-        )
-    }
-
-    fn deliver_selection(core: &CoreState, outcome: MenuKeyOutcome) -> MenuKeyOutcome {
-        match outcome {
-            MenuKeyOutcome::Continue {
-                continuation,
-                index,
-                key,
-            } => {
-                crate::command::interaction::key_dispatch::continue_menu(
-                    core.command_borrow(),
-                    continuation,
-                    index,
-                    key,
-                );
-                MenuKeyOutcome::Close
-            }
-            outcome => outcome,
-        }
     }
 
     fn entry(name: Option<&[u8]>) -> MenuEntry {
@@ -1707,198 +1172,7 @@ mod tests {
     }
 
     fn menu_fixture() -> Menu {
-        let mut menu = Menu {
-            count: 0,
-            width: 6,
-            item_width: 6,
-            title_bytes: BString::default(),
-            item_storage: Vec::new(),
-        };
-        for name in [Some(b"one".as_slice()), None, Some(b"-disabled".as_slice()), Some(b"four".as_slice())] {
-            menu.push(entry(name));
-        }
-        menu
-    }
-
-    /// C menu.c:265–271 delivers cancellation once before releasing the menu screen's resources.
-    #[test]
-    fn cancellation_reenters_before_the_screen_resources_are_released() {
-        use crate::emulator::hyperlinks::{HyperlinkStore, Hyperlinks};
-        use crate::emulator::test_support::input::PaneFixture;
-        use std::cell::{Cell, RefCell};
-
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let fixture = PaneFixture::new(1);
-        let core = fixture.core();
-        let (client, window) = core
-            .client_borrow()
-            .with_registry_and_clients(|models, clients| {
-                let client = clients.client_keys()[0];
-                (
-                    client,
-                    clients
-                        .client_current_window(models, client)
-                        .unwrap()
-                        .key()
-                        .unwrap(),
-                )
-            });
-        let store = Rc::new(RefCell::new(HyperlinkStore::new(Rc::clone(
-            core.mux_borrow()
-                .widths(),
-        ))));
-        let screen_lifetime = Rc::downgrade(&store);
-        let during_cancel = screen_lifetime.clone();
-        let calls = Rc::new(Cell::new(0));
-        let observed = Rc::clone(&calls);
-        let cleanup = Arc::downgrade(&core.shared_state());
-        assert_eq!(
-            display_menu_with_callback(
-                core.server_borrow(),
-                client,
-                Box::new(move |supplied, index, key| {
-                    assert!(supplied.is_none());
-                    assert_eq!((index, key), (u32::MAX, Key::NONE));
-                    assert!(
-                        during_cancel
-                            .upgrade()
-                            .is_some(),
-                        "cancel must precede screen free"
-                    );
-                    let core = cleanup
-                        .upgrade()
-                        .unwrap();
-                    core.ui_borrow()
-                        .with_window_ui_mut(window, |ui| {
-                            assert!(
-                                ui.menu_mut()
-                                    .is_none()
-                            )
-                        });
-                    menu_close(core.server_borrow(), window);
-                    observed.set(observed.get() + 1);
-                })
-            ),
-            Some(())
-        );
-        // A private hyperlink store makes the screen's existing resource ownership observable without a hook.
-        core.ui_borrow()
-            .with_window_ui_mut(window, |ui| {
-                ui.menu_mut()
-                    .as_mut()
-                    .unwrap()
-                    .screen()
-                    .set_hyperlinks(Some(Hyperlinks::new(store)));
-            });
-        menu_close(core.server_borrow(), window);
-        assert_eq!(calls.get(), 1);
-        assert!(
-            screen_lifetime
-                .upgrade()
-                .is_none()
-        );
-        menu_close(core.server_borrow(), window);
-        assert_eq!(calls.get(), 1);
-    }
-
-    /// C menu.c:553–562 enqueues selection before returning close; here the caller queues the returned
-    /// submission, so selection must leave the menu installed and the queue untouched.
-    #[test]
-    fn selected_commands_are_submitted_while_the_menu_is_still_installed() {
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support::{register_test_client_with_session, session};
-        use crate::command::queue::cmdq_next;
-
-        run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let session = session(&core, b"menu-queue");
-            crate::command::test_support::link_window(&core, session, 0, b"menu-queue");
-            let client = register_test_client_with_session(&core, b"menu-queue", session);
-            let mut driver = RoleDriver::start(owner).unwrap();
-            let mut menu = Menu::new(
-                core.mux_borrow()
-                    .widths(),
-                b"queue",
-            );
-            menu.push(MenuEntry {
-                name: Some(BString::from("choose")),
-                key: Key::NONE,
-                command: Some(BString::from("set-buffer -b menu-queue accepted")),
-            });
-            let window = core
-                .client_borrow()
-                .with_registry_and_clients(|models, clients| {
-                    clients
-                        .client_current_window(models, client)
-                        .unwrap()
-                        .key()
-                        .unwrap()
-                });
-            assert_eq!(
-                menu_display(
-                    core.server_borrow(),
-                    menu,
-                    client,
-                    MenuDisplayOptions {
-                        flags: MenuFlags::NO_MOUSE,
-                        starting_choice: 0,
-                        event: None,
-                        position: Point::default(),
-                        lines: BoxLines::BOX_LINES_SINGLE,
-                        styles: [None; 3],
-                        target: None,
-                        callback: None,
-                    }
-                ),
-                Some(())
-            );
-            let outcome = menu_key(
-                core.ui_borrow(),
-                window,
-                MenuKeyInput {
-                    key: Key::from_char('\r'),
-                    mouse: &MouseEvent::default(),
-                },
-            );
-            let MenuKeyOutcome::Submit(submission) = outcome else {
-                panic!("a command row without completion must be submitted");
-            };
-            assert_eq!(submission.command, "set-buffer -b menu-queue accepted");
-            assert!(
-                submission
-                    .event
-                    .is_none()
-            );
-            core.ui_borrow()
-                .with_window_ui_mut(window, |ui| {
-                    assert!(
-                        ui.menu_mut()
-                            .is_some()
-                    )
-                });
-            assert_eq!(
-                cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()),
-                0,
-                "ui must not queue the command"
-            );
-            let buffers = core
-                .format_borrow()
-                .buffers();
-            assert!(
-                buffers
-                    .get(b"menu-queue")
-                    .is_none()
-            );
-            menu_close(core.server_borrow(), window);
-            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
-            driver
-                .shutdown()
-                .await
-                .unwrap();
-        })
-        .unwrap();
+        super::test_hooks::menu_fixture()
     }
 
     #[test]
@@ -2206,324 +1480,5 @@ mod tests {
         assert!(!entry(Some(b"-disabled")).selectable());
         assert!(entry(Some(b"")).selectable());
         assert!(entry(Some(b"item-\xff")).selectable());
-    }
-
-    #[test]
-    fn queued_selection_uses_the_saved_synthetic_event_not_the_triggering_input() {
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support::{register_test_client_with_session, session};
-        use crate::command::queue::cmdq_next;
-        use crate::command::test_support::link_window;
-
-        run_role(|| async {
-            let owner = crate::app::core::test_support::test_core();
-            let root = owner.shared_state();
-            let core = root.as_ref();
-            let mut driver = RoleDriver::start(owner).unwrap();
-            let session = session(core, b"menu-event");
-            link_window(core, session, 0, b"menu-event");
-            let client = register_test_client_with_session(core, b"menu-event", session);
-            let window = core
-                .client_borrow()
-                .with_registry_and_clients(|models, clients| {
-                    clients
-                        .client_current_window(models, client)
-                        .unwrap()
-                        .key()
-                        .unwrap()
-                });
-            let mouse = MouseEvent {
-                valid: true,
-                x: 7,
-                y: 8,
-                button: mouse_button::RIGHT,
-                ..MouseEvent::default()
-            };
-            let trigger = KeyEvent {
-                client: Some(client),
-                key: Key::from_char('\r'),
-                m: MouseEvent {
-                    x: 91,
-                    y: 92,
-                    ..mouse
-                },
-                bytes: Rc::from(b"trigger-input".as_slice()),
-            };
-            for mut opening in [
-                None,
-                Some(KeyEvent {
-                    client: Some(client),
-                    key: Key::from_char('m'),
-                    m: mouse,
-                    bytes: Rc::from(b"opening-input".as_slice()),
-                }),
-                Some(KeyEvent {
-                    m: mouse,
-                    ..KeyEvent::default()
-                }),
-            ] {
-                let trace = std::cell::RefCell::new(Vec::new());
-                let expected = match opening.as_ref() {
-                    Some(event) if event.key != Key::NONE => KeyEvent {
-                        key: event.key,
-                        m: event.m,
-                        ..KeyEvent::default()
-                    },
-                    _ => KeyEvent::default(),
-                };
-                let mut menu = Menu::new(
-                    core.mux_borrow()
-                        .widths(),
-                    b"event",
-                );
-                menu.push(MenuEntry {
-                    name: Some(BString::from("choose")),
-                    key: Key::NONE,
-                    command: Some(BString::from("wait-for menu-event-trace")),
-                });
-                assert_eq!(
-                    menu_display(
-                        core.server_borrow(),
-                        menu,
-                        client,
-                        MenuDisplayOptions {
-                            flags: MenuFlags::NO_MOUSE,
-                            starting_choice: 0,
-                            event: opening
-                                .as_ref()
-                                .map(|event| MenuKeyInput {
-                                    key: event.key,
-                                    mouse: &event.m
-                                }),
-                            position: Point::default(),
-                            lines: BoxLines::BOX_LINES_SINGLE,
-                            styles: [None; 3],
-                            target: None,
-                            callback: None,
-                        },
-                    ),
-                    Some(())
-                );
-                trace
-                    .borrow_mut()
-                    .push("installed");
-                if let Some(event) = opening.as_mut() {
-                    assert_eq!(Rc::strong_count(&event.bytes), 1, "menu retains no opening byte owner");
-                    event.key = Key::from_char('x');
-                    event
-                        .m
-                        .x = 99;
-                }
-
-                let outcome = menu_key(
-                    core.ui_borrow(),
-                    window,
-                    MenuKeyInput {
-                        key: trigger.key,
-                        mouse: &trigger.m,
-                    },
-                );
-                let MenuKeyOutcome::Submit(submission) = outcome else {
-                    panic!("a command row without completion must be submitted");
-                };
-                trace
-                    .borrow_mut()
-                    .push("selected");
-                // Act as the key dispatcher: queue the submission, then close.
-                CommandQueues::new(core.command_borrow()).queue_menu_command(
-                    client,
-                    &submission.command,
-                    submission.target,
-                    submission.event,
-                );
-                menu_close(core.server_borrow(), window);
-                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
-                // Wake the real command so its still-current item can be observed without a new queue port.
-                crate::command::wait::WaitChannels::new(core.command_borrow()).signal(b"menu-event-trace");
-                let store = core
-                    .client_borrow()
-                    .queue();
-                let item = store
-                    .running(crate::queue::QueueOwner::Client(client))
-                    .expect("selected command waited on its channel");
-                let saved = store.with_item(item, |item| {
-                    item.state()
-                        .event()
-                        .clone()
-                });
-                assert_eq!(saved, expected);
-                assert_ne!(saved, trigger);
-                assert!(
-                    saved
-                        .client
-                        .is_none()
-                );
-                assert!(
-                    saved
-                        .bytes
-                        .is_empty()
-                );
-                assert!(!Rc::ptr_eq(&saved.bytes, &trigger.bytes));
-                trace
-                    .borrow_mut()
-                    .push("saved-event-observed");
-                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
-                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
-                trace
-                    .borrow_mut()
-                    .push("drained");
-                assert_eq!(*trace.borrow(), ["installed", "selected", "saved-event-observed", "drained"]);
-            }
-            driver
-                .shutdown()
-                .await
-                .unwrap();
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn selection_reentry_replacement_is_cancelled_once_when_the_caller_closes() {
-        use crate::emulator::test_support::input::PaneFixture;
-
-        let runtime = crate::runtime::build_current_thread().unwrap();
-        let _entered = runtime.enter();
-        let fixture = PaneFixture::new(1);
-        let core = fixture.core();
-        let (client, window) = core
-            .client_borrow()
-            .with_registry_and_clients(|models, clients| {
-                let client = clients.client_keys()[0];
-                let window = clients
-                    .client_current_window(models, client)
-                    .unwrap()
-                    .key()
-                    .unwrap();
-                (client, window)
-            });
-        let trace = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let selection_trace = Rc::clone(&trace);
-        let replacement_root = Arc::downgrade(&core.shared_state());
-        assert_eq!(
-            display_menu_with_callback(
-                core.server_borrow(),
-                client,
-                Box::new(move |supplied_core, index, key| {
-                    let core = supplied_core.expect("selection supplies its core");
-                    assert_eq!((index, key), (0, Key::NONE));
-                    selection_trace
-                        .borrow_mut()
-                        .push("selected");
-                    core.ui()
-                        .with_window_ui_mut(window, |ui| {
-                            assert!(
-                                ui.menu_mut()
-                                    .as_deref_mut()
-                                    .unwrap()
-                                    .take_cb()
-                                    .is_none(),
-                                "completion was taken before reentry"
-                            );
-                        })
-                        .unwrap();
-                    let cancellation_trace = Rc::clone(&selection_trace);
-                    assert_eq!(
-                        display_menu_with_callback(
-                            core,
-                            client,
-                            Box::new(move |supplied_core, index, key| {
-                                assert!(supplied_core.is_none());
-                                assert_eq!((index, key), (u32::MAX, Key::NONE));
-                                let core = replacement_root
-                                    .upgrade()
-                                    .unwrap();
-                                core.ui_borrow()
-                                    .with_window_ui_mut(window, |ui| {
-                                        assert!(
-                                            ui.menu_mut()
-                                                .is_none()
-                                        )
-                                    })
-                                    .unwrap();
-                                menu_close(core.server_borrow(), window);
-                                cancellation_trace
-                                    .borrow_mut()
-                                    .push("replacement-cancel");
-                            }),
-                        ),
-                        Some(())
-                    );
-                    selection_trace
-                        .borrow_mut()
-                        .push("replacement-installed");
-                }),
-            ),
-            Some(())
-        );
-        let mut event = KeyEvent {
-            key: Key::DOWN,
-            ..KeyEvent::default()
-        };
-        assert!(matches!(
-            menu_key(
-                core.ui_borrow(),
-                window,
-                MenuKeyInput {
-                    key: event.key,
-                    mouse: &event.m
-                }
-            ),
-            MenuKeyOutcome::Redraw
-        ));
-        event.key = Key::from_char('\r');
-
-        let outcome = menu_key(
-            core.ui_borrow(),
-            window,
-            MenuKeyInput {
-                key: event.key,
-                mouse: &event.m,
-            },
-        );
-        assert!(
-            trace
-                .borrow()
-                .is_empty(),
-            "UI must not run the selection"
-        );
-        assert!(matches!(deliver_selection(core, outcome), MenuKeyOutcome::Close));
-        trace
-            .borrow_mut()
-            .push("selection-returned");
-        assert_eq!(*trace.borrow(), ["selected", "replacement-installed", "selection-returned"]);
-        // Match handle_menu_key's existing unconditional close, rather than preserving the replacement.
-        menu_close(core.server_borrow(), window);
-        trace
-            .borrow_mut()
-            .push("caller-close-returned");
-        menu_close(core.server_borrow(), window);
-        assert!(matches!(
-            menu_key(
-                core.ui_borrow(),
-                window,
-                MenuKeyInput {
-                    key: event.key,
-                    mouse: &event.m
-                }
-            ),
-            MenuKeyOutcome::Close
-        ));
-        drop(fixture);
-
-        assert_eq!(
-            *trace.borrow(),
-            [
-                "selected",
-                "replacement-installed",
-                "selection-returned",
-                "replacement-cancel",
-                "caller-close-returned"
-            ]
-        );
     }
 }

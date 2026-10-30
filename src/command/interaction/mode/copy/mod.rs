@@ -2,6 +2,10 @@ pub(crate) mod commands;
 mod copy_argument_spec;
 mod copy_command_context;
 mod copy_ctx;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    pub use super::copy_ctx::test_hooks::queue_copy_job;
+}
 mod copy_cursor;
 mod copy_jump;
 mod copy_output;

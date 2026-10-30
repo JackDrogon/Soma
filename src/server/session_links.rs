@@ -273,30 +273,30 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::app::core::test_support::test_core;
     use crate::config::options::OptionDef;
-    use crate::events::{Events, probe};
+    use crate::events::Events;
     use crate::kernel::error::Message;
-    use crate::mux::test_support::{quiet_window, session_init};
+    use crate::mux::test_support::{model_registry, quiet_window, session_init, win_link};
     use crate::mux::window::WinLinkFlags;
+    use crate::server::test_support::{self as S, probe};
 
     /// The final link still owns readable storage during both unlink and close delivery.
     #[test]
     fn last_link_notifies_before_window_destruction() {
-        let core = test_core();
-        enable_focus_events(&core);
-        let server = core.server_borrow();
+        let fixture = S::ServerFixture::new();
+        enable_focus_events(fixture.borrow());
+        let server = fixture.borrow();
         let session = crate::server::session_lifecycle::create_session(server, session_init());
-        let survivor = attach(server, session, quiet_window(&core), 0).unwrap();
-        let window = quiet_window(&core);
+        let survivor = attach(server, session, quiet_window(server.mux()), 0).unwrap();
+        let window = quiet_window(server.mux());
         let link = attach(server, session, window, 1).unwrap();
         set_current(server, session, Some(survivor));
         let observations = Rc::new(RefCell::new(Vec::new()));
         for name in [b"window-unlinked".as_slice(), b"window-closed"] {
             let observations = Rc::clone(&observations);
             Events::new(
-                core.events_borrow()
+                server
+                    .events()
                     .dispatch(),
             )
             .add_sink(
@@ -335,7 +335,8 @@ mod tests {
         assert!(!detach(server, session, link));
         assert_eq!(*observations.borrow(), [b"window-unlinked".as_slice(), b"window-closed"]);
         assert!(
-            core.mux_borrow()
+            server
+                .mux()
                 .with_registry(|registry| {
                     registry
                         .window_storage(window)
@@ -345,10 +346,10 @@ mod tests {
     }
 
     /// Enables the global `focus-events` default so selection reads a defined option.
-    fn enable_focus_events(core: &CoreState) {
+    fn enable_focus_events(server: ServerBorrow<'_>) {
         let focus = OptionDef::find(b"focus-events").expect("focus-events is a known option");
-        let globals = core
-            .mux_borrow()
+        let globals = server
+            .mux()
             .globals();
         globals
             .global_options()
@@ -360,10 +361,10 @@ mod tests {
     #[test]
     fn occupied_index_keeps_link() {
         // Given
-        let core = test_core();
-        let server = core.server_borrow();
+        let fixture = S::ServerFixture::new();
+        let server = fixture.borrow();
         let session = crate::server::session_lifecycle::create_session(server, session_init());
-        let window = quiet_window(&core);
+        let window = quiet_window(server.mux());
         let original = attach(server, session, window, 3).unwrap();
 
         // When
@@ -371,7 +372,8 @@ mod tests {
 
         // Then
         assert_eq!(Message::message(&error), b"index in use: 3");
-        core.mux_borrow()
+        server
+            .mux()
             .with_registry(|registry| {
                 assert_eq!(
                     registry
@@ -387,8 +389,8 @@ mod tests {
     #[test]
     fn missing_targets_leave_selection_and_history_empty() {
         // Given
-        let core = test_core();
-        let server = core.server_borrow();
+        let fixture = S::ServerFixture::new();
+        let server = fixture.borrow();
         let session = crate::server::session_lifecycle::create_session(server, session_init());
 
         // When
@@ -399,7 +401,8 @@ mod tests {
         last(server, session);
 
         // Then
-        core.mux_borrow()
+        server
+            .mux()
             .with_registry(|registry| {
                 let session = registry
                     .session(session)
@@ -418,18 +421,21 @@ mod tests {
     #[test]
     fn unchanged_selection_keeps_alerts_and_history() {
         // Given
-        let core = test_core();
-        enable_focus_events(&core);
-        let server = core.server_borrow();
+        let fixture = S::ServerFixture::new();
+        enable_focus_events(fixture.borrow());
+        let server = fixture.borrow();
         let session = crate::server::session_lifecycle::create_session(server, session_init());
-        let link = attach(server, session, quiet_window(&core), 3).unwrap();
+        let link = attach(server, session, quiet_window(server.mux()), 3).unwrap();
         set_current(server, session, Some(link));
-        core.mux_borrow()
+        server
+            .mux()
             .with_registry_mut(|registry| {
-                registry
-                    .winlink_mut(link)
-                    .unwrap()
-                    .add_alerts(WinLinkFlags::ALERTS);
+                win_link::add_alerts(
+                    registry
+                        .winlink_mut(link)
+                        .unwrap(),
+                    WinLinkFlags::ALERTS,
+                );
             });
 
         // When
@@ -440,7 +446,8 @@ mod tests {
         set_current(server, session, None);
 
         // Then
-        core.mux_borrow()
+        server
+            .mux()
             .with_registry(|registry| {
                 let session = registry
                     .session(session)
@@ -468,11 +475,11 @@ mod tests {
     #[test]
     fn selection_wraps_clears_alerts_and_keeps_last_history() {
         // Given
-        let core = test_core();
-        enable_focus_events(&core);
-        let server = core.server_borrow();
+        let fixture = S::ServerFixture::new();
+        enable_focus_events(fixture.borrow());
+        let server = fixture.borrow();
         let session = crate::server::session_lifecycle::create_session(server, session_init());
-        let links = [2, 5, 9].map(|index| attach(server, session, quiet_window(&core), index).unwrap());
+        let links = [2, 5, 9].map(|index| attach(server, session, quiet_window(server.mux()), index).unwrap());
         assert_eq!(last(server, session), WindowSelection::Missing, "empty history must fail");
         assert_eq!(select(server, session, 99), WindowSelection::Missing, "missing index must fail");
 
@@ -480,18 +487,22 @@ mod tests {
         assert_eq!(select(server, session, 9), WindowSelection::Changed);
         assert_eq!(select(server, session, 9), WindowSelection::Unchanged);
         assert_eq!(next(server, session, true), WindowSelection::Missing);
-        core.mux_borrow()
+        server
+            .mux()
             .with_registry_mut(|registry| {
-                registry
-                    .winlink_mut(links[1])
-                    .unwrap()
-                    .add_alerts(WinLinkFlags::ALERTS)
+                win_link::add_alerts(
+                    registry
+                        .winlink_mut(links[1])
+                        .unwrap(),
+                    WinLinkFlags::ALERTS,
+                )
             });
         assert_eq!(next(server, session, true), WindowSelection::Changed);
         assert_eq!(last(server, session), WindowSelection::Changed);
         assert_eq!(next(server, session, false), WindowSelection::Changed);
         assert_eq!(previous(server, session, false), WindowSelection::Changed);
-        core.mux_borrow()
+        server
+            .mux()
             .with_registry(|registry| {
                 assert_eq!(
                     registry
@@ -516,31 +527,35 @@ mod tests {
     #[test]
     fn detach_orders_selection_alert_clear_unlink_removal_and_group_sync() {
         // Given
-        let core = test_core();
-        enable_focus_events(&core);
-        let server = core.server_borrow();
+        let fixture = S::ServerFixture::new();
+        enable_focus_events(fixture.borrow());
+        let server = fixture.borrow();
         let source = crate::server::session_lifecycle::create_session(server, session_init());
         let member = crate::server::session_lifecycle::create_session(server, session_init());
-        let links = [1, 2, 3].map(|index| attach(server, source, quiet_window(&core), index).unwrap());
-        attach(server, member, quiet_window(&core), 1).unwrap();
+        let links = [1, 2, 3].map(|index| attach(server, source, quiet_window(server.mux()), index).unwrap());
+        attach(server, member, quiet_window(server.mux()), 1).unwrap();
         for (session, index) in [(source, 2), (source, 3), (member, 1)] {
             select(server, session, index);
         }
-        core.mux_borrow()
+        server
+            .mux()
             .with_registry_mut(|registry| {
-                registry
-                    .winlink_mut(links[2])
-                    .unwrap()
-                    .add_alerts(WinLinkFlags::BELL);
+                win_link::add_alerts(
+                    registry
+                        .winlink_mut(links[2])
+                        .unwrap(),
+                    WinLinkFlags::BELL,
+                );
             });
-        let group = SessionGroups::new(core.mux_borrow()).ensure(b"detach-order");
+        let group = SessionGroups::new(server.mux()).ensure(b"detach-order");
         session_groups::add(server, group, source);
         session_groups::add(server, group, member);
         let observations = Rc::new(RefCell::new(Vec::new()));
         for name in [b"session-window-changed".as_slice(), b"window-linked", b"window-unlinked"] {
             let observations = Rc::clone(&observations);
             Events::new(
-                core.events_borrow()
+                server
+                    .events()
                     .dispatch(),
             )
             .add_sink(
@@ -593,23 +608,24 @@ mod tests {
     #[test]
     fn destroy_orders_close_group_leave_history_clear_and_unlinks() {
         // Given
-        let core = test_core();
-        enable_focus_events(&core);
+        let fixture = S::ServerFixture::new();
+        enable_focus_events(fixture.borrow());
         let mut init = session_init();
         init.name = Some(b"destroyed");
-        let server = core.server_borrow();
+        let server = fixture.borrow();
         let session = crate::server::session_lifecycle::create_session(server, init);
         for index in [1, 2] {
-            attach(server, session, quiet_window(&core), index).unwrap();
+            attach(server, session, quiet_window(server.mux()), index).unwrap();
             select(server, session, index);
         }
-        let group = SessionGroups::new(core.mux_borrow()).ensure(b"destroy-order");
+        let group = SessionGroups::new(server.mux()).ensure(b"destroy-order");
         session_groups::add(server, group, session);
         let observations = Rc::new(RefCell::new(Vec::new()));
         for name in [b"session-closed".as_slice(), b"session-removed-from-group", b"window-unlinked"] {
             let observations = Rc::clone(&observations);
             Events::new(
-                core.events_borrow()
+                server
+                    .events()
                     .dispatch(),
             )
             .add_sink(
@@ -656,7 +672,8 @@ mod tests {
             (b"window-unlinked", (false, false, 0, 1)),
         ];
         assert_eq!(*observations.borrow(), expected);
-        core.mux_borrow()
+        server
+            .mux()
             .with_registry(|registry| {
                 let owner = registry
                     .session(session)
@@ -666,24 +683,477 @@ mod tests {
                         .windows()
                         .is_empty()
                 );
-                assert_eq!(registry.session_pins(session), Some(0));
+                assert_eq!(model_registry::session_pins(registry, session), Some(0));
             });
     }
 
     #[test]
     fn destroy_without_a_current_link_keeps_the_existing_early_return() {
-        let core = CoreState::new();
-        let server = core.server_borrow();
+        let fixture = S::ServerFixture::new();
+        let server = fixture.borrow();
         let key = crate::server::session_lifecycle::create_session(server, session_init());
         destroy(server, key, true, "test");
         destroy(server, key, false, "test");
-        core.mux_borrow()
+        server
+            .mux()
             .with_registry(|registry| {
                 let session = registry
                     .session(key)
                     .unwrap();
                 assert_eq!(registry.session_key_by_name(session.name()), Some(key));
-                assert_eq!(registry.session_pins(key), Some(1));
+                assert_eq!(model_registry::session_pins(registry, key), Some(1));
             });
+    }
+
+    mod window_contracts {
+        use crate::events::Events;
+        use crate::mux::test_support::{quiet_window, session, session_init, win_link};
+        use crate::mux::window::WinLinkFlags;
+        use crate::server::session_links;
+        use crate::server::test_support::{self as S, probe};
+
+        /// Renumbering preserves shared ownership, the marked target and MRU order without publishing events.
+        #[test]
+        fn renumbering_remaps_mark_history_and_shared_links_without_notifications() {
+            use std::cell::Cell;
+            use std::rc::Rc;
+
+            let fixture = S::ServerFixture::new();
+            let session = crate::server::session_lifecycle::create_session(fixture.borrow(), session_init());
+            let peer = crate::server::session_lifecycle::create_session(fixture.borrow(), session_init());
+            let mux = fixture
+                .borrow()
+                .mux();
+            let windows = [quiet_window(mux), quiet_window(mux), quiet_window(mux)];
+            let links = [(3, windows[0]), (8, windows[1]), (11, windows[0]), (19, windows[2])]
+                .map(|(index, window)| session_links::attach(fixture.borrow(), session, window, index).unwrap());
+            let peer_link = session_links::attach(fixture.borrow(), peer, windows[0], 7).unwrap();
+            let alerts =
+                [WinLinkFlags::BELL, WinLinkFlags::ACTIVITY, WinLinkFlags::SILENCE, WinLinkFlags::ALERTS];
+            mux.with_registry_mut(|registry| {
+                let owner = registry
+                    .session_mut(session)
+                    .unwrap();
+                owner
+                    .options_mut()
+                    .set_number(b"base-index", 1);
+                owner.set_current_key(Some(links[2]));
+                session::last_windows_mut(owner).extend([links[3], links[1], links[0]]);
+                for (link, flags) in links
+                    .into_iter()
+                    .zip(alerts)
+                {
+                    win_link::add_alerts(
+                        registry
+                            .winlink_mut(link)
+                            .unwrap(),
+                        flags,
+                    );
+                }
+                for link in [links[3], links[1], links[0]] {
+                    win_link::mark_visited(
+                        registry
+                            .winlink_mut(link)
+                            .unwrap(),
+                    );
+                }
+            });
+            mux.mux()
+                .set_marked(Some(session), Some(links[1]), None);
+            let mark = mux
+                .mux()
+                .marked()
+                .snapshot();
+            let usages = mux.with_registry(|registry| windows.map(|window| registry.window_usage(window)));
+            let notifications = Rc::new(Cell::new(0));
+            for name in
+                [b"window-linked".as_slice(), b"window-unlinked", b"session-window-changed", b"window-closed"]
+            {
+                let notifications = Rc::clone(&notifications);
+                Events::new(
+                    fixture
+                        .borrow()
+                        .events()
+                        .dispatch(),
+                )
+                .add_sink(name, probe::sink(move |_| notifications.set(notifications.get() + 1)));
+            }
+
+            session_links::renumber_windows(fixture.borrow(), session);
+
+            mux.with_registry(|registry| {
+                let owner = registry
+                    .session(session)
+                    .unwrap();
+                let replacements = [1, 2, 3, 4].map(|index| {
+                    owner
+                        .winlink_at_index(index)
+                        .unwrap()
+                });
+                assert_eq!(
+                    owner
+                        .windows()
+                        .len(),
+                    4
+                );
+                assert_eq!(owner.current_key(), Some(replacements[2]));
+                assert_eq!(owner.last_windows(), &[replacements[3], replacements[1], replacements[0]]);
+                for (position, replacement) in replacements
+                    .into_iter()
+                    .enumerate()
+                {
+                    let link = registry
+                        .winlink(replacement)
+                        .unwrap();
+                    let visited = if position == 2 {
+                        WinLinkFlags::empty()
+                    } else {
+                        WinLinkFlags::VISITED
+                    };
+                    assert_eq!(link.flags(), alerts[position] | visited);
+                    assert_eq!(link.window_key(), Some(windows[[0, 1, 0, 2][position]]));
+                    assert!(!links.contains(&replacement));
+                }
+                for link in links {
+                    let old = registry
+                        .winlink(link)
+                        .unwrap();
+                    assert!(
+                        !old.flags()
+                            .contains(WinLinkFlags::VISITED)
+                    );
+                }
+                assert_eq!(usages, windows.map(|window| registry.window_usage(window)));
+                let shared = registry
+                    .window(windows[0])
+                    .unwrap();
+                assert_eq!(
+                    shared
+                        .winlink_keys()
+                        .collect::<Vec<_>>(),
+                    [peer_link, replacements[0], replacements[2]]
+                );
+                assert_eq!(
+                    mux.mux()
+                        .marked()
+                        .snapshot(),
+                    crate::kernel::target::ResolvedTarget {
+                        winlink: Some(replacements[1]),
+                        ..mark
+                    }
+                );
+            });
+            assert_eq!(notifications.get(), 0);
+        }
+
+        #[test]
+        fn renumbering_at_the_index_limit_keeps_overfull_maps_and_fills_the_last_slot() {
+            let fixture = S::ServerFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let globals = mux.globals();
+            let focus = crate::config::options::OptionDef::find(b"focus-events").unwrap();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(focus, None);
+            let session = crate::server::session_lifecycle::create_session(fixture.borrow(), session_init());
+            let first = session_links::attach(fixture.borrow(), session, quiet_window(mux), 3).unwrap();
+            let second = session_links::attach(fixture.borrow(), session, quiet_window(mux), 8).unwrap();
+            mux.with_registry_mut(|registry| {
+                let owner = registry
+                    .session_mut(session)
+                    .unwrap();
+                owner.set_current_key(Some(second));
+                session::last_windows_mut(owner).push(first);
+                owner
+                    .options_mut()
+                    .set_number(b"base-index", i32::MAX.into());
+                win_link::mark_visited(
+                    registry
+                        .winlink_mut(first)
+                        .unwrap(),
+                );
+            });
+
+            session_links::renumber_windows(fixture.borrow(), session);
+
+            mux.with_registry(|registry| {
+                let owner = registry
+                    .session(session)
+                    .unwrap();
+                assert_eq!(owner.winlink_at_index(3), Some(first));
+                assert_eq!(owner.winlink_at_index(8), Some(second));
+                assert_eq!(owner.current_key(), Some(second));
+                assert_eq!(owner.last_windows(), &[first]);
+            });
+            mux.with_registry_mut(|registry| {
+                registry
+                    .session_mut(session)
+                    .unwrap()
+                    .options_mut()
+                    .set_number(b"base-index", (i32::MAX - 1).into());
+            });
+
+            session_links::renumber_windows(fixture.borrow(), session);
+
+            mux.with_registry(|registry| {
+                let owner = registry
+                    .session(session)
+                    .unwrap();
+                let first = owner
+                    .winlink_at_index(i32::MAX - 1)
+                    .unwrap();
+                let second = owner
+                    .winlink_at_index(i32::MAX)
+                    .unwrap();
+                assert_eq!(
+                    owner
+                        .windows()
+                        .len(),
+                    2
+                );
+                assert_eq!(owner.current_key(), Some(second));
+                assert_eq!(owner.last_windows(), &[first]);
+                assert!(
+                    registry
+                        .winlink(first)
+                        .unwrap()
+                        .flags()
+                        .contains(WinLinkFlags::VISITED)
+                );
+            });
+        }
+    }
+
+    mod alerts {
+        use crate::mux::test_support::{linked_window, register_session, win_link};
+        use crate::mux::window::WinLinkFlags;
+        use crate::server::test_support as S;
+
+        /// Given alerts and a visit, when renumbered, then only alerts transfer to the replacement.
+        #[test]
+        fn renumbering_copies_only_alert_bits() {
+            // Given
+            let fixture = S::ServerFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let options = mux
+                .globals()
+                .global_session_options();
+            options
+                .borrow_mut()
+                .set_default(crate::config::options::OptionDef::find(b"base-index").unwrap(), None);
+            let session = register_session(mux, 0, b"alerts", 0);
+            let link = linked_window(mux, session, 3);
+            mux.with_registry_mut(|registry| {
+                let link = registry
+                    .winlink_mut(link)
+                    .unwrap();
+                win_link::add_alerts(link, WinLinkFlags::ALERTS);
+                win_link::mark_visited(link);
+            });
+
+            // When
+            crate::server::session_links::renumber_windows(fixture.borrow(), session);
+
+            // Then
+            mux.with_registry(|registry| {
+                let owner = registry
+                    .session(session)
+                    .unwrap();
+                let replacement = owner
+                    .winlink_keys()
+                    .next()
+                    .unwrap();
+                assert_ne!(replacement, link, "renumbering replaces the link");
+                let flags = registry
+                    .winlink(replacement)
+                    .unwrap()
+                    .flags();
+                assert_eq!(flags, WinLinkFlags::ALERTS, "visits must not transfer: {flags:?}");
+            });
+        }
+    }
+
+    mod notifications {
+        use crate::control::ControlClients;
+        use crate::control::test_support as C;
+        use crate::events::Events;
+        use crate::kernel::client_flags::ClientFlags;
+        use crate::kernel::geometry::Size;
+        use crate::kernel::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
+        use crate::mux::test_support::{model_registry, register_session, win_link, win_links_mut, window};
+        use crate::server::ServerBorrow;
+        use crate::server::test_support as S;
+        use crate::server::test_support::control::replies;
+
+        /// A client whose notifications stay observable in its ordinary reply queue.
+        fn client(fixture: &S::ServerFixture, flags: ClientFlags, session: Option<SessionKey>) -> ClientKey {
+            let key = fixture
+                .ui()
+                .client_with(b"client-\xff", flags, session);
+            C::install_queued(
+                fixture
+                    .borrow()
+                    .control(),
+                key,
+            );
+            key
+        }
+
+        /// A linked one-pane window built with production registry membership operations.
+        fn linked_pane(server: ServerBorrow<'_>, session: SessionKey) -> (WindowKey, PaneKey) {
+            crate::config::test_support::install_non_command_defaults(
+                server
+                    .mux()
+                    .globals(),
+            );
+            let pane = crate::ui::test_support::pane(
+                server.ui(),
+                Size {
+                    width: 10,
+                    height: 5,
+                },
+            );
+            let window = server
+                .mux()
+                .with_registry_mut(|registry| {
+                    let window = registry
+                        .pane(pane)
+                        .unwrap()
+                        .window_key()
+                        .unwrap();
+                    let link = win_links_mut::new(registry)
+                        .add_winlink(session, 0)
+                        .unwrap();
+                    win_link::link_window(
+                        registry
+                            .winlink_mut(link)
+                            .unwrap(),
+                        window,
+                    );
+                    window::add_winlink_key(
+                        registry
+                            .window_mut(window)
+                            .unwrap(),
+                        link,
+                    );
+                    model_registry::retain_window_link(registry, window).unwrap();
+                    registry
+                        .session_mut(session)
+                        .unwrap()
+                        .set_current_key(Some(link));
+                    window
+                });
+            (window, pane)
+        }
+
+        mod object_notifications {
+            use super::{
+                ClientFlags, ControlClients, Events, S, client, linked_pane, register_session, replies,
+            };
+            use crate::server::test_support::probe;
+
+            /// C session.c:503–524 and control-notify.c:297–315 report each winlink just made current.
+            #[test]
+            fn session_window_notifications_report_each_selected_window_before_dynamic_sinks() {
+                use crate::mux::session::WindowSelection;
+                use std::cell::Cell;
+                use std::rc::Rc;
+
+                let fixture = S::ServerFixture::new();
+                let session = register_session(
+                    fixture
+                        .borrow()
+                        .mux(),
+                    43,
+                    b"session",
+                    3,
+                );
+                let other = register_session(
+                    fixture
+                        .borrow()
+                        .mux(),
+                    44,
+                    b"other",
+                    3,
+                );
+                linked_pane(fixture.borrow(), session);
+                let (next_window, _) = linked_pane(fixture.borrow(), other);
+                let next_link =
+                    crate::server::session_links::attach(fixture.borrow(), session, next_window, 1).unwrap();
+                let old_link = fixture
+                    .borrow()
+                    .mux()
+                    .with_registry(|registry| {
+                        let session = registry
+                            .session(session)
+                            .unwrap();
+                        session
+                            .current_key()
+                            .unwrap()
+                    });
+                let observer = client(&fixture, ClientFlags::CONTROL, Some(session));
+                ControlClients::new(
+                    fixture
+                        .borrow()
+                        .control(),
+                )
+                .build_events();
+                Events::new(
+                    fixture
+                        .borrow()
+                        .events()
+                        .dispatch(),
+                )
+                .build_hooks();
+                let expected =
+                    [b"%session-window-changed $43 @1".to_vec(), b"%session-window-changed $43 @0".to_vec()];
+                let delivered = Rc::new(Cell::new(0));
+                let seen = Rc::clone(&delivered);
+                let expected_at_sink = expected.clone();
+                // C fires synchronously after setting curw, with control first: no earlier sink can change it.
+                // Capturing each selected window also prevents buffered notices from all reporting the final one.
+                Events::new(
+                    fixture
+                        .borrow()
+                        .events()
+                        .dispatch(),
+                )
+                .add_sink(
+                    b"session-window-changed",
+                    probe::sink(move |context| {
+                        let server = context.server();
+                        let count = seen.get() + 1;
+                        assert_eq!(
+                            crate::control::test_support::reply_lines(
+                                server.clients(),
+                                server
+                                    .control()
+                                    .store(),
+                                observer
+                            ),
+                            expected_at_sink[..count]
+                        );
+                        seen.set(count);
+                    }),
+                );
+
+                assert_eq!(
+                    crate::server::session_links::set_current(fixture.borrow(), session, Some(next_link)),
+                    WindowSelection::Changed
+                );
+                assert_eq!(replies(fixture.borrow(), observer), expected[..1]);
+                assert_eq!(
+                    crate::server::session_links::set_current(fixture.borrow(), session, Some(old_link)),
+                    WindowSelection::Changed
+                );
+                assert_eq!(replies(fixture.borrow(), observer), expected);
+                assert_eq!(delivered.get(), 2);
+            }
+        }
     }
 }

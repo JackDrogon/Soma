@@ -97,3 +97,13 @@ impl PromptIdentity {
         None
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{PromptContinuation, PromptIdentity, RefMut};
+
+    /// Mutably borrows the prompt identity's continuation slot.
+    pub fn continuation_mut(identity: &PromptIdentity) -> RefMut<'_, Option<PromptContinuation>> {
+        identity.continuation_mut()
+    }
+}

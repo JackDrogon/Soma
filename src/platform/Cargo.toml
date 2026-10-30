@@ -4,10 +4,9 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 
-# Unit tests run in the root package's `unit` target, which compiles the whole tree as one crate.
+# Unit tests run in this crate's own lib target (docs/test-placement-design.md).
 [lib]
 path = "lib.rs"
-test = false
 bench = false
 
 [dependencies]
@@ -20,6 +19,10 @@ nix.workspace = true
 pure-rust-locales.workspace = true
 regex.workspace = true
 rustix.workspace = true
+
+[dev-dependencies]
+soma-kernel = { workspace = true, features = ["test-support"] }
+soma-test-harness.workspace = true
 
 [lints]
 workspace = true

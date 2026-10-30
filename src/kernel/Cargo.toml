@@ -4,11 +4,15 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 
-# Unit tests run in the root package's `unit` target, which compiles the whole tree as one crate.
+# Unit tests run in this crate's own lib target (docs/test-placement-design.md).
 [lib]
 path = "lib.rs"
-test = false
 bench = false
+
+[features]
+# `kernel::test_support` and the model keys' `from_parts` for other crates' unit tests; only dev-dependencies enable
+# it, so production code cannot forge a key.
+test-support = ["soma-slots/test-support"]
 
 [dependencies]
 soma-text.workspace = true
@@ -17,6 +21,9 @@ bitflags.workspace = true
 bstr.workspace = true
 jiff.workspace = true
 xerror.workspace = true
+
+[dev-dependencies]
+soma-slots = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

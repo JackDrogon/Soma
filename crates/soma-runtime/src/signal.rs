@@ -513,7 +513,7 @@ mod tests {
     const CHILD_TIMEOUT: Duration = Duration::from_secs(2);
 
     fn new_run_root(case: &str) -> PathBuf {
-        let output_root = crate::test_support::repo_root().join("_ref/tmp");
+        let output_root = soma_test_harness::repo_root().join("_ref/tmp");
         assert!(output_root.is_dir(), "missing _ref/tmp test output root");
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -582,7 +582,7 @@ mod tests {
         if case == "blocked-three" {
             command.args(["--setenv", "SOMA_WP7_PREBLOCK", "12"]);
         }
-        let status = command
+        let output = command
         .arg("/usr/bin/python3")
         .args([
             "-c",
@@ -590,11 +590,14 @@ mod tests {
         ])
         .arg(executable)
         .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
-        .status()
+        .output()
         .unwrap_or_else(|error| panic!("failed to launch private {case} test: {error}"));
-        std::fs::write(run_root.join("evidence/status.txt"), format!("case={case}\nstatus={status}\n"))
+        eprintln!("{}", String::from_utf8_lossy(&output.stdout));
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+        soma_test_harness::assert_one_test_ran(CHILD_TEST, &output.stdout, &output.stderr);
+        std::fs::write(run_root.join("evidence/status.txt"), format!("case={case}\nstatus={}\n", output.status))
             .expect("failed to write private child status");
-        (status, run_root)
+        (output.status, run_root)
     }
 
     #[test]

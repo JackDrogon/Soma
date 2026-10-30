@@ -11,5 +11,6 @@ pub mod widths;
 
 pub use config_state::ConfigState;
 
-#[cfg(test)]
-pub(crate) mod test_support;
+/// Fixtures for this crate's tests and other crates' unit tests through `test-support`; absent from ordinary builds.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;

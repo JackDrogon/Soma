@@ -1598,245 +1598,101 @@ fn prompt_keypad_key(key: Key) -> Key {
     key
 }
 
-#[cfg(test)]
-mod tests {
-    use crate::app::core::CoreState;
-    use crate::app::test_support::inert_prompt_continuation;
-    use crate::command::prompt::dispatch;
-    use crate::ui::prompt::PromptContinuation;
-    use crate::ui::prompt::continuation::probe::{self, PromptProbe};
-    mod input_restoration {
-        use super::*;
-        use std::cell::RefCell;
+/// Test hooks other crates' tests use as well: a prompt's editing state and steps are private.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::*;
+    use crate::kernel::key::Key;
 
-        #[test]
-        fn single_input_restores_before_the_extra_incremental_call_even_when_closed() {
-            let core = crate::app::core::test_support::test_core();
-            for first_result in [PromptResult::PROMPT_CONTINUE, PromptResult::PROMPT_CLOSE] {
-                let owner = Rc::new(RefCell::new(None::<Box<Prompt>>));
-                let callback_owner = Rc::clone(&owner);
-                let trace = Rc::new(RefCell::new(Vec::new()));
-                let callback_trace = Rc::clone(&trace);
-                let prompt = Prompt::new(
-                    core.ui_borrow()
-                        .prompt(),
-                    PromptOptions {
-                        flags: PromptFlags::NO_FORMAT | PromptFlags::SINGLE | PromptFlags::INCREMENTAL,
-                        continuation: Some(probe::input(move |_, _, bytes, key| {
-                            let mut slot = callback_owner.borrow_mut();
-                            let prompt = slot
-                                .as_deref_mut()
-                                .unwrap();
-                            assert!(!prompt.input_ready);
-                            let mut trace = callback_trace.borrow_mut();
-                            let first = trace.is_empty();
-                            assert!(
-                                key == if first {
-                                    PromptKeyResult::PROMPT_KEY_CLOSE
-                                } else {
-                                    PromptKeyResult::PROMPT_KEY_HANDLED
-                                }
-                            );
-                            trace.push((
-                                bytes
-                                    .unwrap()
-                                    .to_vec(),
-                                prompt.is_closed(),
-                            ));
-                            if first {
-                                first_result
-                            } else {
-                                PromptResult::PROMPT_CONTINUE
-                            }
-                        })),
-                        ..Default::default()
-                    },
-                );
-                *owner.borrow_mut() = Some(prompt);
-                let mut input = PromptInput::new(
-                    core.ui_borrow()
-                        .prompt(),
-                    |edit| {
-                        let mut slot = owner.borrow_mut();
-                        edit(
-                            slot.as_deref_mut()
-                                .unwrap(),
-                        );
-                    },
-                );
-                let mut redraw = 0;
+    /// Shares the prompt's lifetime identity without retaining the prompt record.
+    pub fn identity(prompt: &Prompt) -> Rc<PromptIdentity> {
+        prompt.identity()
+    }
 
-                let result = crate::command::prompt::dispatch::key(
-                    core.command_borrow(),
-                    None,
-                    &mut input,
-                    Key::from_char('x'),
-                    &mut redraw,
-                );
+    /// The lifetime identity shared with in-flight prompt input.
+    pub fn alive(prompt: &Prompt) -> &Rc<PromptIdentity> {
+        prompt.alive()
+    }
 
-                let closed = first_result == PromptResult::PROMPT_CLOSE;
-                let expected = if closed {
-                    PromptKeyResult::PROMPT_KEY_CLOSE
-                } else {
-                    PromptKeyResult::PROMPT_KEY_HANDLED
-                };
-                assert!(result == expected);
-                assert_eq!(redraw, 1);
-                assert_eq!(*trace.borrow(), [(b"x".to_vec(), false), (b"=x".to_vec(), closed)]);
-                let prompt = owner
-                    .borrow_mut()
-                    .take()
-                    .unwrap();
-                assert_eq!(prompt.is_closed(), closed);
-                assert!(prompt.input_ready);
-            }
-        }
+    /// Whether the prompt owns the supplied allocation identity.
+    pub fn has_identity(prompt: &Prompt, identity: &Rc<PromptIdentity>) -> bool {
+        prompt.has_identity(identity)
+    }
 
-        #[test]
-        fn a_live_original_never_restores_its_callback_or_close_state_into_a_replacement() {
-            let core = crate::app::core::test_support::test_core();
-            crate::command::test_support::initialize_options(&core);
-            let ui = core.ui_borrow();
-            for (flags, key, expected) in [
-                (PromptFlags::empty(), Key::from_char('\r'), PromptKeyResult::PROMPT_KEY_CLOSE),
-                (PromptFlags::KEY, Key::UP, PromptKeyResult::PROMPT_KEY_CLOSE),
-                (PromptFlags::NUMERIC, Key::from_char('x'), PromptKeyResult::PROMPT_KEY_NOT_HANDLED),
-            ] {
-                let owner = Rc::new(RefCell::new(None::<Box<Prompt>>));
-                let retained = Rc::new(RefCell::new(Vec::new()));
-                let trace = Rc::new(RefCell::new(Vec::new()));
-                let callback_owner = Rc::clone(&owner);
-                let callback_retained = Rc::clone(&retained);
-                let callback_trace = Rc::clone(&trace);
-                let free_trace = Rc::clone(&trace);
-                let original = Prompt::new(
-                    ui.prompt(),
-                    PromptOptions {
-                        flags: PromptFlags::NO_FORMAT | flags,
-                        continuation: Some(PromptContinuation::Probe(PromptProbe::new(
-                            Box::new(move |command, _, _, result| {
-                                assert!(result == PromptKeyResult::PROMPT_KEY_CLOSE);
-                                callback_trace
-                                    .borrow_mut()
-                                    .push("original-input");
-                                let replacement_trace = Rc::clone(&callback_trace);
-                                let replacement = Prompt::new(
-                                    command
-                                        .ui()
-                                        .prompt(),
-                                    PromptOptions {
-                                        input: b"replacement"
-                                            .as_slice()
-                                            .into(),
-                                        flags: PromptFlags::NO_FORMAT,
-                                        continuation: Some(probe::input(move |_, _, input, _| {
-                                            assert_eq!(input, Some(b"replacement".as_slice()));
-                                            replacement_trace
-                                                .borrow_mut()
-                                                .push("replacement-input");
-                                            PromptResult::PROMPT_CONTINUE
-                                        })),
-                                        ..Default::default()
-                                    },
-                                );
-                                let original = callback_owner
-                                    .borrow_mut()
-                                    .replace(replacement)
-                                    .unwrap();
-                                // Both identities remain live, so liveness alone cannot authorize restoration.
-                                callback_retained
-                                    .borrow_mut()
-                                    .push(original);
-                                callback_trace
-                                    .borrow_mut()
-                                    .push("replacement-installed");
-                                PromptResult::PROMPT_CLOSE
-                            }),
-                            Some(Box::new(move || {
-                                free_trace
-                                    .borrow_mut()
-                                    .push("original-free")
-                            })),
-                        ))),
-                        ..Default::default()
-                    },
-                );
-                let identity = original.identity();
-                *owner.borrow_mut() = Some(original);
-                let mut input = PromptInput::new(ui.prompt(), |edit| {
-                    let mut slot = owner.borrow_mut();
-                    if let Some(prompt) = slot.as_deref_mut() {
-                        edit(prompt);
-                    }
-                });
-                let mut redraw = 0;
-
-                let result = crate::command::prompt::dispatch::key(
-                    core.command_borrow(),
-                    None,
-                    &mut input,
-                    key,
-                    &mut redraw,
-                );
-                trace
-                    .borrow_mut()
-                    .push("dispatch-returned");
-
-                assert!(result == expected, "{flags:?}");
-                assert_eq!(redraw, 0);
-                assert!(identity.get());
-                {
-                    let slot = owner.borrow();
-                    let replacement = slot
-                        .as_ref()
-                        .unwrap();
-                    assert!(!replacement.has_identity(&identity));
-                    assert!(!replacement.is_closed());
-                    assert!(replacement.input_ready);
-                }
-                {
-                    let retained = retained.borrow();
-                    assert!(retained[0].has_identity(&identity));
-                    assert!(!retained[0].input_ready);
-                    assert!(!retained[0].is_closed());
-                }
-                assert!(
-                    crate::command::prompt::dispatch::key(
-                        core.command_borrow(),
-                        None,
-                        &mut input,
-                        Key::from_char('\r'),
-                        &mut redraw
-                    ) == PromptKeyResult::PROMPT_KEY_HANDLED
-                );
-                assert_eq!(redraw, 1);
-                let retained = std::mem::take(&mut *retained.borrow_mut());
-                for prompt in retained {
-                    prompt
-                        .free()
-                        .release(
-                            core.client_borrow()
-                                .queue(),
-                            core.client_borrow()
-                                .pins(),
-                            ui.prompt()
-                                .panes(),
-                        );
-                }
-                assert!(!identity.get());
-                assert_eq!(
-                    *trace.borrow(),
-                    [
-                        "original-input",
-                        "replacement-installed",
-                        "dispatch-returned",
-                        "replacement-input",
-                        "original-free"
-                    ]
-                );
-            }
+    /// An unformatted Emacs-keys command prompt with an inert continuation, ready for input.
+    pub fn fixture(widths: &WidthTable) -> Prompt {
+        Prompt {
+            string: BString::default(),
+            buffer: widths.characters(b""),
+            state: ResolvedTarget::ZEROED,
+            last: None,
+            index: 0,
+            alive: Rc::new(PromptIdentity::new(
+                crate::ui::test_support::inert_prompt_continuation(),
+                None,
+                Default::default(),
+            )),
+            input_ready: true,
+            message_format: BString::default(),
+            keys: PromptKeys::Emacs,
+            word_separators: BString::from("_-"),
+            style: Cell::default(),
+            command_style: Cell::default(),
+            style_str: BString::default(),
+            command_style_str: BString::default(),
+            cstyle: CursorStyle::Default,
+            command_cstyle: CursorStyle::Default,
+            ccolour: Colour::Default,
+            command_ccolour: Colour::Default,
+            cmode: ScreenMode::empty(),
+            command_cmode: ScreenMode::empty(),
+            r#type: PromptKind::PROMPT_TYPE_COMMAND,
+            flags: PromptFlags::empty(),
+            closed: false,
+            hindex: [0; 2],
+            copied: None,
+            completions: Completions::default(),
         }
     }
+
+    /// Whether the prompt's input is back from an in-flight callback.
+    pub fn input_ready(prompt: &Prompt) -> bool {
+        prompt.input_ready
+    }
+
+    /// Replaces the prompt's flags.
+    pub fn set_flags(prompt: &mut Prompt, flags: PromptFlags) {
+        prompt.flags = flags;
+    }
+
+    /// Inserts characters at the cursor.
+    pub fn insert(prompt: &mut Prompt, characters: &[Utf8Char]) {
+        prompt.insert(characters);
+    }
+
+    /// Takes the continuation out for a callback, as a key's trigger does.
+    pub fn prepare_callback(prompt: &mut Prompt, input: Option<Vec<u8>>, key: PromptKeyResult) -> PromptFire {
+        prompt.prepare_callback(input, key)
+    }
+
+    /// One key's edit step, returning the callback to run after the owner borrow ends.
+    pub fn handle_key(
+        prompt: &mut Prompt,
+        input: PromptBorrow<'_>,
+        key: Key,
+        redraw: &mut i32,
+    ) -> PromptKeyAction {
+        prompt.handle_key(input, key, redraw)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::test_support::install_non_command_defaults;
+    use crate::ui::UiBorrow;
+    use crate::ui::prompt::PromptContinuation;
+    use crate::ui::prompt::continuation::probe::PromptProbe;
+    use crate::ui::test_support::{ScreenOptions, UiFixture, inert_prompt_continuation};
 
     mod completions {
         use super::super::{Completions, WidthTable};
@@ -1878,21 +1734,23 @@ mod tests {
     use crate::ui::prompt::PromptInput;
     mod lifecycle {
         use super::super::*;
+        use crate::ui::test_support::{UiFixture, inert_prompt_continuation};
 
         /// Given literal input with NUL, when created and updated, then text stops at NUL without format expansion.
         #[test]
         fn literal_input_preserves_format_text_and_nul_boundaries() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = UiFixture::new();
             let options = PromptOptions {
                 flags: PromptFlags::NO_FORMAT,
                 input: BString::from(b"#{session_name}\0ignored".as_slice()),
-                continuation: Some(crate::app::test_support::inert_prompt_continuation()),
+                continuation: Some(inert_prompt_continuation()),
                 ..PromptOptions::default()
             };
             // When
             let mut prompt = Prompt::new(
-                core.ui_borrow()
+                fixture
+                    .borrow()
                     .prompt(),
                 options,
             );
@@ -1901,7 +1759,8 @@ mod tests {
             assert_eq!(prompt.index, prompt.len());
             // When
             prompt.update(
-                core.ui_borrow()
+                fixture
+                    .borrow()
                     .prompt(),
                 b"new\0ignored",
                 b"#{window_name}\0ignored",
@@ -1913,7 +1772,6 @@ mod tests {
         }
     }
     use super::*;
-    use crate::emulator::test_support::screen_write::ScreenOptions;
 
     mod callback_results {
         use super::*;
@@ -1921,15 +1779,21 @@ mod tests {
         /// Given an ordinary prompt, when accepted or cancelled, then its result follows the callback's closure choice.
         #[test]
         fn callback_results_control_closure_and_the_returned_key_result() {
-            let core = crate::app::core::test_support::test_core();
-            crate::command::test_support::initialize_options(&core);
+            let fixture = UiFixture::new();
+            install_non_command_defaults(
+                fixture
+                    .borrow()
+                    .mux()
+                    .globals(),
+            );
             for callback_result in [PromptResult::PROMPT_CONTINUE, PromptResult::PROMPT_CLOSE] {
                 for (key, expected_input) in
                     [(Key::from_char('\r'), Some(b"value".as_slice())), (Key::from_char('\u{1b}'), None)]
                 {
                     // Given
                     let mut prompt = Prompt::new(
-                        core.ui_borrow()
+                        fixture
+                            .borrow()
                             .prompt(),
                         PromptOptions {
                             input: BString::from("value"),
@@ -1941,7 +1805,8 @@ mod tests {
                     let mut redraw = 0;
                     // When
                     let mut input = PromptInput::new(
-                        core.ui_borrow()
+                        fixture
+                            .borrow()
                             .prompt(),
                         |edit: &mut dyn FnMut(&mut Prompt)| edit(&mut prompt),
                     );
@@ -1978,11 +1843,13 @@ mod tests {
         #[test]
         fn mode_switch_retreats_without_crossing_the_start() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = UiFixture::new();
             for (start, expected) in [(0, 0), (2, 1)] {
-                let mut prompt = prompt_fixture(&core);
+                let mut prompt = prompt_fixture(fixture.borrow());
                 prompt.set_input(
-                    core.mux_borrow()
+                    fixture
+                        .borrow()
+                        .mux()
                         .widths(),
                     b"abc",
                 );
@@ -2021,7 +1888,7 @@ mod tests {
     mod drawing {
         use super::*;
         use crate::emulator::screen::Screen;
-        use crate::emulator::test_support::screen_write::ScreenOptions;
+        use crate::emulator::test_support::screen::{default_cursor_style, default_mode};
         use crate::format::FormatDrawInputs;
 
         /// Given distinct prompt looks, when command mode toggles, then the drawing selects one complete look.
@@ -2029,8 +1896,8 @@ mod tests {
         fn mode_switch_selects_style_text_and_cursor_together() {
             // Given
             let options = ScreenOptions::install();
-            let core = options.core();
-            let mut prompt = prompt_fixture(core);
+            let fixture = options.ui();
+            let mut prompt = prompt_fixture(fixture.borrow());
             prompt.style = Cell::ZEROED;
             prompt.style_str = BString::from(b"fg=red\xff".as_slice());
             prompt.cstyle = CursorStyle::Underline;
@@ -2043,7 +1910,7 @@ mod tests {
             prompt.command_ccolour = Colour::Default;
 
             let drawn_cursor = |drawing: &PromptDrawing<'_>| {
-                let ui = core.ui_borrow();
+                let ui = fixture.borrow();
                 let mut screen = Screen::default();
                 screen.init(ui.screen_resources(), 10, 1, 0);
                 let mut context = PromptDrawContext {
@@ -2053,7 +1920,7 @@ mod tests {
                     prompt_line: 0,
                 };
                 let prepared = drawing.prepare(
-                    core.format_borrow(),
+                    ui.formats(),
                     ui.mux()
                         .widths(),
                     &context,
@@ -2073,16 +1940,20 @@ mod tests {
                     );
                     writer.finish();
                 });
-                (screen.default_cursor_style(), screen.default_mode(), screen.default_cursor_colour())
+                (default_cursor_style(&screen), default_mode(&screen), screen.default_cursor_colour())
             };
 
             // When / Then
             let normal = prompt.drawing(
-                core.mux_borrow()
+                fixture
+                    .borrow()
+                    .mux()
                     .widths(),
             );
             let normal_layout = prompt.layout_data(
-                core.mux_borrow()
+                fixture
+                    .borrow()
+                    .mux()
                     .widths(),
             );
             assert_eq!(normal_layout.style, Cell::ZEROED);
@@ -2100,11 +1971,15 @@ mod tests {
                 .flags
                 .insert(PromptFlags::COMMAND_MODE);
             let command = prompt.drawing(
-                core.mux_borrow()
+                fixture
+                    .borrow()
+                    .mux()
                     .widths(),
             );
             let command_layout = prompt.layout_data(
-                core.mux_borrow()
+                fixture
+                    .borrow()
+                    .mux()
                     .widths(),
             );
             assert_eq!(command_layout.style, Cell::default());
@@ -2122,10 +1997,10 @@ mod tests {
         fn clipped_wide_input_keeps_command_cursor_and_label() {
             // Given
             let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
-            let mux = core.mux_borrow();
-            let mut prompt = prompt_fixture(core);
+            let fixture = options.ui();
+            let ui = fixture.borrow();
+            let mux = ui.mux();
+            let mut prompt = prompt_fixture(ui);
             prompt.string = BString::from("x:");
             prompt.message_format = BString::from("#{message}");
             prompt.set_input(mux.widths(), "a界b".as_bytes());
@@ -2146,11 +2021,11 @@ mod tests {
             ui.with_writer(|borrow| {
                 let mut writer = ScreenWriter::start(borrow, &mut screen);
                 let drawing = prompt.draw_data(mux.widths());
-                let prepared = drawing.prepare(core.format_borrow(), mux.widths(), &context);
+                let prepared = drawing.prepare(ui.formats(), mux.widths(), &context);
                 drawing.draw(
                     &FormatDrawInputs {
-                        style_links: core
-                            .format_borrow()
+                        style_links: ui
+                            .formats()
                             .style_links(),
                         screen_resources: ui.screen_resources(),
                     },
@@ -2163,8 +2038,8 @@ mod tests {
 
             // Then
             assert_eq!(context.cursor_x, 6);
-            assert_eq!(screen.default_cursor_style(), CursorStyle::Bar);
-            assert_eq!(screen.default_mode(), ScreenMode::CURSOR_BLINKING);
+            assert_eq!(default_cursor_style(&screen), CursorStyle::Bar);
+            assert_eq!(default_mode(&screen), ScreenMode::CURSOR_BLINKING);
             assert_eq!(screen.default_cursor_colour(), Colour::Palette(6));
             assert_eq!(
                 screen
@@ -2188,14 +2063,17 @@ mod tests {
         #[test]
         fn target_liveness_is_read_at_prepare_time() {
             let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
-            let mux = core.mux_borrow();
+            let fixture = options.ui();
+            let ui = fixture.borrow();
+            let mux = ui.mux();
             let session = mux.with_registry_mut(|registry| {
-                crate::command::test_support::insert_session(registry, b"target", 0, 0)
+                crate::mux::test_support::indexed_session(registry, b"target", 0, 0)
             });
-            let winlink = crate::command::test_support::link_window(core, session, 0, b"window");
-            let mut prompt = prompt_fixture(core);
+            install_non_command_defaults(mux.globals());
+            let winlink = fixture
+                .mux_fixture()
+                .link_window(session, 0, b"window");
+            let mut prompt = prompt_fixture(ui);
             prompt.state = mux.with_registry(|registry| {
                 let link = registry
                     .winlink(winlink)
@@ -2217,7 +2095,7 @@ mod tests {
             });
             prompt.message_format = BString::from("#{?session_name,L,D}#{?window_name,L,D}#{?pane_id,L,D}");
             let drawing = prompt.drawing(mux.widths());
-            let formats = core.format_borrow();
+            let formats = ui.formats();
             let mut context = PromptDrawContext {
                 cursor_x: 0,
                 area_x: 0,
@@ -2237,8 +2115,8 @@ mod tests {
                     let mut writer = ScreenWriter::start(borrow, &mut screen);
                     drawing.draw(
                         &FormatDrawInputs {
-                            style_links: core
-                                .format_borrow()
+                            style_links: ui
+                                .formats()
                                 .style_links(),
                             screen_resources: ui.screen_resources(),
                         },
@@ -2309,9 +2187,10 @@ mod tests {
         #[test]
         fn option_values_keep_styles_cursor_modes_and_raw_bytes() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let globals = core
-                .mux_borrow()
+            let fixture = UiFixture::new();
+            let globals = fixture
+                .borrow()
+                .mux()
                 .globals();
             {
                 let mut store = globals
@@ -2342,11 +2221,17 @@ mod tests {
             }
             let options = PromptOptions {
                 continuation: Some(inert_prompt_continuation()),
-                ..PromptOptions::from_options(core.format_borrow(), OptionOwner::GlobalSession)
+                ..PromptOptions::from_options(
+                    fixture
+                        .borrow()
+                        .formats(),
+                    OptionOwner::GlobalSession,
+                )
             };
             // When
             let prompt = Prompt::new(
-                core.ui_borrow()
+                fixture
+                    .borrow()
                     .prompt(),
                 options,
             );
@@ -2397,47 +2282,22 @@ mod tests {
         }
     }
 
-    fn prompt_fixture(core: &CoreState) -> Prompt {
-        Prompt {
-            string: BString::default(),
-            buffer: core
-                .mux_borrow()
-                .widths()
-                .characters(b""),
-            state: ResolvedTarget::ZEROED,
-            last: None,
-            index: 0,
-            alive: Rc::new(PromptIdentity::new(inert_prompt_continuation(), None, Default::default())),
-            input_ready: true,
-            message_format: BString::default(),
-            keys: PromptKeys::Emacs,
-            word_separators: BString::from("_-"),
-            style: Cell::default(),
-            command_style: Cell::default(),
-            style_str: BString::default(),
-            command_style_str: BString::default(),
-            cstyle: CursorStyle::Default,
-            command_cstyle: CursorStyle::Default,
-            ccolour: Colour::Default,
-            command_ccolour: Colour::Default,
-            cmode: ScreenMode::empty(),
-            command_cmode: ScreenMode::empty(),
-            r#type: PromptKind::PROMPT_TYPE_COMMAND,
-            flags: PromptFlags::empty(),
-            closed: false,
-            hindex: [0; 2],
-            copied: None,
-            completions: Completions::default(),
-        }
+    fn prompt_fixture(ui: UiBorrow<'_>) -> Prompt {
+        super::test_hooks::fixture(
+            ui.mux()
+                .widths(),
+        )
     }
 
     #[test]
     fn editing_moves_complete_utf8_cells_and_preserves_the_terminator() {
         let _options = ScreenOptions::install();
-        let core = CoreState::new();
-        let mut prompt = prompt_fixture(&core);
+        let fixture = UiFixture::new();
+        let mut prompt = prompt_fixture(fixture.borrow());
         prompt.set_input(
-            core.mux_borrow()
+            fixture
+                .borrow()
+                .mux()
                 .widths(),
             "a界b".as_bytes(),
         );
@@ -2466,10 +2326,12 @@ mod tests {
 
     #[test]
     fn word_motions_distinguish_emacs_vi_and_separator_classes() {
-        let core = CoreState::new();
-        let mut prompt = prompt_fixture(&core);
+        let fixture = UiFixture::new();
+        let mut prompt = prompt_fixture(fixture.borrow());
         prompt.set_input(
-            core.mux_borrow()
+            fixture
+                .borrow()
+                .mux()
                 .widths(),
             b"  one--two three",
         );
@@ -2497,17 +2359,20 @@ mod tests {
 
     #[test]
     fn completion_keeps_following_spaces_and_inserts_bytes_individually() {
-        let core = CoreState::new();
-        let mut prompt = prompt_fixture(&core);
+        let fixture = UiFixture::new();
+        let mut prompt = prompt_fixture(fixture.borrow());
         prompt.set_input(
-            core.mux_borrow()
+            fixture
+                .borrow()
+                .mux()
                 .widths(),
             b"lis  tail",
         );
         prompt.index = 3;
         assert!(
             prompt.replace_complete(
-                core.ui_borrow()
+                fixture
+                    .borrow()
                     .prompt(),
                 Some(b"list ")
             )
@@ -2516,13 +2381,16 @@ mod tests {
         assert_eq!(prompt.index, 5);
         assert_eq!(prompt.completion_range(), None);
         prompt.set_input(
-            core.mux_borrow()
+            fixture
+                .borrow()
+                .mux()
                 .widths(),
             b"list-",
         );
         assert!(
             !prompt.replace_complete(
-                core.ui_borrow()
+                fixture
+                    .borrow()
                     .prompt(),
                 None
             )
@@ -2549,16 +2417,17 @@ mod tests {
 
         #[test]
         fn bundle_does_not_borrow_options_and_completions_read_current_aliases() {
-            let core = crate::app::core::test_support::test_core();
-            crate::command::test_support::initialize_options(&core);
-            let globals = core
-                .mux_borrow()
+            let fixture = UiFixture::new();
+            let globals = fixture
+                .borrow()
+                .mux()
                 .globals();
+            install_non_command_defaults(globals);
             let mut options = globals
                 .global_options()
                 .borrow_mut();
-            let input = core
-                .ui_borrow()
+            let input = fixture
+                .borrow()
                 .prompt();
             let aliases = options
                 .get_only_mut(b"command-alias")
@@ -2588,81 +2457,21 @@ mod tests {
         }
 
         #[test]
-        fn acceptance_reads_current_limit_and_stores_c_string_history_before_callback() {
-            let core = crate::app::core::test_support::test_core();
-            crate::command::test_support::initialize_options(&core);
-            let input = core
-                .ui_borrow()
-                .prompt();
-            PromptHistoryView::new(input.history()).add(b"old", PromptKind::PROMPT_TYPE_COMMAND, 10);
-            let globals = core
-                .mux_borrow()
-                .globals();
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_number(b"prompt-history-limit", 1);
-            let mut prompt = prompt_fixture(&core);
-            for byte in b"new\0ignored" {
-                prompt.insert(&[Utf8Char::from_byte(*byte)]);
-            }
-            let called = Rc::new(std::cell::Cell::new(false));
-            let callback_called = Rc::clone(&called);
-            *prompt
-                .alive
-                .continuation_mut() = Some(probe::input(move |command, _, bytes, result| {
-                assert_eq!(bytes, Some(b"new".as_slice()));
-                assert!(result == PromptKeyResult::PROMPT_KEY_CLOSE);
-                let history = PromptHistoryView::new(
-                    command
-                        .ui()
-                        .history(),
-                );
-                assert_eq!(history.entries(PromptKind::PROMPT_TYPE_COMMAND), [BString::from("new")]);
-                let globals = command
-                    .mux()
-                    .globals();
-                globals
-                    .global_options()
-                    .borrow_mut()
-                    .set_number(b"prompt-history-limit", 2);
-                callback_called.set(true);
-                PromptResult::PROMPT_CONTINUE
-            }));
-
-            let mut redraw = 0;
-            let PromptKeyAction::Callback(call, PromptCallbackAction::Done) =
-                prompt.handle_key(input, Key::from_char('\r'), &mut redraw)
-            else {
-                panic!("acceptance must prepare its callback");
-            };
-            assert!(!called.get());
-            assert_eq!(
-                call.input
-                    .as_deref(),
-                Some(b"new\0ignored".as_slice())
-            );
-            let mut adapter = PromptInput::new(
-                core.ui_borrow()
-                    .prompt(),
-                |edit: &mut dyn FnMut(&mut Prompt)| edit(&mut prompt),
-            );
-            assert!(!dispatch::fire(core.command_borrow(), None, &mut adapter, call));
-            assert!(called.get());
-        }
-
-        #[test]
         fn private_copied_text_even_when_empty_precedes_the_live_top_buffer() {
-            let core = crate::app::core::test_support::test_core();
-            crate::command::test_support::initialize_options(&core);
-            let input = core
-                .ui_borrow()
-                .prompt();
-            let _ = core
-                .format_borrow()
+            let fixture = UiFixture::new();
+            install_non_command_defaults(
+                fixture
+                    .borrow()
+                    .mux()
+                    .globals(),
+            );
+            let ui = fixture.borrow();
+            let input = ui.prompt();
+            let _ = ui
+                .formats()
                 .buffers()
                 .add_deferred(1, b"global\nignored".to_vec());
-            let mut prompt = prompt_fixture(&core);
+            let mut prompt = prompt_fixture(ui);
             let paste = Key::from_char('y') | KeyModifiers::CTRL;
             for (copied, expected) in [
                 (Some(b"local".as_slice()), b"local".as_slice()),
@@ -2686,10 +2495,12 @@ mod tests {
     #[test]
     fn paste_stops_at_controls_and_invalid_or_truncated_utf8() {
         let _options = ScreenOptions::install();
-        let core = _options.core();
+        let fixture = _options.ui();
         for input in [b"ab\ncd".as_slice(), b"ab\xffcd".as_slice(), b"ab\xe7\x95".as_slice()] {
             let pasted = prompt_paste_characters(
-                core.mux_borrow()
+                fixture
+                    .borrow()
+                    .mux()
                     .widths(),
                 input,
             );
@@ -2700,7 +2511,9 @@ mod tests {
             assert_eq!(bytes, b"ab");
         }
         let pasted = prompt_paste_characters(
-            core.mux_borrow()
+            fixture
+                .borrow()
+                .mux()
                 .widths(),
             "界x".as_bytes(),
         );
@@ -2720,19 +2533,17 @@ mod tests {
 
     mod reentrancy {
         use super::PromptInput;
-        use std::cell::Cell as StdCell;
         use std::rc::Rc;
 
-        use crate::app::core::CoreState;
+        use crate::ui::test_support::UiFixture;
 
         use super::super::*;
-        use super::{dispatch, probe};
 
         /// Given key and numeric prompts, when finishing, then callbacks close the prompt even if they continue.
         #[test]
         fn key_and_numeric_callbacks_keep_their_distinct_results() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = UiFixture::new();
             for (flags, input, key, expected, bytes) in [
                 (PromptFlags::KEY, b"".as_slice(), Key::UP, PromptKeyResult::PROMPT_KEY_CLOSE, b"Up".as_slice()),
                 (
@@ -2744,17 +2555,20 @@ mod tests {
                 ),
             ] {
                 let observed = Rc::new(std::cell::RefCell::new(Vec::new()));
-                let mut prompt = super::prompt_fixture(&core);
+                let mut prompt = super::prompt_fixture(fixture.borrow());
                 prompt.flags = flags;
                 prompt.set_input(
-                    core.mux_borrow()
+                    fixture
+                        .borrow()
+                        .mux()
                         .widths(),
                     input,
                 );
                 let mut redraw = 0;
                 // When
                 let mut input = PromptInput::new(
-                    core.ui_borrow()
+                    fixture
+                        .borrow()
                         .prompt(),
                     |edit: &mut dyn FnMut(&mut Prompt)| edit(&mut prompt),
                 );
@@ -2782,15 +2596,16 @@ mod tests {
         #[test]
         fn incremental_edits_and_moves_keep_their_callback_protocol() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = UiFixture::new();
             let observed = Rc::new(std::cell::RefCell::new(Vec::new()));
-            let mut prompt = super::prompt_fixture(&core);
+            let mut prompt = super::prompt_fixture(fixture.borrow());
             prompt.flags = PromptFlags::INCREMENTAL;
             prompt.last = Some(BString::from("initial"));
             let mut redraw = 0;
             // When
             let mut input = PromptInput::new(
-                core.ui_borrow()
+                fixture
+                    .borrow()
                     .prompt(),
                 |edit: &mut dyn FnMut(&mut Prompt)| edit(&mut prompt),
             );
@@ -2851,85 +2666,13 @@ mod tests {
             assert_eq!(prompt.input_bytes(), b"x");
         }
 
-        /// Given a prompt visible in its owner, when an input callback destroys it, then dispatch stops safely.
-        #[test]
-        fn a_key_callback_can_remove_the_visible_owner() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let owner = Rc::new(std::cell::RefCell::new(Some(Box::new(super::prompt_fixture(&core)))));
-            let capture = Rc::clone(&owner);
-            let freed = Rc::new(StdCell::new(false));
-            let on_free = Rc::clone(&freed);
-            {
-                let mut slot = owner.borrow_mut();
-                let prompt = slot
-                    .as_mut()
-                    .unwrap();
-                prompt.flags = PromptFlags::KEY;
-                *prompt
-                    .alive
-                    .continuation_mut() = Some(probe::input(move |command, _, _, _| {
-                    assert!(
-                        capture
-                            .borrow()
-                            .is_some(),
-                        "callbacks still see their owner"
-                    );
-                    let removed = capture
-                        .borrow_mut()
-                        .take();
-                    let removed = removed.unwrap();
-                    let identity = removed.identity();
-                    removed
-                        .free()
-                        .release(
-                            command
-                                .clients()
-                                .queue(),
-                            command
-                                .clients()
-                                .pins(),
-                            command
-                                .ui()
-                                .prompt()
-                                .panes(),
-                        );
-                    on_free.set(!identity.get());
-                    PromptResult::PROMPT_CONTINUE
-                }));
-            }
-            let mut redraw = 0;
-            // When
-            let mut input = PromptInput::new(
-                core.ui_borrow()
-                    .prompt(),
-                |edit: &mut dyn FnMut(&mut Prompt)| {
-                    if let Some(prompt) = owner
-                        .borrow_mut()
-                        .as_deref_mut()
-                    {
-                        edit(prompt);
-                    }
-                },
-            );
-            let result = dispatch::key(core.command_borrow(), None, &mut input, Key::UP, &mut redraw);
-            // Then
-            assert!(result == PromptKeyResult::PROMPT_KEY_CLOSE);
-            assert!(freed.get(), "free callback runs during input callback");
-            assert!(
-                owner
-                    .borrow()
-                    .is_none()
-            );
-        }
-
         /// Given an empty accepted input and cancellation, when callbacks run, then absence stays distinct.
         #[test]
         fn cancellation_is_distinct_from_an_empty_input() {
             // Given
-            let core = CoreState::new();
+            let fixture = UiFixture::new();
             let observed = Rc::new(std::cell::RefCell::new(Vec::new()));
-            let mut prompt = super::prompt_fixture(&core);
+            let mut prompt = super::prompt_fixture(fixture.borrow());
             // When
             let call = prompt.prepare_callback(Some(Vec::new()), PromptKeyResult::PROMPT_KEY_CLOSE);
             observed
@@ -2939,7 +2682,8 @@ mod tests {
                         .clone(),
                 );
             PromptInput::new(
-                core.ui_borrow()
+                fixture
+                    .borrow()
                     .prompt(),
                 |edit: &mut dyn FnMut(&mut Prompt)| edit(&mut prompt),
             )
@@ -2952,7 +2696,8 @@ mod tests {
                         .clone(),
                 );
             PromptInput::new(
-                core.ui_borrow()
+                fixture
+                    .borrow()
                     .prompt(),
                 |edit: &mut dyn FnMut(&mut Prompt)| edit(&mut prompt),
             )
@@ -2965,9 +2710,9 @@ mod tests {
         #[test]
         fn callback_input_preserves_non_utf8_bytes() {
             // Given
-            let core = CoreState::new();
+            let fixture = UiFixture::new();
             let observed = Rc::new(std::cell::RefCell::new(Vec::new()));
-            let mut prompt = super::prompt_fixture(&core);
+            let mut prompt = super::prompt_fixture(fixture.borrow());
             let input = b"\xffx";
             // When
             let call = prompt.prepare_callback(Some(input.to_vec()), PromptKeyResult::PROMPT_KEY_HANDLED);
@@ -2976,7 +2721,8 @@ mod tests {
                 .clone()
                 .unwrap();
             PromptInput::new(
-                core.ui_borrow()
+                fixture
+                    .borrow()
                     .prompt(),
                 |edit: &mut dyn FnMut(&mut Prompt)| edit(&mut prompt),
             )
@@ -2984,63 +2730,22 @@ mod tests {
             // Then
             assert_eq!(*observed.borrow(), b"\xffx");
         }
-
-        #[test]
-        fn callback_can_drop_its_prompt_without_dropping_the_active_closure() {
-            let core = CoreState::new();
-            let slot = Rc::new(std::cell::RefCell::new(None));
-            let callback_slot = Rc::clone(&slot);
-            let callback = probe::input(move |_, _, _, _| {
-                drop(
-                    callback_slot
-                        .borrow_mut()
-                        .take(),
-                );
-                PromptResult::PROMPT_CLOSE
-            });
-            let mut owner = Box::new(super::prompt_fixture(&core));
-            *owner
-                .alive
-                .continuation_mut() = Some(callback);
-            let alive = Rc::clone(&owner.alive);
-            let call = owner.prepare_callback(Some(b"ignored".to_vec()), PromptKeyResult::PROMPT_KEY_HANDLED);
-            *slot.borrow_mut() = Some(owner);
-            let mut input = PromptInput::new(
-                core.ui_borrow()
-                    .prompt(),
-                |edit: &mut dyn FnMut(&mut Prompt)| {
-                    if let Some(prompt) = slot
-                        .borrow_mut()
-                        .as_deref_mut()
-                    {
-                        edit(prompt);
-                    }
-                },
-            );
-            let dropped = dispatch::fire(core.command_borrow(), None, &mut input, call);
-
-            assert!(dropped);
-            assert!(!alive.get());
-            assert!(
-                slot.borrow()
-                    .is_none()
-            );
-        }
     }
 
     #[test]
     fn on_free_observes_a_dead_identity_before_the_input_capture_is_released() {
-        let core = crate::app::core::test_support::test_core();
+        let fixture = UiFixture::new();
+        let ui = fixture.borrow();
         let trace = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let prompt = prompt_fixture(&core);
+        let prompt = prompt_fixture(ui);
         let identity = prompt.identity();
         let free_identity = Rc::clone(&identity);
         let input_capture = Rc::new(());
         let pending_capture = Rc::downgrade(&input_capture);
-        let input = Box::new(move |_: crate::command::CommandBorrow<'_>, _, _: Option<&[u8]>, _| {
+        let input = move || {
             assert_eq!(Rc::strong_count(&input_capture), 1);
             PromptResult::PROMPT_CONTINUE
-        });
+        };
         let free_trace = Rc::clone(&trace);
         let capture_at_free = pending_capture.clone();
         *prompt
@@ -3065,12 +2770,11 @@ mod tests {
         Box::new(prompt)
             .free()
             .release(
-                core.client_borrow()
+                ui.clients()
                     .queue(),
-                core.client_borrow()
+                ui.clients()
                     .pins(),
-                core.ui_borrow()
-                    .prompt()
+                ui.prompt()
                     .panes(),
             );
         trace
@@ -3090,18 +2794,18 @@ mod tests {
     /// Bare drop, as at whole-repository shutdown, marks the identity dead without running `on_free`.
     #[test]
     fn bare_drop_marks_the_identity_dead_without_running_on_free() {
-        let core = crate::app::core::test_support::test_core();
-        let prompt = prompt_fixture(&core);
+        let fixture = UiFixture::new();
+        let prompt = prompt_fixture(fixture.borrow());
         let identity = prompt.identity();
         let input_capture = Rc::new(());
         let pending_capture = Rc::downgrade(&input_capture);
         *prompt
             .alive
             .continuation_mut() = Some(PromptContinuation::Probe(PromptProbe::new(
-            Box::new(move |_, _, _, _| {
+            move || {
                 let _ = &input_capture;
                 PromptResult::PROMPT_CONTINUE
-            }),
+            },
             Some(Box::new(|| panic!("bare drop must not run on_free"))),
         )));
 

@@ -1640,242 +1640,1215 @@ use crate::platform::PATH_BSHELL;
 use super::input::Input;
 use super::{DetachMode, ExitReply};
 
+/// Test hooks other contexts' tests use; each forwards to one private field of the client aggregate, and no field is
+/// widened for them.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    use super::{Client, IdentifiedDescriptors};
+    use crate::kernel::RootId;
+    use crate::kernel::client_flags::ClientFlags;
+    use crate::kernel::colour::{Colour, ThemeColour};
+    use crate::kernel::model_key::{ClientKey, SessionKey};
+    use crate::kernel::theme::ClientTheme;
+    use crate::runtime::DeadlineDispatchOrder;
+    use crate::runtime::witness::Descriptor;
+    use crate::tmux_transport::PeerSender;
+    use crate::tty::features::TerminalFeatures;
+    use jiff::Timestamp;
+    use std::os::fd::{OwnedFd, RawFd};
+
+    /// `Client::empty`: a client with no identity, terminal or peer.
+    pub fn empty() -> Client {
+        Client::empty()
+    }
+
+    /// `Client::touch_activity`.
+    pub fn touch_activity(client: &mut Client, time: Timestamp) {
+        client.touch_activity(time);
+    }
+
+    /// `Client::set_theme`.
+    pub fn set_theme(client: &mut Client, theme: ClientTheme) {
+        client.set_theme(theme);
+    }
+
+    /// `Client::theme_colours`.
+    pub fn theme_colours(client: &Client) -> &[Colour; ThemeColour::COUNT] {
+        client.theme_colours()
+    }
+
+    /// `Client::set_theme_colours`.
+    pub fn set_theme_colours(client: &mut Client, colours: [Colour; ThemeColour::COUNT]) {
+        client.set_theme_colours(colours);
+    }
+
+    /// `Client::set_theme_colour`.
+    pub fn set_theme_colour(client: &mut Client, colour: ThemeColour, value: Colour) {
+        client.set_theme_colour(colour, value);
+    }
+
+    /// `Client::term_features`.
+    pub fn term_features(client: &Client) -> TerminalFeatures {
+        client.term_features()
+    }
+
+    /// `Client::peer_sender`.
+    pub fn peer_sender(client: &Client) -> Option<PeerSender> {
+        client.peer_sender()
+    }
+
+    /// `Client::mark_dead`.
+    pub fn mark_dead(client: &mut Client) {
+        client.mark_dead();
+    }
+
+    /// `Client::set_registry_identity`.
+    pub fn set_registry_identity(client: &mut Client, core: RootId, key: ClientKey) {
+        client.set_registry_identity(core, key);
+    }
+
+    /// `Client::acknowledge_redraw`.
+    pub fn acknowledge_redraw(client: &mut Client, bytes: usize) -> bool {
+        client.acknowledge_redraw(bytes)
+    }
+
+    /// `Input::set_click_deadline_order` of the client's input state.
+    pub fn input_set_click_deadline_order(client: &mut Client, order: DeadlineDispatchOrder) {
+        client
+            .input_mut()
+            .set_click_deadline_order(order);
+    }
+
+    /// `Input::set_repeat_deadline_order` of the client's input state.
+    pub fn input_set_repeat_deadline_order(client: &mut Client, order: DeadlineDispatchOrder) {
+        client
+            .input_mut()
+            .set_repeat_deadline_order(order);
+    }
+
+    /// `PeerIdentity::set_fd` of the client's connection identity.
+    pub fn set_fd(client: &mut Client, fd: RawFd) {
+        client
+            .peer_identity_mut()
+            .set_fd(fd);
+    }
+
+    /// `IdentifiedDescriptors::replace_stdin`.
+    pub fn replace_stdin(identified: &mut IdentifiedDescriptors, descriptor: Option<Descriptor<OwnedFd>>) {
+        identified.replace_stdin(descriptor);
+    }
+
+    /// `IdentifiedDescriptors::replace_stdout`.
+    pub fn replace_stdout(identified: &mut IdentifiedDescriptors, descriptor: Option<Descriptor<OwnedFd>>) {
+        identified.replace_stdout(descriptor);
+    }
+
+    /// `IdentifiedDescriptors::has_stdout`.
+    pub fn has_stdout(identified: &IdentifiedDescriptors) -> bool {
+        identified.has_stdout()
+    }
+
+    /// The client's private flag set, for setup that needs a flag no client step sets alone.
+    pub fn flags_mut(client: &mut Client) -> &mut ClientFlags {
+        &mut client.flags
+    }
+
+    /// The client's private attachment, for setup that attaches without the attachment step's effects.
+    pub fn session_mut(client: &mut Client) -> &mut Option<SessionKey> {
+        &mut client.session
+    }
+
+    /// The client's private pause age, for setup that stores an age `pause-after` parsing cannot produce.
+    pub fn pause_age_mut(client: &mut Client) -> &mut u32 {
+        &mut client.pause_age
+    }
+
+    /// `Input::last_activity_time` of the client's input state.
+    pub fn input_last_activity_time(client: &Client) -> Timestamp {
+        client
+            .input
+            .last_activity_time()
+    }
+
+    /// `PeerIdentity::take_peer` of the client's connection identity.
+    pub fn take_peer(client: &mut Client) -> Option<PeerSender> {
+        client
+            .peer_identity
+            .take_peer()
+    }
+
+    /// `PeerIdentity::set_peer` of the client's connection identity.
+    pub fn set_peer(client: &mut Client, peer: PeerSender) {
+        client
+            .peer_identity
+            .set_peer(peer);
+    }
+
+    /// `Client::identify_name`: commits the identified name.
+    pub fn identify_name(client: &mut Client, terminal_name: Option<bstr::BString>) {
+        client.identify_name(terminal_name);
+    }
+
+    /// `Client::teardown_started`: whether loss is already admitted.
+    pub fn teardown_started(client: &Client) -> bool {
+        client.teardown_started()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    mod tty_output_effects {
-        use crate::deadline::DeadlineKind;
-        use crate::emulator::drawing_context::{DrawingContext, DrawingTarget, RedrawRoute};
-        use crate::emulator::screen_output::{DrawingFlags, ScreenOutput, ScreenOutputCommand};
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::kernel::client_flags::ClientFlags;
-        use crate::kernel::geometry::{Point, Rect, Size};
-        use crate::tty::term::TermCaps;
-        use crate::tty::test_support::Fixture;
-        use crate::tty::{TtyFlags, TtyOutputCommand};
-        use crate::ui::screen_dispatch::ScreenDispatch;
-        use std::panic::{AssertUnwindSafe, catch_unwind};
+    mod tty_cursor {
+        use crate::client::test_support::ClientFixture;
+        use crate::tty::TtyOutputCommand;
+        use crate::tty::test_support::tty;
 
-        fn redraw_precedes_block_deadline() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = Fixture::new();
-            let core = fixture.core();
-            let clients = core.client_borrow();
-            let key = fixture.client_key();
-            let owner = fixture.with_registered_tty(|tty| {
-                tty.set_size(
-                    Size {
-                        width: 1,
-                        height: 1,
-                    },
-                    Size::default(),
-                );
-                tty.insert_flags(TtyFlags::BLOCK);
-                tty.native()
-                    .deadline_owner()
-                    .unwrap()
-            });
-            clients
-                .output()
-                .send(key, TtyOutputCommand::Bytes(b"discarded"));
+        #[test]
+        fn unknown_cursor_uses_absolute_position_and_zero_width_has_no_last_column() {
+            use crate::config::options::OptionDef;
 
-            // Step 1: stop at the real deadline commit, after the client redraw has been committed.
-            let mux = core.mux_borrow();
-            let deadlines = mux
-                .deadlines()
-                .records()
-                .borrow();
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                clients
-                    .output()
-                    .send(key, TtyOutputCommand::BlockExpired)
-            }));
-            assert!(result.is_err(), "the held deadline borrow must stop the commit");
-            clients.with_clients(|clients| {
-                let client = clients
-                    .client(key)
-                    .unwrap();
-                assert!(
-                    client
-                        .flags()
-                        .contains(ClientFlags::ALL_REDRAW)
-                );
-                assert_eq!(client.discarded(), 9);
-            });
-            assert!(!deadlines.is_armed(owner, DeadlineKind::TtyBlock));
-            drop(deadlines);
-
-            // Step 2: without the borrow conflict, the deadline is armed before the call returns.
-            clients
-                .output()
-                .send(key, TtyOutputCommand::Bytes(b"x"));
-            assert_eq!(
-                clients
-                    .output()
-                    .send(key, TtyOutputCommand::BlockExpired),
-                0
-            );
-            let deadlines = mux
-                .deadlines()
-                .records()
-                .borrow();
-            assert!(deadlines.is_armed(owner, DeadlineKind::TtyBlock));
-        }
-
-        fn pane_damage_precedes_return() {
-            let fixture = PaneFixture::new(1);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
-            let client = core
-                .client_borrow()
-                .with_clients(|clients| clients.client_keys()[0]);
-            let mut context = DrawingContext::default();
-            mux.screens()
-                .with_pane(fixture.pane(), |screens| {
-                    context.capture_drawing_state(screens.base());
-                });
-            context
-                .flags_mut()
-                .insert(DrawingFlags::WINDOW_BIGGER);
-            context.set_redraw_route(Some(RedrawRoute::Pane));
-            context.set_target(DrawingTarget::Pane {
-                pane: fixture.pane(),
-            });
-            let window = mux.with_registry(|registry| {
-                let pane = registry
-                    .pane(fixture.pane())
-                    .unwrap();
-                pane.window_key()
-                    .unwrap()
-            });
-            mux.with_registry(|registry| {
-                assert!(
-                    registry
-                        .window(window)
-                        .unwrap()
-                        .damage()
-                        .is_empty()
-                )
-            });
-
-            // Drawing commands request target damage, not the block-timer effects tested above.
-            let (result, target_redraw) = core
-                .client_borrow()
-                .output()
-                .send_drawing(client, ScreenOutputCommand::AlignmentTest, &context);
-            if let Some((row, count)) = target_redraw {
-                ScreenDispatch::new(core.ui_borrow()).redraw(&context, row, count);
+            let fixture = ClientFixture::new();
+            let key = fixture.terminal_client(b"tty-deadline-test");
+            let clients = fixture.borrow();
+            {
+                let globals = fixture
+                    .mux()
+                    .globals();
+                let mut global_options = globals
+                    .global_options()
+                    .borrow_mut();
+                for name in ["terminal-overrides", "terminal-features"] {
+                    let definition = OptionDef::find(name.as_bytes()).expect("terminal option is in the schema");
+                    global_options.set_default(definition, None);
+                }
             }
-            assert_eq!(result, 0);
-            mux.with_registry(|registry| {
-                assert_eq!(
-                    registry
-                        .window(window)
-                        .unwrap()
-                        .damage(),
-                    &[Rect {
-                        origin: Point::default(),
-                        size: Size {
-                            width: 20,
-                            height: 5
-                        }
-                    }]
-                );
+            let caps =
+                [bstr::BString::from(b"clear=\x1B[H\x1B[2J"), bstr::BString::from(b"cup=\x1B[%i%p1%d;%p2%dH")];
+            let term = fixture
+                .create_term(key, b"test", &caps)
+                .expect("test terminal has clear and cup");
+            fixture.with_tty(key, |terminal| {
+                terminal.install_term(term);
+                tty::set_cursor_x(terminal, None);
+                tty::set_cursor_row(terminal, None);
             });
+            clients
+                .output()
+                .send(key, TtyOutputCommand::Cursor(3, 4));
+            assert_eq!(fixture.bytes(key), b"\x1B[5;4H");
+            fixture.with_tty(key, |terminal| {
+                assert_eq!((tty::cursor_column(terminal), tty::cursor_row(terminal)), (Some(3), Some(4)));
+
+                tty::clear_output(terminal);
+                tty::set_cursor_x(terminal, Some(3));
+                tty::set_cursor_row(terminal, None);
+                let upper = tty::region_upper(terminal);
+                tty::set_region(terminal, upper, 23);
+            });
+            clients
+                .output()
+                .send(key, TtyOutputCommand::Cursor(0, 0));
+            assert_eq!(fixture.bytes(key), b"\r\n");
+            fixture.with_tty(key, |terminal| {
+                assert_eq!((tty::cursor_column(terminal), tty::cursor_row(terminal)), (Some(0), Some(0)));
+
+                tty::set_width(terminal, 0);
+                assert_eq!(tty::last_column(terminal), None);
+                assert_eq!(tty::last_row(terminal), Some(23));
+                tty::clear_output(terminal);
+            });
+            clients
+                .output()
+                .send(key, TtyOutputCommand::Cursor(0, 0));
             assert!(
                 fixture
-                    .tty_bytes(0)
+                    .bytes(key)
                     .is_empty()
             );
+            let term = fixture.with_tty(key, |terminal| terminal.take_term());
+            drop(term);
+        }
+    }
+
+    mod raw_output {
+        use crate::client::test_support::ClientFixture;
+        use crate::emulator::drawing_context::DrawingContext;
+        use crate::emulator::screen_output::ScreenOutputCommand;
+        use crate::kernel::cell::GRID_DEFAULT_CELL;
+        use crate::kernel::model_key::ClientKey;
+        use crate::tty::test_support::{term_caps, tty};
+        use crate::tty::{TtyFlags, TtyOutputCommand};
+
+        /// A live, unopened terminal with a registered client, without terminal capabilities.
+        fn execute_raw(fixture: &ClientFixture, key: ClientKey, bytes: &[u8]) {
+            fixture
+                .borrow()
+                .output()
+                .send(
+                    key,
+                    TtyOutputCommand::Command(ScreenOutputCommand::RawString(bytes), &DrawingContext::default()),
+                );
         }
 
-        fn request_and_block_results() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let fixture = Fixture::new();
-            let core = fixture.core();
-            let clients = core.client_borrow();
-            let key = fixture.client_key();
-            let mut term = Box::new(TermCaps::new(b"results", None));
-            term.apply(b"Ms=M%p1%s;%p2%s;", false);
-            fixture.with_registered_tty(|tty| {
+        /// Given raw non-UTF-8 bytes, when sent, then output preserves every byte and invalidates drawing state.
+        #[test]
+        fn raw_bytes_keep_order_and_invalidate_the_terminal() {
+            // Given
+            let fixture = ClientFixture::new();
+            let key = fixture.terminal_client(b"tty-deadline-test");
+            fixture.with_tty(key, |tty| {
+                tty.install_term(Box::new(term_caps::unregistered(b"test")));
+                tty::set_cursor_x(tty, Some(3));
+            });
+            // When
+            execute_raw(&fixture, key, b"first\0\xff");
+            execute_raw(&fixture, key, b"second");
+            // Then
+            let output = fixture.bytes(key);
+            assert_eq!(output, b"first\0\xffsecond", "raw output {output:?}");
+            fixture.with_tty(key, |tty| {
+                assert_eq!(tty::cursor_column(tty), None, "raw output must forget the cursor");
+                assert_eq!(
+                    *tty::current_attributes(tty),
+                    GRID_DEFAULT_CELL,
+                    "raw output must forget attributes"
+                );
+                assert!(
+                    tty.flags()
+                        .contains(TtyFlags::NO_BLOCK),
+                    "raw output must not be discarded later"
+                );
+            });
+        }
+    }
+
+    mod drawing_output {
+        use crate::client::test_support::ClientFixture;
+        use crate::emulator::grid::LineFlags;
+        use crate::emulator::screen::Screen;
+        use crate::emulator::screen_output::CellStyle;
+        use crate::emulator::test_support::grid::{view_set_cell, view_set_cells};
+        use crate::kernel::attributes::CellAttributes;
+        use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
+        use crate::kernel::colour::{AnsiColour, Colour};
+        use crate::kernel::geometry::{Point, Size};
+        use crate::kernel::model_key::ClientKey;
+        use crate::text::utf8::Utf8Char;
+        use crate::tty::TtyOutputCommand;
+        use crate::tty::test_support::{term_caps, tty};
+
+        fn drawing_fixture() -> (ClientFixture, ClientKey) {
+            let fixture = ClientFixture::new();
+            let key = fixture.terminal_client(b"tty-deadline-test");
+            let extended_keys = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
+            let globals = fixture
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(extended_keys, None);
+            fixture.with_tty(key, |tty| {
+                let mut term = Box::new(term_caps::unregistered(b"underline"));
+                for capability in [
+                    b"colors=256".as_slice(),
+                    b"AX",
+                    b"setaf=\\E[3%p1%dm",
+                    b"setab=\\E[4%p1%dm",
+                    b"Setulc1=\\E[58::5::%p1%dm",
+                    b"Setulc=\\E[58::2::%p1%{65536}%/%d::%p1%{256}%/%{255}%&%d::%p1%{255}%&%d%;m",
+                    b"ol=\\E[59m",
+                    b"bold=\\E[1m",
+                    b"sgr0=\\E[m\\017",
+                    b"cup=\\E[%i%p1%d;%p2%dH",
+                    b"ech=\\E[%p1%dX",
+                    b"Hls=\\E]8;%?%p1%l%tid=%p1%s%;;%p2%s\\E\\\\",
+                ] {
+                    term.apply(capability, true);
+                }
                 tty.install_term(term);
                 tty.set_size(
                     Size {
+                        width: 24,
+                        height: 5,
+                    },
+                    Size::default(),
+                );
+                tty::invalidate_attributes(tty);
+                tty::set_cursor_x(tty, Some(0));
+                tty::set_cursor_row(tty, Some(0));
+            });
+            (fixture, key)
+        }
+
+        fn underline_cell(byte: u8, colour: Colour) -> Cell {
+            Cell {
+                character: Utf8Char::from_byte(byte),
+                underline_colour: colour,
+                ..GRID_DEFAULT_CELL
+            }
+        }
+
+        fn emit_cell(fixture: &ClientFixture, key: ClientKey, cell: &Cell) {
+            let clients = fixture.borrow();
+            clients
+                .output()
+                .send(key, TtyOutputCommand::Cell(cell, CellStyle::default()));
+        }
+
+        fn emit_line(fixture: &ClientFixture, key: ClientKey, cells: &[Cell]) {
+            let mut screen = line_screen(fixture);
+            for (x, cell) in cells
+                .iter()
+                .enumerate()
+            {
+                view_set_cell(screen.grid_mut(), x as u32, 0, cell);
+            }
+            emit_screen_line(fixture, key, &screen, cells.len() as u32);
+        }
+
+        /// A one-row screen as wide as the fixture terminal, with its own hyperlink registry.
+        fn line_screen(fixture: &ClientFixture) -> Screen {
+            let mut screen = Screen::default();
+            screen.init(
+                fixture
+                    .emulator()
+                    .screen_resources(),
+                24,
+                1,
+                0,
+            );
+            screen
+        }
+
+        /// Draws the first `count` cells of `screen`'s row as a pane line, with the screen's own links.
+        fn emit_screen_line(fixture: &ClientFixture, key: ClientKey, screen: &Screen, count: u32) {
+            fixture
+                .borrow()
+                .output()
+                .send(
+                    key,
+                    TtyOutputCommand::DrawLine {
+                        screen,
+                        source: Point {
+                            x: 0,
+                            y: 0,
+                        },
+                        count,
+                        destination: Point {
+                            x: 0,
+                            y: 0,
+                        },
+                        style: None,
+                    },
+                );
+        }
+
+        #[test]
+        fn palette_underline_is_reset_between_output_batches() {
+            let (fixture, key) = drawing_fixture();
+            emit_cell(&fixture, key, &underline_cell(b'A', Colour::Palette(9)));
+            let clients = fixture.borrow();
+            clients
+                .output()
+                .send(key, TtyOutputCommand::Reset);
+            emit_cell(&fixture, key, &underline_cell(b'B', Colour::Default));
+            assert_eq!(fixture.bytes(key), b"\x1b[58:5:9mA\x1b[m\x0fB");
+        }
+
+        #[test]
+        fn palette_underline_is_cleared_within_one_output_batch() {
+            let (fixture, key) = drawing_fixture();
+            emit_cell(&fixture, key, &underline_cell(b'A', Colour::Palette(9)));
+            emit_cell(&fixture, key, &underline_cell(b'B', Colour::Default));
+            assert_eq!(fixture.bytes(key), b"\x1b[58:5:9mA\x1b[59mB");
+        }
+
+        #[test]
+        fn rgb_underline_is_reset_between_output_batches() {
+            let (fixture, key) = drawing_fixture();
+            emit_cell(&fixture, key, &underline_cell(b'A', Colour::Rgb(255, 0, 0)));
+            let clients = fixture.borrow();
+            clients
+                .output()
+                .send(key, TtyOutputCommand::Reset);
+            emit_cell(&fixture, key, &underline_cell(b'B', Colour::Default));
+            assert_eq!(fixture.bytes(key), b"\x1b[58:2:255:0:0mA\x1b[m\x0fB");
+        }
+
+        #[test]
+        fn foreground_changes_do_not_repeat_palette_underline() {
+            let (fixture, key) = drawing_fixture();
+            let mut cell = underline_cell(b'A', Colour::Palette(9));
+            cell.foreground = Colour::Basic(AnsiColour::Black);
+            emit_cell(&fixture, key, &cell);
+            cell.character = Utf8Char::from_byte(b'B');
+            cell.foreground = Colour::Basic(AnsiColour::Red);
+            emit_cell(&fixture, key, &cell);
+            let clients = fixture.borrow();
+            clients
+                .output()
+                .send(key, TtyOutputCommand::Reset);
+            assert_eq!(fixture.bytes(key), b"\x1b[30m\x1b[58:5:9mA\x1b[31mB\x1b[m\x0f");
+        }
+
+        #[test]
+        fn removing_bold_still_resets_underline_colour() {
+            let (fixture, key) = drawing_fixture();
+            let mut cell = underline_cell(b'A', Colour::Palette(9));
+            cell.attributes = CellAttributes::BRIGHT;
+            emit_cell(&fixture, key, &cell);
+            emit_cell(&fixture, key, &underline_cell(b'B', Colour::Default));
+            assert_eq!(fixture.bytes(key), b"\x1b[58:5:9m\x1b[1mA\x1b[m\x0fB");
+        }
+
+        #[test]
+        fn full_line_runs_preserve_changes_only_in_underline_colour() {
+            for (colour, prefix) in [
+                (Colour::Palette(9), b"\x1b[58:5:9m".as_slice()),
+                (Colour::Rgb(255, 0, 0), b"\x1b[58:2:255:0:0m".as_slice()),
+            ] {
+                let (fixture, key) = drawing_fixture();
+                emit_line(&fixture, key, &[underline_cell(b'A', colour), underline_cell(b'B', Colour::Default)]);
+                let expected = [prefix, b"A\x1b[59mB"].concat();
+                assert_eq!(fixture.bytes(key), expected, "{colour:?}");
+            }
+        }
+
+        #[test]
+        fn blank_erase_runs_stop_at_underline_colour_changes() {
+            for (colour, prefix) in [
+                (Colour::Palette(9), b"\x1b[58:5:9m".as_slice()),
+                (Colour::Rgb(255, 0, 0), b"\x1b[58:2:255:0:0m".as_slice()),
+            ] {
+                let (fixture, key) = drawing_fixture();
+                let mut cells = [GRID_DEFAULT_CELL; 24];
+                cells[..12].fill(underline_cell(b' ', colour));
+                emit_line(&fixture, key, &cells);
+                let expected = [prefix, b" \x1b[11X\x1b[59m\x1b[1;13H \x1b[11X"].concat();
+                assert_eq!(fixture.bytes(key), expected, "{colour:?}");
+            }
+        }
+
+        #[test]
+        fn black_underline_reset_sentinel_keeps_the_requested_colour() {
+            let (fixture, key) = drawing_fixture();
+            emit_cell(&fixture, key, &underline_cell(b'A', Colour::Rgb(255, 0, 0)));
+            emit_cell(&fixture, key, &underline_cell(b'B', Colour::Basic(AnsiColour::Black)));
+            emit_cell(&fixture, key, &underline_cell(b'C', Colour::Default));
+            assert_eq!(fixture.bytes(key), b"\x1b[58:2:255:0:0mA\x1b[m\x0f\x1b[58:5:0mB\x1b[59mC",);
+        }
+
+        #[test]
+        fn wrapped_line_requires_the_cursor_on_the_preceding_terminal_row() {
+            for row in [None, Some(tty::UNKNOWN_ROW), Some(0), Some(3), Some(4), Some(5)] {
+                let fixture = ClientFixture::new();
+                let key = fixture.terminal_client(b"tty-deadline-test");
+                let definition =
+                    crate::config::options::OptionDef::find(b"extended-keys").expect("extended-keys option");
+                let globals = fixture
+                    .mux()
+                    .globals();
+                globals
+                    .global_options()
+                    .borrow_mut()
+                    .set_default(definition, None);
+                let mut screen = Screen::default();
+                screen.init(
+                    fixture
+                        .emulator()
+                        .screen_resources(),
+                    20,
+                    2,
+                    0,
+                );
+                view_set_cells(screen.grid_mut(), 0, 1, &GRID_DEFAULT_CELL, b"AAAAAAAAAAAAAAAAAAAA");
+                screen
+                    .grid_mut()
+                    .line_mut(0)
+                    .insert_flags(LineFlags::WRAPPED);
+                fixture.with_tty(key, |tty| {
+                    let mut term = Box::new(term_caps::unregistered(b"wrap"));
+                    term.apply(b"cup=\\E[%i%p1%d;%p2%dH", true);
+                    tty.install_term(term);
+                    tty.set_size(
+                        Size {
+                            width: 20,
+                            height: 10,
+                        },
+                        Size::default(),
+                    );
+                    tty::invalidate_attributes(tty);
+                    tty::set_cursor_x(tty, Some(20));
+                    tty::set_cursor_row(tty, row);
+                });
+                fixture
+                    .borrow()
+                    .output()
+                    .send(
+                        key,
+                        TtyOutputCommand::DrawLine {
+                            screen: &screen,
+                            source: Point {
+                                x: 0,
+                                y: 1,
+                            },
+                            count: 20,
+                            destination: Point {
+                                x: 0,
+                                y: 5,
+                            },
+                            style: None,
+                        },
+                    );
+                let bytes = fixture.bytes(key);
+                let expected = if row == Some(4) {
+                    b"AAAAAAAAAAAAAAAAAAAA".as_slice()
+                } else {
+                    b"\x1b[6;1HAAAAAAAAAAAAAAAAAAAA".as_slice()
+                };
+                assert_eq!(bytes, expected, "cursor row {row:?}");
+            }
+        }
+
+        #[test]
+        fn application_escape_output_uses_only_the_terminal_capability() {
+            for capability in [b"".as_slice(), b"Enesc=\\E[?7727h"] {
+                let fixture = ClientFixture::new();
+                let key = fixture.terminal_client(b"tty-deadline-test");
+                fixture.with_tty(key, |tty| {
+                    let mut term = Box::new(term_caps::unregistered(b"appesc"));
+                    term.apply(capability, true);
+                    tty.install_term(term);
+                });
+                let clients = fixture.borrow();
+                clients
+                    .output()
+                    .send(
+                        key,
+                        TtyOutputCommand::Features {
+                            extended_keys: false,
+                            focus_events: false,
+                        },
+                    );
+                let expected = if capability.is_empty() {
+                    b"".as_slice()
+                } else {
+                    b"\x1b[?7727h"
+                };
+                assert_eq!(fixture.bytes(key), expected);
+            }
+        }
+    }
+
+    mod output_families {
+        use crate::client::test_support::ClientFixture;
+        use crate::emulator::drawing_context::DrawingContext;
+        use crate::emulator::screen::{Screen, ScreenMode};
+        use crate::emulator::screen_output::{CellStyle, ScreenOutputCommand};
+        use crate::emulator::test_support::screen_output::clear_with;
+        use crate::kernel::attributes::CellAttributes;
+        use crate::kernel::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
+        use crate::kernel::colour::Colour;
+        use crate::kernel::geometry::Size;
+        use crate::kernel::model_key::ClientKey;
+        use crate::text::utf8::Utf8Char;
+        use crate::tty::test_support::term_caps;
+        use crate::tty::{TtyFlags, TtyOutputCommand};
+
+        fn fixture(capabilities: &[&[u8]]) -> (ClientFixture, ClientKey) {
+            let fixture = ClientFixture::new();
+            let key = fixture.terminal_client(b"tty-deadline-test");
+            let extended_keys = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
+            let globals = fixture
+                .mux()
+                .globals();
+            let options = globals.global_options();
+            options
+                .borrow_mut()
+                .set_default(extended_keys, None);
+            let mut term = Box::new(term_caps::unregistered(b"test"));
+            for capability in capabilities {
+                term.apply(capability, false);
+            }
+            fixture.with_tty(key, |tty| tty.install_term(term));
+            (fixture, key)
+        }
+
+        fn send(fixture: &ClientFixture, key: ClientKey, command: TtyOutputCommand<'_>) {
+            let clients = fixture.borrow();
+            clients
+                .output()
+                .send(key, command);
+        }
+
+        fn bytes(fixture: &ClientFixture, key: ClientKey) -> Vec<u8> {
+            fixture.bytes(key)
+        }
+
+        /// Given output at the redraw budget, when checked, then blocking discards once and rejects later bytes.
+        #[test]
+        fn reaching_the_output_budget_blocks_and_discards_pending_bytes() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().expect("TTY block runtime");
+            let _entered = runtime.enter();
+            let (fixture, key) = fixture(&[]);
+            let clients = fixture.borrow();
+            fixture.with_tty(key, |tty| {
+                tty.set_size(
+                    Size {
                         width: 1,
                         height: 1,
                     },
                     Size::default(),
                 );
             });
-            for command in [TtyOutputCommand::RepeatRequests(31, true), TtyOutputCommand::ClipboardQuery] {
-                assert_eq!(
-                    clients
-                        .output()
-                        .send(key, command),
-                    0
-                );
-            }
-            fixture.with_registered_tty(|tty| tty.insert_flags(TtyFlags::STARTED));
-            for (command, expected) in [
-                (TtyOutputCommand::RepeatRequests(31, false), 1),
-                (TtyOutputCommand::RepeatRequests(61, false), 0),
-                (TtyOutputCommand::RepeatRequests(61, true), 1),
-                (TtyOutputCommand::ClipboardQuery, 1),
-                (TtyOutputCommand::ClipboardQuery, 0),
-            ] {
-                assert_eq!(
-                    clients
-                        .output()
-                        .send(key, command),
-                    expected
-                );
-            }
-            assert_eq!(crate::tty::test_support::tty_bytes(core, key), b"M;?;");
+            send(&fixture, key, TtyOutputCommand::Bytes(b"12345678"));
+            // When / Then
             assert_eq!(
                 clients
                     .output()
                     .send(key, TtyOutputCommand::Block),
                 0
             );
-            clients
-                .output()
-                .send(key, TtyOutputCommand::Bytes(b"123456789"));
+            fixture.with_tty(key, |tty| {
+                assert!(
+                    !tty.flags()
+                        .contains(TtyFlags::BLOCK)
+                );
+            });
+            send(&fixture, key, TtyOutputCommand::Bytes(b"9"));
             assert_eq!(
                 clients
                     .output()
                     .send(key, TtyOutputCommand::Block),
                 1
             );
+            fixture.with_tty(key, |tty| {
+                assert!(
+                    tty.flags()
+                        .contains(TtyFlags::BLOCK)
+                );
+                assert_eq!(tty.output_len(), 0, "blocking retained pending output");
+            });
+            send(&fixture, key, TtyOutputCommand::Bytes(b"later"));
+            assert_eq!(bytes(&fixture, key), b"", "blocked output was sent");
+            clients.with_clients(|clients| {
+                assert_eq!(
+                    clients
+                        .client(key)
+                        .unwrap()
+                        .discarded(),
+                    9
+                );
+            });
+            send(&fixture, key, TtyOutputCommand::BlockExpired);
+            clients.with_clients(|clients| {
+                assert_eq!(
+                    clients
+                        .client(key)
+                        .unwrap()
+                        .discarded(),
+                    14
+                );
+            });
+        }
+
+        /// Given NO_BLOCK with queued output, when drained and checked, then normal blocking becomes eligible again.
+        #[test]
+        fn no_block_lasts_only_until_output_drains() {
+            // Given
+            let (fixture, key) = fixture(&[]);
+            let clients = fixture.borrow();
+            fixture.with_tty(key, |tty| {
+                tty.set_size(
+                    Size {
+                        width: 1,
+                        height: 1,
+                    },
+                    Size::default(),
+                );
+                tty.insert_flags(TtyFlags::NO_BLOCK);
+            });
+            send(&fixture, key, TtyOutputCommand::Bytes(b"123456789"));
+            // When / Then
             assert_eq!(
                 clients
                     .output()
                     .send(key, TtyOutputCommand::Block),
                 0
             );
-            fixture.with_registered_tty(|tty| {
+            assert_eq!(bytes(&fixture, key), b"123456789", "NO_BLOCK discarded output");
+            assert_eq!(
+                clients
+                    .output()
+                    .send(key, TtyOutputCommand::Block),
+                0
+            );
+            fixture.with_tty(key, |tty| {
                 assert!(
-                    tty.flags()
-                        .contains(TtyFlags::BLOCK)
-                )
+                    !tty.flags()
+                        .contains(TtyFlags::NO_BLOCK)
+                );
             });
         }
 
+        /// Given repeated attributes and a padding cell, only the first attributes and real cells are emitted.
         #[test]
-        fn client_output_commits_effects_in_order_and_preserves_results() {
-            redraw_precedes_block_deadline();
-            pane_damage_precedes_return();
-            request_and_block_results();
+        fn repeated_cells_reuse_attributes_and_padding_emits_nothing() {
+            let (fixture, key) = fixture(&[b"bold=B", b"sgr0=R"]);
+            let cell = Cell {
+                character: Utf8Char::from_byte(b'x'),
+                attributes: CellAttributes::BRIGHT,
+                ..GRID_DEFAULT_CELL
+            };
+            let padding = Cell {
+                flags: CellFlags::PADDING,
+                ..cell
+            };
+
+            for cell in [&cell, &padding, &cell] {
+                send(&fixture, key, TtyOutputCommand::Cell(cell, CellStyle::default()));
+            }
+
+            assert_eq!(bytes(&fixture, key), b"RBxx");
+        }
+
+        /// Given a full-width pane, line and area erasure retain the cheapest terminal capabilities.
+        #[test]
+        fn pane_line_and_area_erasure_keep_their_transcript() {
+            let (fixture, key) = fixture(&[b"cup=C%p1%d,%p2%d;", b"el=end", b"el1=start", b"ed=area"]);
+            fixture.with_tty(key, |tty| {
+                tty.set_size(
+                    Size {
+                        width: 80,
+                        height: 3,
+                    },
+                    Size::default(),
+                );
+            });
+            let mut screen = Screen::default();
+            screen.init(
+                fixture
+                    .emulator()
+                    .screen_resources(),
+                80,
+                3,
+                0,
+            );
+            let mut context = DrawingContext::default();
+            context.capture_drawing_state(&screen);
+            *context.defaults_mut() = GRID_DEFAULT_CELL;
+            clear_with(&mut context, Colour::Default);
+            context
+                .visible_rect_mut()
+                .size = Size {
+                width: 80,
+                height: 3,
+            };
+            send(&fixture, key, TtyOutputCommand::Cursor(2, 1));
+
+            send(&fixture, key, TtyOutputCommand::Command(ScreenOutputCommand::ClearCharacters(3), &context));
+            send(&fixture, key, TtyOutputCommand::Command(ScreenOutputCommand::ClearScreen, &context));
+
+            assert_eq!(bytes(&fixture, key), b"C1,2;C0,2;start\rarea");
+        }
+
+        /// Given mouse-mode changes, repeated requests emit no duplicate mode transitions.
+        #[test]
+        fn mouse_mode_transitions_are_cached() {
+            let (fixture, key) = fixture(&[b"kmous=mouse"]);
+            let mode = ScreenMode::CURSOR | ScreenMode::MOUSE_BUTTON;
+
+            send(&fixture, key, TtyOutputCommand::Mode(mode, None));
+            send(&fixture, key, TtyOutputCommand::Mode(mode, None));
+            send(&fixture, key, TtyOutputCommand::Mode(ScreenMode::CURSOR, None));
+
+            assert_eq!(
+                bytes(&fixture, key),
+                b"\x1b[?1006l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006h\x1b[?1000h\x1b[?1002h\x1b[?1006l\x1b[?1000l\x1b[?1002l\x1b[?1003l"
+            );
+        }
+    }
+
+    mod accounting {
+        use crate::client::test_support::ClientFixture;
+        use crate::tty::test_support::tty_state;
+        use crate::tty::{TtyFlags, TtyOutputCommand};
+        use std::fs::{File, OpenOptions};
+        use std::io::{Read, Seek, SeekFrom};
+
+        /// A seekable output log stored under the crate's disposable test directory.
+        fn output_log() -> File {
+            let directory = soma_test_harness::repo_root().join("_ref/tmp");
+            std::fs::create_dir_all(&directory).expect("create output pin directory");
+            let path = directory.join(format!("tty-output-pin-{}.log", std::process::id()));
+            let mut options = OpenOptions::new();
+            options
+                .create_new(true)
+                .read(true)
+                .write(true);
+            let file = options
+                .open(&path)
+                .expect("open output pin");
+            std::fs::remove_file(path).expect("unlink owned output pin");
+            file
+        }
+
+        /// Given raw bytes including NUL and non-UTF-8, when queued, then all bytes are accounted and logged.
+        #[test]
+        fn queued_bytes_are_written_and_logged_without_string_truncation() {
+            // Given
+            let fixture = ClientFixture::new();
+            let key = fixture.terminal_client(b"tty-deadline-test");
+            let clients = fixture.borrow();
+            let mut log = output_log();
+            tty_state::set_tty_log(
+                clients.tty(),
+                Some(
+                    log.try_clone()
+                        .expect("clone output log"),
+                ),
+            );
+            let bytes = b"first\0\xffsecond";
+            // When
+            clients
+                .output()
+                .send(key, TtyOutputCommand::Bytes(bytes));
+            // Then
+            let counts = clients.with_clients(|clients| {
+                let client = clients
+                    .client(key)
+                    .unwrap();
+                (client.written(), client.discarded())
+            });
+            assert_eq!(counts, (bytes.len(), 0), "queued accounting changed");
+            assert_eq!(fixture.with_tty(key, |tty| tty.output_len()), bytes.len(), "queued byte count changed");
+            log.seek(SeekFrom::Start(0))
+                .expect("rewind output log");
+            let mut logged = Vec::new();
+            log.read_to_end(&mut logged)
+                .expect("read output log");
+            assert_eq!(logged, bytes, "file logging must retain NUL and non-UTF-8 bytes");
+        }
+
+        /// Given blocked output and a borrowed log, when bytes arrive, then only the terminal discard count changes.
+        #[test]
+        fn blocked_bytes_never_touch_client_accounting_or_logs() {
+            // Given
+            let fixture = ClientFixture::new();
+            let key = fixture.terminal_client(b"tty-deadline-test");
+            let clients = fixture.borrow();
+            fixture.with_tty(key, |tty| tty.insert_flags(TtyFlags::BLOCK));
+            // When: an attempted file-log borrow would panic while this borrow is held.
+            {
+                let tty_state = clients.tty();
+                let _log = tty_state::tty_log(tty_state).borrow_mut();
+                clients
+                    .output()
+                    .send(key, TtyOutputCommand::Bytes(b"discarded\0\xff"));
+            }
+            // Then
+            let counts = clients.with_clients(|clients| {
+                let client = clients
+                    .client(key)
+                    .unwrap();
+                (client.written(), client.discarded())
+            });
+            assert_eq!(counts, (0, 0), "blocked bytes reached client accounting");
+            assert_eq!(fixture.with_tty(key, |tty| tty.output_len()), 0, "blocked bytes were queued");
+            clients
+                .output()
+                .send(key, TtyOutputCommand::BlockExpired);
+            assert_eq!(
+                clients.with_clients(|clients| clients
+                    .client(key)
+                    .unwrap()
+                    .discarded()),
+                11,
+                "terminal discard count changed"
+            );
+        }
+
+        /// Given a borrowed file log, when output reaches it, then queueing and written accounting already happened.
+        #[test]
+        fn queue_and_written_accounting_precede_file_logging() {
+            // Given
+            let fixture = ClientFixture::new();
+            let key = fixture.terminal_client(b"tty-deadline-test");
+            let clients = fixture.borrow();
+            // When
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let tty_state = clients.tty();
+                let _log = tty_state::tty_log(tty_state).borrow_mut();
+                clients
+                    .output()
+                    .send(key, TtyOutputCommand::Bytes(b"ordered"));
+            }));
+            // Then
+            assert!(result.is_err(), "file log was not borrowed at the original logging boundary");
+            assert_eq!(fixture.with_tty(key, |tty| tty.output_len()), 7, "file logging preceded queueing");
+            let written = clients.with_clients(|clients| {
+                clients
+                    .client(key)
+                    .unwrap()
+                    .written()
+            });
+            assert_eq!(written, 7, "file logging preceded written accounting");
+        }
+    }
+
+    mod drawing_capture {
+        use crate::client::test_support::ClientFixture;
+        use crate::emulator::drawing_source::DrawingSource;
+        use crate::emulator::screen::Screen;
+        use crate::emulator::screen_output::CellStyle;
+        use crate::emulator::screen_write::drawing_screen::DrawingScreen;
+        use crate::emulator::test_support::grid::{view_set_cell, view_set_cells, view_set_padding};
+        use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
+        use crate::kernel::colour::{AnsiColour, Colour};
+        use crate::kernel::geometry::{Point, Size};
+        use crate::text::utf8::Utf8Char;
+        use crate::tty::TtyOutputCommand;
+        use crate::tty::test_support::{term_caps, tty};
+
+        /// Given a linked status cell, when drawn from a capture, then its OSC 8 bytes match the live screen.
+        #[test]
+        fn status_capture_draws_like_the_live_screen() {
+            // Given
+            let fixture = ClientFixture::new();
+            let key = fixture.terminal_client(b"tty-deadline-test");
+            let extended_keys = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
+            let globals = fixture
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(extended_keys, None);
+            let mut screen = Screen::default();
+            screen.init(
+                fixture
+                    .emulator()
+                    .screen_resources(),
+                20,
+                1,
+                0,
+            );
+            let links = screen
+                .hyperlinks()
+                .unwrap();
+            let link = links
+                .put(b"https://example.test/status", Some(b"status"))
+                .unwrap();
+            view_set_cell(
+                screen.grid_mut(),
+                0,
+                0,
+                &Cell {
+                    character: Utf8Char::from_byte(b'S'),
+                    link: Some(link),
+                    ..GRID_DEFAULT_CELL
+                },
+            );
+            let drawing = DrawingScreen::capture(&screen, 0, 0);
+            let hyperlinks = screen
+                .hyperlinks()
+                .cloned();
+            let style = CellStyle::default().with_hyperlinks(hyperlinks.as_ref());
+            let mut outputs = Vec::new();
+
+            // When
+            for (source, style) in [(&screen as &dyn DrawingSource, None), (&drawing, Some(style))] {
+                fixture.with_tty(key, |tty| {
+                    *tty = tty::new();
+                    tty.set_client_identity(
+                        fixture
+                            .borrow()
+                            .root(),
+                        key,
+                    );
+                    let mut term = Box::new(term_caps::unregistered(b"test"));
+                    for capability in [
+                        b"cup=\x1b[%i%p1%d;%p2%dH".as_slice(),
+                        b"sgr0=\x1b[0m",
+                        b"el=\x1b[K",
+                        b"Hls=\x1b]8;id=%p1%s;%p2%s\x1b\\\\",
+                    ] {
+                        term.apply(capability, false);
+                    }
+                    tty.install_term(term);
+                    tty.set_size(
+                        Size {
+                            width: 20,
+                            height: 3,
+                        },
+                        tty.cell_pixels(),
+                    );
+                });
+                fixture
+                    .borrow()
+                    .output()
+                    .send(
+                        key,
+                        TtyOutputCommand::DrawLine {
+                            screen: source,
+                            source: Point {
+                                x: 0,
+                                y: 0,
+                            },
+                            count: 20,
+                            destination: Point {
+                                x: 0,
+                                y: 2,
+                            },
+                            style,
+                        },
+                    );
+                outputs.push(fixture.bytes(key));
+            }
+
+            // Then
+            assert_eq!(outputs[0], outputs[1], "status capture changed the terminal bytes");
+            let open_link = b"\x1b]8;id=tmux1;https://example.test/status\x1b\\";
+            assert!(
+                outputs[0]
+                    .windows(open_link.len())
+                    .any(|bytes| bytes == open_link),
+                "live status drawing did not emit its hyperlink: {:?}",
+                outputs[0]
+            );
+        }
+
+        /// Given a line with ASCII, a wide character and colour, when captured, then drawing emits the live bytes.
+        #[test]
+        fn capture_draws_like_the_live_screen() {
+            // Given
+            let fixture = ClientFixture::new();
+            let key = fixture.terminal_client(b"tty-deadline-test");
+            let extended_keys = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
+            let globals = fixture
+                .mux()
+                .globals();
+            let options = globals.global_options();
+            options
+                .borrow_mut()
+                .set_default(extended_keys, None);
+            let mut screen = Screen::default();
+            screen.init(
+                fixture
+                    .emulator()
+                    .screen_resources(),
+                20,
+                3,
+                0,
+            );
+            let grid = screen.grid_mut();
+            view_set_cells(grid, 0, 1, &GRID_DEFAULT_CELL, b"a");
+            view_set_cell(
+                grid,
+                1,
+                1,
+                &Cell {
+                    character: Utf8Char::from_parts("世".as_bytes(), 2),
+                    ..GRID_DEFAULT_CELL
+                },
+            );
+            view_set_padding(grid, 2, 1, Colour::Default);
+            view_set_cell(
+                grid,
+                3,
+                1,
+                &Cell {
+                    character: Utf8Char::from_byte(b'R'),
+                    foreground: Colour::Basic(AnsiColour::Red),
+                    ..GRID_DEFAULT_CELL
+                },
+            );
+            let drawing = DrawingScreen::capture(&screen, 1, 1);
+            let mut outputs = Vec::new();
+
+            // When
+            for source in [&screen as &dyn DrawingSource, &drawing] {
+                fixture
+                    .borrow()
+                    .with_clients_mut(|clients| {
+                        clients
+                            .client_mut(key)
+                            .unwrap()
+                            .mark_utf8();
+                    });
+                fixture.with_tty(key, |tty| {
+                    *tty = tty::new();
+                    tty.set_client_identity(
+                        fixture
+                            .borrow()
+                            .root(),
+                        key,
+                    );
+                    let mut term = Box::new(term_caps::unregistered(b"test"));
+                    for capability in [
+                        b"cup=\x1b[%i%p1%d;%p2%dH".as_slice(),
+                        b"setaf=\x1b[3%p1%dm",
+                        b"sgr0=\x1b[0m",
+                        b"el=\x1b[K",
+                        b"colors=8",
+                    ] {
+                        term.apply(capability, false);
+                    }
+                    tty.install_term(term);
+                    tty.set_size(
+                        Size {
+                            width: 20,
+                            height: 3,
+                        },
+                        tty.cell_pixels(),
+                    );
+                });
+                let output = fixture
+                    .borrow()
+                    .output();
+                output.send(
+                    key,
+                    TtyOutputCommand::DrawLine {
+                        screen: source,
+                        source: Point {
+                            x: 0,
+                            y: 1,
+                        },
+                        count: 20,
+                        destination: Point {
+                            x: 0,
+                            y: 1,
+                        },
+                        style: None,
+                    },
+                );
+                outputs.push(fixture.bytes(key));
+            }
+
+            // Then
+            assert_eq!(outputs[0], outputs[1], "captured drawing changed the terminal bytes");
+            assert!(
+                outputs[0]
+                    .windows("a世".len())
+                    .any(|bytes| bytes == "a世".as_bytes()),
+                "live drawing did not emit the wide character: {:?}",
+                outputs[0]
+            );
+            assert!(
+                outputs[0]
+                    .windows(5)
+                    .any(|bytes| bytes == b"\x1b[31m"),
+                "live drawing did not emit red: {:?}",
+                outputs[0]
+            );
         }
     }
 
     mod client_view_values {
         use super::super::Client;
-        use crate::emulator::screen::{ProgressBar, ProgressBarState};
         use crate::kernel::colour::{Colour, ThemeColour};
         use crate::kernel::theme::ClientTheme;
-        use crate::ui::client_view::ClientViewState;
-        use bstr::{BStr, BString};
 
         #[test]
         fn default_matches_empty_client_terminal_values() {
@@ -1885,49 +2858,6 @@ mod tests {
             assert_eq!(client.theme(), ClientTheme::THEME_UNKNOWN);
             assert_eq!(client.theme_colours(), &[Colour::Default; ThemeColour::COUNT]);
             assert_eq!(client.format_cycle_deadline_order(), None);
-        }
-
-        #[test]
-        fn title_progress_and_theme_round_trip_without_output() {
-            let mut client = Client::empty();
-            let mut view = ClientViewState::default();
-
-            assert_eq!(view.set_title(BString::from(b"title\xff")), BStr::new(b"title\xff"));
-            assert_eq!(view.title(), Some(BStr::new(b"title\xff")));
-            assert_eq!(view.set_title(BString::default()), BStr::new(b""));
-            assert_eq!(view.title(), Some(BStr::new(b"")));
-            view.clear_title();
-            assert_eq!(view.title(), None);
-
-            view.set_progress_bar(ProgressBar {
-                state: ProgressBarState::PROGRESS_BAR_NORMAL,
-                progress: 137,
-            });
-            assert_eq!(
-                view.progress_bar()
-                    .state,
-                ProgressBarState::PROGRESS_BAR_NORMAL
-            );
-            assert_eq!(
-                view.progress_bar()
-                    .progress,
-                137
-            );
-
-            client.set_theme(ClientTheme::THEME_DARK);
-            client.set_theme_colours([Colour::Default; ThemeColour::COUNT]);
-            client.set_theme_colour(ThemeColour::Blue, Colour::Unset);
-            assert_eq!(client.theme(), ClientTheme::THEME_DARK);
-            for colour in ThemeColour::ALL {
-                assert_eq!(
-                    client.theme_colours()[colour.index()],
-                    if colour == ThemeColour::Blue {
-                        Colour::Unset
-                    } else {
-                        Colour::Default
-                    }
-                );
-            }
         }
 
         #[test]
@@ -1952,7 +2882,7 @@ mod tests {
     mod colour_escape {
         use super::super::{Client, Colour, ColourEscapeFacts, ThemeColour, TtyFlags};
         use crate::tty::features::{TerminalFeatures, tty_parse_features};
-        use crate::tty::term::TermCaps;
+        use crate::tty::test_support::term_caps;
 
         #[test]
         fn facts_keep_the_opened_term_gate_and_same_client_theme() {
@@ -1970,7 +2900,7 @@ mod tests {
                 theme_colours[ThemeColour::Red.index()] = Colour::Unset;
                 client.set_theme_colours(theme_colours);
                 if has_term {
-                    let mut term = Box::new(TermCaps::new(b"colour", None));
+                    let mut term = Box::new(term_caps::unregistered(b"colour"));
                     let mut enabled = TerminalFeatures::empty();
                     if !features.is_empty() {
                         tty_parse_features(features, b",", &mut enabled, None);
@@ -2330,35 +3260,24 @@ mod tests {
     }
 
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::app::test_support::connect_client;
-    use crate::client::file::{ClientFiles, FileScope};
-    use crate::client::test_support;
-    use crate::client::{ClientView, KeyEvent};
-    use crate::command::interaction::key_dispatch::server_client_handle_key;
-    use crate::control::ControlClients;
-    use crate::kernel::DeferredFree;
-    use crate::language::CmdList;
-    use crate::runtime::witness::Descriptor;
-    use crate::server::ServerActions;
-    use crate::ui::prompt::Prompt;
+    use crate::client::ClientView;
+    use crate::client::file::ClientFiles;
+    use crate::client::test_support::ClientFixture;
     use soma_tmux_ipc::MessageType;
-    use std::rc::Rc;
-    use test_support::register_test_client;
 
     mod visible_flags {
-        use crate::client::test_support;
+        use super::ClientFixture;
         use crate::kernel::client_flags::ClientFlags;
 
         /// Given only internal flags, when rendered for users, then no label or separator is emitted.
         #[test]
         fn internal_flags_produce_an_empty_description() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let key = test_support::register_test_client_with_flags(&core, b"flags", ClientFlags::EXIT);
+            let fixture = ClientFixture::new();
+            let key = fixture.client_with(b"flags", ClientFlags::EXIT, None);
             // When
-            let flags = core
-                .client_borrow()
+            let flags = fixture
+                .borrow()
                 .with_clients(|clients| {
                     clients
                         .client(key)
@@ -2372,15 +3291,15 @@ mod tests {
 
     #[test]
     fn user_visible_client_flags_keep_tmux_order_and_spelling() {
-        let core = crate::app::core::test_support::test_core();
+        let fixture = ClientFixture::new();
         let initial = ClientFlags::ATTACHED
             | ClientFlags::CONTROL
             | ClientFlags::CONTROL_PAUSE_AFTER
             | ClientFlags::READ_ONLY
             | ClientFlags::UTF8;
-        let key = test_support::register_test_client_with_flags(&core, b"flags", initial);
-        let flags = core
-            .client_borrow()
+        let key = fixture.client_with(b"flags", initial, None);
+        let flags = fixture
+            .borrow()
             .with_clients_mut(|clients| {
                 let client = clients
                     .client_mut(key)
@@ -2402,368 +3321,11 @@ mod tests {
     }
 
     #[test]
-    fn pause_age_is_independent_of_protocol_state() {
-        let core = crate::app::core::test_support::test_core();
-        let store = core
-            .control_borrow()
-            .store();
-        let key = register_test_client(&core, b"pause-age");
-        let client = ClientView::new(core.client_borrow(), key);
-        client.update(|client| client.pause_age = 12_000);
-        assert_eq!(client.read(Client::pause_age), 12_000);
-        assert!(!store.contains(key));
-        store.install(key, Default::default());
-        assert_eq!(client.read(Client::pause_age), 12_000);
-        client.update(|client| client.pause_age = u32::MAX);
-        assert!(store.contains(key));
-        drop(
-            store
-                .take(key)
-                .unwrap(),
-        );
-        assert_eq!(client.read(Client::pause_age), u32::MAX);
-        client.update(|client| client.pause_age = 0);
-        assert_eq!(client.read(Client::pause_age), 0);
-        assert!(!store.contains(key));
-    }
-
-    #[test]
     fn client_flags_keep_wire_bits_and_unknown_bits() {
         assert_eq!(ClientFlags::TERMINAL.bits(), 0x1);
         assert_eq!(ClientFlags::REDRAW_SCROLLBARS.bits(), 0x80000000);
         assert_eq!(ClientFlags::NO_DETACH_ON_DESTROY.bits(), 0x8000000000);
         assert_eq!(ClientFlags::from_bits_retain(u64::MAX).bits(), u64::MAX);
-    }
-
-    mod owner_teardown {
-        use super::*;
-        use crate::ui::prompt::options::PromptOptions;
-        use std::cell::RefCell;
-        use std::io::{ErrorKind, Read};
-        use std::os::unix::net::UnixStream;
-
-        /// Given live control/identify descriptors, a registered term and a leased key table,
-        /// when deferred removal releases the owner, then all are released before the prompt callback can reenter.
-        #[test]
-        fn dropping_a_client_owner_releases_control_descriptors_term_and_key_table_before_prompt() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let root = crate::app::core::test_support::test_core();
-            let core = root.shared_state();
-            let clients = core.client_borrow();
-            let mux = core.mux_borrow();
-            let globals = mux.globals();
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_default(crate::config::options::OptionDef::find(b"extended-keys").unwrap(), None);
-            let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
-            let (socket, _peer) = UnixStream::pair().unwrap();
-            let key = connect_client(&core, &mut driver, socket.into());
-            let client = ClientView::new(clients, key);
-            client.update(|client| {
-                let peer = client
-                    .peer_identity
-                    .take_peer()
-                    .expect("accepted client missing peer");
-                assert_eq!(client.peer_id(), None);
-                assert!(
-                    client
-                        .peer_identity
-                        .take_peer()
-                        .is_none()
-                );
-                let id = peer.id();
-                client
-                    .peer_identity
-                    .set_peer(peer);
-                assert_eq!(client.peer_id(), Some(id));
-            });
-            let log = Rc::new(RefCell::new(Vec::new()));
-
-            let mut probes = Vec::new();
-            for _ in 0..2 {
-                let (stdin, stdin_peer) = UnixStream::pair().unwrap();
-                let (stdout, stdout_peer) = UnixStream::pair().unwrap();
-                client.update(|client| {
-                    client
-                        .identified()
-                        .replace_stdin(Some(Descriptor::owned(stdin.into())));
-                    client
-                        .identified()
-                        .replace_stdout(Some(Descriptor::owned(stdout.into())));
-                });
-                probes.extend([stdin_peer, stdout_peer]);
-                if probes.len() == 2 {
-                    ControlClients::new(core.control_borrow())
-                        .context(key)
-                        .start();
-                }
-            }
-            for probe in &mut probes {
-                probe
-                    .set_nonblocking(true)
-                    .unwrap();
-                assert_eq!(
-                    probe
-                        .read(&mut [0])
-                        .unwrap_err()
-                        .kind(),
-                    ErrorKind::WouldBlock
-                );
-            }
-            let term = crate::server::client_terminal::create_term(
-                core.server_borrow(),
-                key,
-                b"owner-drop",
-                &[BString::from(b"clear=clear"), BString::from(b"cup=cursor")],
-            )
-            .unwrap();
-            let term_id = term
-                .term_id()
-                .unwrap();
-            client.update(|client| {
-                client
-                    .tty_mut()
-                    .install_term(term)
-            });
-            let commands = Rc::new(CmdList::new(
-                clients
-                    .queue()
-                    .list_groups(),
-                mux.widths(),
-            ));
-            let command_lease = Rc::downgrade(&commands);
-            clients
-                .bindings()
-                .add(
-                    core.format_borrow()
-                        .characters(),
-                    b"owner-drop",
-                    Key::from_char('x'),
-                    None,
-                    false,
-                    Some(commands.clone()),
-                );
-            client.set_key_table(Some(b"owner-drop"));
-
-            let callback_core = core.clone();
-            let callback_log = Rc::clone(&log);
-            // A bare owner drop runs no prompt `on_free`; the prompt's capture release marks its drop.
-            let callbacks = crate::app::test_support::prompt_release_witness(move || {
-                assert!(
-                    callback_core
-                        .client_borrow()
-                        .with_clients(|clients| {
-                            clients
-                                .client(key)
-                                .is_none()
-                        })
-                );
-                callback_core
-                    .mux_borrow()
-                    .with_registry(|_| ());
-                // These are observations at the callback boundary, not FD close callbacks:
-                // no total order between the preceding releases is inferred from this log.
-                for (probe, name) in probes
-                    .iter_mut()
-                    .zip([
-                        "control stdin closed",
-                        "control stdout closed",
-                        "identified stdin closed",
-                        "identified stdout closed",
-                    ])
-                {
-                    assert_eq!(
-                        probe
-                            .read(&mut [0])
-                            .unwrap(),
-                        0,
-                        "{name}"
-                    );
-                    callback_log
-                        .borrow_mut()
-                        .push(name);
-                }
-                let tty = callback_core
-                    .client_borrow()
-                    .tty();
-                assert!(
-                    !tty.terms_newest_first()
-                        .contains(&term_id)
-                );
-                callback_log
-                    .borrow_mut()
-                    .push("term unregistered");
-                assert_eq!(Rc::strong_count(&commands), 1, "client retained its key table");
-                callback_log
-                    .borrow_mut()
-                    .push("key table released");
-                callback_log
-                    .borrow_mut()
-                    .push("prompt capture released");
-            });
-            let prompt = Prompt::new(
-                core.ui_borrow()
-                    .prompt(),
-                PromptOptions {
-                    continuation: Some(callbacks),
-                    ..PromptOptions::default()
-                },
-            );
-            core.ui_borrow()
-                .with_client_view_mut(key, |view| view.install_prompt(prompt))
-                .unwrap();
-            clients.with_clients_mut(|clients| {
-                assert!(clients.detach_client(key));
-            });
-            client.release();
-            assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(0));
-            // Removing a table resets active clients only; the detached owner keeps its last lease.
-            crate::client::remove_key_table(clients, b"owner-drop");
-            assert_eq!(command_lease.strong_count(), 2, "detached owner did not retain its binding");
-            assert!(
-                clients
-                    .tty()
-                    .terms_newest_first()
-                    .contains(&term_id)
-            );
-            assert!(
-                log.borrow()
-                    .is_empty()
-            );
-
-            driver.dispatch_deferred_frees();
-
-            assert_eq!(
-                *log.borrow(),
-                [
-                    "control stdin closed",
-                    "control stdout closed",
-                    "identified stdin closed",
-                    "identified stdout closed",
-                    "term unregistered",
-                    "key table released",
-                    "prompt capture released",
-                ]
-            );
-        }
-
-        /// Given an installed control slot and pending identified descriptors, when the client drops
-        /// directly, then both descriptors close; no per-state Drop witness exposes their relative order.
-        #[test]
-        fn dropping_a_client_with_an_installed_control_slot_closes_identified_descriptors() {
-            let mut client = Client::empty();
-            let core = crate::app::core::test_support::test_core();
-            let key = register_test_client(&core, b"control-slot");
-            let store = core
-                .control_borrow()
-                .store();
-            store.install(key, Default::default());
-            assert!(store.contains(key));
-            let (stdin, stdin_peer) = UnixStream::pair().unwrap();
-            let (stdout, stdout_peer) = UnixStream::pair().unwrap();
-            client
-                .identified()
-                .replace_stdin(Some(Descriptor::owned(stdin.into())));
-            client
-                .identified()
-                .replace_stdout(Some(Descriptor::owned(stdout.into())));
-            let mut probes = [stdin_peer, stdout_peer];
-            for probe in &mut probes {
-                probe
-                    .set_nonblocking(true)
-                    .unwrap();
-                assert_eq!(
-                    probe
-                        .read(&mut [0])
-                        .unwrap_err()
-                        .kind(),
-                    ErrorKind::WouldBlock
-                );
-            }
-
-            drop(store.take(key));
-            drop(client);
-
-            // EOF proves ownership was released, not that state dropped before each descriptor.
-            for probe in &mut probes {
-                assert_eq!(
-                    probe
-                        .read(&mut [0])
-                        .unwrap(),
-                    0
-                );
-            }
-        }
-
-        /// Given an unpinned retained owner with a prompt, when deferred free runs,
-        /// then owner callbacks run after removal with both registries and command state borrowable.
-        #[test]
-        fn deferred_free_drops_the_owner_outside_registry_and_command_guards() {
-            let core = crate::app::core::test_support::test_core();
-            let key = register_test_client(&core, b"deferred-drop");
-            let log = Rc::new(RefCell::new(Vec::new()));
-            let callback_core = core.shared_state();
-            let callback_log = Rc::clone(&log);
-            // A bare owner drop runs no prompt `on_free`; the prompt's capture release marks its drop.
-            let callbacks = crate::app::test_support::prompt_release_witness(move || {
-                assert!(
-                    callback_core
-                        .client_borrow()
-                        .with_clients(|clients| {
-                            clients
-                                .client(key)
-                                .is_none()
-                        })
-                );
-                callback_core
-                    .mux_borrow()
-                    .with_registry(|_| ());
-                let _ = callback_core
-                    .command_borrow()
-                    .command_state();
-                assert_eq!(
-                    callback_core
-                        .ui_borrow()
-                        .with_client_view(key, |_| ()),
-                    None,
-                    "view removed before drop"
-                );
-                callback_log
-                    .borrow_mut()
-                    .push("owner prompt capture released");
-            });
-            let ui = core.ui_borrow();
-            let prompt = Prompt::new(
-                ui.prompt(),
-                PromptOptions {
-                    continuation: Some(callbacks),
-                    ..PromptOptions::default()
-                },
-            );
-            ui.with_client_view_mut(key, |view| view.install_prompt(prompt))
-                .unwrap();
-            core.client_borrow()
-                .with_clients_mut(|clients| assert!(clients.detach_client(key)));
-            ClientView::new(core.client_borrow(), key).release();
-            let mut cutoff = core.deferred_free_turn_cutoff(64);
-            assert_eq!(core.pop_deferred_free(&mut cutoff), Some(DeferredFree::Client(key)));
-            assert!(
-                log.borrow()
-                    .is_empty()
-            );
-
-            crate::server::client_lifecycle::free_deferred(core.server_borrow(), key);
-
-            assert_eq!(*log.borrow(), ["owner prompt capture released"]);
-            assert!(
-                ui.views()
-                    .take(key)
-                    .is_none(),
-                "companion can only be taken once"
-            );
-        }
     }
 
     mod registration {
@@ -2773,17 +3335,17 @@ mod tests {
         #[test]
         fn fixtures_preserve_empty_and_raw_names_without_attachment_effects() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = test_support::session(&core, b"fixture-session");
+            let fixture = ClientFixture::new();
+            let session = fixture.session(b"fixture-session");
             let flags = ClientFlags::CONTROL | ClientFlags::READ_ONLY;
             for name in [b"".as_slice(), b"client-\xff"] {
                 for session in [None, Some(session)] {
                     // When
-                    let key =
-                        test_support::register_test_client_with_flags_and_session(&core, name, flags, session);
+                    let key = fixture.client_with(name, flags, session);
 
                     // Then
-                    core.client_borrow()
+                    fixture
+                        .borrow()
                         .with_clients(|clients| {
                             let client = clients
                                 .client(key)
@@ -2805,9 +3367,9 @@ mod tests {
         #[test]
         fn switches_record_the_previous_session_and_detach_clears_history() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let first = test_support::session(&core, b"first");
-            let second = test_support::session(&core, b"second");
+            let fixture = ClientFixture::new();
+            let first = fixture.session(b"first");
+            let second = fixture.session(b"second");
             let mut client = Client::empty();
 
             // When / Then
@@ -2827,127 +3389,6 @@ mod tests {
                     .contains(ClientFlags::FOCUSED),
                 "attachment did not restore focus"
             );
-        }
-
-        /// Given only detached clients, when counted, then there are no live attachments.
-        #[test]
-        fn detached_clients_do_not_count() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            crate::control::test_support::queued_client(&core);
-            // When / Then
-            assert_eq!(
-                ServerActions::new(core.server_borrow()).attached_client_count(),
-                0,
-                "detached client contributed"
-            );
-        }
-
-        /// Given attached, unattached and stale sessions, when counted, then only a live attachment contributes.
-        #[test]
-        fn unattached_and_stale_sessions_do_not_count() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = test_support::session(&core, b"count");
-            let attached = crate::control::test_support::queued_client(&core);
-            let unattached = crate::control::test_support::queued_client(&core);
-            core.client_borrow()
-                .with_clients_mut(|clients| {
-                    clients
-                        .client_mut(attached)
-                        .unwrap()
-                        .session = Some(session);
-                    let client = clients
-                        .client_mut(unattached)
-                        .unwrap();
-                    client.session = Some(session);
-                    client
-                        .flags
-                        .insert(ClientFlags::UNATTACHED);
-                });
-
-            // When / Then
-            assert_eq!(
-                ServerActions::new(core.server_borrow()).attached_client_count(),
-                1,
-                "unattached client contributed"
-            );
-            core.mux_borrow()
-                .with_registry_mut(|registry| registry.remove_session(session))
-                .unwrap();
-            assert_eq!(
-                ServerActions::new(core.server_borrow()).attached_client_count(),
-                0,
-                "stale session contributed"
-            );
-        }
-    }
-
-    mod key_activity {
-        use super::*;
-        use crate::command::queue::cmdq_next;
-
-        /// Given an attached read-only client, when a mouse key drains, then activity advances before rejection.
-        #[test]
-        fn read_only_mouse_updates_activity_and_preserves_the_previous_time() {
-            // Given
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            let session = test_support::session(&core, b"activity");
-            let key = test_support::register_test_client_with_flags_and_session(
-                &core,
-                b"activity",
-                ClientFlags::READ_ONLY,
-                Some(session),
-            );
-            let previous = Timestamp::new(123, 456_000).unwrap();
-            ClientView::new(core.client_borrow(), key).update(|client| client.touch_activity(previous));
-            let event = KeyEvent {
-                key: Key::MOUSE,
-                ..KeyEvent::default()
-            };
-            server_client_handle_key(core.command_borrow(), key, event, None).unwrap();
-
-            // When
-            assert_eq!(cmdq_next(core.command_borrow(), Some(key), &mut driver.io_context()), 1);
-
-            // Then
-            ClientView::new(core.client_borrow(), key).read(|client| {
-                assert_eq!(
-                    client
-                        .input
-                        .last_activity_time()
-                        .as_second(),
-                    previous.as_second(),
-                    "previous seconds changed"
-                );
-                assert_eq!(
-                    client
-                        .input
-                        .last_activity_time()
-                        .subsec_microsecond(),
-                    previous.subsec_microsecond(),
-                    "previous microseconds changed"
-                );
-                assert!(
-                    client
-                        .activity_time()
-                        .as_second()
-                        > previous.as_second(),
-                    "activity did not advance"
-                );
-                assert!(
-                    (0..1_000_000).contains(
-                        &client
-                            .activity_time()
-                            .subsec_microsecond()
-                    ),
-                    "activity is not in microseconds"
-                );
-            });
         }
     }
 
@@ -2990,9 +3431,9 @@ mod tests {
         /// Output accounting belongs to the terminal; redraw acknowledgements consume only the client charge.
         #[test]
         fn output_charge_and_acknowledgements_keep_component_state_separate() {
-            let core = crate::app::core::test_support::test_core();
-            let key = register_test_client(&core, b"output-\xff");
-            let view = ClientView::new(core.client_borrow(), key);
+            let fixture = ClientFixture::new();
+            let key = fixture.client(b"output-\xff");
+            let view = ClientView::new(fixture.borrow(), key);
             view.update(|client| {
                 client.mark_attached(true);
                 client.request_redraw_of(
@@ -3001,7 +3442,8 @@ mod tests {
             });
 
             assert_eq!(
-                core.client_borrow()
+                fixture
+                    .borrow()
                     .output()
                     .send(key, TtyOutputCommand::Bytes(b"a\0\xffbc")),
                 0
@@ -3093,99 +3535,38 @@ mod tests {
             (message_type, payload)
         }
 
-        /// The deferred lock command reaches the peer with exactly one NUL after terminal suspension.
-        #[test]
-        fn lock_frame_terminates_the_deferred_command_once() {
-            use crate::platform::pty::open_pty;
-            use crate::server::client_loop::server_client_loop;
-            use std::os::unix::net::UnixStream;
-
-            crate::app::driver::run_role(|| async {
-                let root = crate::app::core::test_support::test_core();
-                let core = root.shared_state();
-                crate::command::test_support::initialize_options(&core);
-                let session = test_support::session(&core, b"lock");
-                core.mux_borrow()
-                    .with_registry_mut(|registry| {
-                        let session = registry
-                            .session_mut(session)
-                            .unwrap();
-                        session
-                            .options_mut()
-                            .set_string(b"lock-command", b"vlock", false);
-                    });
-                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
-                let (socket, mut peer) = UnixStream::pair().unwrap();
-                peer.set_nonblocking(true)
-                    .unwrap();
-                let key = connect_client(&core, &mut driver, socket.into());
-                let view = ClientView::new(core.client_borrow(), key);
-                view.update(Client::request_exit);
-                let (_master, slave) = open_pty(None, None)
-                    .unwrap()
-                    .into_parts();
-                test_support::identify_terminal(&core, &mut driver, key, slave);
-                view.update(|client| {
-                    client.apply_flags(ClientFlags::empty(), ClientFlags::EXIT);
-                    client.commit_attachment(None, Some(session));
-                    client
-                        .tty_mut()
-                        .insert_flags(TtyFlags::STARTED);
-                });
-                let peer_id = view
-                    .read(Client::peer_id)
-                    .unwrap();
-
-                ServerActions::new(core.server_borrow()).lock_client(key);
-                server_client_loop(core.server_borrow(), &mut driver.io_context());
-
-                assert!(view.read(|client| {
-                    client
-                        .flags()
-                        .contains(ClientFlags::SUSPENDED)
-                }));
-                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_LOCK), b"vlock\0".to_vec()));
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
-        }
-
         /// Exec sends the command followed by the selected default shell as two literal wire strings.
         #[test]
         fn exec_frame_preserves_command_and_default_shell() {
             use std::os::unix::net::UnixStream;
 
-            crate::app::driver::run_role(|| async {
-                let root = crate::app::core::test_support::test_core();
-                let core = root.shared_state();
-                crate::command::test_support::initialize_options(&core);
-                let globals = core
-                    .mux_borrow()
+            crate::runtime::test_support::run_local(|| async {
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
+                crate::config::test_support::install_non_command_defaults(
+                    clients
+                        .mux()
+                        .globals(),
+                );
+                let globals = clients
+                    .mux()
                     .globals();
                 globals
                     .global_session_options()
                     .borrow_mut()
                     .set_string(b"default-shell", b"/bin/sh", false);
-                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
                 let (socket, mut peer) = UnixStream::pair().unwrap();
                 peer.set_nonblocking(true)
                     .unwrap();
-                let key = connect_client(&core, &mut driver, socket.into());
-                let view = ClientView::new(core.client_borrow(), key);
+                let key = transport.connect(clients, socket.into());
+                let view = ClientView::new(clients, key);
                 let peer_id = view
                     .read(Client::peer_id)
                     .unwrap();
 
                 view.exec(b"cmd");
 
-                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
+                tokio::time::timeout(Duration::from_secs(2), transport.flush_outbound(peer_id))
                     .await
                     .unwrap()
                     .unwrap();
@@ -3193,55 +3574,6 @@ mod tests {
                     read_exit_frame(&mut peer),
                     (u32::from(MessageType::MSG_EXEC), b"cmd\0/bin/sh\0".to_vec())
                 );
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
-        }
-
-        /// Given named flags and retained high bits, when committed, then the peer receives all eight bytes.
-        #[test]
-        fn flags_frame_contains_the_committed_bits() {
-            use std::os::unix::net::UnixStream;
-
-            crate::app::driver::run_role(|| async {
-                // Given
-                let root = crate::app::core::test_support::test_core();
-                let core = root.shared_state();
-                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
-                let (socket, mut peer) = UnixStream::pair().unwrap();
-                peer.set_nonblocking(true)
-                    .unwrap();
-                let key = connect_client(&core, &mut driver, socket.into());
-                let view = ClientView::new(core.client_borrow(), key);
-                view.update(|client| {
-                    client.apply_flags(
-                        ClientFlags::from_bits_retain(1 << 63) | ClientFlags::UTF8,
-                        ClientFlags::empty(),
-                    );
-                });
-                let peer_id = view
-                    .read(Client::peer_id)
-                    .unwrap();
-
-                // When
-                crate::server::client_flags::set_flags(core.server_borrow(), key, b"read-only,ignore-size");
-                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                // Then
-                let expected = (1_u64 << 63 | 0x38800)
-                    .to_ne_bytes()
-                    .to_vec();
-                assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_FLAGS), expected));
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
         }
@@ -3251,16 +3583,15 @@ mod tests {
         fn ready_frame_has_no_payload() {
             use std::os::unix::net::UnixStream;
 
-            crate::app::driver::run_role(|| async {
+            crate::runtime::test_support::run_local(|| async {
                 // Given
-                let root = crate::app::core::test_support::test_core();
-                let core = root.shared_state();
-                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
                 let (socket, mut peer) = UnixStream::pair().unwrap();
                 peer.set_nonblocking(true)
                     .unwrap();
-                let key = connect_client(&core, &mut driver, socket.into());
-                let view = ClientView::new(core.client_borrow(), key);
+                let key = transport.connect(clients, socket.into());
+                let view = ClientView::new(clients, key);
                 let peer_id = view
                     .read(Client::peer_id)
                     .unwrap();
@@ -3268,121 +3599,13 @@ mod tests {
                 // When
                 view.send_ready()
                     .unwrap();
-                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
+                tokio::time::timeout(Duration::from_secs(2), transport.flush_outbound(peer_id))
                     .await
                     .unwrap()
                     .unwrap();
 
                 // Then
                 assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_READY), Vec::new()));
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
-        }
-
-        /// Given an identified terminal, when suspended then closed, then both notifications are empty frames.
-        #[test]
-        fn terminal_suspend_and_close_send_empty_frames() {
-            use crate::platform::pty::open_pty;
-            use crate::server::client_loop::server_client_loop;
-            use std::os::unix::net::UnixStream;
-
-            crate::app::driver::run_role(|| async {
-                // Given
-                let root = crate::app::core::test_support::test_core();
-                let core = root.shared_state();
-                crate::command::test_support::initialize_options(&core);
-                let session = test_support::session(&core, b"suspend");
-                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
-                let (socket, mut peer) = UnixStream::pair().unwrap();
-                peer.set_nonblocking(true)
-                    .unwrap();
-                let key = connect_client(&core, &mut driver, socket.into());
-                let view = ClientView::new(core.client_borrow(), key);
-                view.update(Client::request_exit);
-                let (_master, slave) = open_pty(None, None)
-                    .unwrap()
-                    .into_parts();
-                test_support::identify_terminal(&core, &mut driver, key, slave);
-                view.update(|client| {
-                    client.apply_flags(ClientFlags::empty(), ClientFlags::EXIT);
-                    client.commit_attachment(None, Some(session));
-                    client
-                        .tty_mut()
-                        .insert_flags(TtyFlags::STARTED);
-                });
-                let peer_id = view
-                    .read(Client::peer_id)
-                    .unwrap();
-
-                // When
-                ServerActions::new(core.server_borrow()).suspend_client(key);
-                server_client_loop(core.server_borrow(), &mut driver.io_context());
-                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                // Then
-                assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_SUSPEND), Vec::new()));
-
-                // When
-                crate::server::client_terminal::close(core.server_borrow(), key);
-                server_client_loop(core.server_borrow(), &mut driver.io_context());
-                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                // Then
-                assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_EXITED), Vec::new()));
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
-        }
-
-        /// Given a plain detach request, when output is drained, then the session name is sent without UTF-8 conversion.
-        #[test]
-        fn detach_frame_preserves_the_raw_session_name() {
-            use std::os::unix::net::UnixStream;
-
-            crate::app::driver::run_role(|| async {
-                // Given
-                let root = crate::app::core::test_support::test_core();
-                let core = root.shared_state();
-                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
-                let (socket, mut peer) = UnixStream::pair().unwrap();
-                peer.set_nonblocking(true)
-                    .unwrap();
-                let key = connect_client(&core, &mut driver, socket.into());
-                let view = ClientView::new(core.client_borrow(), key);
-                let peer_id = view
-                    .read(Client::peer_id)
-                    .unwrap();
-                view.update(|client| client.request_detach(DetachMode::Detach, BString::from(b"session-\xfe")));
-
-                // When
-                crate::server::client_loop::check_exit(core.server_borrow(), key, false);
-                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                // Then
-                assert_eq!(
-                    read_exit_frame(&mut peer),
-                    (u32::from(MessageType::MSG_DETACH), b"session-\xfe\0".to_vec())
-                );
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
         }
@@ -3392,16 +3615,15 @@ mod tests {
         fn write_stdout_open_frame_includes_the_literal_path() {
             use std::os::unix::net::UnixStream;
 
-            crate::app::driver::run_role(|| async {
+            crate::runtime::test_support::run_local(|| async {
                 // Given
-                let root = crate::app::core::test_support::test_core();
-                let core = root.shared_state();
-                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
                 let (socket, mut peer) = UnixStream::pair().unwrap();
                 peer.set_nonblocking(true)
                     .unwrap();
-                let key = connect_client(&core, &mut driver, socket.into());
-                let view = ClientView::new(core.client_borrow(), key);
+                let key = transport.connect(clients, socket.into());
+                let view = ClientView::new(clients, key);
                 assert!(!view.read(|client| {
                     client
                         .flags()
@@ -3412,14 +3634,14 @@ mod tests {
                     .unwrap();
 
                 // When
-                ClientFiles::new(core.client_borrow()).write(
+                ClientFiles::new(clients).write(
                     Some(key),
                     b"-",
                     rustix::fs::OFlags::APPEND,
                     b"raw\0\xff",
                     false,
                 );
-                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
+                tokio::time::timeout(Duration::from_secs(2), transport.flush_outbound(peer_id))
                     .await
                     .unwrap()
                     .unwrap();
@@ -3430,10 +3652,6 @@ mod tests {
                 expected.extend_from_slice(b"-\0");
                 assert_eq!(kind, u32::from(MessageType::MSG_WRITE_OPEN));
                 assert_eq!(payload, expected);
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
         }
@@ -3444,23 +3662,22 @@ mod tests {
             use crate::client::file::FileOutput;
             use std::os::unix::net::UnixStream;
 
-            crate::app::driver::run_role(|| async {
+            crate::runtime::test_support::run_local(|| async {
                 // Given
-                let root = crate::app::core::test_support::test_core();
-                let core = root.shared_state();
-                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
+                let mut fixture = ClientFixture::new();
+                let (clients, transport) = fixture.split();
                 let (socket, mut peer) = UnixStream::pair().unwrap();
                 peer.set_nonblocking(true)
                     .unwrap();
-                let key = connect_client(&core, &mut driver, socket.into());
-                let view = ClientView::new(core.client_borrow(), key);
+                let key = transport.connect(clients, socket.into());
+                let view = ClientView::new(clients, key);
                 let peer_id = view
                     .read(Client::peer_id)
                     .unwrap();
 
                 // When
-                ClientFiles::new(core.client_borrow()).print_file_bytes(key, FileOutput::Stdout, b"raw\0\xff");
-                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
+                ClientFiles::new(clients).print_file_bytes(key, FileOutput::Stdout, b"raw\0\xff");
+                tokio::time::timeout(Duration::from_secs(2), transport.flush_outbound(peer_id))
                     .await
                     .unwrap()
                     .unwrap();
@@ -3468,244 +3685,6 @@ mod tests {
                 // Then
                 let expected = [1_i32.to_ne_bytes(), 1_i32.to_ne_bytes(), 0_i32.to_ne_bytes()].concat();
                 assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_WRITE_OPEN), expected));
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
-        }
-
-        /// Given undrained control and file output, when exit is repeated then forced,
-        /// then its deadline is unchanged, each exit kind keeps raw wire bytes, and loss clears the reason later.
-        #[test]
-        fn forced_exit_bypasses_control_and_file_drain_without_rearming_or_consuming_the_reason() {
-            use crate::ui::prompt::options::PromptOptions;
-            use crate::ui::prompt::{PromptContinuation, PromptResult, continuation::probe::PromptProbe};
-            use std::cell::RefCell;
-            use std::os::unix::net::UnixStream;
-
-            crate::app::driver::run_role(|| async {
-                let root = crate::app::core::test_support::test_core();
-                let core = root.shared_state();
-                let clients = core.client_borrow();
-                let control = core.control_borrow();
-                let controls = ControlClients::new(control);
-                let store = control.store();
-                let globals = core
-                    .mux_borrow()
-                    .globals();
-                globals
-                    .global_options()
-                    .borrow_mut()
-                    .set_default(crate::config::options::OptionDef::find(b"extended-keys").unwrap(), None);
-                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
-                for expected in [
-                    ExitReply::Exit {
-                        status: 7,
-                        message: Some(BString::from(b"reason-\xff")),
-                    },
-                    ExitReply::Detach {
-                        mode: DetachMode::KillParent,
-                        session: BString::from(b"session-\xfe"),
-                    },
-                    ExitReply::Shutdown,
-                ] {
-                    let (socket, mut peer) = UnixStream::pair().unwrap();
-                    peer.set_nonblocking(true)
-                        .unwrap();
-                    let key = connect_client(&core, &mut driver, socket.into());
-                    let view = ClientView::new(clients, key);
-                    let peer_id = view
-                        .read(Client::peer_id)
-                        .unwrap();
-                    ClientFiles::new(clients).write(
-                        Some(key),
-                        b"/pending-exit",
-                        rustix::fs::OFlags::TRUNC,
-                        b"file bytes\xff",
-                        false,
-                    );
-                    let file = ClientFiles::new(clients).keys(FileScope::Client(key))[0];
-                    assert_eq!(ClientFiles::new(clients).pending_bytes(file), 11);
-                    tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
-                        .await
-                        .unwrap()
-                        .unwrap();
-                    assert_eq!(read_exit_frame(&mut peer).0, u32::from(MessageType::MSG_WRITE_OPEN));
-                    let (control_stdout, _control_peer) = UnixStream::pair().unwrap();
-                    view.update(|client| {
-                        client
-                            .identified()
-                            .replace_stdout(Some(Descriptor::owned(control_stdout.into())));
-                        client.apply_flags(ClientFlags::CONTROL, ClientFlags::empty());
-                        client.set_exit_status(7);
-                        client.exit_with_message(BString::from(b"reason-\xff"));
-                        match &expected {
-                            ExitReply::Exit {
-                                ..
-                            } => {}
-                            ExitReply::Detach {
-                                mode,
-                                session,
-                            } => {
-                                client.request_detach(*mode, session.clone());
-                            }
-                            ExitReply::Shutdown => client.request_shutdown_exit(),
-                        }
-                    });
-                    controls
-                        .context(key)
-                        .start();
-                    controls
-                        .context(key)
-                        .write_fmt(|line| line.bytes(b"control bytes\xff"));
-                    assert!(
-                        !store
-                            .state(key)
-                            .unwrap()
-                            .all_done()
-                    );
-                    let log = Rc::new(RefCell::new(Vec::new()));
-                    let callback_core = core.clone();
-                    let callback_log = Rc::clone(&log);
-                    let callback_expected = expected.clone();
-                    let prompt = Prompt::new(
-                        core.ui_borrow()
-                            .prompt(),
-                        PromptOptions {
-                            continuation: Some(PromptContinuation::Probe(PromptProbe::new(
-                                Box::new(|_, _, _, _| PromptResult::PROMPT_CONTINUE),
-                                Some(Box::new(move || {
-                                    callback_core
-                                        .client_borrow()
-                                        .with_clients(|clients| {
-                                            let client = clients
-                                                .client(key)
-                                                .unwrap();
-                                            assert!(client.teardown_started());
-                                            assert_eq!(client.exit_reply(), &callback_expected);
-                                        });
-                                    callback_log
-                                        .borrow_mut()
-                                        .push("prompt freed before reason cleared");
-                                })),
-                            ))),
-                            ..PromptOptions::default()
-                        },
-                    );
-                    core.ui_borrow()
-                        .with_client_view_mut(key, |view| view.install_prompt(prompt))
-                        .unwrap();
-
-                    crate::server::client_loop::check_exit(core.server_borrow(), key, false);
-                    let revision = core.deadline_revision_cutoff();
-                    assert!(
-                        core.mux_borrow()
-                            .deadlines()
-                            .is_armed(DeadlineOwner::Client(key), DeadlineKind::ClientExit)
-                    );
-                    crate::server::client_loop::check_exit(core.server_borrow(), key, false);
-                    assert_eq!(core.deadline_revision_cutoff(), revision);
-                    // Independently exercise the file wait with the already-armed deadline.
-                    view.update(|client| client.apply_flags(ClientFlags::empty(), ClientFlags::CONTROL));
-                    crate::server::client_loop::check_exit(core.server_borrow(), key, false);
-                    assert_eq!(core.deadline_revision_cutoff(), revision);
-                    assert!(!view.read(|client| {
-                        client
-                            .flags()
-                            .contains(ClientFlags::EXITED)
-                    }));
-                    view.update(|client| client.apply_flags(ClientFlags::CONTROL, ClientFlags::empty()));
-
-                    crate::server::client_loop::check_exit(core.server_borrow(), key, true);
-
-                    assert!(view.read(|client| {
-                        client
-                            .flags()
-                            .contains(ClientFlags::EXITED)
-                    }));
-                    view.read(|client| assert_eq!(client.exit_reply(), &expected));
-                    assert_eq!(ClientFiles::new(clients).pending_bytes(file), 11);
-                    assert!(
-                        !store
-                            .state(key)
-                            .unwrap()
-                            .all_done()
-                    );
-                    let exit_revision = core.deadline_revision_cutoff();
-                    crate::server::client_loop::check_exit(core.server_borrow(), key, true);
-                    assert_eq!(core.deadline_revision_cutoff(), exit_revision);
-                    tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
-                        .await
-                        .unwrap()
-                        .unwrap();
-                    let expected_frame = match &expected {
-                        ExitReply::Exit {
-                            ..
-                        } => {
-                            let mut payload = 7_i32
-                                .to_ne_bytes()
-                                .to_vec();
-                            payload.extend_from_slice(b"reason-\xff\0");
-                            (u32::from(MessageType::MSG_EXIT), payload)
-                        }
-                        ExitReply::Detach {
-                            ..
-                        } => (u32::from(MessageType::MSG_DETACHKILL), b"session-\xfe\0".to_vec()),
-                        ExitReply::Shutdown => (u32::from(MessageType::MSG_SHUTDOWN), Vec::new()),
-                    };
-                    assert_eq!(read_exit_frame(&mut peer), expected_frame, "exit kind {expected:?}");
-                    assert_eq!(
-                        std::io::Read::read(&mut peer, &mut [0])
-                            .unwrap_err()
-                            .kind(),
-                        std::io::ErrorKind::WouldBlock
-                    );
-                    log.borrow_mut()
-                        .push("one raw exit frame sent with reason retained");
-
-                    crate::server::server_client_lost(core.server_borrow(), key);
-
-                    let released = match expected {
-                        ExitReply::Exit {
-                            status,
-                            ..
-                        } => ExitReply::Exit {
-                            status,
-                            message: None,
-                        },
-                        ExitReply::Detach {
-                            mode,
-                            ..
-                        } => ExitReply::Detach {
-                            mode,
-                            session: BString::default(),
-                        },
-                        ExitReply::Shutdown => ExitReply::Shutdown,
-                    };
-                    view.read(|client| assert_eq!(client.exit_reply(), &released));
-                    assert_eq!(
-                        *log.borrow(),
-                        ["one raw exit frame sent with reason retained", "prompt freed before reason cleared"]
-                    );
-                    crate::control::control_lifecycle_dispatch(
-                        control,
-                        driver
-                            .io_context()
-                            .io(),
-                    );
-                    let mut budget = 64;
-                    driver.dispatch_file_work(&mut budget);
-                    assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(0));
-                    let mut cutoff = core.deferred_free_turn_cutoff(64);
-                    assert_eq!(core.pop_deferred_free(&mut cutoff), Some(DeferredFree::Client(key)));
-                    crate::server::client_lifecycle::free_deferred(core.server_borrow(), key);
-                }
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
             })
             .unwrap();
         }
@@ -3840,14 +3819,14 @@ mod tests {
         #[test]
         fn clearing_key_table_keeps_a_callback_snapshot_alive() {
             // Given
-            let _core = crate::app::core::test_support::test_core();
+            let fixture = ClientFixture::new();
             let mut client = Client::empty();
             assert!(
                 client
                     .set_key_table(
                         KeyTableRef::lookup(
-                            _core
-                                .client_borrow()
+                            fixture
+                                .borrow()
                                 .bindings(),
                             b"root",
                             true
@@ -3888,11 +3867,11 @@ mod tests {
         #[test]
         fn initial_delay_applies_only_to_a_new_repeat_sequence() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let clients = core.client_borrow();
-            let mux = core.mux_borrow();
+            let fixture = ClientFixture::new();
+            let clients = fixture.borrow();
+            let mux = fixture.mux();
             let globals = mux.globals();
-            let session = test_support::session(&core, b"repeat");
+            let session = fixture.session(b"repeat");
             for name in [b"repeat-time".as_slice(), b"initial-repeat-time"] {
                 globals
                     .global_session_options()
@@ -3921,18 +3900,19 @@ mod tests {
                 clients
                     .bindings()
                     .add(
-                        core.format_borrow()
+                        fixture
+                            .emulator()
                             .characters(),
                         b"timing",
                         key,
                         None,
                         repeatable,
-                        Some(Rc::new(CmdList::new(
+                        Some(crate::queue::test_support::empty_command_list(
                             clients
                                 .queue()
                                 .list_groups(),
                             mux.widths(),
-                        ))),
+                        )),
                     );
                 let table = KeyTableRef::lookup(clients.bindings(), b"timing", false).unwrap();
                 let binding = table
@@ -3945,10 +3925,12 @@ mod tests {
                 client.record_key_binding(last_key);
                 // When / Then
                 let owner = OptionOwner::Session(session);
-                let repeat = core
+                let repeat = fixture
+                    .mux_fixture()
                     .options(owner)
                     .number(b"repeat-time") as u32;
-                let initial = core
+                let initial = fixture
+                    .mux_fixture()
                     .options(owner)
                     .number(b"initial-repeat-time") as u32;
                 assert_eq!(
@@ -3967,10 +3949,10 @@ mod tests {
         #[test]
         fn bracket_paste_and_zero_threshold_leave_assumed_paste_unchanged() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = test_support::session(&core, b"paste");
-            let globals = core
-                .mux_borrow()
+            let fixture = ClientFixture::new();
+            let session = fixture.session(b"paste");
+            let globals = fixture
+                .mux()
                 .globals();
             globals
                 .global_session_options()
@@ -3986,18 +3968,16 @@ mod tests {
                 .flags
                 .insert(ClientFlags::ASSUME_PASTING | ClientFlags::BRACKET_PASTING);
             // When / Then
-            let threshold = core
+            let threshold = fixture
+                .mux_fixture()
                 .options(OptionOwner::Session(session))
                 .number(b"assume-paste-time");
-            assert!(
-                !client.is_assume_paste(core.client_borrow(), threshold),
-                "bracket paste became assumed paste"
-            );
+            assert!(!client.is_assume_paste(fixture.borrow(), threshold), "bracket paste became assumed paste");
             client
                 .flags
                 .remove(ClientFlags::BRACKET_PASTING);
             assert!(
-                !client.is_assume_paste(core.client_borrow(), threshold),
+                !client.is_assume_paste(fixture.borrow(), threshold),
                 "disabled timing became assumed paste"
             );
             assert!(
@@ -4006,194 +3986,6 @@ mod tests {
                     .contains(ClientFlags::ASSUME_PASTING),
                 "guard cleared existing paste state"
             );
-        }
-    }
-
-    mod detachment {
-        use super::*;
-
-        /// Given an attached client with a byte session name, when detaching, then the message and name are retained.
-        #[test]
-        fn detach_keeps_message_type_and_raw_session_name_until_exit() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = test_support::session(&core, b"work-\xff");
-            let key = test_support::register_test_client_with_session(&core, b"attached", session);
-            // When
-            ServerActions::new(core.server_borrow()).detach_client(key, DetachMode::KillParent);
-            let client = core
-                .client_borrow()
-                .with_clients_mut(|clients| {
-                    assert!(clients.detach_client(key));
-                    assert_eq!(clients.unpin_client(key), Ok(0));
-                    clients
-                        .remove_client(key)
-                        .expect("detached client fixture")
-                });
-            // Then
-            assert!(
-                client
-                    .flags
-                    .contains(ClientFlags::EXIT),
-                "detach did not request exit"
-            );
-            assert_eq!(
-                client.exit_reply(),
-                &ExitReply::Detach {
-                    mode: DetachMode::KillParent,
-                    session: BString::from(b"work-\xff")
-                },
-                "exit kind or session name changed"
-            );
-            assert!(
-                client
-                    .session_key()
-                    .is_some(),
-                "detach cleared attachment before exit"
-            );
-        }
-
-        /// Given a client already exiting, when a second detach arrives, then its existing exit is not replaced.
-        #[test]
-        fn repeated_detach_does_not_replace_the_pending_exit() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = test_support::session(&core, b"work");
-            let key = test_support::register_test_client_with_flags_and_session(
-                &core,
-                b"exiting",
-                ClientFlags::EXIT,
-                Some(session),
-            );
-            // When
-            ServerActions::new(core.server_borrow()).detach_client(key, DetachMode::KillParent);
-            let client = core
-                .client_borrow()
-                .with_clients_mut(|clients| {
-                    assert!(clients.detach_client(key));
-                    assert_eq!(clients.unpin_client(key), Ok(0));
-                    clients
-                        .remove_client(key)
-                        .expect("detached client fixture")
-                });
-            // Then
-            assert_eq!(
-                client.exit_reply(),
-                &ExitReply::default(),
-                "second detach replaced the pending exit or stored a session name"
-            );
-        }
-    }
-
-    fn remove_test_client(core: &CoreState, key: ClientKey) {
-        let owner = core
-            .client_borrow()
-            .with_clients_mut(|clients| {
-                assert!(clients.detach_client(key));
-                assert_eq!(clients.unpin_client(key), Ok(0));
-                clients
-                    .remove_client(key)
-                    .expect("detached test client was not removed")
-            });
-        drop(owner);
-    }
-
-    #[test]
-    fn client_iteration_rechecks_removal_and_keeps_acceptance_order() {
-        let core = crate::app::core::test_support::test_core();
-        let first = register_test_client(&core, b"first");
-        let removed = register_test_client(&core, b"removed");
-        let third = register_test_client(&core, b"third");
-        let fourth = register_test_client(&core, b"fourth");
-        let mut events = Vec::new();
-
-        for key in ServerActions::new(core.server_borrow()).active_clients() {
-            let name = core
-                .client_borrow()
-                .with_clients(|clients| {
-                    clients
-                        .client(key)
-                        .unwrap()
-                        .name()
-                        .to_vec()
-                });
-            events.push(name.clone());
-            if name == b"first" {
-                remove_test_client(&core, removed);
-                events.push(b"removed-second".to_vec());
-            }
-        }
-
-        assert_eq!(
-            events,
-            [b"first".to_vec(), b"removed-second".to_vec(), b"third".to_vec(), b"fourth".to_vec(),],
-        );
-        assert!({
-            core.client_borrow()
-                .with_clients(|clients| {
-                    clients
-                        .client(removed)
-                        .is_none()
-                })
-        });
-
-        for key in [first, third, fourth] {
-            remove_test_client(&core, key);
-        }
-    }
-
-    /// Given accepted clients, when the first detaches the second and removes the third,
-    /// then iteration skips both while retaining acceptance order.
-    #[test]
-    fn active_client_iteration_skips_clients_detached_or_removed_mid_loop() {
-        // Given
-        let core = crate::app::core::test_support::test_core();
-        let clients = core.client_borrow();
-        let first = register_test_client(&core, b"first");
-        let second = register_test_client(&core, b"second");
-        let third = register_test_client(&core, b"third");
-        let fourth = register_test_client(&core, b"fourth");
-        let mut visited = Vec::new();
-
-        // When
-        for key in ServerActions::new(core.server_borrow()).active_clients() {
-            let name = clients.with_clients(|clients| {
-                let client = clients
-                    .client(key)
-                    .unwrap();
-                client
-                    .name()
-                    .to_vec()
-            });
-            if name == b"first" {
-                clients.with_clients_mut(|clients| assert!(clients.detach_client(second)));
-                remove_test_client(&core, third);
-            }
-            visited.push(name);
-        }
-
-        // Then
-        assert_eq!(visited, [b"first".to_vec(), b"fourth".to_vec()]);
-        assert!(clients.with_clients(|clients| {
-            clients
-                .client(second)
-                .is_some()
-        }));
-        assert!(clients.with_clients(|clients| {
-            clients
-                .client(third)
-                .is_none()
-        }));
-
-        let detached = clients.with_clients_mut(|clients| {
-            assert_eq!(clients.unpin_client(second), Ok(0));
-            clients
-                .remove_client(second)
-                .expect("detached second client")
-        });
-        drop(detached);
-        for key in [first, fourth] {
-            remove_test_client(&core, key);
         }
     }
 }

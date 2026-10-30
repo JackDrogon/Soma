@@ -273,7 +273,7 @@ impl Drop for MenuState {
 }
 
 /// Production cannot construct an arbitrary menu completion observer.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 pub mod probe {
     /// No production menu can carry an arbitrary completion callback.
     pub enum MenuProbe {}
@@ -284,31 +284,67 @@ pub mod probe {
     }
 }
 
-/// Completion-stack observers use the production continuation representation.
-#[cfg(test)]
+/// Completion-stack observers use the production continuation representation. The observer is type-erased: its inputs
+/// are the server's (`server::test_support::menu_probe`), so ui keeps only the observer and the cancellation step its
+/// builder supplied, and does not name the context above it.
+#[cfg(any(test, feature = "test-support"))]
 pub mod probe {
-    use crate::kernel::key::Key;
-    use crate::server::ServerBorrow;
+    use std::any::Any;
 
-    pub(crate) type CompletionObserver = dyn FnOnce(Option<ServerBorrow<'_>>, u32, Key);
-
-    pub(crate) struct MenuProbe(Box<CompletionObserver>);
+    /// A one-shot completion observer and the step that runs it as a cancellation.
+    pub struct MenuProbe {
+        observer: Box<dyn Any>,
+        cancel: fn(Box<dyn Any>),
+    }
 
     impl MenuProbe {
-        /// Transfers the one-shot completion observer to its input dispatcher.
-        pub fn into_inner(self) -> Box<CompletionObserver> {
-            self.0
+        /// Owns an observer whose cancellation `cancel` performs.
+        pub fn new(observer: Box<dyn Any>, cancel: fn(Box<dyn Any>)) -> Self {
+            Self {
+                observer,
+                cancel,
+            }
+        }
+
+        /// Transfers the one-shot observer to the input dispatcher that knows its type.
+        pub fn into_inner(self) -> Box<dyn Any> {
+            self.observer
         }
     }
 
-    pub(crate) fn completion(
-        callback: impl FnOnce(Option<ServerBorrow<'_>>, u32, Key) + 'static,
-    ) -> super::MenuContinuation {
-        super::MenuContinuation::Probe(MenuProbe(Box::new(callback)))
+    /// Cancels the menu: the observer runs once through its builder's cancellation step.
+    pub(super) fn cancel(probe: MenuProbe) {
+        (probe.cancel)(probe.observer);
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{MenuContinuation, MenuState, Rect, Size};
+
+    /// The menu's displayed overlay bounds.
+    pub fn area(menu: &MenuState) -> Rect {
+        menu.area()
     }
 
-    pub(super) fn cancel(probe: MenuProbe) {
-        (probe.0)(None, u32::MAX, Key::NONE);
+    /// Clips the menu's origin to the window size.
+    pub fn resize(menu: &mut MenuState, size: Size) {
+        menu.resize(size);
+    }
+
+    /// Applies the menu's initial-selection rule.
+    pub fn select_initial(menu: &mut MenuState, starting: i32) {
+        menu.select_initial(starting);
+    }
+
+    /// Takes the menu's one-shot completion.
+    pub fn take_cb(menu: &mut MenuState) -> Option<MenuContinuation> {
+        menu.take_cb()
+    }
+
+    /// The stored selected row, including disabled rows and separators.
+    pub fn choice(menu: &MenuState) -> Option<usize> {
+        menu.choice()
     }
 }
 
@@ -316,27 +352,26 @@ pub mod probe {
 mod tests {
     mod redraw {
         use super::super::{Cell, Colour, Key, Menu, MenuFlags, MenuState, MouseEvent, ResolvedTarget, Screen};
-        use crate::client::test_support::register_test_client;
-        use crate::emulator::test_support::screen_write::ScreenOptions;
         use crate::format::FormatDrawInputs;
         use crate::kernel::border::BoxLines;
         use crate::kernel::cell::CellFlags;
         use crate::text::utf8::Utf8Char;
         use crate::ui::overlay::menu::MenuItemSpec;
+        use crate::ui::test_support::ScreenOptions;
 
         /// Given a menu with one item, when redrawn, then the configured styles and label reach its owned screen.
         #[test]
         fn update_commits_styles_and_draws_the_item_label() {
             // Given
             let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = options.ui();
+            let ui = fixture.borrow();
             let mut menu = Menu::new(
-                core.mux_borrow()
+                ui.mux()
                     .widths(),
                 b"",
             );
-            let client = register_test_client(core, b"menu-redraw");
+            let client = fixture.client(b"menu-redraw");
             menu.add_item(
                 ui,
                 MenuItemSpec {
@@ -380,8 +415,8 @@ mod tests {
                 state.update(
                     borrow,
                     &FormatDrawInputs {
-                        style_links: core
-                            .format_borrow()
+                        style_links: ui
+                            .formats()
                             .style_links(),
                         screen_resources: ui.screen_resources(),
                     },
@@ -412,11 +447,11 @@ mod tests {
         #[test]
         fn update_preserves_title_separator_and_selected_row_cells() {
             let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
-            let client = register_test_client(core, b"menu-bordered-redraw");
+            let fixture = options.ui();
+            let ui = fixture.borrow();
+            let client = fixture.client(b"menu-bordered-redraw");
             let mut menu = Menu::new(
-                core.mux_borrow()
+                ui.mux()
                     .widths(),
                 b"title",
             );
@@ -478,8 +513,8 @@ mod tests {
                 state.update(
                     borrow,
                     &FormatDrawInputs {
-                        style_links: core
-                            .format_borrow()
+                        style_links: ui
+                            .formats()
                             .style_links(),
                         screen_resources: ui.screen_resources(),
                     },

@@ -82,6 +82,7 @@ impl<'a> ServerSocket<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::test_support as S;
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::net::UnixListener;
 
@@ -91,19 +92,21 @@ mod tests {
         /// C server.c:345–367 sets execute bits from read bits on first attach and clears them only at last detach.
         #[test]
         fn permissions_follow_live_sessions_until_the_last_attachment_disappears() {
-            let root = crate::app::test_support::new_run_root("socket-attachments");
-            let core = crate::app::core::test_support::test_core();
-            let first = crate::client::test_support::session(&core, b"first");
-            let second = crate::client::test_support::session(&core, b"second");
+            let root = soma_test_harness::new_run_root("socket-attachments");
+            let fixture = S::ServerFixture::new();
+            let first = S::session(fixture.borrow(), b"first");
+            let second = S::session(fixture.borrow(), b"second");
             let path = root.join("socket");
             let listener = UnixListener::bind(&path).unwrap();
-            core.set_socket_path(
-                path.as_os_str()
-                    .as_bytes()
-                    .into(),
-            );
-            let server = core.server_borrow();
-            let mux = core.mux_borrow();
+            *fixture
+                .borrow()
+                .socket_path()
+                .borrow_mut() = path
+                .as_os_str()
+                .as_bytes()
+                .into();
+            let server = fixture.borrow();
+            let mux = server.mux();
             let socket = ServerSocket::new(server.state(), mux.mux(), server.socket_path());
 
             for (initial, attached) in [(0o640, 0o750), (0o604, 0o705), (0o044, 0o055), (0o220, 0o220)] {
@@ -177,17 +180,19 @@ mod tests {
         /// C server.c:352–356 commits last before stat failure, retrying permissions only on a later transition.
         #[test]
         fn failed_attach_stat_is_not_retried_until_detach_and_reattach() {
-            let root = crate::app::test_support::new_run_root("socket-attach-stat");
-            let core = crate::app::core::test_support::test_core();
-            let session = crate::client::test_support::session(&core, b"attached");
+            let root = soma_test_harness::new_run_root("socket-attach-stat");
+            let fixture = S::ServerFixture::new();
+            let session = S::session(fixture.borrow(), b"attached");
             let path = root.join("socket");
-            core.set_socket_path(
-                path.as_os_str()
-                    .as_bytes()
-                    .into(),
-            );
-            let server = core.server_borrow();
-            let mux = core.mux_borrow();
+            *fixture
+                .borrow()
+                .socket_path()
+                .borrow_mut() = path
+                .as_os_str()
+                .as_bytes()
+                .into();
+            let server = fixture.borrow();
+            let mux = server.mux();
             let socket = ServerSocket::new(server.state(), mux.mux(), server.socket_path());
             mux.with_registry_mut(|registry| {
                 registry
@@ -244,7 +249,7 @@ mod tests {
         /// Given a retained view, each update reads the current path, but unchanged attachment skips it.
         #[test]
         fn socket_paths_are_sampled_at_operations_and_skipped_for_unchanged_attachment() {
-            let root = crate::app::test_support::new_run_root("socket-path-sampling");
+            let root = soma_test_harness::new_run_root("socket-path-sampling");
             let server = ServerState::new();
             let mux = MuxState::new();
             let socket_path = RefCell::new(BString::from(
@@ -276,7 +281,7 @@ mod tests {
         /// Given a missing path, attachment is committed before metadata fails and is not retried unchanged.
         #[test]
         fn missing_paths_still_commit_the_attachment_cache() {
-            let root = crate::app::test_support::new_run_root("socket-missing-path");
+            let root = soma_test_harness::new_run_root("socket-missing-path");
             let server = ServerState::new();
             let mux = MuxState::new();
             let path = root.join("socket");
@@ -302,20 +307,23 @@ mod tests {
         #[test]
         fn unattached_permissions_are_updated_only_when_attachment_changes() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let root = crate::app::test_support::new_run_root("server-socket");
+            let fixture = S::ServerFixture::new();
+            let root = soma_test_harness::new_run_root("server-socket");
             let path = root.join("socket");
             std::fs::File::create(&path).expect("socket fixture creation failed");
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
-            core.set_socket_path(
-                path.as_os_str()
-                    .as_encoded_bytes()
-                    .into(),
-            );
-            let server = core.server_borrow();
+            *fixture
+                .borrow()
+                .socket_path()
+                .borrow_mut() = path
+                .as_os_str()
+                .as_encoded_bytes()
+                .into();
+            let server = fixture.borrow();
             let socket = ServerSocket::new(
                 server.state(),
-                core.mux_borrow()
+                server
+                    .mux()
                     .mux(),
                 server.socket_path(),
             );

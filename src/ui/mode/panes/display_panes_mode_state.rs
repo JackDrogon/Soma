@@ -991,30 +991,31 @@ mod tests {
         use super::super::{
             DisplayPanesArea, DisplayPanesModeState, DisplayPanesScene, PreparedPane, PreparedPaneNumber,
         };
-        use crate::emulator::test_support::screen_write::ScreenOptions;
+        use crate::emulator::test_support::grid::view_set_cell;
         use crate::kernel::attributes::CellAttributes;
         use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
         use crate::kernel::colour::Colour;
         use crate::kernel::geometry::Size;
         use crate::kernel::pane_id::PaneId;
         use crate::mux::spawn::SpawnFlags;
+        use crate::mux::test_support::layout_tree;
         use crate::text::utf8::Utf8Char;
         use crate::ui::mode::list::ModePane;
+        use crate::ui::test_support::ScreenOptions;
 
         /// Pins tiled copy, borders, overlapping floating layers and reverse-order mouse precedence.
         #[test]
         fn layers_and_hit_areas_match_the_golden() {
             let options = ScreenOptions::install();
-            let core = options.core();
-            let mux = core.mux_borrow();
+            let fixture = options.ui();
+            let ui = fixture.borrow();
+            let mux = ui.mux();
             let size = Size {
                 width: 11,
                 height: 5,
             };
-            let (window, left, right) = crate::mux::test_support::split_window(core, 11, 5);
-            let floats = [(); 2].map(|_| {
-                crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, SpawnFlags::FULLSIZE)
-            });
+            let (window, left, right) = fixture.split_window(11, 5);
+            let floats = [(); 2].map(|_| fixture.add_pane(window, None, SpawnFlags::FULLSIZE));
             mux.with_registry_mut(|registry| {
                 let owner = registry
                     .window_mut(window)
@@ -1030,11 +1031,11 @@ mod tests {
                     .zip([3, 5])
                     .map(|(key, x)| {
                         let tree = owner.layout_mut();
-                        let cell = tree.create(Some(root));
+                        let cell = layout_tree::create(tree, Some(root));
                         tree.set_size(cell, 3, 1, x, 2);
                         tree.set_floating(cell, true);
-                        tree.make_leaf(cell, key);
-                        tree.append(root, cell);
+                        layout_tree::make_leaf(tree, cell, key);
+                        layout_tree::append(tree, root, cell);
                         (key, cell)
                     })
                     .collect::<Vec<_>>();
@@ -1052,7 +1053,7 @@ mod tests {
                         .unwrap(),
                 )
             });
-            let mut data = DisplayPanesModeState::with_screen(core.ui_borrow(), pane, None, size);
+            let mut data = DisplayPanesModeState::with_screen(ui, pane, None, size);
             data.source_window = Some(window);
             for (key, byte) in [(left, b'P'), (right, b'R'), (floats[0], b'a'), (floats[1], b'b')] {
                 mux.screens()
@@ -1061,7 +1062,8 @@ mod tests {
                         let grid = screen.grid_mut();
                         for y in 0..grid.height() {
                             for x in 0..grid.width() {
-                                grid.view_set_cell(
+                                view_set_cell(
+                                    grid,
                                     x,
                                     y,
                                     &Cell {
@@ -1074,20 +1076,20 @@ mod tests {
                     })
                     .unwrap();
             }
-            data.preview = Some(DisplayPanesModeState::capture_preview(core.ui_borrow(), pane));
+            data.preview = Some(DisplayPanesModeState::capture_preview(ui, pane));
             mux.screens()
                 .with_pane_mut(left, |screens| {
-                    screens
-                        .base_mut()
-                        .grid_mut()
-                        .view_set_cell(
-                            0,
-                            0,
-                            &Cell {
-                                character: Utf8Char::from_byte(b'L'),
-                                ..GRID_DEFAULT_CELL
-                            },
-                        );
+                    view_set_cell(
+                        screens
+                            .base_mut()
+                            .grid_mut(),
+                        0,
+                        0,
+                        &Cell {
+                            character: Utf8Char::from_byte(b'L'),
+                            ..GRID_DEFAULT_CELL
+                        },
+                    );
                 })
                 .unwrap();
             let ids = [left, right, floats[0], floats[1]].map(|key| {
@@ -1170,7 +1172,7 @@ mod tests {
                 tiled: tiled.into(),
                 floating: floating.into(),
             };
-            assert!(data.draw_prepared(core.ui_borrow(), &scene));
+            assert!(data.draw_prepared(ui, &scene));
             for (y, expected) in [b"PPPPPxRRRRR", b"PPlqlqqqkRR", b"PPxaxb2bxRR", b"PPmqmqqqjRR", b"PPPPPxRRRRR"]
                 .into_iter()
                 .enumerate()
@@ -1214,7 +1216,7 @@ mod tests {
             }
             // Revalidation failure must not clear the preceding frame or its hit areas.
             data.source_window = None;
-            assert!(!data.draw_prepared(core.ui_borrow(), &scene));
+            assert!(!data.draw_prepared(ui, &scene));
             assert_eq!(
                 data.areas
                     .len(),
@@ -1233,12 +1235,12 @@ mod tests {
 
     mod prepared_pane_number {
         use super::super::{PreparedPaneNumber, pane_digit_origin};
-        use crate::emulator::test_support::screen_write::render_with_core;
         use crate::format::FormatDrawInputs;
         use crate::kernel::attributes::CellAttributes;
         use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
         use crate::kernel::colour::Colour;
         use crate::text::utf8::Utf8Char;
+        use crate::ui::test_support::render;
 
         /// Every block digit preserves its five-row mask, background style and pane-relative offset.
         #[test]
@@ -1272,19 +1274,17 @@ mod tests {
                     has_format: false,
                     expanded_format: None,
                 };
-                let rows = render_with_core(7, 7, |core, writer| {
+                let rows = render(7, 7, |ui, writer| {
                     for row in 0..7 {
                         writer.cursor_move(Some(0), Some(row), false);
                         writer.puts(&GRID_DEFAULT_CELL, |out| out.bytes(b"......."));
                     }
                     number.draw(
                         &FormatDrawInputs {
-                            style_links: core
-                                .format_borrow()
+                            style_links: ui
+                                .formats()
                                 .style_links(),
-                            screen_resources: core
-                                .ui_borrow()
-                                .screen_resources(),
+                            screen_resources: ui.screen_resources(),
                         },
                         writer,
                         1,
@@ -1338,15 +1338,13 @@ mod tests {
                         .into(),
                 ),
             };
-            let rows = render_with_core(8, 5, |core, writer| {
+            let rows = render(8, 5, |ui, writer| {
                 number.draw(
                     &FormatDrawInputs {
-                        style_links: core
-                            .format_borrow()
+                        style_links: ui
+                            .formats()
                             .style_links(),
-                        screen_resources: core
-                            .ui_borrow()
-                            .screen_resources(),
+                        screen_resources: ui.screen_resources(),
                     },
                     writer,
                     1,
@@ -1404,7 +1402,8 @@ mod tests {
         use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
         use crate::kernel::colour::Colour;
         use crate::kernel::geometry::{Point, Rect, Size};
-        use crate::mux::window::{LayoutCellKind, Pane, PaneStatus};
+        use crate::mux::test_support::{layout_tree, pane};
+        use crate::mux::window::{LayoutCellKind, PaneStatus};
         use crate::text::utf8::Utf8Char;
         use crate::ui::mode::panes::panes_view::{
             window_panes_clear_floating_area, window_panes_clip_floating_pane,
@@ -1416,15 +1415,15 @@ mod tests {
         fn saved_geometry_status_and_floating_clip_match_the_golden() {
             let mut window = crate::mux::test_support::window_empty();
             let tree = window.layout_mut();
-            let root = tree.create(None);
-            tree.set_kind(root, LayoutCellKind::LAYOUT_TOPBOTTOM);
+            let root = layout_tree::create(tree, None);
+            layout_tree::set_kind(tree, root, LayoutCellKind::LAYOUT_TOPBOTTOM);
             tree.set_size(root, 12, 10, 0, 0);
-            let saved = tree.create(Some(root));
+            let saved = layout_tree::create(tree, Some(root));
             tree.set_size(saved, 7, 6, 3, 3);
-            tree.append(root, saved);
-            let current = tree.create(None);
+            layout_tree::append(tree, root, saved);
+            let current = layout_tree::create(tree, None);
             tree.set_size(current, 1, 1, 0, 0);
-            let mut pane = Pane::empty();
+            let mut pane = pane::empty();
             pane.set_layout_cell(Some(current));
             pane.set_saved_layout_cell(Some(saved));
             let source = Size {
@@ -1568,61 +1567,59 @@ mod tests {
     use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
     use crate::kernel::colour::Colour;
     use crate::kernel::geometry::Point;
-    use crate::mux::window::Pane;
     use crate::text::utf8::Utf8Char;
     use crate::ui::mode::list::ModePane;
 
     mod preview {
         use super::{
-            Cell, Colour, DisplayPanesModeState, GRID_DEFAULT_CELL, ModePane, Pane, Point, ScreenMode,
-            ScreenWriter, Utf8Char,
+            Cell, Colour, DisplayPanesModeState, GRID_DEFAULT_CELL, ModePane, Point, ScreenMode, ScreenWriter,
+            Utf8Char,
         };
-        use crate::emulator::test_support::screen_write::ScreenOptions;
+        use crate::emulator::test_support::grid::{scroll_history, set_cell, view_set_cell};
+        use crate::emulator::test_support::screen_write::{mode_clear, mode_set};
+        use crate::mux::test_support::{model_registry, pane};
+        use crate::ui::test_support::ScreenOptions;
 
         /// Given a pane with history and a hidden cursor, when captured, then visible cells, modes and cursor survive.
         #[test]
         fn capture_keeps_visible_cells_modes_and_cursor_without_history() {
             // Given
             let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
-            let pane = Pane::empty();
+            let fixture = options.ui();
+            let ui = fixture.borrow();
+            let pane = pane::empty();
             let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
             let mut screens = crate::emulator::PaneScreens::new(settings);
             let source = screens.base_mut();
             source.init(ui.screen_resources(), 4, 2, 5);
-            source
-                .grid_mut()
-                .set_cell(
-                    0,
-                    0,
-                    &Cell {
-                        character: Utf8Char::from_byte(b'h'),
-                        ..GRID_DEFAULT_CELL
-                    },
-                );
-            source
-                .grid_mut()
-                .scroll_history(ui.history_clock(), Colour::Default);
+            set_cell(
+                source.grid_mut(),
+                0,
+                0,
+                &Cell {
+                    character: Utf8Char::from_byte(b'h'),
+                    ..GRID_DEFAULT_CELL
+                },
+            );
+            scroll_history(source.grid_mut(), ui.history_clock(), Colour::Default);
             for (row, byte) in (*b"ab")
                 .into_iter()
                 .enumerate()
             {
-                source
-                    .grid_mut()
-                    .view_set_cell(
-                        0,
-                        row as u32,
-                        &Cell {
-                            character: Utf8Char::from_byte(byte),
-                            ..GRID_DEFAULT_CELL
-                        },
-                    );
+                view_set_cell(
+                    source.grid_mut(),
+                    0,
+                    row as u32,
+                    &Cell {
+                        character: Utf8Char::from_byte(byte),
+                        ..GRID_DEFAULT_CELL
+                    },
+                );
             }
             ui.with_writer(|borrow| {
                 let mut writer = ScreenWriter::start(borrow, &mut *source);
-                writer.mode_clear(ScreenMode::CURSOR);
-                writer.mode_set(ScreenMode::MOUSE_ALL | ScreenMode::BRACKET_PASTE);
+                mode_clear(&mut writer, ScreenMode::CURSOR);
+                mode_set(&mut writer, ScreenMode::MOUSE_ALL | ScreenMode::BRACKET_PASTE);
                 writer.cursor_move(Some(3), Some(1), false);
                 writer.finish();
             });
@@ -1633,22 +1630,25 @@ mod tests {
                     .history_size(),
                 1
             );
-            let key = core
-                .mux_borrow()
+            let key = ui
+                .mux()
                 .with_registry_and_screens_mut(|registry, records| {
-                    let id = registry.allocate_pane_id();
-                    let key = registry.insert_pane(pane);
-                    registry
-                        .pane_mut(key)
-                        .unwrap()
-                        .bind(id, key);
+                    let id = model_registry::allocate_pane_id(registry);
+                    let key = model_registry::insert_pane(registry, pane);
+                    pane::bind(
+                        registry
+                            .pane_mut(key)
+                            .unwrap(),
+                        id,
+                        key,
+                    );
                     records
                         .register(key, screens)
                         .unwrap();
                     key
                 });
-            let pane = core
-                .mux_borrow()
+            let pane = ui
+                .mux()
                 .with_registry(|registry| {
                     ModePane::new(
                         registry

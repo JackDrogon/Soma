@@ -189,19 +189,18 @@ mod tests {
 
     mod model_snapshots {
         use super::*;
-        use crate::app::core::test_support::test_core;
-        use crate::client::test_support::{register_test_client_with_flags, session};
         use crate::kernel::geometry::Size;
         use crate::mux::sort::sort_get_sessions;
-        use crate::mux::window::test_support::window_empty;
+        use crate::mux::test_support::{window, window_empty, window_registry_mut};
+        use crate::ui::test_support::UiFixture;
 
         /// List-panes and choose-tree share ranks, including mode titles and reversed results.
         #[test]
         fn pane_sort_ranks_preserve_index_size_creation_z_and_visible_titles() {
-            let core = test_core();
-            let ui = core.ui_borrow();
-            let mux = core.mux_borrow();
-            let (window, left, right) = crate::mux::test_support::split_window(&core, 80, 24);
+            let fixture = UiFixture::new();
+            let ui = fixture.borrow();
+            let mux = ui.mux();
+            let (window, left, right) = fixture.split_window(80, 24);
             mux.with_registry_and_screens_mut(|_, screens| {
                 screens
                     .get_mut(left)
@@ -217,7 +216,7 @@ mod tests {
             let mut mode = crate::emulator::screen::Screen::default();
             mode.init(ui.screen_resources(), 2, 2, 0);
             mode.set_title(b"~", false);
-            crate::mux::test_support::install_mode_screen(&core, right, mode);
+            crate::ui::mode::test_support::install_mode_screen(ui, right, mode);
             for order in [
                 SortOrder::SORT_INDEX,
                 SortOrder::SORT_CREATION,
@@ -242,64 +241,49 @@ mod tests {
         #[test]
         fn session_names_sort_without_utf8_conversion() {
             // Given
-            let core = test_core();
-            let last = session(&core, b"\xff");
-            let first = session(&core, b"a");
+            let fixture = UiFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let last = fixture.session(b"\xff");
+            let first = fixture.session(b"a");
             let mut criteria = SortCriteria::new(SortOrder::SORT_NAME, 0, &[]);
             // When / Then
-            assert_eq!(
-                sort_get_sessions(
-                    core.mux_borrow()
-                        .mux(),
-                    &criteria
-                ),
-                [first, last],
-                "raw byte names"
-            );
+            assert_eq!(sort_get_sessions(mux.mux(), &criteria), [first, last], "raw byte names");
             criteria.set_reversed(1);
-            assert_eq!(
-                sort_get_sessions(
-                    core.mux_borrow()
-                        .mux(),
-                    &criteria
-                ),
-                [last, first],
-                "reversed byte names"
-            );
+            assert_eq!(sort_get_sessions(mux.mux(), &criteria), [last, first], "reversed byte names");
         }
 
         /// Given attached and unattached clients, when sorted by terminal size, then only attached clients rank.
         #[test]
         fn client_sizes_filter_attachment_and_break_ties_by_name() {
             // Given
-            let core = test_core();
-            let last = register_test_client_with_flags(&core, b"\xff", ClientFlags::ATTACHED);
-            let first = register_test_client_with_flags(&core, b"a", ClientFlags::ATTACHED);
-            register_test_client_with_flags(&core, b"ignored", ClientFlags::empty());
-            core.client_borrow()
-                .with_clients_mut(|clients| {
-                    for key in [last, first] {
-                        let tty = clients
-                            .client_mut(key)
-                            .unwrap()
-                            .tty_mut();
-                        tty.set_size(
-                            Size {
-                                width: 80,
-                                height: 24,
-                            },
-                            tty.cell_pixels(),
-                        );
-                    }
-                });
+            let fixture = UiFixture::new();
+            let clients = fixture
+                .borrow()
+                .clients();
+            let last = fixture.client_with(b"\xff", ClientFlags::ATTACHED, None);
+            let first = fixture.client_with(b"a", ClientFlags::ATTACHED, None);
+            fixture.client_with(b"ignored", ClientFlags::empty(), None);
+            clients.with_clients_mut(|clients| {
+                for key in [last, first] {
+                    let tty = clients
+                        .client_mut(key)
+                        .unwrap()
+                        .tty_mut();
+                    tty.set_size(
+                        Size {
+                            width: 80,
+                            height: 24,
+                        },
+                        tty.cell_pixels(),
+                    );
+                }
+            });
             let criteria = SortCriteria::new(SortOrder::SORT_SIZE, 0, &[]);
             // When / Then
             assert_eq!(
-                sort_get_clients(
-                    core.client_borrow()
-                        .clients(),
-                    &criteria
-                ),
+                sort_get_clients(clients.clients(), &criteria),
                 [first, last],
                 "equal terminal sizes use byte names"
             );
@@ -309,21 +293,24 @@ mod tests {
         #[test]
         fn linked_windows_keep_area_name_and_index_ordering() {
             // Given
-            let core = test_core();
-            let mux = core.mux_borrow();
-            let session = session(&core, b"windows");
+            let fixture = UiFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let session = fixture.session(b"windows");
             let mut links = Vec::new();
             for (index, name, width, height) in [(7, b"z".as_slice(), 10, 4), (2, b"\xff", 5, 8)] {
                 let mut window = window_empty();
-                window.set_size(Size {
-                    width,
-                    height,
-                });
+                window::set_size(
+                    &mut window,
+                    Size {
+                        width,
+                        height,
+                    },
+                );
                 let _ = window.rename(BString::from(name));
                 let window = mux.with_registry_mut(|registry| {
-                    registry
-                        .window_registry_mut()
-                        .create_window(window)
+                    window_registry_mut::create_window(&mut registry.window_registry_mut(), window)
                 });
                 let link = mux.with_registry_mut(|registry| {
                     registry
@@ -331,7 +318,7 @@ mod tests {
                         .add_winlink(session, index)
                         .unwrap()
                 });
-                crate::server::window_lifecycle::set_link_window(core.server_borrow(), link, window);
+                crate::mux::window::Windows::new(mux).bind_link(link, window);
                 links.push(link);
             }
             let mut criteria = SortCriteria::new(SortOrder::SORT_SIZE, 0, &[]);
@@ -358,13 +345,13 @@ mod tests {
         fn list_and_choose_commands_preserve_sort_options() {
             use crate::language::catalogue::buffer::CMD_LIST_BUFFERS_ENTRY;
             use crate::language::catalogue::client::CMD_LIST_CLIENTS_ENTRY;
-            use crate::language::catalogue::key::CMD_LIST_KEYS_ENTRY;
             use crate::language::catalogue::mode::{
                 CMD_CHOOSE_BUFFER_ENTRY, CMD_CHOOSE_CLIENT_ENTRY, CMD_CHOOSE_TREE_ENTRY,
             };
             use crate::language::catalogue::pane::CMD_LIST_PANES_ENTRY;
             use crate::language::catalogue::session::CMD_LIST_SESSIONS_ENTRY;
             use crate::language::catalogue::window::CMD_LIST_WINDOWS_ENTRY;
+            use crate::language::test_support::CMD_LIST_KEYS_ENTRY;
             use crate::language::{ArgString, ArgValue};
 
             let entries = [

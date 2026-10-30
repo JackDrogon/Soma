@@ -1,12 +1,14 @@
-use crate::app::core::CoreState;
-use crate::command::configuration::start_cfg;
-use crate::command::queue::cmdq_next;
+//! Config-layer fixtures for this crate's tests and, through the `test-support` feature, the layers above: schema
+//! defaults installed into a role's global trees, fresh option entries and the startup wait, without a composition
+//! root.
+
 use crate::config::ConfigState;
+use crate::config::config_globals::ConfigGlobals;
 use crate::config::options::{OPTIONS_TABLE, OptionDef, OptionEntry, OptionScope, OptionStore};
-use crate::server::ServerIo;
+use crate::kernel::queue_item::QueueItemId;
 
 /// Snapshots the wait through its data API, restoring it before any effects can run.
-pub(crate) fn wait_item(state: &ConfigState) -> Option<crate::kernel::queue_item::QueueItemId> {
+pub fn wait_item(state: &ConfigState) -> Option<QueueItemId> {
     let item = state.take_wait_item();
     if let Some(item) = item {
         state.set_wait_item(item);
@@ -14,30 +16,8 @@ pub(crate) fn wait_item(state: &ConfigState) -> Option<crate::kernel::queue_item
     item
 }
 
-/// Finishes an empty startup through the same queued completion as the server.
-pub(crate) fn finish_loading(core: &CoreState, io: &mut ServerIo<'_>) {
-    let mux = core.mux_borrow();
-    let globals = mux.globals();
-    globals
-        .global_options()
-        .borrow_mut()
-        .set_default(OptionDef::find(b"history-file").unwrap(), None);
-    start_cfg(core.command_borrow());
-    cmdq_next(core.command_borrow(), None, io);
-    if let Some(client) = globals.cfg_client() {
-        cmdq_next(core.command_borrow(), Some(client), io);
-    }
-    assert!(
-        core.client_borrow()
-            .config()
-            .is_finished(),
-        "config completion did not run"
-    );
-}
-
 /// Installs schema defaults needed by real model construction, without parsing commands under an option borrow.
-pub(crate) fn install_non_command_defaults(core: &CoreState) {
-    let mux = core.mux_borrow();
+pub fn install_non_command_defaults(globals: &ConfigGlobals) {
     for definition in OPTIONS_TABLE {
         if definition
             .kind
@@ -49,17 +29,14 @@ pub(crate) fn install_non_command_defaults(core: &CoreState) {
             .scope
             .contains(OptionScope::SERVER)
         {
-            mux.globals()
-                .global_options()
+            globals.global_options()
         } else if definition
             .scope
             .contains(OptionScope::SESSION)
         {
-            mux.globals()
-                .global_session_options()
+            globals.global_session_options()
         } else {
-            mux.globals()
-                .global_window_options()
+            globals.global_window_options()
         };
         options
             .borrow_mut()
@@ -68,10 +45,7 @@ pub(crate) fn install_non_command_defaults(core: &CoreState) {
 }
 
 /// Creates an entry through the default path, then clears array defaults before assigning fixture items.
-pub(crate) fn empty_option<'a>(
-    options: &'a mut OptionStore,
-    definition: &'static OptionDef,
-) -> &'a mut OptionEntry {
+pub fn empty_option<'a>(options: &'a mut OptionStore, definition: &'static OptionDef) -> &'a mut OptionEntry {
     let entry = options.set_default(definition, None);
     entry.array_clear();
     entry

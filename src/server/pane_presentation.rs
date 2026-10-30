@@ -391,28 +391,311 @@ fn attached_clients<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::test_support::test_core;
-    use crate::client::test_support::register_test_client;
-    use crate::emulator::test_support::input::PaneFixture;
+    use crate::config::options::OptionDef;
+    use crate::emulator::screen::{CursorStyle, Screen};
+    use crate::emulator::test_support::screen::{default_cursor_style, default_mode};
+    use crate::kernel::colour::AnsiColour;
     use crate::kernel::geometry::Size;
-    use crate::mux::window::test_support;
+    use crate::server::test_support::{self as S, PaneFixture};
+    use crate::ui::mode::test_support::install_mode_screen;
+    use crate::ui::test_support as U;
+
+    /// Given pane cursor options and a visible mode, applying the defaults changes only the mode screen.
+    #[test]
+    fn default_cursor_reaches_the_visible_screen() {
+        // Given
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let fixture = PaneFixture::new(0);
+        let server = fixture
+            .fixture()
+            .borrow();
+        let key = fixture.pane();
+        let base_cursor = server
+            .mux()
+            .with_registry_and_screens_mut(|registry, screens| {
+                let pane = registry
+                    .pane_mut(key)
+                    .unwrap();
+                for name in [b"cursor-style".as_slice(), b"cursor-colour"] {
+                    pane.options_mut()
+                        .set_default(OptionDef::find(name).unwrap(), None);
+                }
+                pane.options_mut()
+                    .set_number(b"cursor-style", 5);
+                pane.options_mut()
+                    .set_string(b"cursor-colour", b"red", false);
+                let pane = screens
+                    .get(key)
+                    .unwrap();
+                (
+                    default_cursor_style(pane.base()),
+                    default_mode(pane.base()),
+                    pane.base()
+                        .default_cursor_colour(),
+                )
+            });
+        install_mode_screen(server.ui(), key, Screen::default());
+
+        // When
+        crate::server::pane_presentation::apply_default_cursor(server, key);
+
+        // Then
+        server
+            .visible_screens()
+            .read(key, |screen| {
+                assert_eq!(default_cursor_style(screen), CursorStyle::Bar);
+                assert!(default_mode(screen).contains(ScreenMode::CURSOR_BLINKING));
+                assert_eq!(screen.default_cursor_colour(), Colour::Basic(AnsiColour::Red));
+            })
+            .unwrap();
+        server
+            .mux()
+            .with_registry_and_screens(|_, screens| {
+                let pane = screens
+                    .get(key)
+                    .unwrap();
+                assert_eq!(
+                    (
+                        default_cursor_style(pane.base()),
+                        default_mode(pane.base()),
+                        pane.base()
+                            .default_cursor_colour(),
+                    ),
+                    base_cursor,
+                    "the base screen keeps its defaults while a mode is visible"
+                );
+            });
+    }
+
+    mod input_request_lifetimes {
+        use crate::client::test_support::client_registry;
+        use crate::emulator::input::{
+            InputOwner, InputParser, InputParserHandle, InputReply, InputRequestId, input_cancel_requests,
+            input_request_reply,
+        };
+        use crate::emulator::test_support::input::{queue_reply, reply_queue_is_empty};
+        use crate::kernel::colour::Colour;
+        use crate::kernel::model_key::ClientKey;
+        use crate::server::test_support::{self as S, registered_parser_count};
+
+        struct RegisteredClient<'a> {
+            core: &'a S::ServerFixture,
+            key: ClientKey,
+        }
+
+        impl<'a> RegisteredClient<'a> {
+            fn new(fixture: &'a S::ServerFixture) -> Self {
+                let key = fixture
+                    .ui()
+                    .client(b"input-requests");
+                Self {
+                    core: fixture,
+                    key,
+                }
+            }
+
+            fn request_count(&self) -> usize {
+                self.core
+                    .borrow()
+                    .clients()
+                    .with_clients(|clients| {
+                        clients
+                            .client(self.key)
+                            .expect("registered test client")
+                            .input_requests()
+                            .len()
+                    })
+            }
+
+            fn link_palette_request(&mut self, parser: &mut InputParser, index: i32) -> InputRequestId {
+                let id = self
+                    .core
+                    .borrow()
+                    .with_input(None, |input| {
+                        crate::emulator::test_support::input::link_palette_request(
+                            input, parser, self.key, index,
+                        )
+                    });
+                self.core
+                    .borrow()
+                    .clients()
+                    .with_clients_mut(|clients| {
+                        clients
+                            .client_mut(self.key)
+                            .expect("registered test client")
+                            .input_requests_mut()
+                            .push_back(id);
+                    });
+                id
+            }
+
+            fn free(self) {
+                assert_eq!(self.request_count(), 0);
+                let clients = self
+                    .core
+                    .borrow()
+                    .clients();
+                assert!(clients.with_clients_mut(|clients| clients.detach_client(self.key)));
+                assert_eq!(
+                    clients.with_clients_mut(|clients| client_registry::unpin_client(clients, self.key)),
+                    Ok(0)
+                );
+                let owner = clients
+                    .with_clients_mut(|clients| clients.remove_client(self.key))
+                    .expect("test client registration missing");
+                assert!(
+                    owner
+                        .input_requests()
+                        .is_empty()
+                );
+                assert!(clients.with_clients(|clients| {
+                    clients
+                        .client(self.key)
+                        .is_none()
+                }));
+                drop(owner);
+            }
+        }
+
+        #[test]
+        fn parser_teardown_removes_its_ids_from_the_client() {
+            let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let fixture = S::ServerFixture::new();
+            let mut client = RegisteredClient::new(&fixture);
+            let parser = fixture
+                .borrow()
+                .with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
+
+            let emulator = fixture
+                .borrow()
+                .ui()
+                .emulator();
+            emulator
+                .with_input_parser(parser.owner(), |parser| client.link_palette_request(parser, 1))
+                .unwrap();
+            assert_eq!(client.request_count(), 1);
+
+            fixture
+                .borrow()
+                .with_input(None, |input| parser.release(input));
+            assert_eq!(registered_parser_count(fixture.borrow()), 0);
+            assert_eq!(client.request_count(), 0);
+            client.free();
+        }
+
+        #[test]
+        fn client_teardown_removes_its_requests_from_the_parser_owner() {
+            let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let fixture = S::ServerFixture::new();
+            let server = fixture.borrow();
+            let mut client = RegisteredClient::new(&fixture);
+            let parser = server.with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
+
+            let emulator = server
+                .ui()
+                .emulator();
+            emulator
+                .with_input_parser(parser.owner(), |parser| client.link_palette_request(parser, 1))
+                .unwrap();
+            server.with_input(None, |input| input_cancel_requests(input, client.key));
+
+            assert_eq!(client.request_count(), 0);
+            assert!(
+                emulator
+                    .with_input_parser(parser.owner(), |parser| reply_queue_is_empty(parser))
+                    .unwrap()
+            );
+            server.with_input(None, |input| parser.release(input));
+            assert_eq!(registered_parser_count(server), 0);
+            let key = client.key;
+            client.free();
+            assert_eq!(
+                server.with_input(None, |input| input
+                    .presentation()
+                    .first_input_request(key)),
+                None
+            );
+        }
+
+        /// Given earlier and queued queries, when a later palette reply arrives, then replies keep parser order.
+        #[test]
+        fn client_reply_discards_earlier_queries_then_releases_queued_replies_in_parser_order() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let options = S::ScreenOptions::install();
+            let fixture = options.fixture();
+            let server = fixture.borrow();
+            let context = S::reply_parser(server, InputOwner::default());
+            let mut client = RegisteredClient::new(fixture);
+            let owner = context.owner();
+            let ui = server.ui();
+            ui.emulator()
+                .with_input_parser(owner, |parser| {
+                    client.link_palette_request(parser, 1);
+                    client.link_palette_request(parser, 3);
+                    server.with_input(None, |input| queue_reply(input, parser, b"queued"));
+                });
+
+            // When
+            assert_eq!(
+                server.with_input(None, |input| input_request_reply(
+                    input,
+                    client.key,
+                    InputReply::Palette {
+                        index: 3,
+                        colour: Colour::Rgb(0x0a, 0xb0, 0xff),
+                    },
+                )),
+                None
+            );
+
+            // Then
+            assert_eq!(
+                ui.emulator()
+                    .with_input_parser(owner, crate::emulator::test_support::input::ReplyCapture::take_replies)
+                    .unwrap(),
+                b"\x1B]4;3;rgb:0a0a/b0b0/ffff\x1B\\queued",
+                "queued replies overtook the palette reply"
+            );
+            assert_eq!(client.request_count(), 0);
+            assert!(
+                ui.emulator()
+                    .with_input_parser(owner, |parser| reply_queue_is_empty(parser))
+                    .unwrap()
+            );
+            server.with_input(None, |input| context.release(input));
+            client.free();
+        }
+    }
 
     #[test]
     fn reported_colours_require_a_control_client_and_reads_release_ui_borrows() {
-        let core = test_core();
+        let fixture = S::ServerFixture::new();
+        let server = fixture.borrow();
         let key = PaneKey::from_parts(1, 1).unwrap();
-        let ui = core.ui_borrow();
+        let ui = server.ui();
         ui.panes()
             .register(key);
-        let presentation = PanePresentation::new(core.server_borrow());
-        let client = register_test_client(&core, b"pane-ui-colours");
-        core.client_borrow()
+        let presentation = PanePresentation::new(server);
+        let client = fixture
+            .ui()
+            .client(b"pane-ui-colours");
+        server
+            .clients()
             .with_clients_mut(|_| {
                 assert_eq!(presentation.control_colour(key, ColourComponent::Foreground), None);
             });
         ui.with_pane_ui_mut(key, |ui| ui.set_control_colours(Some(Colour::Terminal), Some(Colour::Default)));
         assert_eq!(presentation.control_colour(key, ColourComponent::Foreground), None);
-        core.client_borrow()
+        server
+            .clients()
             .with_clients_mut(|clients| {
                 let client = clients
                     .client_mut(client)
@@ -427,9 +710,9 @@ mod tests {
     /// Unregistered model fixtures preserve their former empty-pane presentation defaults.
     #[test]
     fn unregistered_presentation_retains_empty_pane_defaults() {
-        let core = test_core();
+        let fixture = S::ServerFixture::new();
         let key = PaneKey::from_parts(1, 1).unwrap();
-        let presentation = PanePresentation::new(core.server_borrow());
+        let presentation = PanePresentation::new(fixture.borrow());
         assert_eq!(presentation.control_colour(key, ColourComponent::Foreground), None);
         assert_eq!(presentation.control_colour(key, ColourComponent::Background), None);
         assert!(!presentation.replace_last_theme(key, ClientTheme::THEME_UNKNOWN));
@@ -438,17 +721,112 @@ mod tests {
 
     mod theme {
         use super::*;
+        use crate::runtime::NativeEndpoint;
+
+        /// Given a pending theme change, when the theme is unchanged, then only a later change commits it.
+        #[test]
+        fn unchanged_theme_preserves_pending_change_and_changed_theme_commits_it() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let server = fixture
+                .fixture()
+                .borrow();
+            let mux = server.mux();
+            let key = fixture.pane();
+            let (endpoint, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+            server
+                .ui()
+                .with_pane_ui_mut(key, |ui| ui.set_last_theme(ClientTheme::THEME_LIGHT));
+            mux.with_registry_and_pane_process_mut(|registry, processes| {
+                let pane = registry
+                    .pane_mut(key)
+                    .unwrap();
+                processes
+                    .get_mut(key)
+                    .unwrap()
+                    .io_mut()
+                    .install_endpoint(NativeEndpoint::create(endpoint.into(), true, true));
+                mux.screens()
+                    .with_pane_mut(key, |screens| {
+                        screens
+                            .base_mut()
+                            .set_mode(ScreenMode::THEME_UPDATES)
+                    })
+                    .unwrap();
+                pane.options_mut()
+                    .set_string(b"window-style", b"bg=white", false);
+                mux.screens()
+                    .mark_style_changed(pane.model_key(), true);
+            });
+            // When / Then
+            PanePresentation::new(server).send_theme_update(key);
+            mux.with_registry_and_pane_process_mut(|registry, processes| {
+                let pane = registry
+                    .pane_mut(key)
+                    .unwrap();
+                assert!(
+                    mux.screens()
+                        .flags(pane.model_key())
+                        .contains(ScreenFlags::THEMECHANGED)
+                );
+                assert_eq!(
+                    processes
+                        .get(key)
+                        .unwrap()
+                        .io()
+                        .endpoint()
+                        .unwrap()
+                        .pending_write_bytes(),
+                    0
+                );
+                pane.options_mut()
+                    .set_string(b"window-style", b"bg=black", false);
+                mux.screens()
+                    .mark_style_changed(pane.model_key(), false);
+            });
+            PanePresentation::new(server).send_theme_update(key);
+            assert_eq!(
+                server
+                    .ui()
+                    .with_pane_ui(key, U::pane_ui::last_theme),
+                Some(ClientTheme::THEME_DARK)
+            );
+            mux.with_registry_and_pane_process(|registry, processes| {
+                let pane = registry
+                    .pane(key)
+                    .unwrap();
+                assert!(
+                    !mux.screens()
+                        .flags(pane.model_key())
+                        .contains(ScreenFlags::THEMECHANGED)
+                );
+                assert_eq!(
+                    processes
+                        .get(key)
+                        .unwrap()
+                        .io()
+                        .endpoint()
+                        .unwrap()
+                        .pending_write_bytes(),
+                    b"\x1b[?997;1n".len()
+                );
+            });
+        }
 
         /// Given stored control colours and no client, when queried, then both colours are unavailable.
         #[test]
         fn control_colour_requires_an_active_control_client() {
-            let core = test_core();
-            let key = test_support::pane(&core, Size::default());
-            core.ui_borrow()
+            let fixture = S::ServerFixture::new();
+            let server = fixture.borrow();
+            let key = U::pane(server.ui(), Size::default());
+            server
+                .ui()
                 .with_pane_ui_mut(key, |ui| {
                     ui.set_control_colours(Some(Colour::Terminal), Some(Colour::Default))
                 });
-            let presentation = PanePresentation::new(core.server_borrow());
+            let presentation = PanePresentation::new(server);
             assert_eq!(presentation.control_colour(key, ColourComponent::Foreground), None);
             assert_eq!(presentation.control_colour(key, ColourComponent::Background), None);
         }
@@ -456,12 +834,14 @@ mod tests {
         /// Given no reported control colour, when queried, then the client snapshot is never constructed.
         #[test]
         fn missing_control_colours_do_not_construct_client_iterators() {
-            let core = test_core();
-            let key = test_support::pane(&core, Size::default());
-            let presentation = PanePresentation::new(core.server_borrow());
+            let fixture = S::ServerFixture::new();
+            let server = fixture.borrow();
+            let key = U::pane(server.ui(), Size::default());
+            let presentation = PanePresentation::new(server);
             for component in [ColourComponent::Foreground, ColourComponent::Background] {
                 assert_eq!(
-                    core.client_borrow()
+                    server
+                        .clients()
                         .with_clients_mut(|_| presentation.control_colour(key, component)),
                     None
                 );
@@ -478,10 +858,12 @@ mod tests {
                 let runtime = crate::runtime::build_current_thread().unwrap();
                 let _entered = runtime.enter();
                 let fixture = PaneFixture::new(0);
-                let core = fixture.core();
-                let mux = core.mux_borrow();
+                let server = fixture
+                    .fixture()
+                    .borrow();
+                let mux = server.mux();
                 let key = fixture.pane();
-                let presentation = PanePresentation::new(core.server_borrow());
+                let presentation = PanePresentation::new(server);
 
                 // When / Then
                 assert_eq!(presentation.foreground(key), -1, "no reported foreground");
@@ -512,8 +894,10 @@ mod tests {
                 let runtime = crate::runtime::build_current_thread().unwrap();
                 let _entered = runtime.enter();
                 let fixture = PaneFixture::new(0);
-                let core = fixture.core();
-                let mux = core.mux_borrow();
+                let server = fixture
+                    .fixture()
+                    .borrow();
+                let mux = server.mux();
                 mux.with_registry_mut(|registry| {
                     let pane = registry
                         .pane(fixture.pane())
@@ -523,7 +907,7 @@ mod tests {
                 });
 
                 // When
-                PanePresentation::new(core.server_borrow()).send_theme_update(fixture.pane());
+                PanePresentation::new(server).send_theme_update(fixture.pane());
 
                 // Then
                 assert!(

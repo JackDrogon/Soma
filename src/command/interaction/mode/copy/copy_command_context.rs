@@ -237,11 +237,10 @@ impl<'a> CopyCommandContext<'a> {
 mod tests {
     use super::*;
     use crate::language::{ArgValue, Args, ArgumentParseKind, ArgumentParseSpec};
-    use crate::ui::mode::copy::test_support;
 
     #[test]
     fn borrowed_arguments_preserve_blocks_and_raw_strings_until_the_parse_scope_ends() {
-        let (core, state) = test_support::copy_state(8, 4);
+        let (core, state) = crate::command::test_support::root::copy_state(8, 4);
         let state = Rc::new(RefCell::new(state));
         let mut binding = Args::default();
         binding.set(b'F', None, false);

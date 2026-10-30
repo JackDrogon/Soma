@@ -79,7 +79,7 @@ pub struct TreeInteractionState {
 
 impl TreeInteractionState {
     /// Creates the interaction state from its zoom, menu and prompt ownership.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn new(
         zoomed: Option<bool>,
         menu: &'static [(&'static [u8], Key)],
@@ -100,7 +100,7 @@ impl TreeInteractionState {
     }
 
     /// Replaces the static menu entries for this tree.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_menu(&mut self, menu: &'static [(&'static [u8], Key)]) {
         self.menu = menu;
     }
@@ -332,7 +332,7 @@ impl ModeTree {
     }
 
     /// Mutably borrows the callback table used by this facade.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn callbacks_mut(&mut self) -> &mut TreeModeCallbacks {
         &mut self.1
     }
@@ -343,7 +343,7 @@ impl ModeTree {
     }
 
     /// Assembles a standalone tree from its parts for fixtures that have no live pane.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn from_parts(
         model: TreeModel,
         callbacks: TreeModeCallbacks,
@@ -1254,6 +1254,63 @@ impl ModeTree {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{
+        Args, Key, ModeFreed, ModeId, ModeTree, ObjectTag, Pane, Screen, TreeItem, TreeMode, TreeNodeId,
+        UiBorrow,
+    };
+
+    /// Adds an owned row beneath an optional parent without rebuilding visible lines.
+    pub fn add(
+        tree: &ModeTree,
+        parent: Option<TreeNodeId>,
+        itemdata: TreeItem,
+        tag: ObjectTag,
+        name: &[u8],
+        text: Option<&[u8]>,
+        expanded: bool,
+    ) -> TreeNodeId {
+        tree.add(parent, itemdata, tag, name, text, expanded)
+    }
+
+    /// Builds visible preorder lines and their shortcut keys.
+    pub fn build_lines(tree: &ModeTree, ui: UiBorrow<'_>, items: &[TreeNodeId], depth: u32) {
+        tree.build_lines(ui, items, depth);
+    }
+
+    /// Borrows the tree's screen without allowing reentrant UI operations.
+    pub fn with_screen<R>(tree: &ModeTree, read: impl FnOnce(&Screen) -> R) -> R {
+        tree.with_screen(read)
+    }
+
+    /// Mutably borrows the tree's screen without allowing reentrant UI operations.
+    pub fn with_screen_mut<R>(tree: &ModeTree, write: impl FnOnce(&mut Screen) -> R) -> R {
+        tree.with_screen_mut(write)
+    }
+
+    /// Resizes, rebuilds and redraws the tree for its hosting pane.
+    pub fn resize(tree: &ModeTree, ui: UiBorrow<'_>, width: u32, height: u32) {
+        tree.resize(ui, width, height);
+    }
+
+    /// Creates a tree for a registered pane and its exact mode instance.
+    pub fn new<T: TreeMode>(
+        ui: UiBorrow<'_>,
+        mode: ModeId,
+        pane: &Pane,
+        arguments: Option<&Args>,
+        menu: &'static [(&'static [u8], Key)],
+    ) -> ModeTree {
+        ModeTree::new::<T>(ui, mode, pane, arguments, menu)
+    }
+
+    /// Invalidates tree routing and releases its prompt, rows and screen.
+    pub fn close(tree: &ModeTree, ui: UiBorrow<'_>) -> ModeFreed {
+        tree.close(ui)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     mod tree_search {
@@ -1469,17 +1526,18 @@ mod tests {
             #[test]
             fn release_callbacks_can_reenter_the_cleared_tree() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
+                let fixture = crate::ui::test_support::UiFixture::new();
                 let tree = test_support::tree();
                 let released = Rc::new(StdCell::new(false));
                 let callback_tree = tree.clone();
                 let callback_released = Rc::clone(&released);
-                let callbacks = crate::app::test_support::prompt_release_witness(move || {
+                let callbacks = crate::ui::test_support::prompt_release_witness(move || {
                     assert!(!callback_tree.has_prompt(), "prompt slot must be cleared before release");
                     callback_released.set(true);
                 });
                 let prompt = Prompt::new(
-                    core.ui_borrow()
+                    fixture
+                        .borrow()
                         .prompt(),
                     PromptOptions {
                         continuation: Some(callbacks),
@@ -1522,7 +1580,7 @@ mod tests {
     mod rendering_state {
         use super::*;
         use crate::emulator::grid::GridStringFlags;
-        use crate::emulator::test_support::input::PaneFixture;
+        use crate::ui::test_support::PaneFixture;
 
         /// Given open and closed parents, when rendered, then numeric expansion formats keep the +/- glyphs.
         #[test]
@@ -1534,8 +1592,9 @@ mod tests {
                 .unwrap();
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let ui = core.ui_borrow();
+            let ui = fixture
+                .ui()
+                .borrow();
             for expanded in [false, true] {
                 let tree = test_support::tree();
                 let parent = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"root", None, expanded);
@@ -1576,8 +1635,9 @@ mod tests {
                 .unwrap();
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let ui = core.ui_borrow();
+            let ui = fixture
+                .ui()
+                .borrow();
             for align in [Align::Default, Align::Right] {
                 let tree = test_support::tree();
                 let short = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"a", None, true);
@@ -1622,8 +1682,9 @@ mod tests {
                 .unwrap();
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let ui = core.ui_borrow();
+            let ui = fixture
+                .ui()
+                .borrow();
             let tree = test_support::tree();
             let parent = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"parent", None, true);
             let child = tree.add(Some(parent), TreeItem::None, ObjectTag::Value(2), b"child", None, true);
@@ -1669,7 +1730,7 @@ mod tests {
         #[test]
         fn expired_modes_do_not_borrow_screen_storage() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = crate::ui::test_support::UiFixture::new();
             let tree = test_support::tree();
             tree.0
                 .mode()
@@ -1680,7 +1741,7 @@ mod tests {
             let mut invoked = false;
 
             // When
-            let result = tree.with_mode(core.ui_borrow(), |_, _| invoked = true);
+            let result = tree.with_mode(fixture.borrow(), |_, _| invoked = true);
 
             // Then
             assert_eq!(result, None, "an expired mode must not dispatch");
@@ -1691,7 +1752,7 @@ mod tests {
         #[test]
         fn closing_invalidates_all_completion_handles() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = crate::ui::test_support::UiFixture::new();
             let tree = test_support::tree();
             tree.0
                 .mode()
@@ -1702,7 +1763,7 @@ mod tests {
             let completion = tree.downgrade();
 
             // When
-            let freed = tree.close(core.ui_borrow());
+            let freed = tree.close(fixture.borrow());
             assert!(
                 freed
                     .unzoom
@@ -1728,8 +1789,8 @@ mod tests {
                 "closing must clear the shared routing identity"
             );
             assert!(
-                !core
-                    .ui_borrow()
+                !fixture
+                    .borrow()
                     .with_mode(|input| completion.is_live(input)),
                 "a retained completion must not revive the mode"
             );

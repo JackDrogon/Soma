@@ -25,3 +25,13 @@ pub use tty_output_context::TtyEffects;
 pub use tty_output_context::TtyOutputContext;
 pub use tty_output_options::TtyOutputOptions;
 pub use tty_viewport::{TtyViewport, ViewportInput};
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_hooks {
+    pub use super::tty::test_hooks::{
+        UNKNOWN_ROW, clear_output, connect_output, current_attributes, cursor_column, cursor_row,
+        deadline_orders, input, input_mut, invalidate_attributes, key_expired, last_column, last_mouse,
+        last_requests, last_row, lifecycle, new, queue_output, region_upper, set_cursor_row, set_cursor_x,
+        set_pending_requests, set_region, set_width,
+    };
+}

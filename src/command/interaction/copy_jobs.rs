@@ -111,12 +111,13 @@ impl CopyJobStart {
 mod tests {
     use super::*;
     use crate::command::queue::queues::CommandQueues;
+    use crate::mux::test_support::model_registry;
 
     #[test]
     fn cancelling_an_unqueued_start_releases_the_record_and_session_pin() {
-        let core = crate::app::core::test_support::test_core();
+        let core = crate::command::test_support::test_core();
         let command = core.command_borrow();
-        let session = crate::mux::test_support::register_session(&core, 0, b"copy-cancel", 1);
+        let session = crate::mux::test_support::register_session(core.mux_borrow(), 0, b"copy-cancel", 1);
         let batch = command
             .copy_jobs()
             .prepare(core.command_borrow(), Some(session), BString::from(b"cat"), vec![0, 255]);
@@ -130,7 +131,7 @@ mod tests {
         );
         assert_eq!(
             core.mux_borrow()
-                .with_registry(|registry| registry.session_pins(session)),
+                .with_registry(|registry| model_registry::session_pins(registry, session)),
             Some(2)
         );
         CommandQueues::new(command).discard_batch(batch);
@@ -143,7 +144,7 @@ mod tests {
         );
         assert_eq!(
             core.mux_borrow()
-                .with_registry(|registry| registry.session_pins(session)),
+                .with_registry(|registry| model_registry::session_pins(registry, session)),
             Some(1)
         );
     }

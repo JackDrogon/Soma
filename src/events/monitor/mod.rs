@@ -17,3 +17,9 @@ pub use subscription::{MonitorSubscription, MonitorTargetKind, monitor_parse};
 
 #[cfg(test)]
 pub(super) mod test_support;
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    pub use super::monitor_ref::test_hooks::{last, with};
+    pub use super::monitor_set::test_hooks::{for_session, window_history};
+}

@@ -8,8 +8,8 @@ use std::rc::Rc;
 use bstr::BString;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 
-use crate::app::core::CoreState;
 use crate::command::parser::CommandParseInput;
+use crate::command::test_support::CommandFixture as CoreState;
 use crate::command::test_support::{ParserBuildInput as BuildInput, parse_command};
 use crate::kernel::error::Message;
 use crate::language::ArgValue;

@@ -190,17 +190,19 @@ mod tests {
     mod file_format {
         use crate::config::options::OptionOwner;
         use crate::ui::prompt::history_view::PromptHistoryView;
+        use crate::ui::test_support::UiFixture;
         use std::os::unix::ffi::OsStrExt;
 
         /// Given blank, NUL-terminated and unterminated file lines, when loaded, then getline's byte boundaries persist.
         #[test]
         fn nul_and_final_line_boundaries_keep_their_c_string_semantics() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let globals = core
-                .mux_borrow()
+            let fixture = UiFixture::new();
+            let ui = fixture.borrow();
+            let globals = ui
+                .mux()
                 .globals();
-            let path = crate::test_support::repo_root()
+            let path = soma_test_harness::repo_root()
                 .join(format!("_ref/tmp/prompt-history-boundaries-{}", std::process::id()));
             {
                 let mut options = globals
@@ -219,34 +221,30 @@ mod tests {
             }
             std::fs::write(&path, b"\ncommand:one\0ignored\nsearch:\xff\r\nlast").unwrap();
             // When
-            let history_file = core
+            let history_file = fixture
+                .mux_fixture()
                 .options(OptionOwner::Global)
                 .string(b"history-file");
-            PromptHistoryView::new(
-                core.ui_borrow()
-                    .history(),
-            )
-            .load(
+            PromptHistoryView::new(ui.history()).load(
                 &history_file,
                 || {
-                    core.client_borrow()
+                    ui.clients()
                         .home()
                         .get()
                 },
                 || {
-                    core.options(OptionOwner::Global)
+                    fixture
+                        .mux_fixture()
+                        .options(OptionOwner::Global)
                         .number(b"prompt-history-limit") as usize
                 },
             );
-            let history_file = core
+            let history_file = fixture
+                .mux_fixture()
                 .options(OptionOwner::Global)
                 .string(b"history-file");
-            PromptHistoryView::new(
-                core.ui_borrow()
-                    .history(),
-            )
-            .save(&history_file, || {
-                core.client_borrow()
+            PromptHistoryView::new(ui.history()).save(&history_file, || {
+                ui.clients()
                     .home()
                     .get()
             });
@@ -260,11 +258,12 @@ mod tests {
         #[test]
         fn load_save_preserves_non_utf8_and_normalizes_type_prefixes() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let globals = core
-                .mux_borrow()
+            let fixture = UiFixture::new();
+            let ui = fixture.borrow();
+            let globals = ui
+                .mux()
                 .globals();
-            let path = crate::test_support::repo_root()
+            let path = soma_test_harness::repo_root()
                 .join(format!("_ref/tmp/prompt-history-format-{}", std::process::id()));
             {
                 let mut options = globals
@@ -285,34 +284,30 @@ mod tests {
             }
             std::fs::write(&path, b"search:find:\xff\nlegacy:\xfe\ncommand:last\n").unwrap();
             // When
-            let history_file = core
+            let history_file = fixture
+                .mux_fixture()
                 .options(OptionOwner::Global)
                 .string(b"history-file");
-            PromptHistoryView::new(
-                core.ui_borrow()
-                    .history(),
-            )
-            .load(
+            PromptHistoryView::new(ui.history()).load(
                 &history_file,
                 || {
-                    core.client_borrow()
+                    ui.clients()
                         .home()
                         .get()
                 },
                 || {
-                    core.options(OptionOwner::Global)
+                    fixture
+                        .mux_fixture()
+                        .options(OptionOwner::Global)
                         .number(b"prompt-history-limit") as usize
                 },
             );
-            let history_file = core
+            let history_file = fixture
+                .mux_fixture()
                 .options(OptionOwner::Global)
                 .string(b"history-file");
-            PromptHistoryView::new(
-                core.ui_borrow()
-                    .history(),
-            )
-            .save(&history_file, || {
-                core.client_borrow()
+            PromptHistoryView::new(ui.history()).save(&history_file, || {
+                ui.clients()
                     .home()
                     .get()
             });

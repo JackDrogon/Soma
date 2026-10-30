@@ -364,73 +364,47 @@ impl Session {
     }
 }
 
+/// Test hooks other crates' tests use as well, so they sit outside `mod tests`; nothing here is widened for them.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{Session, SessionFlags};
+    use crate::runtime::DeadlineDispatchOrder;
+
+    /// The session's alert flags, which production reads only through the alert latch.
+    pub fn flags(session: &Session) -> SessionFlags {
+        session.flags
+    }
+
+    /// The session's lock dispatch rank, absent until creation installs it.
+    pub fn lock_deadline_order(session: &Session) -> Option<DeadlineDispatchOrder> {
+        session.lock_deadline_order()
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
 
-    use super::{BStr, BString, OptionOwner, OptionStore, Session, SessionId, SessionTime, Termios};
-    use crate::app::core::test_support::test_core;
-    use crate::config::options::{OptionDef, OptionScope};
-    use crate::deadline::{DeadlineKind, DeadlineOwner};
-    use crate::mux::session::SessionInit;
-    use crate::mux::test_support::RegisteredSession;
-    use crate::platform::pty::open_pty;
-    use rustix::termios::{ControlModes, InputModes, LocalModes, OutputModes, SpecialCodeIndex, tcgetattr};
+    use super::{BStr, BString, Session, SessionId, SessionTime};
 
     mod registration {
-        use super::{DeadlineKind, DeadlineOwner, RegisteredSession};
-        use crate::mux::session::Sessions;
-
-        /// Given an armed registered session, when its fixture drops, then the deadline and storage disappear.
-        #[test]
-        fn dropping_a_registered_session_releases_its_deadline_and_storage() {
-            // Given
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap();
-            let _entered = runtime.enter();
-            let fixture = RegisteredSession::new(1);
-            let core = fixture.shared_core();
-            let mux = core.mux_borrow();
-            let key = fixture.key();
-            Sessions::new(mux).sync_lock(key, 30);
-            assert!(fixture.is_armed(), "session lock was not armed");
-
-            // When
-            drop(fixture);
-
-            // Then
-            assert!(
-                !mux.deadlines()
-                    .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock),
-                "lock survived drop"
-            );
-            mux.with_registry(|registry| {
-                assert!(
-                    registry
-                        .session(key)
-                        .is_none(),
-                    "session storage survived drop"
-                );
-            });
-        }
+        use crate::mux::test_support::{MuxFixture, insert_session};
 
         /// Given detached and attached fixtures, when registered, then identity, lock order and zero pins agree.
         #[test]
         fn registered_sessions_keep_identity_and_lock_order_without_a_lifetime_pin() {
             // Given
             for attached in [0, 1] {
-                let fixture = RegisteredSession::new(attached);
+                let fixture = MuxFixture::bare();
+                let key = insert_session(fixture.mux(), attached);
 
                 // When / Then
                 fixture
-                    .core()
-                    .mux_borrow()
+                    .mux()
                     .with_registry(|registry| {
                         let session = registry
-                            .session(fixture.key())
+                            .session(key)
                             .unwrap();
-                        assert_eq!(session.key(), Some(fixture.key()), "registered identity");
+                        assert_eq!(session.key(), Some(key), "registered identity");
                         assert_eq!(session.attached(), attached, "attachment count");
                         assert!(
                             session
@@ -438,48 +412,29 @@ pub(super) mod tests {
                                 .is_some(),
                             "missing lock order"
                         );
-                        assert_eq!(registry.session_pins(fixture.key()), Some(0), "unexpected lifetime pin");
+                        assert_eq!(registry.session_pins(key), Some(0), "unexpected lifetime pin");
                         assert_eq!(registry.first_session_key(), None, "fixture was indexed");
                     });
             }
         }
     }
 
-    const CONTROL_CODES: [SpecialCodeIndex; 17] = [
-        SpecialCodeIndex::VINTR,
-        SpecialCodeIndex::VQUIT,
-        SpecialCodeIndex::VERASE,
-        SpecialCodeIndex::VKILL,
-        SpecialCodeIndex::VEOF,
-        SpecialCodeIndex::VTIME,
-        SpecialCodeIndex::VMIN,
-        SpecialCodeIndex::VSWTC,
-        SpecialCodeIndex::VSTART,
-        SpecialCodeIndex::VSTOP,
-        SpecialCodeIndex::VSUSP,
-        SpecialCodeIndex::VEOL,
-        SpecialCodeIndex::VREPRINT,
-        SpecialCodeIndex::VDISCARD,
-        SpecialCodeIndex::VWERASE,
-        SpecialCodeIndex::VLNEXT,
-        SpecialCodeIndex::VEOL2,
-    ];
-
     mod links {
-        use crate::app::core::test_support::test_core;
-        use crate::mux::session::fixtures::register_session;
+        use crate::mux::test_support::MuxFixture;
+        use crate::mux::test_support::register_session;
         use crate::mux::window::WinLinksMut;
 
         mod reverse_links {
-            use super::{WinLinksMut, register_session, test_core};
+            use super::{MuxFixture, WinLinksMut, register_session};
 
             /// Given sparse session indexes, when traversing links, then numeric index order wins over insertion order.
             #[test]
             fn session_links_keep_sparse_index_order() {
                 // Given
-                let core = test_core();
-                let session = register_session(&core, 0, b"ordered", 0);
-                core.mux_borrow()
+                let fixture = MuxFixture::bare();
+                let session = register_session(fixture.mux(), 0, b"ordered", 0);
+                fixture
+                    .mux()
                     .with_registry_mut(|registry| {
                         let high = WinLinksMut::new(registry)
                             .add_winlink(session, 9)
@@ -508,15 +463,16 @@ pub(super) mod tests {
         }
 
         mod index_limit {
-            use super::{WinLinksMut, register_session, test_core};
+            use super::{MuxFixture, WinLinksMut, register_session};
 
             /// Given the last signed index, when allocating it and searching again, then the next index wraps to zero.
             #[test]
             fn maximum_index_is_available_before_wrapping() {
                 // Given
-                let core = test_core();
-                let session = register_session(&core, 0, b"limit", 0);
-                core.mux_borrow()
+                let fixture = MuxFixture::bare();
+                let session = register_session(fixture.mux(), 0, b"limit", 0);
+                fixture
+                    .mux()
                     .with_registry_mut(|registry| {
                         assert_eq!(
                             registry
@@ -544,9 +500,10 @@ pub(super) mod tests {
             #[test]
             fn occupied_indexes_are_skipped_across_the_limit() {
                 // Given
-                let core = test_core();
-                let session = register_session(&core, 0, b"occupied", 0);
-                core.mux_borrow()
+                let fixture = MuxFixture::bare();
+                let session = register_session(fixture.mux(), 0, b"occupied", 0);
+                fixture
+                    .mux()
                     .with_registry_mut(|registry| {
                         assert_eq!(
                             registry
@@ -574,172 +531,17 @@ pub(super) mod tests {
     mod creation {
         use super::*;
 
-        /// Owned session inputs with explicit status and lock options, without inherited test state.
-        fn init() -> SessionInit<'static> {
-            let mut options = Box::new(OptionStore::new(Some(OptionScope::SESSION)));
-            for name in [b"status".as_slice(), b"status-position", b"lock-after-time"] {
-                options.set_default(OptionDef::find(name).unwrap(), None);
-            }
-            options.set_number(b"lock-after-time", 0);
-            SessionInit {
-                prefix: None,
-                name: Some(b"name\xff\0ignored"),
-                cwd: Some(b"/cwd\xfe\0ignored"),
-                environment: Box::default(),
-                options,
-                termios: None,
-            }
-        }
-
-        /// Distinct terminal fields make loss of the supplied termios visible.
-        fn terminal_settings() -> Termios {
-            let (_master, slave) = open_pty(None, None)
-                .unwrap()
-                .into_parts();
-            let mut settings = tcgetattr(&slave).unwrap();
-            settings.input_modes = InputModes::from_bits_retain(1);
-            settings.output_modes = OutputModes::from_bits_retain(2);
-            settings.control_modes = ControlModes::from_bits_retain(3);
-            settings.local_modes = LocalModes::from_bits_retain(4);
-            settings.line_discipline = 5;
-            for index in CONTROL_CODES {
-                settings.special_codes[index] = 6;
-            }
-            settings
-        }
-
-        /// Given owned inputs with non-UTF-8 bytes, when created, then values retain the C string boundary.
-        #[test]
-        fn owned_inputs_keep_bytes_and_creation_precedes_activity() {
-            // Given
-            let core = test_core();
-            let mut init = init();
-            init.environment
-                .set(b"MARKER", b"value\xff", true);
-            init.termios = Some(terminal_settings());
-
-            // When
-            let key = crate::server::session_lifecycle::create_session(core.server_borrow(), init);
-
-            // Then
-            core.mux_borrow()
-                .with_registry(|registry| {
-                    let session = registry
-                        .session(key)
-                        .unwrap();
-                    assert_eq!(session.id, SessionId::new(0), "first session ID");
-                    assert_eq!(session.name, BString::from(b"name\xff"), "name bytes");
-                    assert_eq!(session.cwd, Some(BString::from(b"/cwd\xfe")), "cwd bytes");
-                    assert_eq!(session.option_owner(), OptionOwner::Session(key), "registered option owner");
-                    assert_eq!(session.key, Some(key), "bound registry key");
-                    assert_eq!(session.creation_time, session.activity_time, "initial activity sampling point");
-                    assert_eq!(session.last_attached_time, SessionTime::default(), "unattached timestamp");
-                    assert_eq!(session.attached, 0, "no attached clients");
-                    assert!(
-                        session
-                            .flags
-                            .is_empty(),
-                        "initial flags {:?}",
-                        session.flags
-                    );
-                    assert!(
-                        session
-                            .current_key()
-                            .is_none(),
-                        "no current link"
-                    );
-                    assert!(
-                        session
-                            .windows
-                            .is_empty(),
-                        "no windows"
-                    );
-                    assert!(
-                        session
-                            .lastw
-                            .is_empty(),
-                        "no previous windows"
-                    );
-                    assert!(
-                        session
-                            .options
-                            .get_only(b"status")
-                            .is_some(),
-                        "owned options retained"
-                    );
-                    let marker = session
-                        .environ
-                        .find(b"MARKER")
-                        .unwrap();
-                    assert_eq!(marker.value(), Some(BString::from(b"value\xff")), "environment bytes");
-                    assert!(marker.is_hidden(), "hidden environment flag");
-                    let tio = session
-                        .tio
-                        .as_ref()
-                        .unwrap();
-                    assert_eq!(
-                        (
-                            tio.input_modes
-                                .bits(),
-                            tio.output_modes
-                                .bits(),
-                            tio.control_modes
-                                .bits(),
-                            tio.local_modes
-                                .bits(),
-                            tio.line_discipline
-                        ),
-                        (1, 2, 3, 4, 5)
-                    );
-                    for index in CONTROL_CODES {
-                        assert_eq!(tio.special_codes[index], 6, "terminal control byte {index:?}");
-                    }
-                });
-        }
-
-        /// Given no optional cwd or termios, when created, then no placeholder values are allocated.
-        #[test]
-        fn absent_optional_inputs_remain_absent() {
-            // Given
-            let core = test_core();
-            let mut init = init();
-            init.cwd = None;
-
-            // When
-            let key = crate::server::session_lifecycle::create_session(core.server_borrow(), init);
-
-            // Then
-            core.mux_borrow()
-                .with_registry(|registry| {
-                    let session = registry
-                        .session(key)
-                        .unwrap();
-                    assert!(
-                        session
-                            .cwd
-                            .is_none(),
-                        "cwd must remain absent"
-                    );
-                    assert!(
-                        session
-                            .tio
-                            .is_none(),
-                        "termios must remain absent"
-                    );
-                });
-        }
-
         /// Given resolved identity and a sampling point, when materialized, then activity waits for its own phase.
         #[test]
         fn constructor_keeps_owned_inputs_and_defers_registration_and_activity() {
             // Given
             let time = SessionTime::new(42, 7_000).unwrap();
             for has_optional_inputs in [false, true] {
-                let mut init = init();
+                let mut init = crate::mux::test_support::owned_session_init();
                 init.environment
                     .set(b"MARKER", b"owned\xff", true);
                 if has_optional_inputs {
-                    init.termios = Some(terminal_settings());
+                    init.termios = Some(crate::mux::test_support::distinct_terminal_settings());
                 } else {
                     init.cwd = None;
                 }
@@ -823,7 +625,7 @@ pub(super) mod tests {
                         ),
                         (1, 2, 3, 4, 5)
                     );
-                    for index in CONTROL_CODES {
+                    for index in crate::mux::test_support::TERMINAL_CONTROL_CODES {
                         assert_eq!(tio.special_codes[index], 6, "owned terminal control byte {index:?}");
                     }
                 } else {
@@ -845,69 +647,6 @@ pub(super) mod tests {
                 assert_eq!(session.creation_time(), time, "activity must not replace creation time");
             }
         }
-    }
-
-    #[test]
-    fn detached_current_link_remains_addressable_until_session_teardown() {
-        let fixture = RegisteredSession::new(0);
-        let core = fixture.core();
-        let mux = core.mux_borrow();
-        let link_key = mux.with_registry_mut(|registry| {
-            let key = registry
-                .winlinks_mut()
-                .add_winlink(fixture.key(), 0)
-                .unwrap();
-            registry
-                .session_mut(fixture.key())
-                .unwrap()
-                .curw = Some(key);
-            key
-        });
-        crate::server::window_lifecycle::remove_link(core.server_borrow(), link_key, None);
-        mux.with_registry(|registry| {
-            let session = registry
-                .session(fixture.key())
-                .unwrap();
-            let current = registry
-                .winlink(
-                    session
-                        .current_key()
-                        .unwrap(),
-                )
-                .unwrap();
-            assert!(
-                session
-                    .windows
-                    .is_empty()
-            );
-            assert_eq!(session.current_key(), Some(link_key));
-            assert_eq!(current.index(), 0);
-            assert_eq!(current.key(), Some(link_key));
-        });
-        let owner = mux.with_registry_mut(|registry| {
-            registry
-                .session_mut(fixture.key())
-                .unwrap()
-                .assign_current(None);
-            registry.remove_winlink(link_key)
-        });
-        assert!(owner.is_some(), "deferred winlink owner disappeared");
-        mux.with_registry(|registry| {
-            let session = registry
-                .session(fixture.key())
-                .unwrap();
-            assert!(
-                session
-                    .current_key()
-                    .is_none()
-            );
-            assert!(
-                registry
-                    .winlink(link_key)
-                    .is_none(),
-                "teardown releases detached link storage"
-            );
-        });
     }
 
     mod ordering {

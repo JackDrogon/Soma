@@ -1329,10 +1329,11 @@ mod tests {
 
     mod screen_drawing {
         use super::super::{FormatDrawInputs, format_draw};
+        use crate::config::options::OptionDef;
         use crate::emulator::screen::Screen;
         use crate::emulator::screen_write::ScreenWriter;
-        use crate::emulator::test_support::screen_write::ScreenOptions;
         use crate::format::draw::format_width;
+        use crate::format::test_support::FormatFixture;
         use crate::kernel::cell::GRID_DEFAULT_CELL;
         use crate::kernel::geometry::Point;
         use crate::kernel::style_line::StyleRanges;
@@ -1341,22 +1342,28 @@ mod tests {
         #[test]
         fn hash_runs_draw_repeated_cells_and_literal_style_openers() {
             // Given
-            let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = FormatFixture::new();
+            let globals = fixture
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(OptionDef::find(b"extended-keys").unwrap(), None);
+            let emulator = fixture.emulator();
             for (input, expected) in [(b"####tail".as_slice(), b"##tail".as_slice()), (b"##[x]", b"#[x]")] {
                 let mut screen = Screen::default();
-                screen.init(ui.screen_resources(), 12, 1, 0);
+                screen.init(emulator.screen_resources(), 12, 1, 0);
 
                 // When
-                ui.with_writer(|borrow| {
+                emulator.with_writer(|borrow| {
                     let mut writer = ScreenWriter::start(borrow, &mut screen);
                     format_draw(
                         &FormatDrawInputs {
-                            style_links: core
-                                .format_borrow()
+                            style_links: fixture
+                                .borrow()
                                 .style_links(),
-                            screen_resources: ui.screen_resources(),
+                            screen_resources: emulator.screen_resources(),
                         },
                         &mut writer,
                         &GRID_DEFAULT_CELL,
@@ -1381,9 +1388,15 @@ mod tests {
         #[test]
         fn list_alignments_preserve_segment_positions() {
             // Given
-            let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = FormatFixture::new();
+            let globals = fixture
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(OptionDef::find(b"extended-keys").unwrap(), None);
+            let emulator = fixture.emulator();
             let cases: [(&[u8], &[u8]); 4] = [
                 (b"#[align=left]L#[list=on]123#[list=off]A#[align=centre]C#[align=right]R", b"L123ACR"),
                 (b"L#[align=centre]C#[list=on]123#[list=off]A#[align=right]R", b"L  C123AR"),
@@ -1396,18 +1409,18 @@ mod tests {
             let mut lines = Vec::new();
             for (format, _) in cases {
                 let mut screen = Screen::default();
-                screen.init(ui.screen_resources(), 12, 1, 0);
+                screen.init(emulator.screen_resources(), 12, 1, 0);
 
                 // When
                 {
-                    ui.with_writer(|borrow| {
+                    emulator.with_writer(|borrow| {
                         let mut writer = ScreenWriter::start(borrow, &mut screen);
                         format_draw(
                             &FormatDrawInputs {
-                                style_links: core
-                                    .format_borrow()
+                                style_links: fixture
+                                    .borrow()
                                     .style_links(),
-                                screen_resources: ui.screen_resources(),
+                                screen_resources: emulator.screen_resources(),
                             },
                             &mut writer,
                             &GRID_DEFAULT_CELL,
@@ -1436,9 +1449,15 @@ mod tests {
         #[test]
         fn clipped_lists_keep_focus_and_markers() {
             // Given
-            let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = FormatFixture::new();
+            let globals = fixture
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(OptionDef::find(b"extended-keys").unwrap(), None);
+            let emulator = fixture.emulator();
             for (alignment, unfocused) in [
                 ("left", b"01234>".as_slice()),
                 ("centre", b"<3456>"),
@@ -1450,18 +1469,18 @@ mod tests {
                         "#[align={alignment},list=on]0123{focus}45#[list=on]6789#[list=left-marker]<#[list=right-marker]>#[list=off]"
                     );
                     let mut screen = Screen::default();
-                    screen.init(ui.screen_resources(), 6, 1, 0);
+                    screen.init(emulator.screen_resources(), 6, 1, 0);
 
                     // When
                     {
-                        ui.with_writer(|borrow| {
+                        emulator.with_writer(|borrow| {
                             let mut writer = ScreenWriter::start(borrow, &mut screen);
                             format_draw(
                                 &FormatDrawInputs {
-                                    style_links: core
-                                        .format_borrow()
+                                    style_links: fixture
+                                        .borrow()
                                         .style_links(),
-                                    screen_resources: ui.screen_resources(),
+                                    screen_resources: emulator.screen_resources(),
                                 },
                                 &mut writer,
                                 &GRID_DEFAULT_CELL,
@@ -1492,9 +1511,15 @@ mod tests {
         #[test]
         fn focus_clipping_selects_columns_and_available_markers() {
             // Given
-            let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = FormatFixture::new();
+            let globals = fixture
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(OptionDef::find(b"extended-keys").unwrap(), None);
+            let emulator = fixture.emulator();
             let cases = [
                 (b"#[list=focus]01#[list=on]23456789".as_slice(), 6, b"01234>".as_slice()),
                 (b"0123#[list=focus]45#[list=on]6789", 6, b"<3456>"),
@@ -1508,18 +1533,18 @@ mod tests {
                 format.extend_from_slice(list);
                 format.extend_from_slice(b"#[list=left-marker]<#[list=right-marker]>#[nolist]");
                 let mut screen = Screen::default();
-                screen.init(ui.screen_resources(), width, 1, 0);
+                screen.init(emulator.screen_resources(), width, 1, 0);
 
                 // When
                 {
-                    ui.with_writer(|borrow| {
+                    emulator.with_writer(|borrow| {
                         let mut writer = ScreenWriter::start(borrow, &mut screen);
                         format_draw(
                             &FormatDrawInputs {
-                                style_links: core
-                                    .format_borrow()
+                                style_links: fixture
+                                    .borrow()
                                     .style_links(),
-                                screen_resources: ui.screen_resources(),
+                                screen_resources: emulator.screen_resources(),
                             },
                             &mut writer,
                             &GRID_DEFAULT_CELL,
@@ -1545,9 +1570,15 @@ mod tests {
         #[test]
         fn markers_discard_open_focus_but_list_off_closes_it() {
             // Given
-            let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = FormatFixture::new();
+            let globals = fixture
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(OptionDef::find(b"extended-keys").unwrap(), None);
+            let emulator = fixture.emulator();
             let cases: [(&[u8], &[u8]); 3] = [
                 (b"01234567#[list=focus]89#[list=left-marker]<#[list=right-marker]>#[nolist]", b"01234>"),
                 (b"01234567#[list=focus]89#[list=right-marker]>#[list=left-marker]<#[nolist]", b"01234>"),
@@ -1560,18 +1591,18 @@ mod tests {
                 let mut format = b"#[align=left,list=on]".to_vec();
                 format.extend_from_slice(list);
                 let mut screen = Screen::default();
-                screen.init(ui.screen_resources(), 6, 1, 0);
+                screen.init(emulator.screen_resources(), 6, 1, 0);
 
                 // When
                 {
-                    ui.with_writer(|borrow| {
+                    emulator.with_writer(|borrow| {
                         let mut writer = ScreenWriter::start(borrow, &mut screen);
                         format_draw(
                             &FormatDrawInputs {
-                                style_links: core
-                                    .format_borrow()
+                                style_links: fixture
+                                    .borrow()
                                     .style_links(),
-                                screen_resources: ui.screen_resources(),
+                                screen_resources: emulator.screen_resources(),
                             },
                             &mut writer,
                             &GRID_DEFAULT_CELL,
@@ -1597,23 +1628,29 @@ mod tests {
         #[test]
         fn reopened_lists_keep_the_first_completed_focus() {
             // Given
-            let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = FormatFixture::new();
+            let globals = fixture
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(OptionDef::find(b"extended-keys").unwrap(), None);
+            let emulator = fixture.emulator();
             let mut screen = Screen::default();
-            screen.init(ui.screen_resources(), 6, 1, 0);
+            screen.init(emulator.screen_resources(), 6, 1, 0);
             let format = b"#[list=focus]#[align=left,list=on]#[list=focus]01#[nolist]#[list=on]234567#[list=focus]89#[list=on]#[list=left-marker]<#[list=right-marker]>#[nolist]";
 
             // When
             {
-                ui.with_writer(|borrow| {
+                emulator.with_writer(|borrow| {
                     let mut writer = ScreenWriter::start(borrow, &mut screen);
                     format_draw(
                         &FormatDrawInputs {
-                            style_links: core
-                                .format_borrow()
+                            style_links: fixture
+                                .borrow()
                                 .style_links(),
-                            screen_resources: ui.screen_resources(),
+                            screen_resources: emulator.screen_resources(),
                         },
                         &mut writer,
                         &GRID_DEFAULT_CELL,
@@ -1638,23 +1675,29 @@ mod tests {
         #[test]
         fn unterminated_styles_skip_composition() {
             // Given
-            let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = FormatFixture::new();
+            let globals = fixture
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(OptionDef::find(b"extended-keys").unwrap(), None);
+            let emulator = fixture.emulator();
             let mut screen = Screen::default();
-            screen.init(ui.screen_resources(), 16, 1, 0);
+            screen.init(emulator.screen_resources(), 16, 1, 0);
             let mut ranges = StyleRanges::default();
 
             // When
             {
-                ui.with_writer(|borrow| {
+                emulator.with_writer(|borrow| {
                     let mut writer = ScreenWriter::start(borrow, &mut screen);
                     format_draw(
                         &FormatDrawInputs {
-                            style_links: core
-                                .format_borrow()
+                            style_links: fixture
+                                .borrow()
                                 .style_links(),
-                            screen_resources: ui.screen_resources(),
+                            screen_resources: emulator.screen_resources(),
                         },
                         &mut writer,
                         &GRID_DEFAULT_CELL,
@@ -1683,7 +1726,8 @@ mod tests {
             );
             assert_eq!(
                 format_width(
-                    core.mux_borrow()
+                    fixture
+                        .mux()
                         .widths(),
                     b"##[x]##tail"
                 ),
@@ -1695,11 +1739,17 @@ mod tests {
         #[test]
         fn alignment_preserves_origin_ranges_and_hyperlinks() {
             // Given
-            let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = FormatFixture::new();
+            let globals = fixture
+                .mux()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(OptionDef::find(b"extended-keys").unwrap(), None);
+            let emulator = fixture.emulator();
             let mut screen = Screen::default();
-            screen.init(ui.screen_resources(), 18, 3, 0);
+            screen.init(emulator.screen_resources(), 18, 3, 0);
             let origin = Point {
                 x: 2,
                 y: 1,
@@ -1709,12 +1759,12 @@ mod tests {
             let mut ranges = StyleRanges::default();
 
             // When
-            ui.with_writer(|borrow| {
+            emulator.with_writer(|borrow| {
                 let mut writer = ScreenWriter::start(borrow, &mut screen);
                 format_draw(
                 &FormatDrawInputs {
-                    style_links: core.format_borrow().style_links(),
-                    screen_resources: ui.screen_resources(),
+                    style_links: fixture.borrow().style_links(),
+                    screen_resources: emulator.screen_resources(),
                 },
                 &mut writer,
                 &base,

@@ -20,3 +20,13 @@ impl ModePane {
         }
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{ModePane, Pane};
+
+    /// Captures the hosting pane's non-owning registry identity.
+    pub fn new(pane: &Pane) -> ModePane {
+        ModePane::new(pane)
+    }
+}

@@ -19,6 +19,8 @@ item 记录与 batch、item 存储与生命周期、封闭续接值、wait-for �
 | 队列顺序、item 所有权与执行序号、list 组号签发 `list_groups()`（`language::ListGroupIssuer`，command 与 events 共用）；“item 是否 current”的唯一规则 `is_current(id, client_is_active)`（client 活跃由调用方给出；与 client 活跃组合的规则在 `client::QueueAdmission::is_current`，command 与 events 都委托它）；`continue_item` 只解除等待；借用内只读写数据，移除的 owner 交调用方在借用外释放（由 `CoreState` 按值持有，字段紧挨 `command_state` 之前） | `queue_store.rs`（`QueueStore`） |
 | wait-for 阻塞数据：命名 channel（waiters/lockers FIFO、locked、woken）与 event waiter（item、kernel `EventSinkKey`、名字/filter/verbose）；纯步骤返回调用方要 continue 的 item 与要移除的 sink（`into_release`），不调 events 或 command；`WaitState` 是根持有的 RefCell owner | `wait_for_state.rs`（`WaitForState`、`WaitChannel`、`WaitEventItem`）、`wait_state.rs`（`WaitState`） | `cmd-wait-for.c` 的 `struct wait_channel`、`struct wait_event_item` | `cmdq_append`/`cmdq_insert_after`/`cmdq_remove`/`cmdq_remove_group` 的数据部分 |
 
+| 本 crate 与上层测试的夹具（`cfg(any(test, feature = "test-support"))`）：互不相同、无存储持有的 item 身份 `item_ids`，按准入同样方式造的未入队 item `allocate_item`，item 所执行命令的测试读取 `item_command`；`QueueStore`、`QueueItemBatch` 的 `items(_mut)` 用同一门控给上层测试见证存储 | `test_support.rs` | 无 |
+
 ## 局部约束
 
 - 执行（`cmdq_next`、handler 分派、`CmdCtx`）以及续接的取出、分派与取消都在 `src/command/queue/`；本目录只存数据与做数据步骤，不执行也不释放领域资源。

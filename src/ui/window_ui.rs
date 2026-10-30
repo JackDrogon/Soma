@@ -75,20 +75,32 @@ impl WindowUi {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::{Cell, MenuState, Point, WindowUi};
+
+    /// Records the resolved inside and outside border cells.
+    pub fn set_border_cells(window: &mut WindowUi, inside: Cell, outside: Cell) {
+        window.set_border_cells(inside, outside);
+    }
+
+    /// Remembers the last menu's window-relative position.
+    pub fn set_menu_last(window: &mut WindowUi, point: Point) {
+        window.set_menu_last(point);
+    }
+
+    /// Installs a prepared window menu.
+    pub fn install_menu(window: &mut WindowUi, menu: Box<MenuState>) {
+        window.install_menu(menu);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::WindowUi;
-    use crate::app::core::test_support::test_core;
-    use crate::client::test_support::register_test_client;
     use crate::kernel::attributes::CellAttributes;
-    use crate::kernel::border::BoxLines;
     use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
-    use crate::kernel::geometry::{Point, Size};
-    use crate::kernel::target::ResolvedTarget;
-    use crate::mux::window::WindowRegistryMut;
-    use crate::mux::window::test_support::window;
-    use crate::server::window_menu::display_menu as menu_display;
-    use crate::ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
+    use crate::kernel::geometry::Point;
 
     #[test]
     fn default_matches_new_window_presentation_state() {
@@ -104,97 +116,6 @@ mod tests {
         );
         assert_eq!(ui.menu_last(), Point::default());
         assert_eq!(ui.border_cells(), (Cell::ZEROED, Cell::ZEROED));
-    }
-
-    /// Menu construction uses the production installer; moving the owner preserves its identity.
-    #[test]
-    fn install_menu_borrow_mutate_and_take_round_trip() {
-        let core = test_core();
-        // The menu screen reads window options during initialisation.
-        crate::config::test_support::install_non_command_defaults(&core);
-        let size = Size {
-            width: 80,
-            height: 24,
-        };
-        let owner = window(&core, size);
-        let key = core
-            .mux_borrow()
-            .with_registry_mut(|registry| WindowRegistryMut::new(registry).create_window(owner));
-        core.ui_borrow()
-            .windows()
-            .register(key);
-        let client = register_test_client(&core, b"window-ui-menu");
-        let target = ResolvedTarget {
-            window: Some(key),
-            ..ResolvedTarget::ZEROED
-        };
-        assert_eq!(
-            menu_display(
-                core.server_borrow(),
-                Menu::new(
-                    core.mux_borrow()
-                        .widths(),
-                    b"menu"
-                ),
-                client,
-                MenuDisplayOptions {
-                    flags: MenuFlags::empty(),
-                    starting_choice: -1,
-                    event: None,
-                    position: Point {
-                        x: 6,
-                        y: 7
-                    },
-                    lines: BoxLines::BOX_LINES_SINGLE,
-                    styles: [None; 3],
-                    target: Some(&target),
-                    callback: None,
-                },
-            ),
-            Some(())
-        );
-        let menu = core
-            .ui_borrow()
-            .with_window_ui_mut(key, |ui| {
-                ui.menu_mut()
-                    .take()
-            })
-            .flatten()
-            .unwrap();
-        let identity = std::ptr::from_ref(menu.as_ref());
-        let mut ui = WindowUi::default();
-
-        ui.install_menu(menu);
-        assert_eq!(
-            std::ptr::from_ref(
-                ui.menu()
-                    .unwrap()
-            ),
-            identity
-        );
-        let installed = ui
-            .menu_mut()
-            .as_deref_mut()
-            .unwrap();
-        installed.resize(Size {
-            width: 8,
-            height: 2,
-        });
-        let area = ui
-            .menu()
-            .unwrap()
-            .area();
-        assert_eq!(area.origin, Point::default());
-        let menu = ui
-            .menu_mut()
-            .take()
-            .unwrap();
-        assert!(
-            ui.menu()
-                .is_none()
-        );
-        assert_eq!(std::ptr::from_ref(menu.as_ref()), identity);
-        drop(menu);
     }
 
     #[test]
@@ -229,94 +150,5 @@ mod tests {
         ui.set_border_cells(inside, outside);
 
         assert_eq!(ui.border_cells(), (inside, outside));
-    }
-
-    #[test]
-    fn menu_area_projects_installed_bounds_resize_and_removal() {
-        use crate::emulator::test_support::input::PaneFixture;
-        use crate::kernel::geometry::Rect;
-
-        let fixture = PaneFixture::new(1);
-        let core = fixture.core();
-        let ui = core.ui_borrow();
-        let client = core
-            .client_borrow()
-            .with_clients(|clients| clients.client_keys()[0]);
-        let window = core
-            .mux_borrow()
-            .with_registry(|registry| {
-                let pane = registry
-                    .pane(fixture.pane())
-                    .unwrap();
-                pane.window_key()
-                    .unwrap()
-            });
-        assert_eq!(
-            ui.with_window_ui(window, |ui| ui.menu_area())
-                .flatten(),
-            None
-        );
-        menu_display(
-            core.server_borrow(),
-            Menu::new(
-                core.mux_borrow()
-                    .widths(),
-                b"menu",
-            ),
-            client,
-            MenuDisplayOptions {
-                flags: MenuFlags::empty(),
-                starting_choice: -1,
-                event: None,
-                position: Point {
-                    x: 6,
-                    y: 1,
-                },
-                lines: BoxLines::BOX_LINES_SINGLE,
-                styles: [None; 3],
-                target: None,
-                callback: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            ui.with_window_ui(window, |ui| ui.menu_area())
-                .flatten(),
-            Some(Rect {
-                origin: Point {
-                    x: 6,
-                    y: 1
-                },
-                size: Size {
-                    width: 8,
-                    height: 2
-                },
-            })
-        );
-        assert!(crate::ui::overlay::menu::resize_window_menu(
-            ui,
-            window,
-            Size {
-                width: 10,
-                height: 2
-            }
-        ));
-        let area = ui
-            .with_window_ui(window, |ui| ui.menu_area())
-            .flatten()
-            .unwrap();
-        assert_eq!(
-            area.origin,
-            Point {
-                x: 2,
-                y: 0
-            }
-        );
-        crate::ui::overlay::menu::take_menu(ui, window);
-        assert_eq!(
-            ui.with_window_ui(window, |ui| ui.menu_area())
-                .flatten(),
-            None
-        );
     }
 }

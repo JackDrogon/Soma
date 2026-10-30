@@ -76,17 +76,105 @@ impl ControlStore {
 mod tests {
     use super::*;
     use crate::client::Client;
+    use crate::client::test_support::client;
+    use crate::control::test_support::ControlFixture;
+
+    mod owner_teardown {
+        use crate::client::test_support::{client, identified_descriptors};
+        use crate::control::test_support::ControlFixture;
+        use crate::runtime::witness::Descriptor;
+        use std::io::{ErrorKind, Read};
+        use std::os::unix::net::UnixStream;
+
+        /// Given an installed control slot and pending identified descriptors, when the client drops
+        /// directly, then both descriptors close; no per-state Drop witness exposes their relative order.
+        #[test]
+        fn dropping_a_client_with_an_installed_control_slot_closes_identified_descriptors() {
+            let mut client = client::empty();
+            let fixture = ControlFixture::new();
+            let key = fixture.client(b"control-slot");
+            let store = fixture
+                .borrow()
+                .store();
+            store.install(key, Default::default());
+            assert!(store.contains(key));
+            let (stdin, stdin_peer) = UnixStream::pair().unwrap();
+            let (stdout, stdout_peer) = UnixStream::pair().unwrap();
+            identified_descriptors::replace_stdin(client.identified(), Some(Descriptor::owned(stdin.into())));
+            identified_descriptors::replace_stdout(client.identified(), Some(Descriptor::owned(stdout.into())));
+            let mut probes = [stdin_peer, stdout_peer];
+            for probe in &mut probes {
+                probe
+                    .set_nonblocking(true)
+                    .unwrap();
+                assert_eq!(
+                    probe
+                        .read(&mut [0])
+                        .unwrap_err()
+                        .kind(),
+                    ErrorKind::WouldBlock
+                );
+            }
+
+            drop(store.take(key));
+            drop(client);
+
+            // EOF proves ownership was released, not that state dropped before each descriptor.
+            for probe in &mut probes {
+                assert_eq!(
+                    probe
+                        .read(&mut [0])
+                        .unwrap(),
+                    0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pause_age_is_independent_of_protocol_state() {
+        use crate::client::ClientView;
+        use crate::client::test_support as C;
+
+        let fixture = ControlFixture::new();
+        let store = fixture
+            .borrow()
+            .store();
+        let key = fixture.client(b"pause-age");
+        let client = ClientView::new(
+            fixture
+                .borrow()
+                .clients(),
+            key,
+        );
+        client.update(|client| *C::client::pause_age_mut(client) = 12_000);
+        assert_eq!(client.read(Client::pause_age), 12_000);
+        assert!(!store.contains(key));
+        store.install(key, Default::default());
+        assert_eq!(client.read(Client::pause_age), 12_000);
+        client.update(|client| *C::client::pause_age_mut(client) = u32::MAX);
+        assert!(store.contains(key));
+        drop(
+            store
+                .take(key)
+                .unwrap(),
+        );
+        assert_eq!(client.read(Client::pause_age), u32::MAX);
+        client.update(|client| *C::client::pause_age_mut(client) = 0);
+        assert_eq!(client.read(Client::pause_age), 0);
+        assert!(!store.contains(key));
+    }
 
     fn fixture() -> (ControlStore, ClientKey) {
-        let core = crate::app::core::test_support::test_core();
-        let key = crate::client::test_support::register_test_client(&core, b"control-slot");
+        let fixture = ControlFixture::new();
+        let key = fixture.client(b"control-slot");
         (ControlStore::new(), key)
     }
 
     #[test]
     fn default_has_zero_age_and_no_state() {
         let (control, key) = fixture();
-        assert_eq!(Client::empty().pause_age(), 0);
+        assert_eq!(client::empty().pause_age(), 0);
         assert!(
             control
                 .state(key)
@@ -155,7 +243,7 @@ mod tests {
                 .take(key)
                 .is_none()
         );
-        assert_eq!(Client::empty().pause_age(), 0);
+        assert_eq!(client::empty().pause_age(), 0);
     }
 
     #[test]

@@ -357,17 +357,18 @@ fn fire_buffer_notice(command: CommandBorrow<'_>, notice: BufferNotice) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreState;
-    use crate::app::core::test_support::test_core;
-    use crate::emulator::test_support::input::PaneFixture;
+    use crate::command::test_support::CommandFixture;
+    use crate::command::test_support::root::PaneFixture;
+    use crate::command::test_support::test_core;
     use crate::kernel::model_key::PaneKey;
     use crate::mux::SessionChoice;
     use crate::ui::mode::Modes;
     use crate::ui::mode::buffer::buffer_mode_state::WINDOW_BUFFER_MODE;
     use crate::ui::mode::id::ModeId;
+    use crate::ui::test_support as U;
 
     /// Exercises the real continuation's latch cleanup and command dispatch without spawning a child.
-    fn complete_edit(core: &CoreState, replacement: Vec<u8>, edit: BufferEditState) {
+    fn complete_edit(core: &CommandFixture, replacement: Vec<u8>, edit: BufferEditState) {
         let continuation = EditorContinuation::BufferEdit(edit);
         core.ui_borrow()
             .with_mode(|input| continuation.close(input));
@@ -381,7 +382,7 @@ mod tests {
         );
     }
 
-    fn set_buffer(core: &CoreState, data: Vec<u8>, name: &[u8]) {
+    fn set_buffer(core: &CommandFixture, data: Vec<u8>, name: &[u8]) {
         let buffers = core
             .format_borrow()
             .buffers();
@@ -405,7 +406,7 @@ mod tests {
             .unwrap();
     }
 
-    fn open_buffer(core: &CoreState, pane: PaneKey) -> ModeId {
+    fn open_buffer(core: &CommandFixture, pane: PaneKey) -> ModeId {
         let target = core
             .mux_borrow()
             .with_registry_mut(|registry| {
@@ -414,10 +415,12 @@ mod tests {
                     .unwrap()
                     .window_key()
                     .unwrap();
-                registry
-                    .window_mut(window)
-                    .unwrap()
-                    .set_active_key(Some(pane));
+                crate::mux::test_support::window::set_active_key(
+                    registry
+                        .window_mut(window)
+                        .unwrap(),
+                    Some(pane),
+                );
                 registry
                     .targets()
                     .pane_target(pane, SessionChoice::MostRecent)
@@ -632,9 +635,7 @@ mod tests {
                 reset_pane(core.server_borrow(), pane);
                 assert!(!ui.with_mode(|input| tree.is_live(input)));
                 assert!(
-                    ui.with_pane_ui(pane, |ui| ui
-                        .find_mode_entry(original)
-                        .is_some())
+                    ui.with_pane_ui(pane, |ui| U::pane_ui::find_mode_entry(ui, original).is_some())
                         .unwrap()
                 );
                 let replacement = open_buffer(core, pane);
@@ -662,10 +663,7 @@ mod tests {
             })
             .unwrap();
         ui.with_pane_ui(pane, |ui| {
-            assert!(
-                ui.find_mode_entry(original)
-                    .is_none()
-            );
+            assert!(U::pane_ui::find_mode_entry(ui, original).is_none());
             assert_eq!(ui.current_mode_id(), Some(replacement));
         });
     }

@@ -10,7 +10,7 @@ tmux control mode（`-C`/`-CC`）的公开文本协议：命令行读入、回�
 | 关注点 | 位置 |
 | --- | --- |
 | 模块装配、对外门面导出与 `CONTROL_MAXIMUM_REPLY_BUFFER` | `mod.rs` |
-| 跨文件测试 fixture（`queued_client`、`replies`） | `test_support.rs`（仅 `cfg(test)`） |
+| control 层夹具 `ControlFixture`（events 夹具 + `ControlStore`，`borrow()` 只经 `ControlBorrow::new` 装配；client 只登记记录，不登记 ui view）、`install_queued` 与 `reply_lines`（根上的 `queued_client`/`replies` 在 `app::test_support::control`，转调这两步），以及上层测试够到 control 非 `pub` 项的分组转调：`control_store`、`control_state`，`transport` 下的同名镜像句柄 `ControlEndpoint` 与镜像枚举 `ControlLifecycle`。单元测试在 soma-control 自己的 lib 测试目标里运行 | `test_support.rs`（`cfg(any(test, feature = "test-support"))`） |
 | `ControlBorrow<'a>`：control 生产代码的唯一借用包（字段私有：一份 `EventsBorrow` 加 `ControlStore`；`monitors()`、`formats()`、`clients()`、`mux()`、`pins()` 投影），由 `CoreState::control_borrow()` 与 `ServerBorrow::control()` 经 `ControlBorrow::new` 装配；control 不依赖 app（transport 的 I/O 收 `runtime::IoContext`） | `control_borrow.rs` |
 | `ControlClients` 领域视图（持 `ControlBorrow`）、通知资格与扇出（sink `control_notification(ControlBorrow, &Notification)`，由 `src/server/event_dispatch.rs` 在 `SinkKind::Control` 项上调用）、deferred output/EOF dispatch、保留 client payload census；事件路由与 pinned payload 的 ID/名称读取规则；同文件的 `ControlCtx`（定义与完整实现）、`ControlNotification`（通知字节编码及 golden tests；私有 `write_named`）、双 ID 解析阶段 `notify_window_pane_changed` / `notify_session_window_changed`、`ControlPaneOutput`（pane cursor、off/pause/continue 与背压读取判断，`PaneReadState`）、`ControlSubscriptions`（`%subscribe` 增删）与 `WindowScope` | `control_clients.rs` |
 | monitor change 到订阅输出的映射 `control_sub_change`：显式短借 `MuxState`/`ClientState`，释放后经 `ControlReplies` 保持 guard 延迟与原始字节 | `control_subscriptions.rs` |

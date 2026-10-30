@@ -750,264 +750,9 @@ pub fn next_control_line(
 
 #[cfg(test)]
 mod tests {
-    use super::{ClientFlags, ControlEndpoint, ControlLifecycle};
-    use crate::app::core::test_support::test_core;
-    use crate::app::driver::RoleDriver;
-
-    mod close_order {
-        use super::{ClientFlags, ControlEndpoint, ControlLifecycle, RoleDriver, test_core};
-        use crate::app::test_support::connect_client;
-        use crate::client::ClientView;
-        use crate::runtime::NativeEndpoint;
-        use crate::runtime::witness::Descriptor;
-        use std::io::{ErrorKind, Read};
-        use std::os::unix::net::UnixStream;
-
-        fn assert_control_close_order(shared: bool) {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let root = test_core();
-            let core = root.shared_state();
-            let globals = core
-                .mux_borrow()
-                .globals();
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_default(crate::config::options::OptionDef::find(b"extended-keys").unwrap(), None);
-            let mut driver = RoleDriver::start(root).unwrap();
-            let (socket, _peer) = UnixStream::pair().unwrap();
-            let key = connect_client(&core, &mut driver, socket.into());
-            let (stdin, mut stdin_peer) = UnixStream::pair().unwrap();
-            let (stdout, mut stdout_peer) = UnixStream::pair().unwrap();
-            for peer in [&stdin_peer, &stdout_peer] {
-                peer.set_nonblocking(true)
-                    .unwrap();
-            }
-            let clients = core.client_borrow();
-            let view = ClientView::new(clients, key);
-            view.update(|client| {
-                let flags = ClientFlags::CONTROL
-                    | if shared {
-                        ClientFlags::CONTROL_CONTROL
-                    } else {
-                        ClientFlags::empty()
-                    };
-                client.apply_flags(flags, ClientFlags::empty());
-                client
-                    .identified()
-                    .replace_stdin(Some(Descriptor::owned(stdin.into())));
-                client
-                    .identified()
-                    .replace_stdout(Some(Descriptor::owned(stdout.into())));
-            });
-            let controls = core.control_borrow();
-            let store = controls.store();
-            let transport = super::super::ControlTransport::new(controls, key);
-            transport.start();
-            transport.ready();
-            super::super::control_lifecycle_dispatch(
-                controls,
-                driver
-                    .io_context()
-                    .io(),
-            );
-            let expected_endpoints = if shared { 1 } else { 2 };
-            let snapshot = || {
-                clients.with_clients(|clients| {
-                    clients
-                        .client(key)
-                        .unwrap();
-                    (
-                        store.contains(key),
-                        store
-                            .state(key)
-                            .map_or(0, |state| {
-                                state
-                                    .endpoints()
-                                    .count()
-                            }),
-                        clients
-                            .client_pins(key)
-                            .unwrap(),
-                    )
-                })
-            };
-            let mut log = vec![("before stop", snapshot())];
-            assert_eq!(snapshot(), (true, expected_endpoints, 1));
-            let (endpoints, monitor) = view.read(|_| {
-                let state = store
-                    .state(key)
-                    .unwrap();
-                assert_eq!(
-                    state
-                        .transport()
-                        .lifecycle(),
-                    ControlLifecycle::Active
-                );
-                (
-                    state
-                        .endpoints()
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                    state
-                        .monitor()
-                        .unwrap(),
-                )
-            });
-            assert_eq!(
-                stdin_peer
-                    .read(&mut [0])
-                    .unwrap_err()
-                    .kind(),
-                ErrorKind::WouldBlock
-            );
-            if shared {
-                assert_eq!(
-                    stdout_peer
-                        .read(&mut [0])
-                        .unwrap(),
-                    0,
-                    "-CC retained unused stdout"
-                );
-            } else {
-                assert_eq!(
-                    stdout_peer
-                        .read(&mut [0])
-                        .unwrap_err()
-                        .kind(),
-                    ErrorKind::WouldBlock
-                );
-            }
-
-            crate::server::server_client_lost(core.server_borrow(), key);
-
-            assert!(!clients.with_clients(|clients| {
-                clients
-                    .client_keys()
-                    .contains(&key)
-            }));
-            view.read(|_| {
-                let state = store
-                    .state(key)
-                    .unwrap();
-                assert_eq!(
-                    state
-                        .transport()
-                        .lifecycle(),
-                    ControlLifecycle::CloseRequested
-                );
-                assert!(
-                    state
-                        .monitor()
-                        .is_none()
-                );
-            });
-            assert!(crate::app::core::test_support::with_monitors_mut(&core, |monitors| {
-                monitors
-                    .get_mut(monitor)
-                    .is_none()
-            }));
-            assert!(
-                endpoints
-                    .iter()
-                    .all(|endpoint| endpoint
-                        .borrow()
-                        .source()
-                        .is_some())
-            );
-            log.push(("close requested", snapshot()));
-            assert_eq!(core.deferred_free_turn_cutoff(64), 0);
-
-            // Advance the real close-set boundary separately so joined endpoints can be observed
-            // before the lifecycle dispatcher invokes finalize in the same synchronous turn.
-            let mut borrowed: Vec<_> = endpoints
-                .iter()
-                .map(ControlEndpoint::borrow_mut)
-                .collect();
-            let mut close_endpoints: Vec<_> = borrowed
-                .iter_mut()
-                .map(|endpoint| &mut **endpoint)
-                .collect();
-            NativeEndpoint::begin_close_set(
-                driver
-                    .io_context()
-                    .io()
-                    .resources_mut(),
-                &mut close_endpoints,
-            )
-            .unwrap();
-            drop(close_endpoints);
-            drop(borrowed);
-            assert!(
-                endpoints
-                    .iter()
-                    .all(|endpoint| endpoint
-                        .borrow()
-                        .source()
-                        .is_none())
-            );
-            assert_eq!(
-                stdin_peer
-                    .read(&mut [0])
-                    .unwrap(),
-                0
-            );
-            assert_eq!(
-                stdout_peer
-                    .read(&mut [0])
-                    .unwrap(),
-                0
-            );
-            log.push(("joined before finalize", snapshot()));
-            drop(endpoints);
-
-            super::super::control_lifecycle_dispatch(
-                controls,
-                driver
-                    .io_context()
-                    .io(),
-            );
-
-            log.push(("finalized retained", snapshot()));
-            assert_eq!(
-                log,
-                [
-                    ("before stop", (true, expected_endpoints, 1)),
-                    ("close requested", (true, expected_endpoints, 1)),
-                    ("joined before finalize", (true, expected_endpoints, 1)),
-                    ("finalized retained", (false, 0, 0)),
-                ]
-            );
-            let mut cutoff = core.deferred_free_turn_cutoff(64);
-            assert_eq!(core.pop_deferred_free(&mut cutoff), Some(crate::kernel::DeferredFree::Client(key)));
-            assert_eq!(core.pop_deferred_free(&mut cutoff), None);
-            crate::server::client_lifecycle::free_deferred(core.server_borrow(), key);
-            assert!(clients.with_clients(|clients| {
-                clients
-                    .client(key)
-                    .is_none()
-            }));
-        }
-
-        /// Separate control directions retain state and the owner pin until both endpoints join.
-        #[test]
-        fn single_control_keeps_two_endpoints_and_the_owner_pin_until_finalize() {
-            assert_control_close_order(false);
-        }
-
-        /// Shared control directions close once, while unused stdout closes at admission.
-        #[test]
-        fn double_control_keeps_one_endpoint_and_the_owner_pin_until_finalize() {
-            assert_control_close_order(true);
-        }
-    }
-
     mod immediate_output {
         use super::super::{ClientFlags, ControlOutput};
-        use crate::app::core::test_support::test_core;
-        use crate::client::test_support::register_test_client;
-        use crate::control::test_support::queued_client;
+        use crate::control::test_support::ControlFixture;
         use crate::control::{ControlClients, ControlState};
         use std::fs::OpenOptions;
 
@@ -1015,8 +760,8 @@ mod tests {
         #[test]
         fn failed_immediate_writes_request_exit_on_dispatch() {
             // Given
-            let core = test_core();
-            let client = queued_client(&core);
+            let fixture = ControlFixture::new();
+            let client = fixture.queued_client();
             let sink = OpenOptions::new()
                 .write(true)
                 .open("/dev/full")
@@ -1030,15 +775,18 @@ mod tests {
                     .is_none()
             );
             state.queue_bytes(b"rejected\xff\n");
-            core.control_borrow()
+            fixture
+                .borrow()
                 .store()
                 .install(client, state);
 
             // When
-            ControlClients::new(core.control_borrow()).dispatch();
+            ControlClients::new(fixture.borrow()).dispatch();
 
             // Then
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .with_clients(|clients| {
                     assert!(
                         clients
@@ -1054,10 +802,10 @@ mod tests {
         #[test]
         fn dispatch_consumes_pending_requests_and_skips_clients_without_state() {
             // Given
-            let core = test_core();
-            let client = queued_client(&core);
-            let ordinary = register_test_client(&core, b"ordinary");
-            let controls = core.control_borrow();
+            let fixture = ControlFixture::new();
+            let client = fixture.queued_client();
+            let ordinary = fixture.client(b"ordinary");
+            let controls = fixture.borrow();
             let store = controls.store();
             {
                 let mut state = store
@@ -1074,7 +822,9 @@ mod tests {
             ControlClients::new(controls).dispatch();
 
             // Then
-            core.client_borrow()
+            fixture
+                .borrow()
+                .clients()
                 .with_clients_mut(|clients| {
                     let control = clients
                         .client_mut(client)
@@ -1106,10 +856,7 @@ mod tests {
 
     mod read_lines {
         use super::super::next_control_line;
-        use crate::app::core::test_support::test_core;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::app::test_support::receive_input;
-        use crate::control::test_support::queued_client;
+        use crate::control::test_support::ControlFixture;
         use crate::control::transport::{ControlEndpoint, ControlOutput};
         use crate::kernel::client_flags::ClientFlags;
 
@@ -1118,60 +865,56 @@ mod tests {
         fn read_lines_exit_on_empty_line_and_keep_the_partial_tail() {
             use std::os::unix::net::UnixStream;
 
-            // Given
-            run_role(|| async {
-                let core = test_core();
-                let root = core.shared_state();
-                let key = queued_client(&root);
-                let (socket, mut peer) = UnixStream::pair().expect("control socket");
-                let read = ControlEndpoint::new(socket.into(), true, false);
-                let mut driver = RoleDriver::start(core).expect("test driver");
-                receive_input(&mut driver, |edit| edit(&mut read.borrow_mut()), &mut peer, b"\npartial").await;
-                let store = root
-                    .control_borrow()
-                    .store();
-                {
-                    store
-                        .state_mut(key)
-                        .expect("control state")
-                        .install_endpoints(Some(read.clone()), ControlOutput::Unavailable);
-                }
-                // When
-                let _ = next_control_line(
-                    root.client_borrow()
-                        .clients(),
-                    store,
-                    key,
-                    || {
-                        // An empty line exits before requesting a diagnostic snapshot.
-                        panic!("empty control line requested a resource census")
-                    },
-                );
+            // Given: the line and tail already read; how the endpoint read them is not under test.
+            let fixture = ControlFixture::new();
+            let key = fixture.queued_client();
+            let (socket, _peer) = UnixStream::pair().expect("control socket");
+            let read = ControlEndpoint::new(socket.into(), true, false);
+            read.borrow_mut()
+                .restore_ingress(b"\npartial".to_vec());
+            let store = fixture
+                .borrow()
+                .store();
+            {
+                store
+                    .state_mut(key)
+                    .expect("control state")
+                    .install_endpoints(Some(read.clone()), ControlOutput::Unavailable);
+            }
+            // When
+            let _ = next_control_line(
+                fixture
+                    .borrow()
+                    .clients()
+                    .clients(),
+                store,
+                key,
+                || {
+                    // An empty line exits before requesting a diagnostic snapshot.
+                    panic!("empty control line requested a resource census")
+                },
+            );
 
-                // Then
-                root.client_borrow()
-                    .with_clients(|clients| {
-                        let client = clients
-                            .client(key)
-                            .expect("control client");
-                        assert!(
-                            client
-                                .flags()
-                                .contains(ClientFlags::EXIT),
-                            "empty line did not request exit"
-                        );
-                    });
-                assert_eq!(
-                    read.borrow()
-                        .ingress(),
-                    b"partial"
-                );
-                driver
-                    .shutdown()
-                    .await
-                    .expect("test shutdown");
-            })
-            .expect("test runtime");
+            // Then
+            fixture
+                .borrow()
+                .clients()
+                .with_clients(|clients| {
+                    let client = clients
+                        .client(key)
+                        .expect("control client");
+                    assert!(
+                        client
+                            .flags()
+                            .contains(ClientFlags::EXIT),
+                        "empty line did not request exit"
+                    );
+                });
+            assert_eq!(
+                read.borrow()
+                    .ingress(),
+                b"partial"
+            );
         }
     }
 }

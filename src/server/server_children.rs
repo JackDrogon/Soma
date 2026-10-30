@@ -62,6 +62,8 @@ impl<'a> ServerChildren<'a> {
 mod tests {
     use super::*;
     use crate::kernel::mux_id::WindowId;
+    use crate::mux::test_support::{model_registry, window};
+    use crate::server::test_support as S;
 
     mod teardown_order {
         use super::*;
@@ -73,23 +75,25 @@ mod tests {
         #[test]
         fn reap_selection_traces_indexed_windows_and_first_pane_not_storage_order() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
+            let fixture = S::ServerFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
             let mut windows = Vec::new();
             let mut selected = Vec::new();
             for id in [2, 1] {
-                let (window, first, second) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+                let (window, first, second) = S::split_window(fixture.borrow(), 81, 24);
                 mux.with_registry_and_pane_process_mut(|registry, processes| {
-                    registry.detach_window_index(window);
+                    model_registry::detach_window_index(registry, window);
                     let owner = registry
                         .window_mut(window)
                         .unwrap();
-                    owner.bind(WindowId::new(id), window);
+                    window::bind(owner, WindowId::new(id), window);
                     owner.remove_pane_order(first);
                     owner.remove_pane_order(second);
                     owner.insert_pane_at(0, 0, second);
                     owner.insert_pane_at(1, 1, first);
-                    assert_eq!(registry.index_window(window), None);
+                    assert_eq!(model_registry::index_window(registry, window), None);
                     for key in [first, second] {
                         processes
                             .get_mut(key)
@@ -116,7 +120,7 @@ mod tests {
                         });
                 }
             });
-            mux.with_registry_mut(|registry| registry.detach_window_index(windows[1]));
+            mux.with_registry_mut(|registry| model_registry::detach_window_index(registry, windows[1]));
             let remaining = mux.with_registry_and_pane_process(|registry, processes| {
                 ServerChildren::new(registry, processes).panes(42, true)
             });
@@ -151,25 +155,30 @@ mod tests {
         #[test]
         fn exited_children_take_first_match_per_window_but_stopped_children_take_all() {
             // Given
-            let core = crate::app::core::test_support::test_core();
+            let fixture = S::ServerFixture::new();
             let mut panes = Vec::with_capacity(6);
             for id in [2, 1] {
-                let (window, first, second) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+                let (window, first, second) = S::split_window(fixture.borrow(), 81, 24);
                 let third = crate::server::pane_create::add_pane(
-                    core.server_borrow(),
+                    fixture.borrow(),
                     window,
                     Some(second),
                     0,
                     Default::default(),
                 );
-                core.mux_borrow()
+                fixture
+                    .borrow()
+                    .mux()
                     .with_registry_and_pane_process_mut(|registry, processes| {
-                        registry.detach_window_index(window);
-                        registry
-                            .window_mut(window)
-                            .unwrap()
-                            .bind(WindowId::new(id), window);
-                        assert_eq!(registry.index_window(window), None);
+                        model_registry::detach_window_index(registry, window);
+                        window::bind(
+                            registry
+                                .window_mut(window)
+                                .unwrap(),
+                            WindowId::new(id),
+                            window,
+                        );
+                        assert_eq!(model_registry::index_window(registry, window), None);
                         for (pane, pid) in [(first, 42), (second, 7), (third, 42)] {
                             processes
                                 .get_mut(pane)
@@ -181,8 +190,9 @@ mod tests {
                     });
             }
             // When
-            let (exited, stopped, missing) = core
-                .mux_borrow()
+            let (exited, stopped, missing) = fixture
+                .borrow()
+                .mux()
                 .with_registry_and_pane_process(|registry, processes| {
                     let children = ServerChildren::new(registry, processes);
                     (children.panes(42, true), children.panes(42, false), children.panes(99, false))

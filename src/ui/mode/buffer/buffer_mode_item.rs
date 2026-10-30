@@ -161,13 +161,13 @@ mod tests {
     mod preview {
         use super::super::draw_buffer_preview;
         use crate::emulator::grid::GridStringFlags;
-        use crate::emulator::test_support::screen_write::render_with_core;
         use crate::kernel::cell::GRID_DEFAULT_CELL;
         use crate::kernel::geometry::Size;
+        use crate::ui::test_support;
 
         fn render(data: &[u8], width: u32, height: u32) -> Vec<Vec<u8>> {
             let mut rows = Vec::new();
-            render_with_core(20, 7, |core, writer| {
+            test_support::render(20, 7, |ui, writer| {
                 for row in 0..7 {
                     writer.cursor_move(Some(0), Some(row), false);
                     writer.puts(&GRID_DEFAULT_CELL, |out| out.bytes(b"...................."));
@@ -175,7 +175,7 @@ mod tests {
                 writer.cursor_move(Some(2), Some(1), false);
                 draw_buffer_preview(
                     writer,
-                    core.mux_borrow()
+                    ui.mux()
                         .widths(),
                     data,
                     Size {
@@ -232,14 +232,15 @@ mod tests {
         #[test]
         fn name_search_keeps_empty_and_nul_terminated_patterns() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let buffers = core
-                .format_borrow()
+            let fixture = crate::ui::test_support::UiFixture::new();
+            let ui = fixture.borrow();
+            let buffers = ui
+                .formats()
                 .buffers();
             let mutation = buffers
                 .prepare_set(
                     0,
-                    core.mux_borrow()
+                    ui.mux()
                         .widths(),
                     b"x\0Y\xff".to_vec(),
                     Some(b"BUFFER"),
@@ -259,7 +260,7 @@ mod tests {
                 (b"\0Y\xff", false, true),
             ] {
                 // When
-                let found = item.search(core.ui_borrow(), pattern.as_bstr(), ignore_case);
+                let found = item.search(ui, pattern.as_bstr(), ignore_case);
                 // Then
                 assert_eq!(found, expected, "pattern {pattern:?}, ignore_case {ignore_case}");
             }

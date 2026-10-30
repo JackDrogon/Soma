@@ -642,7 +642,7 @@ mod tests {
                     make_label(None, rustix::process::getuid().as_raw(), None, &environment).unwrap_err();
                 assert_eq!(error.message(), message);
             }
-            let root = crate::app::test_support::new_run_root("socket-missing")
+            let root = soma_test_harness::new_run_root("socket-missing")
                 .canonicalize()
                 .unwrap();
             let missing = root.join("missing-\u{00ff}");
@@ -672,7 +672,7 @@ mod tests {
 
         #[test]
         fn socket_base_resolves_symlinks_and_allows_non_parent_dots() {
-            let root = crate::app::test_support::new_run_root("socket-resolve")
+            let root = soma_test_harness::new_run_root("socket-resolve")
                 .canonicalize()
                 .unwrap();
             let directory = root.join("dir..-\u{00ff}");
@@ -707,7 +707,7 @@ mod tests {
         /// Given a socket directory with public permissions, when selected, then its raw path is reported.
         #[test]
         fn unsafe_permissions_report_path() {
-            let root = crate::app::test_support::new_run_root("socket-permissions")
+            let root = soma_test_harness::new_run_root("socket-permissions")
                 .canonicalize()
                 .unwrap();
             let user_id = rustix::process::getuid().as_raw();

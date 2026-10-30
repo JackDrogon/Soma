@@ -33,7 +33,7 @@ Soma 唯一的事件与资源运行时，建在 current-thread Tokio 之上。�
 |---|---|
 | feature `usdt-probes` | 编译 `trace` 里的 USDT provider；probe 名与参数是外部 collector 的契约。普通构建没有 probe |
 | `--cfg soma_internal_resource_probe` | 编译 witness 计数账本与资源 `census`（只用于诊断）；普通构建得到签名相同的零大小孪生，调用点不带 cfg |
-| feature `test-support` | 编译 `test_support`：伪造资源身份、任务准入、PTY、`EndpointHarness` 等夹具，供别的 crate 的单元测试用。只在 dev-dependencies 里打开（`soma-unit`、根 package 的 parser bench），普通构建不会编进去 |
+| feature `test-support` | 编译 `test_support`：伪造资源身份、任务准入、PTY、`EndpointHarness` 等夹具，供别的 crate 的单元测试用。只在 dev-dependencies 里打开（各上下文 crate 的单元测试、根 package 的 parser bench），普通构建不会编进去 |
 
 ## 使用方式
 

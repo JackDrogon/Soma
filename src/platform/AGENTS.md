@@ -15,14 +15,13 @@
 | 原始字节标准流输出；平台路径（`PATH_*`）                                                      | `stdio.rs`；`defaults.rs`                 |
 | C 浮点常量解析与十六进制 nearest-even 舍入（入口仍为 `platform::{parse_c_float,hex_float_magnitude}`） | `float.rs`（私有）                        |
 | source-file 文件系统 glob：raw bytes、slash 保留与字节排序（`glob_matches`；无 root 重导出）  | `glob.rs`                                 |
-| 纯文本工具：`vis`/`unvis`、`VisFlags`、`strtonum`、`is_c_space`                               | `src/text/`                               |
-| base64                                                                                        | `base64.rs`                               |
+| 纯文本工具：`vis`/`unvis`、`VisFlags`、`strtonum`、`is_c_space`、base64                       | `crates/soma-text/src/`                    |
 | 进程日志状态与日志/fatal 宏（`LoggerState`）、消息构建 `LogMessage`、日志字节 `LogBytes`      | `log/logger.rs`、`log/log_message.rs`、`log/log_bytes.rs` |
 | shell 选择与检查、argv[0] 字节构建、路径与路径列表展开                                        | `shell.rs`                                |
 | 命令单词转义、argv 拼接与模板替换（`args_escape`、`args_escape_into`、`cmd_stringify_words`、`template_replace`；command、format、mux、ui 共用的唯一实现） | `command_words.rs` |
 | PTY 对 `Pty`（glibc `openpty` 语义）与子进程 `login_tty`                                      | `pty.rs`                                  |
 | exec 前批量关闭描述符 `close_from`（glibc `closefrom` 语义，含 procfs 回退与失败 abort）        | `close_from.rs`                           |
-| 用户/组查询；HOME 字节的唯一缓存 `HomeDirectory`（非空 `HOME` 优先，否则 NSS；成功才缓存；根持有，经各借用包读（`ClientBorrow::home`））（NSS 原始调用在 `query.rs`；UTF-8 值/宽度算法在 `src/text/`；packed 字符身份在 `src/kernel/packed_char.rs`） | `account.rs`、`query.rs`                  |
+| 用户/组查询；HOME 字节的唯一缓存 `HomeDirectory`（非空 `HOME` 优先，否则 NSS；成功才缓存；根持有，经各借用包读（`ClientBorrow::home`））（NSS 原始调用在 `query.rs`；UTF-8 值/宽度算法在 `crates/soma-text/src/`；packed 字符身份在 `src/kernel/packed_char.rs`） | `account.rs`、`query.rs`                  |
 | 字节 regex `PosixRegex`（`regex::bytes`）、fnmatch                                            | `posix_regex.rs`、`fnmatch.rs`            |
 | layout JSON 字节 parser（`parse_object_value` 分派 object 字段值） | `json/parser.rs` |
 | 日历转换与 strftime（`jiff`）：`localtime`/`gmtime`、`Calendar`、`TimeLocale`、格式上下文 `Formatter`、转换说明 `Spec`、`Era`、输出 `TimeWriter` | `time.rs`、`calendar.rs`、`time_locale.rs`、`formatter.rs`、`spec.rs`、`era.rs`、`time_writer.rs` |

@@ -87,20 +87,72 @@ pub(crate) fn check_name(server: ServerBorrow<'_>, key: WindowKey) {
 mod tests {
     use super::*;
     use crate::deadline::{DeadlineKind, DeadlineOwner};
-    use crate::events::{Events, probe};
+    use crate::events::Events;
     use crate::kernel::geometry::Size;
+    use crate::mux::test_support::window;
     use crate::mux::window::PaneFlags;
+    use crate::server::test_support::{self as S, probe};
+
+    mod lifecycle {
+        mod orchestration {
+            use crate::mux::test_support::{model_registry, window_empty, window_registry_mut};
+            use crate::server::test_support as S;
+            use crate::server::window_name::set_window_name;
+
+            /// Given a registered window, when renamed with a C-string suffix, then only bytes before NUL survive.
+            #[test]
+            fn renaming_truncates_at_the_c_string_boundary() {
+                // Given
+                let fixture = S::ServerFixture::new();
+                let key = fixture
+                    .borrow()
+                    .mux()
+                    .with_registry_mut(|registry| {
+                        let key = window_registry_mut::create_window(
+                            &mut registry.window_registry_mut(),
+                            window_empty(),
+                        );
+                        model_registry::pin_window(registry, key).unwrap();
+                        key
+                    });
+
+                // When
+                set_window_name(fixture.borrow(), key, b"new name\0ignored", false);
+
+                // Then
+                fixture
+                    .borrow()
+                    .mux()
+                    .with_registry(|registry| {
+                        assert_eq!(
+                            registry
+                                .window(key)
+                                .unwrap()
+                                .name(),
+                            b"new name",
+                            "renamed bytes"
+                        );
+                    });
+            }
+        }
+    }
 
     /// Rename delivery sees the committed name and an owned copy of the previous name.
     #[test]
     fn explicit_rename_publishes_old_and_new_names_after_commit() {
-        let core = crate::app::core::test_support::test_core();
-        let window = crate::mux::test_support::quiet_window(&core);
-        set_window_name(core.server_borrow(), window, b"old", false);
+        let fixture = S::ServerFixture::new();
+        let window = crate::mux::test_support::quiet_window(
+            fixture
+                .borrow()
+                .mux(),
+        );
+        set_window_name(fixture.borrow(), window, b"old", false);
         let seen = std::rc::Rc::new(std::cell::Cell::new(0));
         let observed = std::rc::Rc::clone(&seen);
         Events::new(
-            core.events_borrow()
+            fixture
+                .borrow()
+                .events()
                 .dispatch(),
         )
         .add_sink(
@@ -135,20 +187,22 @@ mod tests {
                 observed.set(observed.get() + 1);
             }),
         );
-        set_window_name(core.server_borrow(), window, b"new\0ignored", false);
+        set_window_name(fixture.borrow(), window, b"new\0ignored", false);
         assert_eq!(seen.get(), 1);
     }
 
     mod window_naming {
         use super::*;
-        use crate::emulator::test_support::input::PaneFixture;
+        use crate::server::test_support::PaneFixture;
 
         /// Disabled/unchanged/no-active checks do not consume changes; equal names suppress rename effects.
         #[test]
         fn rename_guards_and_format_changes_preserve_notification_boundaries() {
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let mux = core.mux_borrow();
+            let server = fixture
+                .fixture()
+                .borrow();
+            let mux = server.mux();
             let pane = fixture.pane();
             let window = mux.with_registry(|registry| {
                 registry
@@ -160,7 +214,8 @@ mod tests {
             let renames = std::rc::Rc::new(std::cell::Cell::new(0));
             let observed = std::rc::Rc::clone(&renames);
             Events::new(
-                core.events_borrow()
+                server
+                    .events()
                     .dispatch(),
             )
             .add_sink(
@@ -201,14 +256,14 @@ mod tests {
                     let owner = registry
                         .window_mut(window)
                         .unwrap();
-                    owner.set_active_key(active.then_some(pane));
+                    window::set_active_key(owner, active.then_some(pane));
                     owner
                         .options_mut()
                         .set_number(b"automatic-rename", enabled);
                     owner
                         .options_mut()
                         .set_string(b"automatic-rename-format", format, false);
-                    owner.touch_name_time(Timestamp::UNIX_EPOCH);
+                    window::touch_name_time(owner, Timestamp::UNIX_EPOCH);
                     let owner = registry
                         .pane_mut(pane)
                         .unwrap();
@@ -217,7 +272,7 @@ mod tests {
                         owner.insert_flags(PaneFlags::CHANGED);
                     }
                 });
-                check_name(core.server_borrow(), window);
+                check_name(server, window);
                 mux.with_registry(|registry| {
                     assert_eq!(
                         registry
@@ -244,9 +299,11 @@ mod tests {
         fn automatic_rename_expands_the_format_without_retaining_a_registry_borrow() {
             // Given
             let fixture = PaneFixture::new(0);
-            let core = fixture.core();
-            let window = core
-                .mux_borrow()
+            let server = fixture
+                .fixture()
+                .borrow();
+            let window = server
+                .mux()
                 .with_registry_mut(|registry| {
                     let pane = registry
                         .pane_mut(fixture.pane())
@@ -258,22 +315,23 @@ mod tests {
                     let owner = registry
                         .window_mut(window)
                         .unwrap();
-                    owner.set_active_key(Some(fixture.pane()));
+                    window::set_active_key(owner, Some(fixture.pane()));
                     owner
                         .options_mut()
                         .set_number(b"automatic-rename", 1);
                     owner
                         .options_mut()
                         .set_string(b"automatic-rename-format", b"renamed-#{window_width}", false);
-                    owner.touch_name_time(Timestamp::UNIX_EPOCH);
+                    window::touch_name_time(owner, Timestamp::UNIX_EPOCH);
                     window
                 });
 
             // When
-            check_name(core.server_borrow(), window);
+            check_name(server, window);
 
             // Then
-            core.mux_borrow()
+            server
+                .mux()
                 .with_registry(|registry| {
                     assert_eq!(
                         registry
@@ -302,9 +360,16 @@ mod tests {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = crate::app::core::test_support::test_core();
-            let mux = core.mux_borrow();
-            let pane = crate::mux::window::test_support::pane(&core, Size::default());
+            let fixture = S::ServerFixture::new();
+            let mux = fixture
+                .borrow()
+                .mux();
+            let pane = crate::ui::test_support::pane(
+                fixture
+                    .borrow()
+                    .ui(),
+                Size::default(),
+            );
             let window = mux.with_registry_mut(|registry| {
                 let pane = registry
                     .pane_mut(pane)
@@ -325,12 +390,14 @@ mod tests {
             // When
             for _ in 0..2 {
                 mux.with_registry_mut(|registry| {
-                    registry
-                        .window_mut(window)
-                        .unwrap()
-                        .touch_name_time(Timestamp::now());
+                    window::touch_name_time(
+                        registry
+                            .window_mut(window)
+                            .unwrap(),
+                        Timestamp::now(),
+                    );
                 });
-                check_name(core.server_borrow(), window);
+                check_name(fixture.borrow(), window);
             }
 
             // Then

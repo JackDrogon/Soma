@@ -3011,19 +3011,18 @@ mod tests {
     mod loop_expander {
         mod value_loops {
             use crate::config::options::OptionDef;
-            use crate::format::test_support::tree;
+            use crate::format::test_support::FormatFixture;
             use crate::kernel::error::bytes::build_bytes;
             use crate::kernel::geometry::Size;
-            use crate::mux::session::fixtures::register_session;
-            use crate::mux::window::test_support::pane;
+            use crate::mux::test_support::{model_pane, register_session};
 
             /// Given distinct option stores, when scope flags overlap, then priority and global selection stay fixed.
             #[test]
             fn option_flags_select_scopes_in_priority_order() {
-                let core = crate::app::core::test_support::shared_core();
-                let session_key = register_session(&core, 0, b"options", 0);
-                let pane_key = pane(&core, Size::default());
-                let mux = core.mux_borrow();
+                let fixture = FormatFixture::new();
+                let session_key = register_session(fixture.mux(), 0, b"options", 0);
+                let pane_key = model_pane(fixture.mux(), Size::default());
+                let mux = fixture.mux();
                 let globals = mux.globals();
                 globals
                     .global_options()
@@ -3062,7 +3061,7 @@ mod tests {
                     pane.options_mut()
                         .set_string(b"@scope", b"pane", false);
                 });
-                let mut tree = tree(&core);
+                let mut tree = fixture.tree();
                 tree.defaults_by_key(None, Some(session_key), None, Some(pane_key));
 
                 for (flags, expected) in [
@@ -3096,7 +3095,7 @@ mod tests {
                         "flags {flags:?}"
                     );
                 }
-                let mut targetless = crate::format::test_support::tree(&core);
+                let mut targetless = fixture.tree();
                 for format in [b"#{O:x}".as_slice(), b"#{O/s:x}", b"#{O/w:x}", b"#{O/p:x}"] {
                     assert_eq!(targetless.expand(format), b"", "unavailable scope {format:?}");
                 }
@@ -3105,9 +3104,9 @@ mod tests {
             /// Given scalar, empty and keyed array options, when looped, then every flattened row retains byte metadata.
             #[test]
             fn option_rows_keep_array_metadata_aliases_and_raw_bytes() {
-                let core = crate::app::core::test_support::test_core();
-                let globals = core
-                    .mux_borrow()
+                let fixture = FormatFixture::new();
+                let globals = fixture
+                    .mux()
                     .globals();
                 {
                     let mut options = globals
@@ -3124,7 +3123,7 @@ mod tests {
                         .array_set(b"2", b"first", false)
                         .unwrap();
                 }
-                let mut tree = tree(&core);
+                let mut tree = fixture.tree();
                 let format = concat!(
                     "#{O/g:#{option_name}=#{option_value}|#{option_is_array}|",
                     "#{option_array_key}=#{option_array_index}|#{option_array_count}|",
@@ -3142,9 +3141,9 @@ mod tests {
             /// Given hidden and cleared byte variables, when global environment is looped, then neither is filtered out.
             #[test]
             fn environment_keeps_hidden_removed_and_raw_values_and_rejects_invalid_scopes() {
-                let core = crate::app::core::test_support::test_core();
-                let globals = core
-                    .mux_borrow()
+                let fixture = FormatFixture::new();
+                let globals = fixture
+                    .mux()
                     .globals();
                 {
                     let mut environment = globals
@@ -3155,7 +3154,7 @@ mod tests {
                     environment.clear(b"REMOVED");
                     environment.clear(b"UNSET");
                 }
-                let mut tree = tree(&core);
+                let mut tree = fixture.tree();
                 assert_eq!(
                     tree.expand(
                         concat!(
@@ -3174,20 +3173,20 @@ mod tests {
 
         mod object_loops {
             use super::super::super::{BString, pane_loop_zindex};
-            use crate::format::test_support::tree;
+            use crate::format::test_support::FormatFixture;
             use crate::kernel::geometry::Size;
-            use crate::mux::session::fixtures::register_session;
-            use crate::mux::window::test_support::pane;
+            use crate::mux::session::Sessions;
+            use crate::mux::test_support::{layout_tree, model_pane, register_session, window};
 
             /// Given names unlike index order, when sorted, then neighbours and the active template use that order.
             #[test]
             fn window_neighbours_follow_sorted_order_without_wrapping() {
-                let core = crate::app::core::test_support::shared_core();
-                let session_key = register_session(&core, 0, b"windows", 0);
+                let fixture = FormatFixture::new();
+                let session_key = register_session(fixture.mux(), 0, b"windows", 0);
                 for (index, name) in [(3, b"zeta".as_slice()), (7, b"alpha"), (9, b"middle")] {
-                    let pane_key = pane(&core, Size::default());
-                    let window_key = core
-                        .mux_borrow()
+                    let pane_key = model_pane(fixture.mux(), Size::default());
+                    let window_key = fixture
+                        .mux()
                         .with_registry_mut(|registry| {
                             let pane = registry
                                 .pane(pane_key)
@@ -3201,15 +3200,12 @@ mod tests {
                             let _ = window.rename(BString::from(name));
                             window_key
                         });
-                    let window_link = crate::server::session_links::attach(
-                        core.server_borrow(),
-                        session_key,
-                        window_key,
-                        index,
-                    )
-                    .unwrap();
+                    let window_link = Sessions::new(fixture.mux())
+                        .link_window(session_key, window_key, index)
+                        .unwrap();
                     if index == 9 {
-                        core.mux_borrow()
+                        fixture
+                            .mux()
                             .with_registry_mut(|registry| {
                                 registry
                                     .session_mut(session_key)
@@ -3218,7 +3214,7 @@ mod tests {
                             });
                     }
                 }
-                let mut tree = tree(&core);
+                let mut tree = fixture.tree();
                 tree.defaults_by_key(None, Some(session_key), None, None);
                 assert_eq!(
                     tree.expand(
@@ -3245,10 +3241,10 @@ mod tests {
             /// Given tied tiled panes and one floating pane, when Z-sorted, then tiled ties stay stable both ways.
             #[test]
             fn pane_z_order_preserves_tiled_ties_and_the_respawn_boundary() {
-                let core = crate::app::core::test_support::shared_core();
-                let first_pane = pane(&core, Size::default());
-                let extra_panes = [1, 2, 3].map(|index| (index, pane(&core, Size::default())));
-                let mux = core.mux_borrow();
+                let fixture = FormatFixture::new();
+                let first_pane = model_pane(fixture.mux(), Size::default());
+                let extra_panes = [1, 2, 3].map(|index| (index, model_pane(fixture.mux(), Size::default())));
+                let mux = fixture.mux();
                 let window_key = mux.with_registry_mut(|registry| {
                     let pane = registry
                         .pane(first_pane)
@@ -3267,7 +3263,7 @@ mod tests {
                             .window_mut(original_window_key)
                             .unwrap();
                         original_window.remove_pane_order(pane_key);
-                        original_window.set_active_key(None);
+                        window::set_active_key(original_window, None);
                         registry
                             .pane_mut(pane_key)
                             .unwrap()
@@ -3279,9 +3275,7 @@ mod tests {
                         let z_index = if index == 3 { 0 } else { index };
                         window.insert_pane_at(index, z_index, pane_key);
                         if index == 3 {
-                            let cell = window
-                                .layout_mut()
-                                .create(None);
+                            let cell = layout_tree::create(window.layout_mut(), None);
                             window
                                 .layout_mut()
                                 .set_floating(cell, true);
@@ -3293,7 +3287,7 @@ mod tests {
                     }
                     window_key
                 });
-                let mut tree = tree(&core);
+                let mut tree = fixture.tree();
                 tree.defaults_by_key(None, None, None, Some(first_pane));
                 assert_eq!(tree.expand(b"#{P/z:#{pane_id}}"), b"%3%0%1%2");
                 assert_eq!(tree.expand(b"#{P/zr:#{pane_id}}"), b"%0%1%2%3");
@@ -3331,9 +3325,8 @@ mod tests {
         }
 
         mod cycle_deadlines {
-            use crate::app::driver::RoleDriver;
-            use crate::app::test_support::connect_client;
             use crate::deadline::{DeadlineKind, DeadlineOwner};
+            use crate::format::test_support::FormatFixture;
             use crate::format::{FormatFlags, FormatTag, FormatTree};
 
             /// Given raw cycle frames, when status is expanded repeatedly, then one timer is armed without resetting it.
@@ -3345,21 +3338,32 @@ mod tests {
                     .build()
                     .unwrap();
                 let _entered = runtime.enter();
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                let mux = core.mux_borrow();
+                let fixture = FormatFixture::new();
+                let mux = fixture.mux();
                 let definition = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
                 let globals = mux.globals();
                 globals
                     .global_options()
                     .borrow_mut()
                     .set_default(definition, None);
-                let mut driver = RoleDriver::start(owner).unwrap();
-                let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-                let client = connect_client(&core, &mut driver, socket.into());
+                let client = fixture
+                    .clients()
+                    .client(b"cycle-client");
+                let order = mux
+                    .deadlines()
+                    .new_deadline_order();
+                fixture
+                    .clients()
+                    .borrow()
+                    .with_clients_mut(|clients| {
+                        clients
+                            .client_mut(client)
+                            .unwrap()
+                            .set_format_cycle_deadline_order(order);
+                    });
                 let owner = DeadlineOwner::Client(client);
                 let mut tree = FormatTree::new_no_jobs(
-                    core.format_borrow(),
+                    fixture.borrow(),
                     Some(client),
                     None,
                     FormatTag::None,
@@ -3380,9 +3384,20 @@ mod tests {
                         .is_armed(owner, DeadlineKind::ClientFormatCycle),
                     "multiple frames did not arm a cycle"
                 );
-                let revision = core.deadline_revision_cutoff();
+                let revision = mux
+                    .deadlines()
+                    .records()
+                    .borrow()
+                    .revision_cutoff();
                 tree.expand(b"#{A:\xff,two}");
-                assert_eq!(core.deadline_revision_cutoff(), revision, "expanding again reset the timer");
+                assert_eq!(
+                    mux.deadlines()
+                        .records()
+                        .borrow()
+                        .revision_cutoff(),
+                    revision,
+                    "expanding again reset the timer"
+                );
             }
         }
 
@@ -3472,12 +3487,14 @@ mod tests {
         }
 
         mod regex_matching {
+            use crate::format::test_support::FormatFixture;
+
             /// Given regex flags and byte patterns, when matching, then invalid syntax is false and raw bytes survive.
             #[test]
             fn regex_flags_and_invalid_patterns_keep_their_result_bytes() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = crate::format::test_support::tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 for (input, expected) in [
                     (b"#{m/r:^a.*z$,abz}".as_slice(), b"1".as_slice()),
                     (b"#{m/ri:^abc$,ABC}", b"1"),
@@ -3494,12 +3511,14 @@ mod tests {
         }
 
         mod matching_modes {
+            use crate::format::test_support::FormatFixture;
+
             /// Given glob and fuzzy modifiers, when expanded, then flags select result bytes and positions.
             #[test]
             fn glob_and_fuzzy_flags_keep_their_result_bytes() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = crate::format::test_support::tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 for (input, expected) in [
                     (b"#{m:a*,abc}".as_slice(), b"1".as_slice()),
                     (b"#{m:a*,ABC}", b"0"),
@@ -3520,11 +3539,10 @@ mod tests {
     }
 
     mod format_lookup {
-        use crate::format::test_support::tree;
+        use crate::format::test_support::FormatFixture;
 
         mod pane_search {
-            use super::tree;
-            use crate::emulator::test_support::input::PaneFixture;
+            use super::FormatFixture;
 
             /// Given a pane with multiple lines, when C modifiers search, then the first matching line is one-based.
             #[test]
@@ -3535,12 +3553,22 @@ mod tests {
                     .build()
                     .unwrap();
                 let _entered = runtime.enter();
-                let fixture = PaneFixture::new(0);
-                fixture.parse(b"First\r\nAlpha\r\nabc   ");
-                let core = fixture.core();
-                let mut tree = tree(core);
-                core.mux_borrow()
-                    .with_registry(|registry| tree.set_pane(registry.pane(fixture.pane())));
+                let fixture = FormatFixture::new();
+                crate::config::test_support::install_non_command_defaults(
+                    fixture
+                        .mux()
+                        .globals(),
+                );
+                let pane = fixture
+                    .mux_fixture()
+                    .linked_pane();
+                fixture
+                    .mux_fixture()
+                    .write_base(pane, b"First\r\nAlpha\r\nabc   ");
+                let mut tree = fixture.tree();
+                fixture
+                    .mux()
+                    .with_registry(|registry| tree.set_pane(registry.pane(pane)));
                 for (format, expected) in [
                     (b"#{C:Alpha}".as_slice(), b"2".as_slice()),
                     (b"#{C:alpha}", b"0"),
@@ -3562,14 +3590,14 @@ mod tests {
         }
 
         mod path_bytes {
-            use super::tree;
+            use super::FormatFixture;
 
             /// Given POSIX paths, when basename and dirname modifiers run, then slash and raw-byte rules survive.
             #[test]
             fn path_components_preserve_posix_slashes_and_non_utf8() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 for (path, basename, dirname) in [
                     (b"".as_slice(), b".".as_slice(), b".".as_slice()),
                     (b"a", b"a", b"."),
@@ -3601,7 +3629,7 @@ mod tests {
         }
 
         mod timestamp_values {
-            use super::tree;
+            use super::FormatFixture;
 
             #[test]
             fn extended_times_keep_custom_years_and_literals_but_not_ctime() {
@@ -3611,8 +3639,8 @@ mod tests {
                 ) else {
                     return;
                 };
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 tree.add(b"stamp", |message| message.bytes(b"3093527980800"));
                 assert_eq!(tree.expand(b"head[#{t:stamp}][#{t/f/zz:stamp}]tail"), b"head[][zz]tail");
                 let expected = if zone == "America/New_York" {
@@ -3630,8 +3658,8 @@ mod tests {
 
             #[test]
             fn unconvertible_times_reject_even_literal_custom_formats() {
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 tree.add(b"stamp", |message| write!(message, "{}", i64::MAX));
                 for format in
                     [b"head[#{t:stamp}]tail".as_slice(), b"head[#{t/p:stamp}]tail", b"head[#{t/f/zz:stamp}]tail"]
@@ -3647,8 +3675,8 @@ mod tests {
             #[test]
             fn calendar_lookup_preserves_custom_format_and_missing_time() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 for (timestamp, expected) in
                     [(b"86400".as_slice(), b"1970".as_slice()), (b"0", b""), (b"bad", b"")]
                 {
@@ -3666,17 +3694,17 @@ mod tests {
     }
 
     mod arithmetic_expander {
-        use crate::format::test_support::tree;
+        use crate::format::test_support::FormatFixture;
 
         mod expressions {
-            use super::tree;
+            use super::FormatFixture;
 
             /// Given fractional operands, when integer arithmetic is selected, then both operands truncate first.
             #[test]
             fn integer_operands_truncate_before_calculation() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 // When
                 let result = tree.expand(b"#{e/+:2.9,3.9}");
                 // Then
@@ -3687,8 +3715,8 @@ mod tests {
             #[test]
             fn division_by_zero_keeps_float_infinity() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 for (input, expected) in [
                     (b"#{e|/|f:1,0}".as_slice(), b"inf".as_slice()),
                     (b"#{e|/|f:-1,0}".as_slice(), b"-inf".as_slice()),
@@ -3704,8 +3732,8 @@ mod tests {
             #[test]
             fn float_precision_keeps_rounding_and_trailing_zeroes() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 for (input, expected) in [
                     (b"#{e|+|f|1:1.25,0}".as_slice(), b"1.2".as_slice()),
                     (b"#{e|+|f:1,2}".as_slice(), b"3.00".as_slice()),
@@ -3721,8 +3749,8 @@ mod tests {
             #[test]
             fn invalid_expressions_keep_the_surrounding_output() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 for input in [b"head#{e/+:no,2}tail".as_slice(), b"head#{e/x:1,2}tail".as_slice()] {
                     // When
                     let result = tree.expand(input);
@@ -3735,8 +3763,8 @@ mod tests {
             #[test]
             fn c_numeric_spellings_keep_their_byte_contract() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 for (input, expected) in [
                     (b"#{e/+:0x1p2,2}".as_slice(), b"6".as_slice()),
                     (b"#{e/+:,2}", b"2"),
@@ -3755,8 +3783,8 @@ mod tests {
             #[test]
             fn libc_float_classes_keep_their_output_bytes() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 for (input, expected) in [
                     (b"#{e|+|f:0x1.8p+2,0}".as_slice(), b"6.00".as_slice()),
                     (b"#{e|+|f:\t\n\x0b\x0c\r +2.5,0}", b"2.50"),
@@ -3783,15 +3811,15 @@ mod tests {
     }
 
     mod replacement_expander {
-        use crate::format::test_support::tree;
+        use crate::format::test_support::FormatFixture;
 
         mod modifier_sets {
-            use super::tree;
+            use super::FormatFixture;
 
             #[test]
             fn repeats_bound_result_bytes_and_preserve_surrounding_output() {
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 for (format, expected) in [
                     ("#{n:#{R:abcdefgh,8192}}", "65536"),
                     ("head#{R:abcdefgh,8193}tail", "headtail"),
@@ -3814,8 +3842,8 @@ mod tests {
             #[test]
             fn combined_modifiers_keep_byte_results_and_precedence() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 tree.add(b"path", |message| message.bytes(b"dir/a b"));
                 tree.add(b"nested", |message| message.bytes(b"#{path}"));
                 tree.add(b"calendar", |message| message.bytes(b"%% #{path}"));
@@ -3870,15 +3898,15 @@ mod tests {
             #[test]
             fn environment_loop_keeps_high_bit_modifier_and_raw_values() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let globals = core
-                    .mux_borrow()
+                let fixture = FormatFixture::new();
+                let globals = fixture
+                    .mux()
                     .globals();
                 globals
                     .global_environment()
                     .borrow_mut()
                     .set(b"RAW", b"value-\xff", false);
-                let mut tree = tree(&core);
+                let mut tree = fixture.tree();
                 // When
                 let result = tree.expand(b"#{V/g:#{environ_name}=#{environ_value};}");
                 // Then
@@ -3887,31 +3915,34 @@ mod tests {
         }
 
         mod client_terminal {
-            use super::tree;
-            use crate::client::test_support::register_test_client_with_flags;
+            use super::FormatFixture;
+            use crate::client::test_support::tty::{client_terminal as client_terminal_hooks, term_caps};
             use crate::kernel::client_flags::ClientFlags;
-            use crate::tty::term::TermCaps;
 
             /// C format.c:1699,6313 queries target features rather than the retained job client, even before STARTED.
             #[test]
             fn feature_queries_keep_target_and_job_clients_separate() {
+                use crate::client::test_support::tty::{TerminalFeatures, tty_parse_features};
                 use crate::format::{FormatFlags, FormatTag, FormatTree};
-                use crate::tty::features::{TerminalFeatures, tty_parse_features};
 
-                let core = crate::app::core::test_support::test_core();
-                let job = register_test_client_with_flags(&core, b"job", ClientFlags::UTF8);
-                let target = register_test_client_with_flags(&core, b"target", ClientFlags::empty());
+                let fixture = FormatFixture::new();
+                let job = fixture
+                    .clients()
+                    .client_with(b"job", ClientFlags::UTF8, None);
+                let target = fixture
+                    .clients()
+                    .client_with(b"target", ClientFlags::empty(), None);
                 let mut features = TerminalFeatures::empty();
                 tty_parse_features(b"RGB", b",", &mut features, None);
-                let clients = core.client_borrow();
+                let clients = fixture
+                    .clients()
+                    .borrow();
                 clients.with_clients_mut(|clients| {
                     let client = clients
                         .client_mut(job)
                         .unwrap();
-                    client
-                        .terminal_mut()
-                        .add_terminal_features(b"RGB", b",");
-                    let mut term = Box::new(TermCaps::new(b"job", None));
+                    client_terminal_hooks::add_terminal_features(client.terminal_mut(), b"RGB", b",");
+                    let mut term = Box::new(term_caps::unregistered(b"job"));
                     term.apply_features(features);
                     client
                         .tty_mut()
@@ -3919,12 +3950,10 @@ mod tests {
                     let target = clients
                         .client_mut(target)
                         .unwrap();
-                    target
-                        .terminal_mut()
-                        .add_terminal_features(b"extkeys", b",");
+                    client_terminal_hooks::add_terminal_features(target.terminal_mut(), b"extkeys", b",");
                 });
                 let mut tree = FormatTree::new_no_jobs(
-                    core.format_borrow(),
+                    fixture.borrow(),
                     Some(job),
                     None,
                     FormatTag::None,
@@ -3938,7 +3967,7 @@ mod tests {
                         .client_mut(target)
                         .unwrap()
                         .tty_mut()
-                        .install_term(Box::new(TermCaps::new(b"target", None)));
+                        .install_term(Box::new(term_caps::unregistered(b"target")));
                 });
                 assert_eq!(tree.expand(format), b"extkeys|0|0");
                 clients.with_clients_mut(|clients| {
@@ -3956,20 +3985,22 @@ mod tests {
 
             #[test]
             fn feature_queries_read_live_terms_flags_and_raw_feature_lists() {
-                use crate::tty::features::{TerminalFeatures, tty_parse_features};
+                use crate::client::test_support::tty::{TerminalFeatures, tty_parse_features};
 
-                let core = crate::app::core::test_support::test_core();
-                let client = register_test_client_with_flags(&core, b"terminal", ClientFlags::empty());
-                let clients = core.client_borrow();
+                let fixture = FormatFixture::new();
+                let client = fixture
+                    .clients()
+                    .client_with(b"terminal", ClientFlags::empty(), None);
+                let clients = fixture
+                    .clients()
+                    .borrow();
                 clients.with_clients_mut(|clients| {
                     let client = clients
                         .client_mut(client)
                         .unwrap();
-                    client
-                        .terminal_mut()
-                        .add_terminal_features(b"RGB,!RGB", b",");
+                    client_terminal_hooks::add_terminal_features(client.terminal_mut(), b"RGB,!RGB", b",");
                 });
-                let mut tree = tree(&core);
+                let mut tree = fixture.tree();
                 tree.defaults_by_key(Some(client), None, None, None);
                 let format = b"#{client_termfeatures}|#{I/f:RGB}|#{I/f:utf8}";
                 assert_eq!(tree.expand(format), b"RGB||");
@@ -3979,7 +4010,7 @@ mod tests {
                         .client_mut(client)
                         .unwrap()
                         .tty_mut()
-                        .install_term(Box::new(TermCaps::new(b"test", None)));
+                        .install_term(Box::new(term_caps::unregistered(b"test")));
                 });
                 assert_eq!(tree.expand(format), b"RGB|0|0");
 
@@ -3989,9 +4020,7 @@ mod tests {
                     let client = clients
                         .client_mut(client)
                         .unwrap();
-                    client
-                        .terminal_mut()
-                        .add_terminal_features(b"extkeys", b",");
+                    client_terminal_hooks::add_terminal_features(client.terminal_mut(), b"extkeys", b",");
                     client.mark_utf8();
                     client
                         .tty_mut()
@@ -4020,12 +4049,16 @@ mod tests {
                     (true, ClientFlags::empty(), b"1|0"),
                     (true, ClientFlags::UNATTACHED, b"|"),
                 ] {
-                    let core = crate::app::core::test_support::test_core();
-                    let client = register_test_client_with_flags(&core, b"terminal", flags);
+                    let fixture = FormatFixture::new();
+                    let client = fixture
+                        .clients()
+                        .client_with(b"terminal", flags, None);
                     if has_term {
-                        let mut term = Box::new(TermCaps::new(b"test", None));
+                        let mut term = Box::new(term_caps::unregistered(b"test"));
                         term.apply(b"cup=cursor", false);
-                        core.client_borrow()
+                        fixture
+                            .clients()
+                            .borrow()
                             .with_clients_mut(|clients| {
                                 clients
                                     .client_mut(client)
@@ -4034,7 +4067,7 @@ mod tests {
                                     .install_term(term)
                             });
                     }
-                    let mut tree = tree(&core);
+                    let mut tree = fixture.tree();
                     tree.defaults_by_key(Some(client), None, None, None);
 
                     // When / Then
@@ -4055,14 +4088,14 @@ mod tests {
         }
 
         mod substitution {
-            use super::tree;
+            use super::FormatFixture;
 
             /// Given non-UTF-8 input and replacement bytes, when substituting, then every unmatched byte survives.
             #[test]
             fn substitution_preserves_non_utf8_bytes() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 tree.add(b"raw", |message| message.bytes(b"a\xfea"));
                 // When
                 let result = tree.expand(b"#{s/a/\xff/:raw}");
@@ -4074,8 +4107,8 @@ mod tests {
             #[test]
             fn substitutions_run_in_modifier_order() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 tree.add(b"raw", |message| message.bytes(b"a\xff"));
                 // When
                 let result = tree.expand(b"#{s/a/b/;s/b/c/:raw}");
@@ -4087,8 +4120,8 @@ mod tests {
             #[test]
             fn missing_loop_target_retains_only_the_prefix() {
                 // Given
-                let core = crate::app::core::test_support::test_core();
-                let mut tree = tree(&core);
+                let fixture = FormatFixture::new();
+                let mut tree = fixture.tree();
                 // When
                 for format in [b"\xff#{W:missing}tail".as_slice(), b"\xff#{P;W:missing}tail"] {
                     let result = tree.expand(format);
@@ -4102,96 +4135,47 @@ mod tests {
     }
 
     use super::{ExpandFlags, Expander, FORMAT_LOOP_LIMIT, FORMAT_TIME_LIMIT, FormatTree};
-    use crate::app::core::test_support::test_core;
-    use crate::app::role::server::tests::message::global_options_guard;
-    use crate::format::test_support::tree;
-
-    /// C format_log1 prints verbose diagnostics before format_expand1 looks up the live pane mode.
-    #[test]
-    fn verbose_diagnostics_precede_the_same_expansions_mode_lookup() {
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support::{register_test_client_with_session, session};
-        use crate::command::queue::cmdq_next;
-        use crate::command::queue::queues::CommandQueues;
-        use crate::format::{FormatFlags, FormatTag};
-        use crate::queue::cmdq_get_command;
-
-        run_role(|| async {
-            let owner = test_core();
-            let core = owner.shared_state();
-            crate::config::test_support::install_non_command_defaults(&core);
-            let (window, pane, _) = crate::mux::layout::test_support::split_window(&core, 80, 24);
-            let session = session(&core, b"format-output");
-            let link = crate::server::session_links::attach(core.server_borrow(), session, window, 0).unwrap();
-            core.mux_borrow()
-                .with_registry_mut(|registry| {
-                    registry
-                        .session_mut(session)
-                        .unwrap()
-                        .set_current_key(Some(link));
-                });
-            let client = register_test_client_with_session(&core, b"format-output", session);
-            let list =
-                crate::command::parser::parse(core.command_borrow(), b"set-buffer payload", None).unwrap();
-            let item = core
-                .client_borrow()
-                .admission()
-                .append(Some(client), cmdq_get_command(list, None));
-            let mut driver = RoleDriver::start(owner).unwrap();
-
-            for (flags, expected) in
-                [(FormatFlags::empty(), b"0:".as_slice()), (FormatFlags::VERBOSE, b"1:view-mode")]
-            {
-                let mut tree =
-                    FormatTree::new_no_jobs(core.format_borrow(), Some(client), item, FormatTag::None, flags);
-                tree.set_diagnostics(std::rc::Rc::new(|item, depth, bytes| {
-                    CommandQueues::new(core.command_borrow())
-                        .item(item)
-                        .print_fmt(|message| {
-                            message.bytes(b"#");
-                            message.bytes_precision(b"          ", depth as i32);
-                            message.bytes(bytes);
-                        });
-                }));
-                tree.defaults(Some(client), Some(session), Some(link), Some(pane));
-                assert_eq!(tree.expand(b"#{pane_in_mode}:#{pane_mode}"), expected);
-            }
-
-            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
-            driver
-                .shutdown()
-                .await
-                .unwrap();
-        })
-        .unwrap();
-    }
+    use crate::format::test_support::FormatFixture;
 
     /// C cmdq_merge_formats applies the command name before state formats, both overriding caller entries.
     #[test]
     fn queue_state_formats_override_the_command_name_and_existing_entries() {
-        use crate::command::test_support::drain_global_queue;
         use crate::format::{FormatFlags, FormatTag};
         use crate::queue::QueueState;
         use crate::queue::cmdq_get_command;
+        use crate::queue::test_support::{command_list, discard_global_queue};
         use std::rc::Rc;
 
-        let core = test_core();
-        crate::config::test_support::install_non_command_defaults(&core);
+        let fixture = FormatFixture::new();
+        crate::config::test_support::install_non_command_defaults(
+            fixture
+                .mux()
+                .globals(),
+        );
         let state = Rc::new(QueueState::default());
         state.add_format(b"shared", |value| value.bytes(b"state-\xff"));
-        let list = crate::command::parser::parse(core.command_borrow(), b"set-buffer payload", None).unwrap();
-        let item = core
-            .client_borrow()
+        let clients = fixture
+            .clients()
+            .borrow();
+        let list = command_list(
+            clients
+                .queue()
+                .list_groups(),
+            fixture
+                .mux()
+                .widths(),
+            &[b"set-buffer", b"payload"],
+        );
+        let item = clients
             .admission()
             .append(None, cmdq_get_command(list, Some(Rc::clone(&state))));
-        let mut tree = tree(&core);
+        let mut tree = fixture.tree();
         tree.add(b"command", |value| value.bytes(b"caller"));
         tree.add(b"shared", |value| value.bytes(b"caller"));
         tree.add(b"caller_only", |value| value.bytes(b"retained"));
 
         let merge = |tree: &mut FormatTree| {
-            let entries = core
-                .client_borrow()
+            let entries = clients
                 .queue()
                 .with_item(item, crate::queue::QueueItem::format_entries);
             for (key, value) in entries {
@@ -4205,23 +4189,23 @@ mod tests {
         merge(&mut tree);
         assert_eq!(tree.expand(b"#{command}:#{shared}:#{caller_only}"), b"state-command:state-\xff:retained");
         let mut admitted =
-            FormatTree::new_no_jobs(core.format_borrow(), None, item, FormatTag::None, FormatFlags::empty());
+            FormatTree::new_no_jobs(fixture.borrow(), None, item, FormatTag::None, FormatFlags::empty());
         assert_eq!(admitted.expand(b"#{command}:#{shared}"), b"state-command:state-\xff");
         drop(admitted);
         drop(tree);
-        drain_global_queue(core);
+        discard_global_queue(clients.queue());
     }
 
     mod single_expansion {
-        use super::FormatTree;
+        use super::{FormatFixture, FormatTree};
 
         /// Given a targetless root, when single expansion reads its environment, then raw bytes and NUL limits survive.
         #[test]
         fn targetless_single_expansion_keeps_root_bytes_and_missing_targets() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let globals = core
-                .mux_borrow()
+            let fixture = FormatFixture::new();
+            let globals = fixture
+                .mux()
                 .globals();
             globals
                 .global_environment()
@@ -4230,7 +4214,7 @@ mod tests {
 
             // When
             let expanded = FormatTree::expand_single(
-                core.format_borrow(),
+                fixture.borrow(),
                 None,
                 b"#{RAW}:#{pane_id}:tail\0ignored",
                 None,
@@ -4245,14 +4229,14 @@ mod tests {
     }
 
     mod calendar_expansion {
-        use super::tree;
+        use super::FormatFixture;
 
         /// Given escaped percent and raw variable bytes, when time-expanded, then strftime precedes variables.
         #[test]
         fn calendar_expansion_preserves_raw_bytes_and_the_buffer_limit() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let mut tree = tree(&core);
+            let fixture = FormatFixture::new();
+            let mut tree = fixture.tree();
             tree.add(b"raw", |message| message.bytes(b"\xfe"));
             // When / Then
             assert_eq!(tree.expand_time(b"%%-\xff-#{raw}"), b"%-\xff-\xfe");
@@ -4269,9 +4253,8 @@ mod tests {
     /// Given hash tokens, when scanning, then styles, aliases and failures keep exact byte prefixes.
     #[test]
     fn token_scan_preserves_styles_aliases_and_partial_prefixes() {
-        let core = test_core();
-        let _guard = global_options_guard();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::new();
+        let mut tree = fixture.tree();
         tree.add(b"raw", |message| message.bytes(b"\xfe"));
         let mut expander = Expander::new(&mut tree, ExpandFlags::empty());
         // A targetless #W expands to empty outside styles, but remains literal within a closed style.
@@ -4298,7 +4281,8 @@ mod tests {
             );
         }
         assert_eq!(
-            core.format_borrow()
+            fixture
+                .borrow()
                 .jobs()
                 .with_registry(|jobs| jobs
                     .format_job_keys_all()
@@ -4309,8 +4293,8 @@ mod tests {
 
     #[test]
     fn hash_runs_keep_pairs_and_expand_only_the_unpaired_hash() {
-        let core = test_core();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::new();
+        let mut tree = fixture.tree();
         tree.add(b"raw", |message| message.bytes(b"value"));
         for (input, expected) in [
             (b"####".as_slice(), b"##".as_slice()),
@@ -4336,9 +4320,8 @@ mod tests {
     /// Given an entering depth near the limit, when any expansion exits, then that depth is restored.
     #[test]
     fn expansion_stages_restore_depth_on_success_and_failure() {
-        let core = test_core();
-        let _guard = global_options_guard();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::new();
+        let mut tree = fixture.tree();
         tree.add(b"nested", |message| message.bytes(b"#{E:nested}"));
         let mut expander = Expander::new(&mut tree, ExpandFlags::TIME);
         expander
@@ -4389,9 +4372,8 @@ mod tests {
 
     #[test]
     fn expansion_methods_keep_raw_bytes_and_c_string_boundaries() {
-        let core = crate::app::core::test_support::test_core();
-        let _guard = global_options_guard();
-        let mut format_tree = tree(&core);
+        let fixture = FormatFixture::new();
+        let mut format_tree = fixture.tree();
         format_tree.add(b"raw", |message| message.bytes(b"caf\xe9 \xff"));
         assert_eq!(
             format_tree
@@ -4465,9 +4447,8 @@ mod tests {
 
     #[test]
     fn borrowed_expander_keeps_limits_partial_output_and_short_circuiting() {
-        let core = crate::app::core::test_support::test_core();
-        let _guard = global_options_guard();
-        let mut tree = tree(&core);
+        let fixture = FormatFixture::new();
+        let mut tree = fixture.tree();
         tree.add(b"nested", |message| message.bytes(b"#{E:nested}"));
         assert_eq!(tree.expand(b"prefix#{E:nested}suffix"), b"prefixsuffix");
         assert_eq!(tree.expand(b"prefix#{W:missing}suffix"), b"prefix");

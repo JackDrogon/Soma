@@ -476,11 +476,21 @@ struct CopyRegexRegion {
     cells: u32,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    use super::GridText;
+
+    /// Appends selected cell bytes from one row with copy mode's newline rules.
+    pub fn append_selected_line(text: &GridText<'_>, bytes: &mut Vec<u8>, row: u32, start: u32, end: u32) {
+        text.append_selected_line(bytes, row, start, end);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support::text_grid;
     use super::*;
-    use crate::emulator::test_support::grid::standalone_grid;
+    use crate::emulator::test_support::grid::{set_cell, set_padding, standalone_grid};
     use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
     use crate::kernel::colour::Colour;
 
@@ -537,7 +547,8 @@ mod tests {
                 .insert_flags(LineFlags::WRAPPED);
             assert!(GridText::new(&wrapped).copy_text_matches(&search, 2, 0, false));
             let mut tabbed = text_grid(4, b"   x");
-            tabbed.set_cell(
+            set_cell(
+                &mut tabbed,
                 0,
                 0,
                 &Cell {
@@ -588,10 +599,11 @@ mod tests {
         #[test]
         fn byte_text_preserves_wide_padding_and_tab_columns() {
             // Given
-            let _core = crate::app::core::test_support::test_core();
+            let _fixture = crate::ui::test_support::UiFixture::new();
             let mut grid = standalone_grid(6, 1, 0);
             for (column, byte) in [(0, b'a'), (5, b'b')] {
-                grid.set_cell(
+                set_cell(
+                    &mut grid,
                     column,
                     0,
                     &Cell {
@@ -600,7 +612,8 @@ mod tests {
                     },
                 );
             }
-            grid.set_cell(
+            set_cell(
+                &mut grid,
                 1,
                 0,
                 &Cell {
@@ -608,8 +621,9 @@ mod tests {
                     ..GRID_DEFAULT_CELL
                 },
             );
-            grid.set_padding(2, 0, Colour::Default);
-            grid.set_cell(
+            set_padding(&mut grid, 2, 0, Colour::Default);
+            set_cell(
+                &mut grid,
                 3,
                 0,
                 &Cell {
@@ -618,7 +632,7 @@ mod tests {
                     ..GRID_DEFAULT_CELL
                 },
             );
-            grid.set_padding(4, 0, Colour::Default);
+            set_padding(&mut grid, 4, 0, Colour::Default);
             let text = GridText::new(&grid);
             let regex = PosixRegex::new(b"b+", false).unwrap();
 

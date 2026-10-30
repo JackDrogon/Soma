@@ -236,13 +236,15 @@ mod tests {
         use super::super::super::window_tree_mode_state::WINDOW_TREE_ORDER_SEQUENCE;
         use super::{WindowTreeItem, WindowTreeItemKind};
         use crate::kernel::sort::{SortCriteria, SortOrder};
+        use crate::mux::session::Sessions;
+        use crate::ui::test_support::UiFixture;
 
         /// Given non-window or missing rows, when swapping, then no swap is reported.
         #[test]
         fn unavailable_rows_do_not_swap() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = super::registered_session(&core, b"tree-swap");
+            let fixture = UiFixture::new();
+            let session = super::registered_session(&fixture, b"tree-swap");
             let sort = SortCriteria::new(SortOrder::SORT_INDEX, 0, &WINDOW_TREE_ORDER_SEQUENCE);
             let row = WindowTreeItem {
                 r#type: WindowTreeItemKind::Session,
@@ -251,64 +253,28 @@ mod tests {
                 pane: None,
             };
             // When / Then
-            assert_eq!(row.swap_links(core.ui_borrow(), &row, &sort), None);
+            assert_eq!(row.swap_links(fixture.borrow(), &row, &sort), None);
             let missing = WindowTreeItem {
                 r#type: WindowTreeItemKind::Window,
                 winlink: Some(99),
                 ..row
             };
-            assert_eq!(row.swap_links(core.ui_borrow(), &missing, &sort), None);
-            assert_eq!(missing.swap_links(core.ui_borrow(), &missing, &sort), None);
-        }
-
-        /// Given a window row whose index vanished, when killed, then the remaining window is untouched.
-        #[test]
-        fn missing_window_indices_do_not_kill_another_window() {
-            // Given
-            let core = crate::app::core::test_support::test_core();
-            let session = super::registered_session(&core, b"tree-kill");
-            let window = super::registered_window(&core);
-            crate::server::session_links::attach(core.server_borrow(), session, window, 3).unwrap();
-            let row = WindowTreeItem {
-                r#type: WindowTreeItemKind::Window,
-                session,
-                winlink: Some(8),
-                pane: None,
-            };
-            // When
-            crate::command::interaction::mode::tree::window_tree_kill_each(core.command_borrow(), &row);
-            // Then
-            assert!(
-                core.mux_borrow()
-                    .with_registry(|registry| {
-                        registry
-                            .window(window)
-                            .is_some()
-                    })
-            );
-            assert!(
-                core.ui_borrow()
-                    .with_mode(|input| row.resolve(input))
-                    .is_none()
-            );
+            assert_eq!(row.swap_links(fixture.borrow(), &missing, &sort), None);
+            assert_eq!(missing.swap_links(fixture.borrow(), &missing, &sort), None);
         }
 
         /// Given a window row, when its index is reused for another window, then selection follows the index.
         #[test]
         fn window_rows_resolve_the_window_currently_at_the_saved_index() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let ui = core.ui_borrow();
-            let session_key = super::registered_session(&core, b"tree");
-            let windows = [0, 1].map(|_| super::registered_window(&core));
+            let fixture = UiFixture::new();
+            let ui = fixture.borrow();
+            let session_key = super::registered_session(&fixture, b"tree");
+            let windows = [0, 1].map(|_| super::registered_window(&fixture));
             let links = [3, 8].map(|index| {
-                crate::server::session_links::attach(
-                    core.server_borrow(),
-                    session_key,
-                    windows[usize::from(index == 8)],
-                    index,
-                )
-                .unwrap()
+                Sessions::new(ui.mux())
+                    .link_window(session_key, windows[usize::from(index == 8)], index)
+                    .unwrap()
             });
             let row = WindowTreeItem {
                 r#type: WindowTreeItemKind::Window,
@@ -325,7 +291,7 @@ mod tests {
             );
 
             // When
-            core.mux_borrow()
+            ui.mux()
                 .with_registry_mut(|registry| {
                     registry
                         .winlinks_mut()
@@ -343,14 +309,15 @@ mod tests {
         /// Given a resolved row, selectors publish its snapshot only on success and clear failures.
         #[test]
         fn target_selectors_preserve_snapshots_and_clear_failed_rows() {
-            use crate::command::target::{FindFlags, FindState};
             use crate::kernel::target::ResolvedTarget;
 
-            let core = crate::app::core::test_support::test_core();
-            let ui = core.ui_borrow();
-            let session = super::registered_session(&core, b"tree-target");
-            let window = super::registered_window(&core);
-            crate::server::session_links::attach(core.server_borrow(), session, window, 3).unwrap();
+            let fixture = UiFixture::new();
+            let ui = fixture.borrow();
+            let session = super::registered_session(&fixture, b"tree-target");
+            let window = super::registered_window(&fixture);
+            Sessions::new(ui.mux())
+                .link_window(session, window, 3)
+                .unwrap();
             let row = WindowTreeItem {
                 r#type: WindowTreeItemKind::Window,
                 session,
@@ -369,8 +336,7 @@ mod tests {
             );
             assert_eq!(target, resolved);
 
-            let mut cleared = FindState::default();
-            cleared.clear(FindFlags::empty());
+            let cleared = ResolvedTarget::EMPTY;
             for failed in [
                 WindowTreeItem {
                     winlink: Some(99),
@@ -386,25 +352,29 @@ mod tests {
                     ui.with_mode(|input| failed.target(input, &mut target))
                         .is_none()
                 );
-                assert_eq!(target, cleared.snapshot());
+                assert_eq!(target, cleared);
             }
         }
     }
 
     mod searching {
         use super::{WindowTreeItem, WindowTreeItemKind};
+        use crate::mux::session::Sessions;
+        use crate::ui::test_support::UiFixture;
         use bstr::ByteSlice;
 
         /// Given a session name containing non-UTF-8 bytes, when searched, then ASCII case folding is optional.
         #[test]
         fn session_search_preserves_bytes_and_case_choice() {
             // Given
-            let core = crate::app::core::test_support::test_core();
-            let session_key = super::registered_session(&core, b"Tree\xff");
-            let window_key = super::registered_window(&core);
-            let link =
-                crate::server::session_links::attach(core.server_borrow(), session_key, window_key, 0).unwrap();
-            core.mux_borrow()
+            let fixture = UiFixture::new();
+            let ui = fixture.borrow();
+            let session_key = super::registered_session(&fixture, b"Tree\xff");
+            let window_key = super::registered_window(&fixture);
+            let link = Sessions::new(ui.mux())
+                .link_window(session_key, window_key, 0)
+                .unwrap();
+            ui.mux()
                 .with_registry_mut(|registry| {
                     registry
                         .session_mut(session_key)
@@ -426,7 +396,7 @@ mod tests {
                 (b"Tree\xff\0ignored".as_slice(), 0, 1),
                 (b"missing".as_slice(), 1, 0),
             ] {
-                let found = i32::from(row.search(core.ui_borrow(), pattern.as_bstr(), icase != 0));
+                let found = i32::from(row.search(ui, pattern.as_bstr(), icase != 0));
                 assert_eq!(found, expected, "pattern: {pattern:?}, ignore case {icase}");
             }
         }

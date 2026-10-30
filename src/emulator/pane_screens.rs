@@ -232,7 +232,7 @@ mod tests {
     use super::PaneScreens;
     use crate::emulator::input::{InputOwner, InputParserHandle};
     use crate::emulator::screen::ScreenMode;
-    use crate::emulator::test_support::input::PaneFixture;
+    use crate::emulator::test_support::{EmulatorFixture, default_settings};
     use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
     use crate::kernel::colour::Colour;
     use crate::kernel::geometry::Point;
@@ -240,8 +240,7 @@ mod tests {
 
     #[test]
     fn defaults_match_empty_pane_screen_state() {
-        let mut screens =
-            PaneScreens::new(crate::mux::emulator_settings::default_emulator_settings().window_defaults);
+        let mut screens = PaneScreens::new(default_settings().window_defaults);
 
         assert_eq!(screens.cached_window_cell(false), (Cell::ZEROED, 0));
         assert_eq!(screens.cached_window_cell(true), (Cell::ZEROED, 0));
@@ -317,8 +316,7 @@ mod tests {
     /// Publishing a recursive-format base preserves dim and does not change the other style.
     #[test]
     fn window_cells_and_dims_publish_independently() {
-        let mut screens =
-            PaneScreens::new(crate::mux::emulator_settings::default_emulator_settings().window_defaults);
+        let mut screens = PaneScreens::new(default_settings().window_defaults);
         for active in [false, true] {
             let cell = Cell {
                 foreground: Colour::Palette(7),
@@ -337,8 +335,7 @@ mod tests {
 
     #[test]
     fn take_restore_returns_the_same_base_to_its_slot() {
-        let mut screens =
-            PaneScreens::new(crate::mux::emulator_settings::default_emulator_settings().window_defaults);
+        let mut screens = PaneScreens::new(default_settings().window_defaults);
         screens
             .base_mut()
             .set_cursor_x(2);
@@ -389,18 +386,15 @@ mod tests {
 
     #[test]
     fn parser_handle_install_take_keeps_registration_until_explicit_release() {
-        let fixture = PaneFixture::new(0);
-        let core = fixture.core();
-        let mut screens =
-            PaneScreens::new(crate::mux::emulator_settings::default_emulator_settings().window_defaults);
+        let fixture = EmulatorFixture::new();
+        let other = fixture.with_paneless_input(|input| InputParserHandle::new(input, InputOwner::default()));
+        let mut screens = PaneScreens::new(default_settings().window_defaults);
         assert!(
             screens
                 .take_input_parser()
                 .is_none()
         );
-        let handle = core
-            .server_borrow()
-            .with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
+        let handle = fixture.with_paneless_input(|input| InputParserHandle::new(input, InputOwner::default()));
         let owner = handle.owner();
 
         assert!(
@@ -420,20 +414,17 @@ mod tests {
                 .take_input_parser()
                 .is_none()
         );
-        let emulator = core
-            .ui_borrow()
-            .emulator();
+        let emulator = fixture.emulator();
         assert_eq!(emulator.with_input_parser(owner, |_| ()), Some(()));
-        core.server_borrow()
-            .with_input(None, |input| handle.release(input));
+        fixture.with_paneless_input(|input| handle.release(input));
         assert_eq!(emulator.with_input_parser(owner, |_| ()), None);
-        assert_eq!(crate::emulator::test_support::input::registered_parser_count(core), 1);
+        assert_eq!(crate::emulator::test_support::input::parser_count(fixture.emulator()), 1);
+        fixture.with_paneless_input(|input| other.release(input));
     }
 
     #[test]
     fn dirty_rows_reuse_the_same_vec_allocation() {
-        let mut screens =
-            PaneScreens::new(crate::mux::emulator_settings::default_emulator_settings().window_defaults);
+        let mut screens = PaneScreens::new(default_settings().window_defaults);
         let rows = screens.sync_dirty_rows_mut();
         rows.resize(24, false);
         rows[3] = true;

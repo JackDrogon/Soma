@@ -221,7 +221,7 @@ mod tests {
     mod rendering {
         use super::*;
         use crate::emulator::grid::GridStringFlags;
-        use crate::emulator::test_support::screen_write::ScreenOptions;
+        use crate::ui::test_support::ScreenOptions;
 
         /// Shared help keeps its centered geometry, navigation order and exit row.
         #[test]
@@ -229,8 +229,8 @@ mod tests {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = options.ui();
+            let ui = fixture.borrow();
             let tree = test_support::tree();
             tree.with_screen_mut(|screen| screen.init(ui.screen_resources(), 45, 25, 0));
             let mut draw = TreeDraw::new(tree.model());
@@ -283,13 +283,12 @@ mod tests {
                 .unwrap();
             let _entered = runtime.enter();
             let options = ScreenOptions::install();
-            let core = options.core();
-            let ui = core.ui_borrow();
+            let fixture = options.ui();
+            let ui = fixture.borrow();
             let tree = test_support::tree();
             let screen = tree.screen();
             tree.with_screen_mut(|screen| screen.init(ui.screen_resources(), 20, 2, 0));
-            let mut formats =
-                FormatTree::new(core.format_borrow(), None, None, FormatTag::None, FormatFlags::empty());
+            let mut formats = FormatTree::new(ui.formats(), None, None, FormatTag::None, FormatFlags::empty());
             let mut draw = TreeDraw::new(tree.model());
             // When
             let replaced = template_replace(b"Choose %1s", b"pane", 1);
@@ -298,8 +297,8 @@ mod tests {
                 TreeHelp::draw_line(
                     borrow,
                     &FormatDrawInputs {
-                        style_links: core
-                            .format_borrow()
+                        style_links: ui
+                            .formats()
                             .style_links(),
                         screen_resources: ui.screen_resources(),
                     },

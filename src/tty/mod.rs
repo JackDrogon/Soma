@@ -20,8 +20,8 @@ pub use client_tty::{
 pub use client_tty::{Tty, TtyFlags};
 pub use term::TtyCode;
 pub use term_id::TermId;
-#[cfg(test)]
-pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 const TTY_BLOCK_INTERVAL: Duration = Duration::from_micros(100_000);
 pub const TTY_QUERY_TIMEOUT: Duration = Duration::from_secs(5);

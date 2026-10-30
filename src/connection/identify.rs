@@ -139,9 +139,10 @@ fn transport(
 #[cfg(test)]
 mod tests {
     use super::transport;
-    use crate::app::driver::RoleDriver;
-    use crate::client::test_support;
+    use crate::client::test_support::identified_descriptors;
     use crate::client::{Client, ClientIdentify, ClientView};
+    use crate::command::test_support::IoFixture;
+    use crate::command::test_support::root::clients as test_support;
     use crate::kernel::client_flags::ClientFlags;
     use crate::kernel::geometry::Size;
     use crate::runtime::witness::Descriptor;
@@ -155,11 +156,11 @@ mod tests {
     fn invalid_flags_are_rejected_without_changing_the_client() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = owner.shared_state();
-        let mut driver = RoleDriver::start(owner).unwrap();
+        let mut driver = IoFixture::start(owner).unwrap();
         let (socket, _peer) = UnixStream::pair().unwrap();
-        let key = crate::app::test_support::connect_client(&core, &mut driver, socket.into());
+        let key = crate::command::test_support::root::connect_client(&core, &mut driver, socket.into());
         let client = ClientView::new(core.client_borrow(), key);
         client.update(|client| client.apply_flags(ClientFlags::empty(), ClientFlags::FOCUSED));
         let peer_id = client
@@ -176,10 +177,15 @@ mod tests {
             None,
         );
 
-        let (mut io, peers) = driver.io_context_and_peers();
+        let (mut io, peers) = driver
+            .server_io()
+            .io_context_and_peers();
         crate::connection::dispatch(core.command_borrow(), key, Some(&mut invalid), peers, io.process_io());
 
-        let peers = driver.peers_mut();
+        let peers = driver
+            .server_io()
+            .io_context_and_peers()
+            .1;
         assert!(
             peers
                 .peer(peer_id)
@@ -201,13 +207,42 @@ mod tests {
         identify_terminal(false);
     }
 
+    /// Identifies a registered client the way a client process with a terminal does: `MSG_IDENTIFY_STDIN` carrying
+    /// `stdin`, then `MSG_IDENTIFY_DONE`, each through the connection frame entry.
+    fn send_identify_terminal(
+        core: &crate::command::test_support::CommandFixture,
+        driver: &mut IoFixture,
+        key: crate::kernel::model_key::ClientKey,
+        stdin: std::os::fd::OwnedFd,
+    ) {
+        for (message_type, descriptor) in [
+            (MessageType::MSG_IDENTIFY_STDIN, Some(Descriptor::owned(stdin))),
+            (MessageType::MSG_IDENTIFY_DONE, None),
+        ] {
+            let mut message = received_message(
+                FrameHeader {
+                    message_type: u32::from(message_type),
+                    encoded_len: WIRE_HEADER_LEN as u32,
+                    peer_id: 0,
+                    process_id: 0,
+                },
+                &[],
+                descriptor,
+            );
+            let (mut io, peers) = driver
+                .server_io()
+                .io_context_and_peers();
+            crate::connection::dispatch(core.command_borrow(), key, Some(&mut message), peers, io.process_io());
+        }
+    }
+
     /// Each case needs its own process: a role driver constructs the per-process signal receiver.
     fn identify_terminal(terminal: bool) {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = owner.shared_state();
-        let mut driver = RoleDriver::start(owner).unwrap();
+        let mut driver = IoFixture::start(owner).unwrap();
         let key = test_support::register_test_client(&core, b"terminal-handoff");
         let client = ClientView::new(core.client_borrow(), key);
         let (_master, slave) = crate::platform::pty::open_pty(None, None)
@@ -220,12 +255,8 @@ mod tests {
             .unwrap();
         let stdin = if terminal { slave } else { input.into() };
         client.update(|client| {
-            client
-                .identified()
-                .replace_stdin(Some(Descriptor::owned(stdin)));
-            client
-                .identified()
-                .replace_stdout(Some(Descriptor::owned(stdout.into())));
+            identified_descriptors::replace_stdin(client.identified(), Some(Descriptor::owned(stdin)));
+            identified_descriptors::replace_stdout(client.identified(), Some(Descriptor::owned(stdout.into())));
             client
                 .tty_mut()
                 .set_size(
@@ -262,12 +293,7 @@ mod tests {
                 .read(Client::flags)
                 .contains(ClientFlags::TERMINAL)
         );
-        assert_eq!(
-            client.update(|client| client
-                .identified()
-                .has_stdout()),
-            terminal
-        );
+        assert_eq!(client.update(|client| identified_descriptors::has_stdout(client.identified())), terminal);
         assert_eq!(
             client.read(|client| client
                 .fd()
@@ -288,11 +314,7 @@ mod tests {
                     .read(Client::flags)
                     .contains(ClientFlags::TERMINAL)
             );
-            assert!(!client.update(|client| {
-                client
-                    .identified()
-                    .has_stdout()
-            }));
+            assert!(!client.update(|client| { identified_descriptors::has_stdout(client.identified()) }));
         }
         assert_eq!(
             stdout_peer
@@ -300,6 +322,96 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    /// Given the same `EXIT` client and pty slave, identifying it through the STDIN and DONE frames of the connection
+    /// and through the server fixture's `identify_terminal` steps leaves the same client flags, terminal size and
+    /// descriptor, and fires client-created the same number of times.
+    #[test]
+    fn server_fixture_identify_terminal_matches_the_connection_frames() {
+        use crate::server::ServerBorrow;
+        use crate::server::test_support::{ServerFixture, ServerIoFixture, probe};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        /// Counts client-created notifications on `server`'s event route.
+        fn count_created(server: ServerBorrow<'_>) -> Rc<Cell<usize>> {
+            let count = Rc::new(Cell::new(0));
+            let observed = Rc::clone(&count);
+            crate::events::Events::new(
+                server
+                    .events()
+                    .dispatch(),
+            )
+            .add_sink(b"client-created", probe::sink(move |_| observed.set(observed.get() + 1)));
+            count
+        }
+
+        /// The identified client's flags, terminal size and whether it holds its terminal descriptor.
+        fn facts(
+            server: ServerBorrow<'_>,
+            key: crate::kernel::model_key::ClientKey,
+        ) -> (ClientFlags, Size, bool) {
+            ClientView::new(server.clients(), key).read(|client| {
+                (
+                    client.flags(),
+                    client
+                        .tty()
+                        .size(),
+                    client
+                        .fd()
+                        .is_some(),
+                )
+            })
+        }
+
+        // Given
+        let runtime = crate::runtime::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let owner = crate::command::test_support::test_core();
+        let core = owner.shared_state();
+        crate::command::test_support::initialize_options(core.mux_borrow());
+        let root_key =
+            test_support::register_test_client_with_flags(&core, b"identify-compare", ClientFlags::EXIT);
+        let root_created = count_created(core.server_borrow());
+        let mut driver = IoFixture::start(owner).unwrap();
+        let fixture = ServerFixture::new();
+        crate::command::test_support::lower_contexts::install_non_command_defaults(
+            fixture
+                .borrow()
+                .mux()
+                .globals(),
+        );
+        let fixture_key = crate::command::test_support::lower_contexts::register_client(
+            fixture
+                .ui()
+                .borrow(),
+            b"identify-compare",
+            ClientFlags::EXIT,
+            None,
+        );
+        let fixture_created = count_created(fixture.borrow());
+        let mut io = ServerIoFixture::new();
+        let [(_root_master, root_slave), (_fixture_master, fixture_slave)] = [(); 2].map(|()| {
+            crate::platform::pty::open_pty(None, None)
+                .unwrap()
+                .into_parts()
+        });
+
+        // When
+        send_identify_terminal(&core, &mut driver, root_key, root_slave);
+        io.identify_terminal(&fixture, fixture_key, fixture_slave);
+
+        // Then
+        assert_eq!(facts(fixture.borrow(), fixture_key), facts(core.server_borrow(), root_key));
+        assert!(
+            facts(core.server_borrow(), root_key)
+                .0
+                .contains(ClientFlags::TERMINAL),
+            "the frames identified no terminal"
+        );
+        assert_eq!(fixture_created.get(), root_created.get());
+        assert_eq!(root_created.get(), 1);
     }
 
     /// Control startup keeps stdout as its output owner.
@@ -318,9 +430,9 @@ mod tests {
     fn identify_control(control_control: bool) {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let owner = crate::app::core::test_support::test_core();
+        let owner = crate::command::test_support::test_core();
         let core = owner.shared_state();
-        let mut driver = RoleDriver::start(owner).unwrap();
+        let mut driver = IoFixture::start(owner).unwrap();
         let flags = if control_control {
             ClientFlags::CONTROL | ClientFlags::CONTROL_CONTROL
         } else {
@@ -332,9 +444,7 @@ mod tests {
         peer.set_nonblocking(true)
             .unwrap();
         client.update(|client| {
-            client
-                .identified()
-                .replace_stdout(Some(Descriptor::owned(stdout.into())))
+            identified_descriptors::replace_stdout(client.identified(), Some(Descriptor::owned(stdout.into())))
         });
         let identified = ClientIdentify::new(core.client_borrow(), key).finish();
         let installed = transport(
@@ -353,11 +463,7 @@ mod tests {
                 .read(Client::flags)
                 .contains(ClientFlags::TERMINAL)
         );
-        assert!(!client.update(|client| {
-            client
-                .identified()
-                .has_stdout()
-        }));
+        assert!(!client.update(|client| { identified_descriptors::has_stdout(client.identified()) }));
         if control_control {
             assert_eq!(
                 peer.read(&mut [0])
@@ -371,6 +477,86 @@ mod tests {
                     .kind(),
                 std::io::ErrorKind::WouldBlock
             );
+        }
+    }
+
+    // Moved from `command::session::new`: its Given identifies the client through the connection's frames.
+    mod terminal_capture {
+        use super::send_identify_terminal;
+        use crate::command::queue::cmdq_next;
+        use crate::command::test_support::lower_contexts::{Sessions, cmdq_get_command};
+        use crate::command::test_support::{finish_loading, test_core};
+        use crate::kernel::client_flags::ClientFlags;
+        use crate::kernel::error::Message;
+        use std::os::fd::AsRawFd;
+
+        /// Given a live PTY on a nonterminal client, when creating a session, then termios is read before open fails.
+        #[test]
+        fn a_live_pty_reaches_the_terminal_open_error_without_creating_a_session() {
+            crate::command::test_support::run_role(|| async {
+                // Given
+                let core = test_core();
+                let root = core.shared_state();
+                crate::command::test_support::initialize_options(root.mux_borrow());
+                let client = crate::command::test_support::root::control::queued_client(&root);
+                let (_master, slave) = crate::platform::pty::open_pty(None, None)
+                    .unwrap()
+                    .into_parts();
+                let fd = slave.as_raw_fd();
+                let mut driver = crate::command::test_support::IoFixture::start(core).unwrap();
+                finish_loading(root.command_borrow(), &mut driver.io_context());
+                send_identify_terminal(&root, &mut driver, client, slave);
+                let clients = root.client_borrow();
+                clients.with_clients_mut(|clients| {
+                    let client = clients
+                        .client_mut(client)
+                        .unwrap();
+                    assert_eq!(client.fd(), Some(fd), "identify did not register the PTY");
+                    assert!(
+                        client
+                            .tty()
+                            .native()
+                            .resource()
+                            .is_some(),
+                        "identify left no TTY resource"
+                    );
+                    client.apply_flags(ClientFlags::empty(), ClientFlags::TERMINAL);
+                });
+                let commands = crate::command::test_support::parser::parse(
+                    root.command_borrow(),
+                    b"new-session -s termios-capture -X",
+                    None,
+                )
+                .unwrap_or_else(|error| panic!("new-session fixture: {:?}", error.message()));
+                clients
+                    .admission()
+                    .append(Some(client), cmdq_get_command(commands, None));
+                // When
+                let completed = cmdq_next(root.command_borrow(), Some(client), &mut driver.io_context());
+                // Then
+                assert_eq!(completed, 1, "new-session did not finish its open failure");
+                assert_eq!(Sessions::new(root.mux_borrow()).find(b"termios-capture"), None);
+                clients.with_clients(|clients| {
+                    assert!(
+                        matches!(
+                            clients
+                                .client(client)
+                                .unwrap()
+                                .exit_reply(),
+                            crate::client::ExitReply::Exit {
+                                status: 1,
+                                ..
+                            }
+                        ),
+                        "open failure did not set exit status"
+                    );
+                });
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
         }
     }
 }

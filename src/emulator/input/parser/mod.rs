@@ -25,5 +25,12 @@ pub use input_request::InputRequestId;
 pub use input_request::InputRequestKind;
 pub use input_terminator::InputTerminator;
 
+/// Test hooks written beside the private parser items they reach, gathered for the crate's `test_support`.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_hooks {
+    pub use super::input_parser::test_hooks::parser_at_ground;
+    pub use super::reply_dispatch::test_support::{link_palette_request, queue_reply, reply_queue_is_empty};
+}
+
 /// The string buffer's first space, doubled as a string grows.
 pub(super) const INPUT_BUF_START: usize = 32;
