@@ -1038,10 +1038,24 @@ impl<'a> CsiDispatch<'a> {
     pub(super) fn csi_dispatch(&mut self, writer: &mut ScreenWriter<'_>) -> Option<Suspend> {
         // Step 1: validate and resolve the sequence before borrowing cell state or running effects.
         let command = self.command()?;
+
+        // Step 2: finish the selected command, or leave LAST intact until its suspended modes resume.
+        if let Some(suspend) = self.execute_command(writer, command) {
+            return Some(suspend);
+        }
+
+        // Step 3: consume LAST after every matched command, even when its parameters were rejected.
+        self.parser
+            .flags_mut()
+            .remove(InputFlags::LAST);
+        None
+    }
+
+    /// Executes one resolved CSI command; rejected parameters stay local to their case.
+    /// Returns a mode suspension before the entry consumes LAST or advances to later input.
+    fn execute_command(&mut self, writer: &mut ScreenWriter<'_>, command: CsiCommand) -> Option<Suspend> {
         let parser = &mut *self.parser;
         let params = parser.params();
-
-        // Step 2: execute the selected command; parameter rejection stays local to its case.
         let background = parser
             .cell()
             .cell
@@ -1050,38 +1064,18 @@ impl<'a> CsiDispatch<'a> {
         let count = params.count();
         match command {
             CsiCommand::Cbt => self.backward_tab(writer),
-            CsiCommand::Cub => {
-                if let Some(count) = count {
-                    writer.cursor_left(count);
-                }
-            }
-            CsiCommand::Cud => {
-                if let Some(count) = count {
-                    writer.cursor_down(count);
-                }
-            }
-            CsiCommand::Cuf => {
-                if let Some(count) = count {
-                    writer.cursor_right(count);
-                }
-            }
-            CsiCommand::Cuu => {
-                if let Some(count) = count {
-                    writer.cursor_up(count);
-                }
-            }
-            CsiCommand::Cnl => {
-                if let Some(count) = count {
-                    writer.carriage_return();
-                    writer.cursor_down(count);
-                }
-            }
-            CsiCommand::Cpl => {
-                if let Some(count) = count {
-                    writer.carriage_return();
-                    writer.cursor_up(count);
-                }
-            }
+            CsiCommand::Cub => Self::apply_counted(writer, count, ScreenWriter::cursor_left),
+            CsiCommand::Cud => Self::apply_counted(writer, count, ScreenWriter::cursor_down),
+            CsiCommand::Cuf => Self::apply_counted(writer, count, ScreenWriter::cursor_right),
+            CsiCommand::Cuu => Self::apply_counted(writer, count, ScreenWriter::cursor_up),
+            CsiCommand::Cnl => Self::apply_counted(writer, count, |writer, count| {
+                writer.carriage_return();
+                writer.cursor_down(count);
+            }),
+            CsiCommand::Cpl => Self::apply_counted(writer, count, |writer, count| {
+                writer.carriage_return();
+                writer.cursor_up(count);
+            }),
             CsiCommand::Cup => self.cursor_position(writer),
             CsiCommand::Hpa => {
                 if let Some(column) = params.get(0, 1, Some(1)) {
@@ -1098,41 +1092,13 @@ impl<'a> CsiDispatch<'a> {
             CsiCommand::Winops => self.csi_dispatch_winops(writer),
             CsiCommand::Da => self.device_attributes(b"\x1B[?1;2c"),
             CsiCommand::DaTwo => self.device_attributes(b"\x1B[>84;0;0c"),
-            CsiCommand::Ech => {
-                if let Some(count) = count {
-                    writer.clear_character(count, background);
-                }
-            }
-            CsiCommand::Dch => {
-                if let Some(count) = count {
-                    writer.delete_character(count, background);
-                }
-            }
-            CsiCommand::Ich => {
-                if let Some(count) = count {
-                    writer.insert_character(count, background);
-                }
-            }
-            CsiCommand::Dl => {
-                if let Some(count) = count {
-                    writer.delete_line(count, background);
-                }
-            }
-            CsiCommand::Il => {
-                if let Some(count) = count {
-                    writer.insert_line(count, background);
-                }
-            }
-            CsiCommand::Su => {
-                if let Some(count) = count {
-                    writer.scroll_up(count, background);
-                }
-            }
-            CsiCommand::Sd => {
-                if let Some(count) = count {
-                    writer.scroll_down(count, background);
-                }
-            }
+            CsiCommand::Ech => Self::edit_counted(writer, count, background, ScreenWriter::clear_character),
+            CsiCommand::Dch => Self::edit_counted(writer, count, background, ScreenWriter::delete_character),
+            CsiCommand::Ich => Self::edit_counted(writer, count, background, ScreenWriter::insert_character),
+            CsiCommand::Dl => Self::edit_counted(writer, count, background, ScreenWriter::delete_line),
+            CsiCommand::Il => Self::edit_counted(writer, count, background, ScreenWriter::insert_line),
+            CsiCommand::Su => Self::edit_counted(writer, count, background, ScreenWriter::scroll_up),
+            CsiCommand::Sd => Self::edit_counted(writer, count, background, ScreenWriter::scroll_down),
             CsiCommand::Decstbm => self.set_scroll_region(writer),
             CsiCommand::DsrPrivate => {
                 if params.get(0, 0, Some(0)) == Some(996) {
@@ -1150,17 +1116,11 @@ impl<'a> CsiDispatch<'a> {
             CsiCommand::Sgr => parser.apply_sgr(),
             CsiCommand::Rm => InputModes::new(self.input, self.parser).set_ansi_modes(writer, false),
             CsiCommand::RmPrivate => {
-                let suspend = InputModes::new(self.input, self.parser).set_private_modes(writer, false, 0);
-                if suspend.is_some() {
-                    return suspend;
-                }
+                return InputModes::new(self.input, self.parser).set_private_modes(writer, false, 0);
             }
             CsiCommand::Sm => InputModes::new(self.input, self.parser).set_ansi_modes(writer, true),
             CsiCommand::SmPrivate => {
-                let suspend = InputModes::new(self.input, self.parser).set_private_modes(writer, true, 0);
-                if suspend.is_some() {
-                    return suspend;
-                }
+                return InputModes::new(self.input, self.parser).set_private_modes(writer, true, 0);
             }
             // XTSMGRAPHICS: tmux has no graphics to report on.
             CsiCommand::SmGraphics => {}
@@ -1168,11 +1128,29 @@ impl<'a> CsiDispatch<'a> {
             CsiCommand::Decscusr => self.set_cursor_style(writer),
             CsiCommand::Xda => self.extended_device_attributes(),
         }
-        // Step 3: consume LAST after every matched command, even when its parameters were rejected.
-        self.parser
-            .flags_mut()
-            .remove(InputFlags::LAST);
         None
+    }
+
+    /// Applies a counted screen operation only when the first parameter has a numeric count.
+    /// Sub-parameters reject the whole operation, including any carriage return before movement.
+    fn apply_counted<'screen>(
+        writer: &mut ScreenWriter<'screen>,
+        count: Option<u32>,
+        operation: impl FnOnce(&mut ScreenWriter<'screen>, u32),
+    ) {
+        if let Some(count) = count {
+            operation(writer, count);
+        }
+    }
+
+    /// Supplies the current background to a counted erase, insertion, deletion or scroll operation.
+    fn edit_counted<'screen>(
+        writer: &mut ScreenWriter<'screen>,
+        count: Option<u32>,
+        background: Colour,
+        operation: impl FnOnce(&mut ScreenWriter<'screen>, u32, Colour),
+    ) {
+        Self::apply_counted(writer, count, |writer, count| operation(writer, count, background));
     }
 
     /// Resolves only accepted CSI sequences, preserving rejection's LAST flag and diagnostic order.

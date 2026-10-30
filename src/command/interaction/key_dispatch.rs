@@ -16,7 +16,7 @@ use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::geometry::{Point, Rect, Size};
 use crate::kernel::key::{Key, KeyModifiers, KeyType, MouseLocation};
 use crate::kernel::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
-use crate::kernel::mouse::mouse_button;
+use crate::kernel::mouse::{MouseEvent, mouse_button};
 use crate::kernel::mux_id::{SessionId, WindowId};
 use crate::kernel::pane_id::PaneId;
 use crate::kernel::queue_item::{QueueFlow, QueueItemId};
@@ -42,7 +42,9 @@ use crate::ui::overlay::menu::{MenuKeyInput, MenuKeyOutcome, menu_key};
 use crate::ui::prompt::PromptKeyResult;
 use crate::ui::redraw::window_pane_status_get_range;
 use crate::ui::status::view::StatusView;
+use bstr::BString;
 use jiff::Timestamp;
+use std::ops::ControlFlow;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -65,6 +67,7 @@ fn classify_mouse_event(
     client: &mut Client,
     event: &KeyEvent,
 ) -> Option<MouseClassification> {
+    // Step 1: retain the raw position and button as the ordinary press defaults.
     let mouse = &event.m;
     let buttons = mouse.button & mouse_button::BUTTON_MASK;
     let position = Point {
@@ -77,6 +80,7 @@ fn classify_mouse_event(
         button: mouse.button,
         ignore: false,
     };
+    // Step 2: special reports take precedence over advancing the click sequence.
     if event.key == Key::DOUBLECLICK {
         classification.event_type = KeyType::DoubleClick;
         classification.ignore = true;
@@ -97,42 +101,7 @@ fn classify_mouse_event(
         classification.button = 0;
         crate::log_debug!("move at {},{}", position.x, position.y);
     } else if mouse.button & mouse_button::DRAG != 0 {
-        classification.event_type = KeyType::MouseDrag;
-        if client
-            .tty()
-            .is_dragging()
-        {
-            if mouse.x == mouse.last_x && mouse.y == mouse.last_y {
-                return None;
-            }
-            if client
-                .tty()
-                .drag_started_on_status()
-            {
-                classification.position = client
-                    .tty()
-                    .drag_origin();
-            }
-            crate::log_debug!(
-                "drag update at {},{}",
-                classification
-                    .position
-                    .x,
-                classification
-                    .position
-                    .y
-            );
-        } else {
-            classification.position = Point {
-                x: mouse.last_x,
-                y: mouse.last_y,
-            };
-            classification.button = mouse.last_button;
-            client
-                .tty_mut()
-                .set_drag_started_on_status(false);
-            crate::log_debug!("drag start at {},{}", mouse.last_x, mouse.last_y);
-        }
+        classification = classify_mouse_drag(client, mouse, classification)?;
     } else if matches!(buttons, mouse_button::WHEEL_UP | mouse_button::WHEEL_DOWN) {
         classification.event_type = if buttons == mouse_button::WHEEL_UP {
             KeyType::WheelUp
@@ -149,7 +118,53 @@ fn classify_mouse_event(
         };
         crate::log_debug!("up at {},{}", position.x, position.y);
     } else {
+        // Step 3: only an ordinary press may update click flags and deadlines.
         classify_mouse_click(command, client, &mut classification);
+    }
+    Some(classification)
+}
+
+/// Uses the saved status origin for live drags and the previous report for a new drag, ignoring stationary updates.
+fn classify_mouse_drag(
+    client: &mut Client,
+    mouse: &MouseEvent,
+    mut classification: MouseClassification,
+) -> Option<MouseClassification> {
+    classification.event_type = KeyType::MouseDrag;
+    if client
+        .tty()
+        .is_dragging()
+    {
+        if mouse.x == mouse.last_x && mouse.y == mouse.last_y {
+            return None;
+        }
+        if client
+            .tty()
+            .drag_started_on_status()
+        {
+            classification.position = client
+                .tty()
+                .drag_origin();
+        }
+        crate::log_debug!(
+            "drag update at {},{}",
+            classification
+                .position
+                .x,
+            classification
+                .position
+                .y
+        );
+    } else {
+        classification.position = Point {
+            x: mouse.last_x,
+            y: mouse.last_y,
+        };
+        classification.button = mouse.last_button;
+        client
+            .tty_mut()
+            .set_drag_started_on_status(false);
+        crate::log_debug!("drag start at {},{}", mouse.last_x, mouse.last_y);
     }
     Some(classification)
 }
@@ -222,292 +237,492 @@ fn focus_follows_mouse(
     }
 }
 
+/// Client/model identity retained across mouse classification and reentrant effects.
+struct MouseClientContext {
+    session_key: SessionKey,
+    session_id: SessionId,
+    session_owner: OptionOwner,
+    window_key: WindowKey,
+    window_id: WindowId,
+    last_pane_key: Option<PaneKey>,
+}
+
+/// Location and window-space geometry retained for click and drag bookkeeping.
+struct MouseHit {
+    loc: MouseLocation,
+    pane: Option<PaneKey>,
+    position: Point,
+    slider_offset: u32,
+    modal_drag: bool,
+}
+
 /// Port of `server_client_check_mouse()`: classifies a report and records its
 /// public target IDs, viewport/status offsets and ignore flag before deriving
 /// the binding key. Requires an attached client/current window; invalid hits
 /// return UNKNOWN. May arm click timers, call drag release, kill modal panes,
 /// change focus and show scrollbars, ending each borrow before reentrant effects.
 fn server_client_check_mouse(command: CommandBorrow<'_>, client_key: ClientKey, event: &mut KeyEvent) -> Key {
-    let mux = command.mux();
-    let ui = command.ui();
-    let client_view = ClientView::new(command.clients(), client_key);
     // Step 1: snapshot client/model identity before classification can update click state.
-    let (session_key, session_id, session_owner, window_key, window_id, last_pane_key) =
-        mouse_client_context(command, client_key, event);
-    let windows = Windows::new(mux);
-    let mut pane_key = None;
-    let mut px: u32 = 0;
-    let mut py: u32 = 0;
-    let mut sl_mpos = 0;
-    let mut modal_drag = false;
-    let deadline_owner = DeadlineOwner::Client(client_key);
-    let mut loc: MouseLocation = MouseLocation::Nowhere;
+    let context = mouse_client_context(command, client_key, event);
+    let client_view = ClientView::new(command.clients(), client_key);
+    // Step 2: classify the report before writing its public target and geometry.
     let Some(classification) = client_view.update(|client| classify_mouse_event(command, client, event)) else {
         return Key::UNKNOWN;
     };
-    let mut event_type = classification.event_type;
-    let Point {
-        x,
-        y,
-    } = classification.position;
-    let button = classification.button;
+    // Step 3: resolve status ranges or pane-area hits, including hover and modal effects.
     let mouse = &mut event.m;
-    mouse.session_id = Some(session_id);
+    let Some(hit) = mouse_location(command, client_key, &context, classification, mouse) else {
+        return Key::UNKNOWN;
+    };
+    // Step 4: click bookkeeping observes the resolved event pane before any drag release.
+    let event_type = record_mouse_click(command, client_key, classification, hit.loc, mouse);
+    // Step 5: release live drags, follow pane motion, then record continuing drags and slider grabs.
+    let (event_type, mut key) =
+        mouse_drag_state(command, client_key, &context, event_type, classification, &hit, mouse);
+    // Step 6: encode ordinary mouse keys before applying modifiers to every key.
+    let button = classification.button;
+    if key == Key::UNKNOWN {
+        key = mouse_key(event_type, button, hit.loc);
+    }
+    if button & mouse_button::META != 0 {
+        key |= KeyModifiers::META;
+    }
+    if button & mouse_button::CTRL != 0 {
+        key |= KeyModifiers::CTRL;
+    }
+    if button & mouse_button::SHIFT != 0 {
+        key |= KeyModifiers::SHIFT;
+    }
+    // Step 7: log only the final, modified binding key.
+    if log_get_level() != 0 {
+        crate::log_debug!(
+            "mouse key is {}",
+            LogBytes::new(
+                &key.name(
+                    command
+                        .clients()
+                        .characters(),
+                    true
+                )
+            )
+        );
+    }
+    key
+}
+
+/// Records public mouse context, resolving status before pane-area hit testing and hover updates.
+fn mouse_location(
+    command: CommandBorrow<'_>,
+    client_key: ClientKey,
+    context: &MouseClientContext,
+    classification: MouseClassification,
+    mouse: &mut MouseEvent,
+) -> Option<MouseHit> {
+    mouse.session_id = Some(context.session_id);
     mouse.window_id = None;
     mouse.pane_id = None;
     mouse.ignore = classification.ignore;
-    let status = StatusView::new(ui);
+    let status = StatusView::new(command.ui());
     mouse.status_at = status.at_line(client_key);
     mouse.status_lines = status.line_size(client_key);
+    let mut hit = MouseHit {
+        loc: MouseLocation::Nowhere,
+        pane: None,
+        position: Point {
+            x: 0,
+            y: 0,
+        },
+        slider_offset: 0,
+        modal_drag: false,
+    };
+    let y = classification
+        .position
+        .y;
     if let Some(status_at) = mouse.status_at
         && y >= status_at
         // A terminal reply can make the status start wrap past the tty height.
         && y < status_at.wrapping_add(mouse.status_lines)
     {
-        if event_type == KeyType::MouseDrag {
-            client_view.update(|client| {
-                let tty = client.tty_mut();
-                if !tty.is_dragging() {
-                    tty.set_drag_started_on_status(true);
-                }
-            });
-        }
-        let range = client_view.read(|client| client.status_range(x, y - status_at));
-        match range {
-            None => loc = MouseLocation::StatusDefault,
-            Some(range) => match range.range_type {
-                RangeType::None => {
-                    return Key::UNKNOWN;
-                }
-                RangeType::Left => {
-                    crate::log_debug!("mouse range: left");
-                    loc = MouseLocation::StatusLeft;
-                }
-                RangeType::Right => {
-                    crate::log_debug!("mouse range: right");
-                    loc = MouseLocation::StatusRight;
-                }
-                RangeType::Pane => {
-                    let found_pane =
-                        mux.with_registry(|registry| registry.pane_key_by_id(PaneId::new(range.range_argument)));
-                    if found_pane.is_none() {
-                        return Key::UNKNOWN;
-                    }
-                    mouse.pane_id = Some(PaneId::new(range.range_argument));
-                    crate::log_debug!("mouse range: pane %{}", range.range_argument);
-                    loc = MouseLocation::Status;
-                }
-                RangeType::Window => {
-                    let window_id = mux.with_registry(|registry| {
-                        let session = registry
-                            .session(session_key)
-                            .expect("mouse session is live");
-                        let winlink =
-                            registry.winlink(session.winlink_at_index(range.range_argument as i32)?)?;
-                        let window = registry
-                            .window(
-                                winlink
-                                    .window_key()
-                                    .expect("mouse winlink window key"),
-                            )
-                            .expect("mouse window is live");
-                        Some(window.id())
-                    });
-                    let Some(window_id) = window_id else {
-                        return Key::UNKNOWN;
-                    };
-                    mouse.window_id = Some(window_id);
-                    crate::log_debug!("mouse range: window {window_id}");
-                    loc = MouseLocation::Status;
-                }
-                RangeType::Session => {
-                    if Sessions::new(mux)
-                        .find_by_id(SessionId::new(range.range_argument))
-                        .is_none()
-                    {
-                        return Key::UNKNOWN;
-                    }
-                    mouse.session_id = Some(SessionId::new(range.range_argument));
-                    crate::log_debug!("mouse range: session ${}", range.range_argument);
-                    loc = MouseLocation::Status;
-                }
-                RangeType::User => {
-                    crate::log_debug!("mouse range: user");
-                    loc = MouseLocation::Status;
-                }
-                RangeType::Control => {
-                    let control = range.range_argument;
-                    crate::log_debug!("mouse range: control {control}");
-                    loc = MouseLocation::try_from((MouseLocation::Control0 as u32) + control)
-                        .expect("control ranges are 0-9");
-                }
-            },
-        }
+        hit.loc = status_location(command, client_key, context.session_key, classification, status_at, mouse)?;
     }
-    if loc == MouseLocation::Nowhere
-        && client_view.read(|client| {
-            client
-                .tty()
-                .is_slider_scrolling()
+    if hit.loc == MouseLocation::Nowhere {
+        return pane_area_location(command, client_key, context, classification, mouse, hit);
+    }
+    server_client_update_scrollbar_hover(command, client_key, classification.event_type, -1, -1);
+    Some(hit)
+}
+
+/// Resolves one status range after marking a status-origin drag; invalid targets stop routing immediately.
+fn status_location(
+    command: CommandBorrow<'_>,
+    client_key: ClientKey,
+    session_key: SessionKey,
+    classification: MouseClassification,
+    status_at: u32,
+    mouse: &mut MouseEvent,
+) -> Option<MouseLocation> {
+    let mux = command.mux();
+    let client_view = ClientView::new(command.clients(), client_key);
+    if classification.event_type == KeyType::MouseDrag {
+        client_view.update(|client| {
+            let tty = client.tty_mut();
+            if !tty.is_dragging() {
+                tty.set_drag_started_on_status(true);
+            }
+        });
+    }
+    let position = classification.position;
+    let Some(range) = client_view.read(|client| client.status_range(position.x, position.y - status_at)) else {
+        return Some(MouseLocation::StatusDefault);
+    };
+    let loc = match range.range_type {
+        RangeType::None => return None,
+        RangeType::Left => {
+            crate::log_debug!("mouse range: left");
+            MouseLocation::StatusLeft
+        }
+        RangeType::Right => {
+            crate::log_debug!("mouse range: right");
+            MouseLocation::StatusRight
+        }
+        RangeType::Pane => {
+            mux.with_registry(|registry| registry.pane_key_by_id(PaneId::new(range.range_argument)))?;
+            mouse.pane_id = Some(PaneId::new(range.range_argument));
+            crate::log_debug!("mouse range: pane %{}", range.range_argument);
+            MouseLocation::Status
+        }
+        RangeType::Window => {
+            let window_id = mouse_status_window(command, session_key, range.range_argument)?;
+            mouse.window_id = Some(window_id);
+            crate::log_debug!("mouse range: window {window_id}");
+            MouseLocation::Status
+        }
+        RangeType::Session => {
+            Sessions::new(mux).find_by_id(SessionId::new(range.range_argument))?;
+            mouse.session_id = Some(SessionId::new(range.range_argument));
+            crate::log_debug!("mouse range: session ${}", range.range_argument);
+            MouseLocation::Status
+        }
+        RangeType::User => {
+            crate::log_debug!("mouse range: user");
+            MouseLocation::Status
+        }
+        RangeType::Control => {
+            let control = range.range_argument;
+            crate::log_debug!("mouse range: control {control}");
+            MouseLocation::try_from((MouseLocation::Control0 as u32) + control).expect("control ranges are 0-9")
+        }
+    };
+    Some(loc)
+}
+
+/// Resolves a status window index under the original session, winlink and window borrow.
+fn mouse_status_window(command: CommandBorrow<'_>, session_key: SessionKey, index: u32) -> Option<WindowId> {
+    command
+        .mux()
+        .with_registry(|registry| {
+            let session = registry
+                .session(session_key)
+                .expect("mouse session is live");
+            let winlink = registry.winlink(session.winlink_at_index(index as i32)?)?;
+            let window = registry
+                .window(
+                    winlink
+                        .window_key()
+                        .expect("mouse winlink window key"),
+                )
+                .expect("mouse window is live");
+            Some(window.id())
         })
-    {
-        if let Some(last_pane) = last_pane_key {
-            loc = MouseLocation::ScrollbarSlider;
+}
+
+/// Routes slider capture before viewport/modal checks, then updates hover before selecting a pane.
+fn pane_area_location(
+    command: CommandBorrow<'_>,
+    client_key: ClientKey,
+    context: &MouseClientContext,
+    classification: MouseClassification,
+    mouse: &mut MouseEvent,
+    mut hit: MouseHit,
+) -> Option<MouseHit> {
+    let mux = command.mux();
+    let client_view = ClientView::new(command.clients(), client_key);
+    if client_view.read(|client| {
+        client
+            .tty()
+            .is_slider_scrolling()
+    }) {
+        if let Some(last_pane) = context.last_pane_key {
+            hit.loc = MouseLocation::ScrollbarSlider;
             let (pane_id, window_id) = mux.with_registry(|registry| mouse_pane_ids(registry, last_pane));
             mouse.pane_id = Some(pane_id);
             mouse.window_id = Some(window_id);
         }
-    } else if loc == MouseLocation::Nowhere {
-        px = x;
-        if mouse.status_at == Some(0) && y >= mouse.status_lines {
-            py = y - mouse.status_lines;
-        } else if let Some(status_at) = mouse.bottom_status_row()
-            && y >= status_at
+        return Some(hit);
+    }
+    hit.position = mouse_window_position(command, client_key, context.window_id, classification, mouse)?;
+    if let ControlFlow::Break(()) =
+        mouse_modal_location(command, client_key, context, classification.event_type, &mut hit, mouse)
+    {
+        return None;
+    }
+    let (px, py) = (
+        hit.position
+            .x,
+        hit.position
+            .y,
+    );
+    server_client_update_scrollbar_hover(command, client_key, classification.event_type, px as i32, py as i32);
+    if !hit.modal_drag {
+        hit.pane = if classification.event_type == KeyType::MouseDrag
+            && context
+                .last_pane_key
+                .is_some()
         {
-            py = status_at - 1;
+            context.last_pane_key
         } else {
-            py = y;
-        }
-        let Rect {
-            origin,
-            size,
-        } = client_view.read(|client| {
+            Windows::new(mux).pane_at(context.window_key, px, py)
+        };
+    }
+    mouse_pane_hit(command, context.window_id, classification.position, &mut hit, mouse);
+    Some(hit)
+}
+
+/// Applies status and viewport offsets, clearing hover before rejecting an out-of-window report.
+fn mouse_window_position(
+    command: CommandBorrow<'_>,
+    client_key: ClientKey,
+    window_id: WindowId,
+    classification: MouseClassification,
+    mouse: &mut MouseEvent,
+) -> Option<Point> {
+    let mut px = classification
+        .position
+        .x;
+    let y = classification
+        .position
+        .y;
+    let mut py = if mouse.status_at == Some(0) && y >= mouse.status_lines {
+        y - mouse.status_lines
+    } else if let Some(status_at) = mouse.bottom_status_row()
+        && y >= status_at
+    {
+        status_at - 1
+    } else {
+        y
+    };
+    let client_view = ClientView::new(command.clients(), client_key);
+    let Rect {
+        origin,
+        size,
+    } = client_view.read(|client| {
+        client
+            .tty()
+            .viewport()
+            .area
+    });
+    (mouse.offset_x, mouse.offset_y) = (origin.x, origin.y);
+    crate::log_debug!(
+        "mouse window @{} at {},{} ({}x{})",
+        window_id,
+        mouse.offset_x,
+        mouse.offset_y,
+        size.width,
+        size.height,
+    );
+    if px > size.width || py > size.height {
+        server_client_update_scrollbar_hover(command, client_key, classification.event_type, -1, -1);
+        return None;
+    }
+    px += mouse.offset_x;
+    py += mouse.offset_y;
+    Some(Point {
+        x: px,
+        y: py,
+    })
+}
+
+/// Retains drags outside a modal pane, or ends the drag before a possible close-on-click effect.
+fn mouse_modal_location(
+    command: CommandBorrow<'_>,
+    client_key: ClientKey,
+    context: &MouseClientContext,
+    event_type: KeyType,
+    hit: &mut MouseHit,
+    mouse: &mut MouseEvent,
+) -> ControlFlow<()> {
+    let mux = command.mux();
+    let modal_key = mux.with_registry(|registry| {
+        registry
+            .window_storage(context.window_key)
+            .expect("mouse window disappeared")
+            .modal_key()
+    });
+    let Some(modal_pane) = modal_key else {
+        return ControlFlow::Continue(());
+    };
+    if Windows::new(mux).pane_contains(
+        modal_pane,
+        hit.position
+            .x,
+        hit.position
+            .y,
+        false,
+    ) {
+        return ControlFlow::Continue(());
+    }
+    let client_view = ClientView::new(command.clients(), client_key);
+    if context.last_pane_key == Some(modal_pane)
+        && client_view.read(|client| {
             client
                 .tty()
-                .viewport()
-                .area
-        });
-        (mouse.offset_x, mouse.offset_y) = (origin.x, origin.y);
-        crate::log_debug!(
-            "mouse window @{} at {},{} ({}x{})",
-            window_id,
-            mouse.offset_x,
-            mouse.offset_y,
-            size.width,
-            size.height,
-        );
-        if px > size.width || py > size.height {
-            server_client_update_scrollbar_hover(command, client_key, event_type, -1, -1);
-            return Key::UNKNOWN;
+                .is_dragging()
+        })
+        && (event_type == KeyType::MouseDrag || event_type == KeyType::MouseUp)
+    {
+        hit.modal_drag = true;
+        hit.pane = Some(modal_pane);
+        hit.loc = MouseLocation::Pane;
+        let (pane_id, window_id) = mux.with_registry(|registry| mouse_pane_ids(registry, modal_pane));
+        mouse.pane_id = Some(pane_id);
+        mouse.window_id = Some(window_id);
+        return ControlFlow::Continue(());
+    }
+    server_client_update_scrollbar_hover(command, client_key, event_type, -1, -1);
+    // Closing the modal pane must observe a committed, ended drag.
+    client_view.update(|client| {
+        client
+            .tty_mut()
+            .end_drag()
+    });
+    let close_on_click = mux.with_registry(|registry| {
+        registry
+            .pane(modal_pane)
+            .expect("modal mouse pane disappeared")
+            .flags()
+            .contains(PaneFlags::CLOSEONCLICK)
+    });
+    if close_on_click
+        && (event_type == KeyType::MouseDown
+            || event_type == KeyType::SecondClick
+            || event_type == KeyType::TripleClick)
+    {
+        ServerActions::new(command.server()).kill_pane(modal_pane);
+    }
+    ControlFlow::Break(())
+}
+
+/// Resolves the selected pane's body, scrollbar or visible borders before recording its public IDs.
+fn mouse_pane_hit(
+    command: CommandBorrow<'_>,
+    window_id: WindowId,
+    position: Point,
+    hit: &mut MouseHit,
+    mouse: &mut MouseEvent,
+) {
+    let (x, y) = (position.x, position.y);
+    let (px, py) = (
+        hit.position
+            .x,
+        hit.position
+            .y,
+    );
+    let Some(pane) = hit.pane else {
+        hit.loc = MouseLocation::Empty;
+        mouse.window_id = Some(window_id);
+        crate::log_debug!("mouse {x},{y} on empty area");
+        return;
+    };
+    if !hit.modal_drag {
+        (hit.loc, hit.slider_offset) = mouse_pane_location(command, pane, px as i32, py as i32);
+    }
+    let (pane_id, window_id) = command
+        .mux()
+        .with_registry(|registry| mouse_pane_ids(registry, pane));
+    if hit.loc == MouseLocation::Pane {
+        crate::log_debug!("mouse {x},{y} on pane {pane_id}");
+    } else if hit.loc == MouseLocation::Border {
+        if let Some(range) = window_pane_status_get_range(command.ui(), Some(pane), px, py) {
+            hit.loc = MouseLocation::try_from((MouseLocation::Control0 as u32) + range.range_argument)
+                .expect("control ranges are 0-9");
         }
-        px += mouse.offset_x;
-        py += mouse.offset_y;
-        let modal_key = mux.with_registry(|registry| {
-            registry
-                .window_storage(window_key)
-                .expect("mouse window disappeared")
-                .modal_key()
-        });
-        if let Some(modal_pane) = modal_key
-            && !windows.pane_contains(modal_pane, px, py, false)
-        {
-            if last_pane_key == Some(modal_pane)
-                && client_view.read(|client| {
-                    client
-                        .tty()
-                        .is_dragging()
-                })
-                && (event_type == KeyType::MouseDrag || event_type == KeyType::MouseUp)
-            {
-                modal_drag = true;
-                pane_key = Some(modal_pane);
-                loc = MouseLocation::Pane;
-                let (pane_id, window_id) = mux.with_registry(|registry| mouse_pane_ids(registry, modal_pane));
-                mouse.pane_id = Some(pane_id);
-                mouse.window_id = Some(window_id);
-            } else {
-                server_client_update_scrollbar_hover(command, client_key, event_type, -1, -1);
-                // Closing the modal pane must observe a committed, ended drag.
-                client_view.update(|client| {
-                    client
-                        .tty_mut()
-                        .end_drag()
-                });
-                let close_on_click = mux.with_registry(|registry| {
-                    registry
-                        .pane(modal_pane)
-                        .expect("modal mouse pane disappeared")
-                        .flags()
-                        .contains(PaneFlags::CLOSEONCLICK)
-                });
-                if close_on_click
-                    && (event_type == KeyType::MouseDown
-                        || event_type == KeyType::SecondClick
-                        || event_type == KeyType::TripleClick)
-                {
-                    ServerActions::new(command.server()).kill_pane(modal_pane);
-                }
-                return Key::UNKNOWN;
-            }
-        }
-        server_client_update_scrollbar_hover(command, client_key, event_type, px as i32, py as i32);
-        if !modal_drag {
-            if event_type == KeyType::MouseDrag && last_pane_key.is_some() {
-                pane_key = last_pane_key;
-            } else {
-                pane_key = windows.pane_at(window_key, px, py);
-            }
-        }
-        if let Some(pane) = pane_key {
-            if !modal_drag {
-                (loc, sl_mpos) = mouse_pane_location(command, pane, px as i32, py as i32);
-            }
-            let (pane_id, window_id) = mux.with_registry(|registry| mouse_pane_ids(registry, pane));
-            if loc == MouseLocation::Pane {
-                crate::log_debug!("mouse {x},{y} on pane {pane_id}");
-            } else if loc == MouseLocation::Border {
-                if let Some(range) = window_pane_status_get_range(ui, Some(pane), px, py) {
-                    loc = MouseLocation::try_from((MouseLocation::Control0 as u32) + range.range_argument)
-                        .expect("control ranges are 0-9");
-                }
-                crate::log_debug!("mouse on pane {pane_id} border");
-            } else if loc == MouseLocation::ScrollbarUp
-                || loc == MouseLocation::ScrollbarSlider
-                || loc == MouseLocation::ScrollbarDown
-            {
-                crate::log_debug!("mouse on pane {pane_id} scrollbar");
-            }
-            mouse.pane_id = Some(pane_id);
-            mouse.window_id = Some(window_id);
-        } else {
-            loc = MouseLocation::Empty;
-            mouse.window_id = Some(window_id);
-            crate::log_debug!("mouse {x},{y} on empty area");
-        }
-    } else {
-        server_client_update_scrollbar_hover(command, client_key, event_type, -1, -1);
+        crate::log_debug!("mouse on pane {pane_id} border");
+    } else if hit.loc == MouseLocation::ScrollbarUp
+        || hit.loc == MouseLocation::ScrollbarSlider
+        || hit.loc == MouseLocation::ScrollbarDown
+    {
+        crate::log_debug!("mouse on pane {pane_id} scrollbar");
+    }
+    mouse.pane_id = Some(pane_id);
+    mouse.window_id = Some(window_id);
+}
+
+/// Resets mismatched click sequences and arms their deadline after the event pane has been resolved.
+fn record_mouse_click(
+    command: CommandBorrow<'_>,
+    client_key: ClientKey,
+    classification: MouseClassification,
+    loc: MouseLocation,
+    mouse: &MouseEvent,
+) -> KeyType {
+    let mut event_type = classification.event_type;
+    if event_type != KeyType::MouseDown
+        && event_type != KeyType::SecondClick
+        && event_type != KeyType::TripleClick
+    {
+        return event_type;
     }
     let event_pane = mouse.pane_id;
-    if event_type == KeyType::MouseDown
-        || event_type == KeyType::SecondClick
-        || event_type == KeyType::TripleClick
-    {
-        let click_order = client_view.update(|client| {
-            if event_type != KeyType::MouseDown && !client.click_matches(mouse.button, loc, event_pane) {
-                event_type = KeyType::MouseDown;
-                crate::log_debug!("click sequence reset at {x},{y}");
-                client.set_click_pending(ClientFlags::DOUBLE_CLICK);
-            }
-            if event_type == KeyType::TripleClick || KEYC_CLICK_TIMEOUT == 0 {
-                return None;
-            }
-            Some(
-                client
-                    .record_click(*mouse, loc, event_pane)
-                    .expect("client missing click deadline order"),
-            )
-        });
-        if let Some(click_order) = click_order {
-            crate::log_debug!("click timer started");
-            mux.deadlines()
-                .arm(
-                    deadline_owner,
-                    DeadlineKind::ClientClick,
-                    click_order,
-                    Instant::now() + Duration::from_millis(KEYC_CLICK_TIMEOUT),
-                );
+    let (x, y) = (
+        classification
+            .position
+            .x,
+        classification
+            .position
+            .y,
+    );
+    let client_view = ClientView::new(command.clients(), client_key);
+    let click_order = client_view.update(|client| {
+        if event_type != KeyType::MouseDown && !client.click_matches(mouse.button, loc, event_pane) {
+            event_type = KeyType::MouseDown;
+            crate::log_debug!("click sequence reset at {x},{y}");
+            client.set_click_pending(ClientFlags::DOUBLE_CLICK);
         }
+        if event_type == KeyType::TripleClick || KEYC_CLICK_TIMEOUT == 0 {
+            return None;
+        }
+        Some(
+            client
+                .record_click(*mouse, loc, event_pane)
+                .expect("client missing click deadline order"),
+        )
+    });
+    if let Some(click_order) = click_order {
+        crate::log_debug!("click timer started");
+        command
+            .mux()
+            .deadlines()
+            .arm(
+                DeadlineOwner::Client(client_key),
+                DeadlineKind::ClientClick,
+                click_order,
+                Instant::now() + Duration::from_millis(KEYC_CLICK_TIMEOUT),
+            );
     }
+    event_type
+}
+
+/// Ends live drags before pane-motion focus effects, then records continuing drags at their original position.
+fn mouse_drag_state(
+    command: CommandBorrow<'_>,
+    client_key: ClientKey,
+    context: &MouseClientContext,
+    mut event_type: KeyType,
+    classification: MouseClassification,
+    hit: &MouseHit,
+    mouse: &MouseEvent,
+) -> (KeyType, Key) {
+    let client_view = ClientView::new(command.clients(), client_key);
     let mut key = Key::UNKNOWN;
     if event_type != KeyType::MouseDrag
         && event_type != KeyType::WheelUp
@@ -529,105 +744,101 @@ fn server_client_check_mouse(command: CommandBorrow<'_>, client_key: ClientKey, 
         });
         event_type = KeyType::MouseDragEnd;
     }
-    if event_type == KeyType::MouseMove && loc == MouseLocation::Pane {
+    if event_type == KeyType::MouseMove && hit.loc == MouseLocation::Pane {
         key = Key::MOUSEMOVE_PANE;
-        focus_follows_mouse(command, session_owner, window_key, pane_key);
+        focus_follows_mouse(command, context.session_owner, context.window_key, hit.pane);
     }
-    if event_type == KeyType::MouseDrag {
-        let started_on_status = client_view.update(|client| {
-            let tty = client.tty_mut();
-            if tty
-                .drag_update()
-                .is_some()
-            {
-                key = Key::DRAGGING;
-            }
-            let started_on_status = tty.drag_started_on_status();
-            let origin = if started_on_status {
-                Point {
-                    x,
-                    y,
-                }
-            } else {
-                Point {
-                    x: px,
-                    y: py,
-                }
-            };
-            tty.note_drag(button, origin);
-            started_on_status
-        });
-        if !started_on_status
-            && last_pane_key.is_none()
-            && let Some(pane) = windows.pane_at(window_key, px, py)
-        {
-            let pane_id = mux.with_registry(|registry| {
-                registry
-                    .pane(pane)
-                    .expect("mouse pane disappeared")
-                    .id()
-                    .get()
-            });
-            client_view.update(|client| {
-                client
-                    .tty_mut()
-                    .set_last_mouse_pane(pane_id)
-            });
-        }
-        if loc == MouseLocation::ScrollbarSlider {
-            client_view.update(|client| {
-                let tty = client.tty_mut();
-                let grab = if mouse.status_at == Some(0) {
-                    (sl_mpos + mouse.status_lines) as i32
-                } else {
-                    sl_mpos as i32
-                };
-                tty.grab_slider(grab);
-            });
-        }
+    if event_type == KeyType::MouseDrag
+        && update_mouse_drag(command, client_key, context, classification, hit, mouse)
+    {
+        key = Key::DRAGGING;
     }
-    if key == Key::UNKNOWN {
-        let button_number: u32 = match button & mouse_button::BUTTON_MASK {
-            mouse_button::LEFT => 1,
-            mouse_button::MIDDLE => 2,
-            mouse_button::RIGHT => 3,
-            mouse_button::BUTTON_6 => 6,
-            mouse_button::BUTTON_7 => 7,
-            mouse_button::BUTTON_8 => 8,
-            mouse_button::BUTTON_9 => 9,
-            mouse_button::BUTTON_10 => 10,
-            mouse_button::BUTTON_11 => 11,
-            _ => 0,
+    (event_type, key)
+}
+
+/// Notes drag origin before selecting its retained pane and slider grab; reports an installed update action.
+fn update_mouse_drag(
+    command: CommandBorrow<'_>,
+    client_key: ClientKey,
+    context: &MouseClientContext,
+    classification: MouseClassification,
+    hit: &MouseHit,
+    mouse: &MouseEvent,
+) -> bool {
+    let mux = command.mux();
+    let client_view = ClientView::new(command.clients(), client_key);
+    let (started_on_status, dragging) = client_view.update(|client| {
+        let tty = client.tty_mut();
+        let dragging = tty
+            .drag_update()
+            .is_some();
+        let started_on_status = tty.drag_started_on_status();
+        let origin = if started_on_status {
+            classification.position
+        } else {
+            hit.position
         };
-        key = Key::from(
-            (event_type as u64) << 32
-                | (button_number as u64) << KEYC_MOUSE_BUTTON_SHIFT
-                | (loc as u64) << KEYC_MOUSE_LOCATION_SHIFT,
-        );
+        tty.note_drag(classification.button, origin);
+        (started_on_status, dragging)
+    });
+    if !started_on_status
+        && context
+            .last_pane_key
+            .is_none()
+        && let Some(pane) = Windows::new(mux).pane_at(
+            context.window_key,
+            hit.position
+                .x,
+            hit.position
+                .y,
+        )
+    {
+        let pane_id = mux.with_registry(|registry| {
+            registry
+                .pane(pane)
+                .expect("mouse pane disappeared")
+                .id()
+                .get()
+        });
+        client_view.update(|client| {
+            client
+                .tty_mut()
+                .set_last_mouse_pane(pane_id)
+        });
     }
-    if button & mouse_button::META != 0 {
-        key |= KeyModifiers::META;
+    if hit.loc == MouseLocation::ScrollbarSlider {
+        client_view.update(|client| {
+            let tty = client.tty_mut();
+            let grab = if mouse.status_at == Some(0) {
+                (hit.slider_offset + mouse.status_lines) as i32
+            } else {
+                hit.slider_offset as i32
+            };
+            tty.grab_slider(grab);
+        });
     }
-    if button & mouse_button::CTRL != 0 {
-        key |= KeyModifiers::CTRL;
-    }
-    if button & mouse_button::SHIFT != 0 {
-        key |= KeyModifiers::SHIFT;
-    }
-    if log_get_level() != 0 {
-        crate::log_debug!(
-            "mouse key is {}",
-            LogBytes::new(
-                &key.name(
-                    command
-                        .clients()
-                        .characters(),
-                    true
-                )
-            )
-        );
-    }
-    key
+    dragging
+}
+
+/// Encodes an ordinary mouse binding key without modifiers or special move/drag sentinels.
+fn mouse_key(event_type: KeyType, button: u32, loc: MouseLocation) -> Key {
+    let button_number: u32 = match button & mouse_button::BUTTON_MASK {
+        mouse_button::LEFT => 1,
+        mouse_button::MIDDLE => 2,
+        mouse_button::RIGHT => 3,
+        mouse_button::BUTTON_6 => 6,
+        mouse_button::BUTTON_7 => 7,
+        mouse_button::BUTTON_8 => 8,
+        mouse_button::BUTTON_9 => 9,
+        mouse_button::BUTTON_10 => 10,
+        mouse_button::BUTTON_11 => 11,
+        _ => 0,
+    };
+    Key::from(
+        (event_type as u64) << 32
+            | (button_number as u64) << KEYC_MOUSE_BUTTON_SHIFT
+            | (loc as u64) << KEYC_MOUSE_LOCATION_SHIFT,
+    )
 }
 
 /// Reads the current mouse context and logs it under the original joint model/client borrow.
@@ -635,7 +846,7 @@ fn mouse_client_context(
     command: CommandBorrow<'_>,
     client_key: ClientKey,
     event: &KeyEvent,
-) -> (SessionKey, SessionId, OptionOwner, WindowKey, WindowId, Option<PaneKey>) {
+) -> MouseClientContext {
     command
         .clients()
         .with_registry_and_clients(|models, clients| {
@@ -676,7 +887,14 @@ fn mouse_client_context(
             {
                 crate::log_debug!("{} mouse last pane %{}", LogBytes::new(client.name()), id);
             }
-            (session_key, session.id(), session.option_owner(), window_key, window.id(), last_pane_key)
+            MouseClientContext {
+                session_key,
+                session_id: session.id(),
+                session_owner: session.option_owner(),
+                window_key,
+                window_id: window.id(),
+                last_pane_key,
+            }
         })
 }
 
@@ -813,7 +1031,7 @@ fn mouse_pane_location(
 ) -> (MouseLocation, u32) {
     let mux = command.mux();
     let ui = command.ui();
-    // Option queries borrow the registry themselves, before the geometry snapshot.
+    // Step 1: option queries borrow the registry themselves, before the geometry snapshot.
     let mode = command
         .formats()
         .pane_mode_facts(pane)
@@ -824,7 +1042,7 @@ fn mouse_pane_location(
     let (slider_y, slider_height) = ui
         .with_pane_ui(pane, |ui| ui.scrollbar_slider())
         .unwrap_or((0, 0));
-    // Step 1: sample geometry only after the option and slider reads above.
+    // Step 2: sample geometry only after the option and slider reads above, then try the selected pane.
     let (window_key, facts, active_hides) =
         mouse_pane_geometry(command, pane, pane_status, pane_lines, (slider_y, slider_height));
     let hit = server_client_check_mouse_in_pane(&facts, mouse_x, mouse_y);
@@ -832,7 +1050,21 @@ fn mouse_pane_location(
         return hit;
     }
 
-    // Step 2: inspect other visible borders only after the selected pane misses.
+    // Step 3: inspect other visible borders only after the selected pane misses.
+    mouse_other_pane_border(command, window_key, &facts, active_hides, mouse_x, mouse_y)
+}
+
+/// Searches visible pane borders in window order without querying later panes after an early hit.
+fn mouse_other_pane_border(
+    command: CommandBorrow<'_>,
+    window_key: WindowKey,
+    facts: &MousePaneFacts,
+    active_hides: bool,
+    mouse_x: i32,
+    mouse_y: i32,
+) -> (MouseLocation, u32) {
+    let mux = command.mux();
+    let panes = Panes::new(mux);
     let borders: smallvec::SmallVec<[_; 8]> = mux.with_registry(|registry| {
         let window = registry
             .window_storage(window_key)
@@ -842,46 +1074,17 @@ fn mouse_pane_location(
             .collect()
     });
     for key in borders {
-        let border = mux.with_registry(|registry| {
-            let border_pane = registry.pane(key)?;
-            let window = registry
-                .window_storage(window_key)
-                .expect("mouse window disappeared");
-            if !border_pane.is_visible(window) {
-                return None;
-            }
-            let scrollbar = if border_pane.reserves_scrollbar(
-                window,
-                active_hides,
-                mux.screens()
-                    .is_alternate(key),
-            ) {
-                (
-                    border_pane
-                        .scrollbar_style()
-                        .scrollbar_width(),
-                    border_pane
-                        .scrollbar_style()
-                        .scrollbar_pad(),
-                )
-            } else {
-                (0, 0)
-            };
-            Some((
-                border_pane.position(),
-                border_pane.size(),
-                border_pane.is_floating(window.layout()),
-                scrollbar,
-            ))
-        });
+        let border = mouse_border_geometry(command, window_key, key, active_hides);
         let Some((
-            Point {
-                x,
-                y,
-            },
-            Size {
-                width,
-                height,
+            Rect {
+                origin: Point {
+                    x,
+                    y,
+                },
+                size: Size {
+                    width,
+                    height,
+                },
             },
             floating,
             scrollbar,
@@ -918,6 +1121,50 @@ fn mouse_pane_location(
         }
     }
     (MouseLocation::Nowhere, 0)
+}
+
+/// Samples one visible border's geometry before its caller reads floating-border options outside the borrow.
+fn mouse_border_geometry(
+    command: CommandBorrow<'_>,
+    window_key: WindowKey,
+    key: PaneKey,
+    active_hides: bool,
+) -> Option<(Rect<i32>, bool, (i32, i32))> {
+    let mux = command.mux();
+    mux.with_registry(|registry| {
+        let border_pane = registry.pane(key)?;
+        let window = registry
+            .window_storage(window_key)
+            .expect("mouse window disappeared");
+        if !border_pane.is_visible(window) {
+            return None;
+        }
+        let scrollbar = if border_pane.reserves_scrollbar(
+            window,
+            active_hides,
+            mux.screens()
+                .is_alternate(key),
+        ) {
+            (
+                border_pane
+                    .scrollbar_style()
+                    .scrollbar_width(),
+                border_pane
+                    .scrollbar_style()
+                    .scrollbar_pad(),
+            )
+        } else {
+            (0, 0)
+        };
+        Some((
+            Rect {
+                origin: border_pane.position(),
+                size: border_pane.size(),
+            },
+            border_pane.is_floating(window.layout()),
+            scrollbar,
+        ))
+    })
 }
 
 /// Samples pane geometry under one model borrow without moving the caller's earlier option reads.
@@ -997,24 +1244,22 @@ fn server_client_check_mouse_in_pane(
     mouse_x: i32,
     mouse_y: i32,
 ) -> (MouseLocation, u32) {
+    // Step 1: derive status and reserved-border bounds before testing either scrollbar kind.
     let &MousePaneFacts {
         pane_status,
-        pane_lines,
         area,
-        slider_top,
-        slider_bottom,
-        pane_floating,
         scrollbar_position: sb_pos,
         scrollbar_overlay,
         scrollbar,
+        ..
     } = facts;
     let Point {
         x: xoff,
         y: yoff,
     } = area.origin;
     let Size {
-        width,
         height,
+        ..
     } = area.size;
     let (scrollbar_width, scrollbar_pad) = scrollbar;
     let pane_status_line = if pane_status == PaneStatus::Top {
@@ -1028,31 +1273,75 @@ fn server_client_check_mouse_in_pane(
     if !scrollbar_overlay && sb_pos == ScrollbarPosition::Left {
         border_left -= scrollbar_pad + scrollbar_width;
     }
-    if scrollbar_overlay
+    // Step 2: an overlay hit takes precedence over the pane body beneath it.
+    if let Some(hit) = mouse_overlay_location(facts, mouse_x, mouse_y) {
+        return hit;
+    }
+    // Step 3: resolve reserved scrollbars and floating borders, leaving misses for the caller's border search.
+    mouse_pane_body_location(facts, mouse_x, mouse_y, pane_status_line, border_left)
+}
+
+/// Resolves overlay columns inside the pane, returning the underlying body for the remaining interior cells.
+fn mouse_overlay_location(facts: &MousePaneFacts, mouse_x: i32, mouse_y: i32) -> Option<(MouseLocation, u32)> {
+    let Rect {
+        origin: Point {
+            x: xoff,
+            y: yoff,
+        },
+        size: Size {
+            width,
+            height,
+        },
+    } = facts.area;
+    let (scrollbar_width, _) = facts.scrollbar;
+    if !(facts.scrollbar_overlay
         && scrollbar_width != 0
         && mouse_y >= yoff
         && mouse_y < yoff + height as i32
         && mouse_x >= xoff
-        && mouse_x < xoff + width as i32
+        && mouse_x < xoff + width as i32)
     {
-        let (scrollbar_start, scrollbar_end) = if sb_pos == ScrollbarPosition::Left {
-            let start = xoff;
-            (start, start + scrollbar_width - 1)
-        } else {
-            let end = xoff + width as i32 - 1;
-            (end - scrollbar_width + 1, end)
-        };
-        if mouse_x >= scrollbar_start && mouse_x <= scrollbar_end {
-            if mouse_y < slider_top {
-                return (MouseLocation::ScrollbarUp, 0);
-            } else if mouse_y <= slider_bottom {
-                return (MouseLocation::ScrollbarSlider, (mouse_y - slider_top) as u32);
-            } else {
-                return (MouseLocation::ScrollbarDown, 0);
-            }
-        }
-        return (MouseLocation::Pane, 0);
+        return None;
     }
+    let (scrollbar_start, scrollbar_end) = if facts.scrollbar_position == ScrollbarPosition::Left {
+        let start = xoff;
+        (start, start + scrollbar_width - 1)
+    } else {
+        let end = xoff + width as i32 - 1;
+        (end - scrollbar_width + 1, end)
+    };
+    if mouse_x >= scrollbar_start && mouse_x <= scrollbar_end {
+        return Some(mouse_scrollbar_row(facts, mouse_y));
+    }
+    Some((MouseLocation::Pane, 0))
+}
+
+/// Resolves the original pane-body admission rule before reserved scrollbars and visible floating borders.
+fn mouse_pane_body_location(
+    facts: &MousePaneFacts,
+    mouse_x: i32,
+    mouse_y: i32,
+    pane_status_line: i32,
+    border_left: i32,
+) -> (MouseLocation, u32) {
+    let &MousePaneFacts {
+        pane_status,
+        pane_lines,
+        area,
+        pane_floating,
+        scrollbar_position: sb_pos,
+        scrollbar,
+        ..
+    } = facts;
+    let Point {
+        x: xoff,
+        y: yoff,
+    } = area.origin;
+    let Size {
+        width,
+        height,
+    } = area.size;
+    let (scrollbar_width, scrollbar_pad) = scrollbar;
     if (pane_status != PaneStatus::Off && mouse_y != pane_status_line && mouse_y != yoff + height as i32
         || yoff == 0 && mouse_y < height as i32
         || mouse_y >= yoff && mouse_y < yoff + height as i32)
@@ -1068,13 +1357,7 @@ fn server_client_check_mouse_in_pane(
                 && mouse_x >= xoff - scrollbar_pad - scrollbar_width
                 && mouse_x < xoff - scrollbar_pad
         {
-            if mouse_y < slider_top {
-                return (MouseLocation::ScrollbarUp, 0);
-            } else if mouse_y <= slider_bottom {
-                return (MouseLocation::ScrollbarSlider, (mouse_y - slider_top) as u32);
-            } else {
-                return (MouseLocation::ScrollbarDown, 0);
-            }
+            return mouse_scrollbar_row(facts, mouse_y);
         } else if pane_floating
             && pane_lines != PaneBorderLines::PANE_LINES_NONE
             && (mouse_x == border_left || mouse_y == yoff - 1 || mouse_y == yoff + height as i32)
@@ -1085,6 +1368,17 @@ fn server_client_check_mouse_in_pane(
         }
     }
     (MouseLocation::Nowhere, 0)
+}
+
+/// Classifies a scrollbar row against the sampled slider, retaining its relative grab offset.
+fn mouse_scrollbar_row(facts: &MousePaneFacts, mouse_y: i32) -> (MouseLocation, u32) {
+    if mouse_y < facts.slider_top {
+        (MouseLocation::ScrollbarUp, 0)
+    } else if mouse_y <= facts.slider_bottom {
+        (MouseLocation::ScrollbarSlider, (mouse_y - facts.slider_top) as u32)
+    } else {
+        (MouseLocation::ScrollbarDown, 0)
+    }
 }
 
 /// Handles or queues one owned key event for a registered client.
@@ -1098,10 +1392,8 @@ pub fn server_client_handle_key(
     mut event: KeyEvent,
     after: Option<QueueItemId>,
 ) -> Option<QueueItemId> {
-    let clients = command.clients();
     let ui = command.ui();
-    let mux = command.mux();
-    // Step 1: check attachment and snapshot immediate UI admission before any callback.
+    // Step 1: check attachment and snapshot UI admission before handling immediate theme reports.
     let (flags, has_message, ignore_message_keys, has_prompt) = key_input_state(command, client_key)?;
     let server = command.server();
     if event.key == Key::REPORT_LIGHT_THEME {
@@ -1113,95 +1405,123 @@ pub fn server_client_handle_key(
         return None;
     }
     if !flags.intersects(ClientFlags::READ_ONLY) {
+        // Step 2: ignoring messages consume the key; other messages clear before pane or prompt callbacks.
         if has_message {
             if ignore_message_keys {
                 return None;
             }
             StatusView::new(ui).clear_message(client_key);
         }
-        // Snapshot the selected pane's immediate key rules before any callback.
-        let active_pane = clients.with_registry_and_clients(|models, clients| {
-            let window = clients.client_current_window(models, client_key)?;
-            let pane_key = window.active_key()?;
-            let pane = models.pane(pane_key)?;
-            let window = models.window_storage(pane.window_key()?)?;
-            Some((
-                pane_key,
-                pane.flags(),
-                ui.with_pane_ui(pane_key, |ui| {
-                    ui.current_mode_id()
-                        .is_some()
-                })
-                .unwrap_or(false),
-                window.modal_key() == Some(pane_key),
-            ))
-        });
-        if let Some((pane_key, pane_flags, has_mode, is_modal)) = active_pane {
-            if server_client_handle_dead_key(mux.mux(), clients.options(), command, pane_key, event.key) {
-                return None;
-            }
-            if is_modal
-                && pane_flags.contains(PaneFlags::CLOSEONCANCEL)
-                && (event.key == Key::from_char('\u{1b}')
-                    || event.key == Key::from_char('c') | KeyModifiers::CTRL)
-            {
-                ServerActions::new(server).kill_pane(pane_key);
-                return None;
-            }
-            if pane_flags.contains(PaneFlags::CAPTUREALLKEYS)
-                && !has_mode
-                && !event
-                    .key
-                    .is_mouse()
-                && !pane_flags.contains(PaneFlags::EXITED)
-            {
-                let _ = crate::command::interaction::pane_input::send_key(
-                    command,
-                    pane_key,
-                    PaneKeyInput {
-                        client: Some(client_key),
-                        key: event.key,
-                        mouse: Some(&mut event.m),
-                    },
-                );
-                return None;
-            }
+        // Step 3: dead-pane, modal-cancel and capture rules precede menu and prompt input.
+        if handle_immediate_pane_key(command, client_key, &mut event) {
+            return None;
         }
+        // Step 4: an open menu consumes the key before either prompt layer.
         if server_client_handle_menu_key(command, client_key, &mut event) {
             return None;
         }
-        if has_prompt {
-            match status_key(command, client_key, event.key, Some(&event.m)) {
-                PromptKeyResult::PROMPT_KEY_HANDLED | PromptKeyResult::PROMPT_KEY_CLOSE => return None,
-                _ => {}
-            }
-        }
-
-        // Prompt callbacks can switch windows. Search the new selection without retaining a borrow for input.
-        if let Some(pane_key) = find_prompt_pane(command, client_key) {
-            let outcome = deliver_pane_key(command, pane_key, Some(client_key), event.key, Some(&event.m));
-            if outcome.close {
-                crate::server::pane_prompt::clear_prompt(server, pane_key);
-            }
-            match outcome.result {
-                PromptKeyResult::PROMPT_KEY_HANDLED
-                | PromptKeyResult::PROMPT_KEY_CLOSE
-                | PromptKeyResult::PROMPT_KEY_MOVE => return None,
-                PromptKeyResult::PROMPT_KEY_NOT_HANDLED
-                    if event
-                        .key
-                        .is_mouse() =>
-                {
-                    return None;
-                }
-                _ => {}
-            }
+        // Step 5: status callbacks may retarget the pane prompt before queue admission.
+        if handle_prompt_key(command, client_key, has_prompt, &event) {
+            return None;
         }
     }
+    // Step 6: inserted events retain their invoking client even when the anchor owns another client's queue.
     if after.is_some() {
         event.client = Some(client_key);
     }
     Some(CommandQueues::new(command).queue_key(client_key, after, event))
+}
+
+/// Snapshots the selected pane's immediate rules before dead-pane destruction, modal cancellation or capture.
+fn handle_immediate_pane_key(command: CommandBorrow<'_>, client_key: ClientKey, event: &mut KeyEvent) -> bool {
+    let clients = command.clients();
+    let ui = command.ui();
+    let mux = command.mux();
+    let active_pane = clients.with_registry_and_clients(|models, clients| {
+        let window = clients.client_current_window(models, client_key)?;
+        let pane_key = window.active_key()?;
+        let pane = models.pane(pane_key)?;
+        let window = models.window_storage(pane.window_key()?)?;
+        Some((
+            pane_key,
+            pane.flags(),
+            ui.with_pane_ui(pane_key, |ui| {
+                ui.current_mode_id()
+                    .is_some()
+            })
+            .unwrap_or(false),
+            window.modal_key() == Some(pane_key),
+        ))
+    });
+    let Some((pane_key, pane_flags, has_mode, is_modal)) = active_pane else {
+        return false;
+    };
+    if server_client_handle_dead_key(mux.mux(), clients.options(), command, pane_key, event.key) {
+        return true;
+    }
+    if is_modal
+        && pane_flags.contains(PaneFlags::CLOSEONCANCEL)
+        && (event.key == Key::from_char('\u{1b}') || event.key == Key::from_char('c') | KeyModifiers::CTRL)
+    {
+        ServerActions::new(command.server()).kill_pane(pane_key);
+        return true;
+    }
+    if pane_flags.contains(PaneFlags::CAPTUREALLKEYS)
+        && !has_mode
+        && !event
+            .key
+            .is_mouse()
+        && !pane_flags.contains(PaneFlags::EXITED)
+    {
+        let _ = crate::command::interaction::pane_input::send_key(
+            command,
+            pane_key,
+            PaneKeyInput {
+                client: Some(client_key),
+                key: event.key,
+                mouse: Some(&mut event.m),
+            },
+        );
+        return true;
+    }
+    false
+}
+
+/// Delivers status input before finding the possibly retargeted pane prompt, with no borrow held across callbacks.
+fn handle_prompt_key(
+    command: CommandBorrow<'_>,
+    client_key: ClientKey,
+    has_prompt: bool,
+    event: &KeyEvent,
+) -> bool {
+    if has_prompt {
+        match status_key(command, client_key, event.key, Some(&event.m)) {
+            PromptKeyResult::PROMPT_KEY_HANDLED | PromptKeyResult::PROMPT_KEY_CLOSE => return true,
+            _ => {}
+        }
+    }
+
+    // Prompt callbacks can switch windows. Search the new selection without retaining a borrow for input.
+    if let Some(pane_key) = find_prompt_pane(command, client_key) {
+        let outcome = deliver_pane_key(command, pane_key, Some(client_key), event.key, Some(&event.m));
+        if outcome.close {
+            crate::server::pane_prompt::clear_prompt(command.server(), pane_key);
+        }
+        match outcome.result {
+            PromptKeyResult::PROMPT_KEY_HANDLED
+            | PromptKeyResult::PROMPT_KEY_CLOSE
+            | PromptKeyResult::PROMPT_KEY_MOVE => return true,
+            PromptKeyResult::PROMPT_KEY_NOT_HANDLED
+                if event
+                    .key
+                    .is_mouse() =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Reads attachment and UI admission under the original model/client/view borrow order.
@@ -1375,274 +1695,534 @@ pub(crate) fn server_client_key_callback(
     let Some((client_key, session, flags)) = key_callback_client(command, item, &event) else {
         return Ok(QueueFlow::Normal);
     };
-    let clients = command.clients();
-    let mux = command.mux();
-    let options = clients.options();
-    let client = ClientView::new(clients, client_key);
     let mut key = event.key;
-    '_out: {
-        if let Some(session) = session.filter(|_| !flags.intersects(ClientFlags::UNATTACHED)) {
-            // The view resolves the session's inheritance chain at each read, not here.
-            let session_options = options.at(OptionOwner::Session(session));
-            let activity = Timestamp::now();
-            client.update(|client| client.record_key_activity(activity));
-            Sessions::new(mux).update_activity(session, Some(activity));
-            event
-                .m
-                .valid = false;
-            if key == Key::MOUSE || key == Key::DOUBLECLICK {
-                if flags.intersects(ClientFlags::READ_ONLY) {
-                    break '_out;
-                }
-                key = server_client_check_mouse(command, client_key, &mut event);
-                if key == Key::UNKNOWN {
-                    break '_out;
-                }
-                event
-                    .m
-                    .valid = true;
-                event
-                    .m
-                    .key = key;
-                if key.base() == Key::DRAGGING {
-                    ClientOutput::send(clients.output(), client_key, TtyOutputCommand::SyncStart);
-                    drag::dispatch_installed(command, client_key, &event.m, DragCallback::Update);
-                    break '_out;
-                }
-                event.key = key;
-            }
-            // Step 2: choose mouse/client context before paste routing and binding dispatch can reenter.
-            let target = key_dispatch_target(command, client_key, key, &event.m);
-            // Key-table and paste effects can re-enter the registry; retain only the pane's values.
-            let pane = key_dispatch_pane(command, &target);
-            let pane_key = pane.map(|(key, ..)| key);
-            '_forward_key: {
-                let paste_ms = session_options.number(b"assume-paste-time");
-                if !(key.is_mouse() && session_options.number(b"mouse") == 0)
-                    && !client.update(|client| client.is_bracket_paste(clients, key))
-                    && !(!key.is_mouse()
-                        && key != Key::FOCUS_IN
-                        && key != Key::FOCUS_OUT
-                        && !key.has(KeyModifiers::SENT)
-                        && client.update(|client| client.is_assume_paste(clients, paste_ms)))
-                {
-                    if (pane.is_some_and(|(_, _, flags, mode_id)| {
-                        flags.contains(PaneFlags::CAPTUREALLKEYS)
-                            && !flags.contains(PaneFlags::EXITED)
-                            && mode_id.is_none()
-                    }) && !key.is_mouse())
-                        || key == Key::FOCUS_IN
-                        || key == Key::FOCUS_OUT
-                    {
-                        break '_forward_key;
-                    } else {
-                        // Options are stable until binding dispatch and must be read outside client borrows.
-                        let default_table = client.default_key_table();
-                        let repeat_time = session_options.number(b"repeat-time") as u32;
-                        let initial_repeat_time = session_options.number(b"initial-repeat-time") as u32;
-                        let prefix = Key::from(session_options.number(b"prefix") as u64);
-                        let prefix2 = Key::from(session_options.number(b"prefix2") as u64);
-                        let global_options = options.at(OptionOwner::Global);
-                        let prefix_delay = global_options.number(b"prefix-timeout") as u64;
-                        let mode = pane.and_then(|(_, _, _, mode)| mode);
-                        let (mut table, client_table) =
-                            select_dispatch_tables(command, &client, &default_table, mode);
-                        let mut first = table.retain();
-                        // Keep both dispatch owners through callbacks and release them at this common exit.
-                        let forward = '_dispatch: loop {
-                            let selected_table = &table;
-                            let key_table = selected_table.table();
-                            let table_name = LogBytes::new(key_table.name());
-                            let mut key0 = key.base_with_modifiers();
-                            if (key0 == prefix.base_with_modifiers() || key0 == prefix2.base_with_modifiers())
-                                && key_table.name() != b"prefix"
-                            {
-                                client.set_key_table(Some(b"prefix"));
-                                client.update(Client::request_status_redraw);
-                                break '_dispatch false;
-                            }
-                            let flags = client.read(Client::flags);
-                            loop {
-                                if let Some((_, id, _, _)) = pane {
-                                    crate::log_debug!("key table {} (pane %{})", table_name, id.get());
-                                } else {
-                                    crate::log_debug!("key table {} (no pane)", table_name);
-                                }
-                                if flags.intersects(ClientFlags::REPEAT) {
-                                    crate::log_debug!("currently repeating");
-                                }
-                                let binding = key_table.binding_cloned(key0);
-                                if prefix_delay > 0
-                                    && key_table.name() == b"prefix"
-                                    && client.read(Client::key_table_activity_diff) > prefix_delay
-                                {
-                                    if binding.is_some()
-                                        && flags.intersects(ClientFlags::REPEAT)
-                                        && binding
-                                            .as_ref()
-                                            .expect("binding was checked above")
-                                            .repeat()
-                                    {
-                                        crate::log_debug!("prefix timeout ignored, repeat is active");
-                                    } else {
-                                        crate::log_debug!("prefix timeout exceeded");
-                                        client.set_key_table(Some(&default_table));
-                                        client.update(Client::request_status_redraw);
-                                        table.release();
-                                        table = client
-                                            .read(Client::key_table_ref)
-                                            .expect("active client has a key table");
-                                        first.release();
-                                        first = table.retain();
-                                        break;
-                                    }
-                                }
-                                if let Some(binding) = binding.as_ref() {
-                                    if flags.intersects(ClientFlags::REPEAT) && !binding.repeat() {
-                                        crate::log_debug!("found in key table {} (not repeating)", table_name);
-                                        client.set_key_table(Some(&default_table));
-                                        client.update(|client| {
-                                            client.set_repeating(false);
-                                            client.request_status_redraw();
-                                        });
-                                        table.release();
-                                        table = client
-                                            .read(Client::key_table_ref)
-                                            .expect("active client has a key table");
-                                        first.release();
-                                        first = table.retain();
-                                        break;
-                                    }
-                                    crate::log_debug!("found in key table {}", table_name);
-                                    let (repeat, repeat_order) = client.update(|client| {
-                                        let repeat =
-                                            client.repeat_time(binding, repeat_time, initial_repeat_time);
-                                        if repeat != 0 {
-                                            client.set_repeating(true);
-                                            client.record_key_binding(binding.key());
-                                        } else {
-                                            client.set_repeating(false);
-                                        }
-                                        (repeat, client.repeat_deadline_order())
-                                    });
-                                    if repeat == 0 {
-                                        client.set_key_table(Some(&default_table));
-                                    }
-                                    if repeat != 0 {
-                                        mux.deadlines()
-                                            .arm(
-                                                DeadlineOwner::Client(client_key),
-                                                DeadlineKind::ClientKeyRepeat,
-                                                repeat_order.expect("client missing repeat deadline order"),
-                                                Instant::now() + Duration::from_millis(u64::from(repeat)),
-                                            );
-                                    }
-                                    client.update(Client::request_status_redraw);
-                                    key_bindings_dispatch(
-                                        command,
-                                        binding,
-                                        Some(item),
-                                        Some(client_key),
-                                        Some(&event),
-                                        Some(&target),
-                                    );
-                                    break '_dispatch false;
-                                } else if key0 != Key::ANY {
-                                    key0 = Key::ANY;
-                                } else {
-                                    if key == Key::MOUSEMOVE_PANE
-                                        || key == Key::MOUSEMOVE_STATUS
-                                        || key == Key::MOUSEMOVE_STATUS_LEFT
-                                        || key == Key::MOUSEMOVE_STATUS_RIGHT
-                                        || key == Key::MOUSEMOVE_STATUS_DEFAULT
-                                        || key == Key::MOUSEMOVE_BORDER
-                                    {
-                                        break '_dispatch true;
-                                    }
-                                    crate::log_debug!("not found in key table {}", table_name);
-                                    let repeating = flags.intersects(ClientFlags::REPEAT);
-                                    if key_table.name() != default_table.as_slice() || repeating {
-                                        crate::log_debug!("trying in root table");
-                                        client.set_key_table(Some(&default_table));
-                                        client.update(|client| {
-                                            client.set_repeating(false);
-                                            client.request_status_redraw();
-                                        });
-                                        table.release();
-                                        table = client
-                                            .read(Client::key_table_ref)
-                                            .expect("active client has a key table");
-                                        if repeating {
-                                            first.release();
-                                            first = table.retain();
-                                        }
-                                        break;
-                                    }
-                                    if !(!first.ptr_eq(selected_table) && !flags.intersects(ClientFlags::REPEAT))
-                                    {
-                                        break '_dispatch true;
-                                    }
-                                    client.set_key_table(Some(&default_table));
-                                    client.update(Client::request_status_redraw);
-                                    break '_dispatch false;
-                                }
-                            }
-                        };
-                        table.release();
-                        first.release();
-                        if let Some(client_table) = client_table {
-                            client_table.release();
-                        }
-                        if forward {
-                            break '_forward_key;
-                        }
-                        break '_out;
-                    }
-                }
-                if client.read(|client| {
-                    client
-                        .flags()
-                        .intersects(ClientFlags::READ_ONLY)
-                }) {
-                    break '_out;
-                }
-                if !event
-                    .bytes
-                    .is_empty()
-                {
-                    let paste_pane = pane_key.expect("paste target pane is live");
-                    crate::command::interaction::pane_input::paste(command, paste_pane, key, &event.bytes);
-                }
-                key = Key::NONE;
-                break '_out;
-            }
-            let handled_dead_key = pane_key
-                .is_some_and(|pane| server_client_handle_dead_key(mux.mux(), options, command, pane, key));
-            if !handled_dead_key
-                && !client.read(|client| {
-                    client
-                        .flags()
-                        .intersects(ClientFlags::READ_ONLY)
-                })
-                && let Some(pane) = pane_key
-            {
-                let _ = crate::command::interaction::pane_input::send_key(
-                    command,
-                    pane,
-                    PaneKeyInput {
-                        client: Some(client_key),
-                        key,
-                        mouse: Some(&mut event.m),
-                    },
-                );
-            }
-        }
+    // Step 2: dispatch attached input and preserve its final key for latest-client tracking.
+    if let Some(session) = session.filter(|_| !flags.intersects(ClientFlags::UNATTACHED)) {
+        key = dispatch_attached_key(command, item, client_key, session, flags, &mut event);
     }
     // Step 3: latest-client tracking observes the final key, including the paste sentinel.
     if session.is_some() && key != Key::FOCUS_OUT {
         crate::server::update_latest_client(command.server(), client_key);
     }
     Ok(QueueFlow::Normal)
+}
+
+/// Records activity before mouse admission, then dispatches bindings, paste bytes or a pane key.
+fn dispatch_attached_key(
+    command: CommandBorrow<'_>,
+    item: QueueItemId,
+    client_key: ClientKey,
+    session: SessionKey,
+    flags: ClientFlags,
+    event: &mut KeyEvent,
+) -> Key {
+    let clients = command.clients();
+    let mux = command.mux();
+    let options = clients.options();
+    let client = ClientView::new(clients, client_key);
+    let activity = Timestamp::now();
+    client.update(|client| client.record_key_activity(activity));
+    Sessions::new(mux).update_activity(session, Some(activity));
+    let key = match dispatch_mouse_key(command, client_key, flags, event) {
+        ControlFlow::Break(key) => return key,
+        ControlFlow::Continue(key) => key,
+    };
+
+    // Snapshot target values before paste or binding effects can re-enter the registry.
+    let target = key_dispatch_target(command, client_key, key, &event.m);
+    let pane = key_dispatch_pane(command, &target);
+    let pane_key = pane.map(|(key, ..)| key);
+    match key_route(command, &client, session, key, pane) {
+        KeyRoute::Bindings => {
+            if let KeyTableOutcome::Consumed =
+                dispatch_key_tables(command, item, client_key, session, event, &target, pane)
+            {
+                return key;
+            }
+        }
+        KeyRoute::Paste => {
+            if client.read(|client| {
+                client
+                    .flags()
+                    .intersects(ClientFlags::READ_ONLY)
+            }) {
+                return key;
+            }
+            if !event
+                .bytes
+                .is_empty()
+            {
+                let paste_pane = pane_key.expect("paste target pane is live");
+                crate::command::interaction::pane_input::paste(command, paste_pane, key, &event.bytes);
+            }
+            return Key::NONE;
+        }
+        KeyRoute::Pane => {}
+    }
+
+    let handled_dead_key =
+        pane_key.is_some_and(|pane| server_client_handle_dead_key(mux.mux(), options, command, pane, key));
+    if !handled_dead_key
+        && !client.read(|client| {
+            client
+                .flags()
+                .intersects(ClientFlags::READ_ONLY)
+        })
+        && let Some(pane) = pane_key
+    {
+        let _ = crate::command::interaction::pane_input::send_key(
+            command,
+            pane,
+            PaneKeyInput {
+                client: Some(client_key),
+                key,
+                mouse: Some(&mut event.m),
+            },
+        );
+    }
+    key
+}
+
+/// Classifies mouse input, stopping before event-key replacement when a drag handles the report.
+fn dispatch_mouse_key(
+    command: CommandBorrow<'_>,
+    client_key: ClientKey,
+    flags: ClientFlags,
+    event: &mut KeyEvent,
+) -> ControlFlow<Key, Key> {
+    event
+        .m
+        .valid = false;
+    let key = event.key;
+    if key != Key::MOUSE && key != Key::DOUBLECLICK {
+        return ControlFlow::Continue(key);
+    }
+    if flags.intersects(ClientFlags::READ_ONLY) {
+        return ControlFlow::Break(key);
+    }
+    let key = server_client_check_mouse(command, client_key, event);
+    if key == Key::UNKNOWN {
+        return ControlFlow::Break(key);
+    }
+    event
+        .m
+        .valid = true;
+    event
+        .m
+        .key = key;
+    if key.base() == Key::DRAGGING {
+        ClientOutput::send(
+            command
+                .clients()
+                .output(),
+            client_key,
+            TtyOutputCommand::SyncStart,
+        );
+        drag::dispatch_installed(command, client_key, &event.m, DragCallback::Update);
+        return ControlFlow::Break(key);
+    }
+    event.key = key;
+    ControlFlow::Continue(key)
+}
+
+/// The mutually exclusive routes after mouse admission and target selection.
+enum KeyRoute {
+    Bindings,
+    Pane,
+    Paste,
+}
+
+/// Preserves short-circuit paste detection before capture-all and focus bypasses.
+fn key_route(
+    command: CommandBorrow<'_>,
+    client: &ClientView<'_>,
+    session: SessionKey,
+    key: Key,
+    pane: Option<(PaneKey, PaneId, PaneFlags, Option<ModeId>)>,
+) -> KeyRoute {
+    let clients = command.clients();
+    // The view resolves the session's inheritance chain at each read, not here.
+    let session_options = clients
+        .options()
+        .at(OptionOwner::Session(session));
+    let paste_ms = session_options.number(b"assume-paste-time");
+    let disabled_mouse = key.is_mouse() && session_options.number(b"mouse") == 0;
+    if disabled_mouse {
+        return KeyRoute::Paste;
+    }
+    let bracket_paste = client.update(|client| client.is_bracket_paste(clients, key));
+    if bracket_paste {
+        return KeyRoute::Paste;
+    }
+    let can_assume_paste =
+        !key.is_mouse() && key != Key::FOCUS_IN && key != Key::FOCUS_OUT && !key.has(KeyModifiers::SENT);
+    let assumed_paste = can_assume_paste && client.update(|client| client.is_assume_paste(clients, paste_ms));
+    if assumed_paste {
+        return KeyRoute::Paste;
+    }
+    let capture_all = pane.is_some_and(|(_, _, flags, mode_id)| {
+        flags.contains(PaneFlags::CAPTUREALLKEYS) && !flags.contains(PaneFlags::EXITED) && mode_id.is_none()
+    }) && !key.is_mouse();
+    let focus_event = key == Key::FOCUS_IN || key == Key::FOCUS_OUT;
+    if capture_all || focus_event {
+        KeyRoute::Pane
+    } else {
+        KeyRoute::Bindings
+    }
+}
+
+/// Whether table dispatch consumed the key or left pane forwarding to its caller.
+enum KeyTableOutcome {
+    Consumed,
+    Forward,
+}
+
+/// A default-table retry reloads leases; final consumption only switches the client and redraws.
+#[derive(Clone, Copy)]
+enum DefaultTableAction {
+    Retry {
+        reset_first: bool,
+    },
+    Consume,
+}
+
+/// A lookup either finishes or returns a table change while keeping its cloned binding alive.
+enum KeyTableStep {
+    Done(KeyTableOutcome),
+    Reset {
+        clear_repeating: bool,
+        action: DefaultTableAction,
+        binding: Option<KeyBinding>,
+    },
+}
+
+/// The dispatch leases retain the selected table, the first-table marker and any mode override's client table.
+struct DispatchTables {
+    table: KeyTableRef,
+    first: KeyTableRef,
+    client_table: Option<KeyTableRef>,
+}
+
+impl DispatchTables {
+    /// Resets the client before releasing/reloading leases, preserving each retry's first-table policy.
+    fn reset_default(
+        mut self,
+        client: &ClientView<'_>,
+        default_table: &[u8],
+        clear_repeating: bool,
+        action: DefaultTableAction,
+    ) -> Self {
+        client.set_key_table(Some(default_table));
+        client.update(|client| {
+            if clear_repeating {
+                client.set_repeating(false);
+            }
+            client.request_status_redraw();
+        });
+        let DefaultTableAction::Retry {
+            reset_first,
+        } = action
+        else {
+            return self;
+        };
+        self.table
+            .release();
+        self.table = client
+            .read(Client::key_table_ref)
+            .expect("active client has a key table");
+        if reset_first {
+            self.first
+                .release();
+            self.first = self
+                .table
+                .retain();
+        }
+        self
+    }
+
+    /// Releases dispatch owners at the single exit, in selected/first/client-table order.
+    fn release(self) {
+        self.table
+            .release();
+        self.first
+            .release();
+        if let Some(client_table) = self.client_table {
+            client_table.release();
+        }
+    }
+}
+
+/// Policy and pane identity sampled before table retries or reentrant binding effects.
+struct KeyTableDispatch {
+    default_table: BString,
+    repeat_time: u32,
+    initial_repeat_time: u32,
+    prefix: Key,
+    prefix2: Key,
+    prefix_delay: u64,
+    pane_id: Option<PaneId>,
+}
+
+/// Owns table leases across prefix selection, lookup retries and binding callbacks, with one release point.
+fn dispatch_key_tables(
+    command: CommandBorrow<'_>,
+    item: QueueItemId,
+    client_key: ClientKey,
+    session: SessionKey,
+    event: &KeyEvent,
+    target: &ResolvedTarget,
+    pane: Option<(PaneKey, PaneId, PaneFlags, Option<ModeId>)>,
+) -> KeyTableOutcome {
+    let client = ClientView::new(command.clients(), client_key);
+    let options = command
+        .clients()
+        .options();
+    let session_options = options.at(OptionOwner::Session(session));
+    // Options are stable until binding dispatch and must be read outside client borrows.
+    let dispatch = KeyTableDispatch {
+        default_table: client.default_key_table(),
+        repeat_time: session_options.number(b"repeat-time") as u32,
+        initial_repeat_time: session_options.number(b"initial-repeat-time") as u32,
+        prefix: Key::from(session_options.number(b"prefix") as u64),
+        prefix2: Key::from(session_options.number(b"prefix2") as u64),
+        prefix_delay: options
+            .at(OptionOwner::Global)
+            .number(b"prefix-timeout") as u64,
+        pane_id: pane.map(|(_, id, ..)| id),
+    };
+    let mode = pane.and_then(|(_, _, _, mode)| mode);
+    let (table, client_table) = select_dispatch_tables(command, &client, &dispatch.default_table, mode);
+    let first = table.retain();
+    let mut tables = DispatchTables {
+        table,
+        first,
+        client_table,
+    };
+    let outcome = loop {
+        if dispatch_prefix_key(&client, &tables.table, event.key, &dispatch) {
+            break KeyTableOutcome::Consumed;
+        }
+        match lookup_dispatch_table(command, item, client_key, event, target, &tables, &dispatch) {
+            KeyTableStep::Done(outcome) => break outcome,
+            KeyTableStep::Reset {
+                clear_repeating,
+                action,
+                binding,
+            } => {
+                tables = tables.reset_default(&client, &dispatch.default_table, clear_repeating, action);
+                // The old lookup's cloned binding outlives lease replacement, as in the original retry.
+                drop(binding);
+                if matches!(action, DefaultTableAction::Consume) {
+                    break KeyTableOutcome::Consumed;
+                }
+            }
+        }
+    };
+    tables.release();
+    outcome
+}
+
+/// Gives either configured prefix precedence whenever a table change restarts dispatch.
+fn dispatch_prefix_key(
+    client: &ClientView<'_>,
+    table: &KeyTableRef,
+    key: Key,
+    dispatch: &KeyTableDispatch,
+) -> bool {
+    let key0 = key.base_with_modifiers();
+    let prefix_key = key0
+        == dispatch
+            .prefix
+            .base_with_modifiers()
+        || key0
+            == dispatch
+                .prefix2
+                .base_with_modifiers();
+    if !prefix_key
+        || table
+            .table()
+            .name()
+            == b"prefix"
+    {
+        return false;
+    }
+    client.set_key_table(Some(b"prefix"));
+    client.update(Client::request_status_redraw);
+    true
+}
+
+/// Tries the exact key then Any under one flag snapshot, returning explicit table-change decisions.
+fn lookup_dispatch_table(
+    command: CommandBorrow<'_>,
+    item: QueueItemId,
+    client_key: ClientKey,
+    event: &KeyEvent,
+    target: &ResolvedTarget,
+    tables: &DispatchTables,
+    dispatch: &KeyTableDispatch,
+) -> KeyTableStep {
+    let client = ClientView::new(command.clients(), client_key);
+    let flags = client.read(Client::flags);
+    let key_table = tables
+        .table
+        .table();
+    let table_name = LogBytes::new(key_table.name());
+    let mut key0 = event
+        .key
+        .base_with_modifiers();
+    loop {
+        if let Some(id) = dispatch.pane_id {
+            crate::log_debug!("key table {} (pane %{})", table_name, id.get());
+        } else {
+            crate::log_debug!("key table {} (no pane)", table_name);
+        }
+        if flags.intersects(ClientFlags::REPEAT) {
+            crate::log_debug!("currently repeating");
+        }
+        let binding = key_table.binding_cloned(key0);
+        if dispatch_prefix_expired(&client, &tables.table, dispatch.prefix_delay, flags, binding.as_ref()) {
+            return KeyTableStep::Reset {
+                clear_repeating: false,
+                action: DefaultTableAction::Retry {
+                    reset_first: true,
+                },
+                binding,
+            };
+        }
+        let nonrepeating_match = flags.intersects(ClientFlags::REPEAT)
+            && binding
+                .as_ref()
+                .is_some_and(|binding| !binding.repeat());
+        if nonrepeating_match {
+            crate::log_debug!("found in key table {} (not repeating)", table_name);
+            return KeyTableStep::Reset {
+                clear_repeating: true,
+                action: DefaultTableAction::Retry {
+                    reset_first: true,
+                },
+                binding,
+            };
+        }
+        if let Some(found) = binding.as_ref() {
+            crate::log_debug!("found in key table {}", table_name);
+            dispatch_found_binding(command, item, client_key, event, target, found, dispatch);
+            return KeyTableStep::Done(KeyTableOutcome::Consumed);
+        }
+        if key0 != Key::ANY {
+            key0 = Key::ANY;
+            continue;
+        }
+        return dispatch_missing_binding(tables, &dispatch.default_table, event.key, flags);
+    }
+}
+
+/// Checks timeout after each lookup, allowing only a repeating match to keep an expired prefix table.
+fn dispatch_prefix_expired(
+    client: &ClientView<'_>,
+    table: &KeyTableRef,
+    prefix_delay: u64,
+    flags: ClientFlags,
+    binding: Option<&KeyBinding>,
+) -> bool {
+    if prefix_delay == 0
+        || table
+            .table()
+            .name()
+            != b"prefix"
+        || client.read(Client::key_table_activity_diff) <= prefix_delay
+    {
+        return false;
+    }
+    if flags.intersects(ClientFlags::REPEAT) && binding.is_some_and(KeyBinding::repeat) {
+        crate::log_debug!("prefix timeout ignored, repeat is active");
+        return false;
+    }
+    crate::log_debug!("prefix timeout exceeded");
+    true
+}
+
+/// Commits repeat bookkeeping and its deadline before redraw and queued binding dispatch.
+fn dispatch_found_binding(
+    command: CommandBorrow<'_>,
+    item: QueueItemId,
+    client_key: ClientKey,
+    event: &KeyEvent,
+    target: &ResolvedTarget,
+    binding: &KeyBinding,
+    dispatch: &KeyTableDispatch,
+) {
+    let client = ClientView::new(command.clients(), client_key);
+    let (repeat, repeat_order) = client.update(|client| {
+        let repeat = client.repeat_time(binding, dispatch.repeat_time, dispatch.initial_repeat_time);
+        if repeat != 0 {
+            client.set_repeating(true);
+            client.record_key_binding(binding.key());
+        } else {
+            client.set_repeating(false);
+        }
+        (repeat, client.repeat_deadline_order())
+    });
+    if repeat == 0 {
+        client.set_key_table(Some(&dispatch.default_table));
+    }
+    if repeat != 0 {
+        command
+            .mux()
+            .deadlines()
+            .arm(
+                DeadlineOwner::Client(client_key),
+                DeadlineKind::ClientKeyRepeat,
+                repeat_order.expect("client missing repeat deadline order"),
+                Instant::now() + Duration::from_millis(u64::from(repeat)),
+            );
+    }
+    client.update(Client::request_status_redraw);
+    key_bindings_dispatch(command, binding, Some(item), Some(client_key), Some(event), Some(target));
+}
+
+/// After Any misses, preserves movement forwarding and the first-table rule for root retries.
+fn dispatch_missing_binding(
+    tables: &DispatchTables,
+    default_table: &[u8],
+    key: Key,
+    flags: ClientFlags,
+) -> KeyTableStep {
+    if key == Key::MOUSEMOVE_PANE
+        || key == Key::MOUSEMOVE_STATUS
+        || key == Key::MOUSEMOVE_STATUS_LEFT
+        || key == Key::MOUSEMOVE_STATUS_RIGHT
+        || key == Key::MOUSEMOVE_STATUS_DEFAULT
+        || key == Key::MOUSEMOVE_BORDER
+    {
+        return KeyTableStep::Done(KeyTableOutcome::Forward);
+    }
+    let table = tables
+        .table
+        .table();
+    crate::log_debug!("not found in key table {}", LogBytes::new(table.name()));
+    let repeating = flags.intersects(ClientFlags::REPEAT);
+    if table.name() != default_table || repeating {
+        crate::log_debug!("trying in root table");
+        return KeyTableStep::Reset {
+            clear_repeating: true,
+            action: DefaultTableAction::Retry {
+                reset_first: repeating,
+            },
+            binding: None,
+        };
+    }
+    if tables
+        .first
+        .ptr_eq(&tables.table)
+        || repeating
+    {
+        return KeyTableStep::Done(KeyTableOutcome::Forward);
+    }
+    KeyTableStep::Reset {
+        clear_repeating: false,
+        action: DefaultTableAction::Consume,
+        binding: None,
+    }
 }
 
 /// Retains only pane values before paste and key-table effects can re-enter either store.

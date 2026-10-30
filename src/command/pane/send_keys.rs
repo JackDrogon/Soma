@@ -182,20 +182,54 @@ fn parse_hex_key(string: &[u8]) -> Option<u8> {
 /// `-H` hex/`-l` literal strings, or `-2` secondary prefix; `-R` resets pane input/palette first.
 /// Reports read-only clients, invalid repeats, unsupported modes, and missing mouse targets.
 fn cmd_send_keys_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
-    // Step 1: validate client access and repeat policy before dispatching any input.
+    // Step 1: snapshot targets and the event before expansion or dispatch can re-enter storage.
     let arguments = command.args();
     let command_pack = ctx.command_borrow();
     let clients = command_pack.clients();
     let target = ctx.target();
-    let client = ctx.target_client_key();
     let pane = target
         .pane_key()
         .expect("send-keys target pane");
     // Expansion and mode dispatch can re-enter the registry, so keep only values from the target.
     let (mode_id, session_owner) = send_keys_target_snapshot(command_pack, target);
-    let mut event = ctx.key_event();
+    let event = ctx.key_event();
     let item = ctx.item_id();
-    let mut after = Some(item);
+    // Step 2: validate client access and repeat policy before dispatching any input.
+    let repeats = send_keys_repeats(ctx, arguments, mode_id)?;
+    // Step 3: mode, mouse and prefix requests bypass reset and ordinary string injection.
+    if arguments.flag_count(b'X') != 0 {
+        return send_keys_mode_command(ctx, arguments, mode_id, event);
+    }
+    if arguments.flag_count(b'M') != 0 {
+        return send_keys_mouse(ctx, event);
+    }
+    if ptr::eq(command.entry(), &CMD_SEND_PREFIX_ENTRY) {
+        let prefix: &[u8] = if arguments.flag_count(b'2') != 0 {
+            b"prefix2"
+        } else {
+            b"prefix"
+        };
+        let options = clients
+            .options()
+            .at(session_owner.expect("send-prefix target session"));
+        let key = Key::from(options.number(prefix) as u64);
+        let _ = cmd_send_keys_inject_key(ctx, Some(item), arguments, key);
+        return Ok(QueueFlow::Normal);
+    }
+    // Step 4: reset before injecting queued keys/strings, retaining the command insertion anchor.
+    if arguments.flag_count(b'R') != 0 {
+        reset_pane_input(ctx, pane);
+    }
+    inject_send_keys(ctx, arguments, repeats, event.key);
+    Ok(QueueFlow::Normal)
+}
+
+/// Rejects read-only input before expanding repeats and setting a command-capable mode's prefix.
+fn send_keys_repeats(ctx: &CmdCtx<'_, '_>, arguments: &Args, mode_id: Option<ModeId>) -> Result<u32> {
+    let command_pack = ctx.command_borrow();
+    let clients = command_pack.clients();
+    let client = ctx.target_client_key();
+    let item = ctx.item_id();
     let mut repeats = 1;
     let count = arguments.count();
     let read_only = client.is_some_and(|key| {
@@ -241,77 +275,78 @@ fn cmd_send_keys_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult 
             }
         }
     }
-    // Step 2: mode, mouse and prefix requests bypass ordinary string injection.
-    if arguments.flag_count(b'X') != 0 {
-        let mouse = if event
+    Ok(repeats)
+}
+
+/// Dispatches a mode command with a valid mouse borrow and commits the report only on success.
+fn send_keys_mode_command(
+    ctx: &CmdCtx<'_, '_>,
+    arguments: &Args,
+    mode_id: Option<ModeId>,
+    mut event: KeyEvent,
+) -> CmdResult {
+    let target = ctx.target();
+    let mouse = if event
+        .m
+        .valid
+    {
+        Some(&mut event.m)
+    } else {
+        None
+    };
+    if let Err(error) = dispatch_mode_command(
+        ctx,
+        mode_id,
+        ModeCommandArgs {
+            client: ctx.target_client_key(),
+            session: target.session_key(),
+            winlink: target.winlink_key(),
+            arguments,
+            mouse,
+        },
+    ) {
+        ctx.report(&error);
+        return Err(error);
+    }
+    ctx.set_mouse_event(event.m);
+    Ok(QueueFlow::Normal)
+}
+
+/// Resolves the mouse report's pane, routes the key, and writes back callback changes even on encoding failure.
+fn send_keys_mouse(ctx: &CmdCtx<'_, '_>, mut event: KeyEvent) -> CmdResult {
+    let command_pack = ctx.command_borrow();
+    let target = command_pack
+        .mux()
+        .with_registry(|registry| {
+            registry
+                .targets()
+                .mouse_pane_target(&event.m)
+        });
+    let Some((pane, _, _)) = target else {
+        let error = Error::from(CommandError::TargetMouseMissing);
+        ctx.report(&error);
+        return Err(error);
+    };
+    let input = PaneKeyInput {
+        client: ctx.target_client_key(),
+        key: event
             .m
-            .valid
-        {
-            Some(&mut event.m)
-        } else {
-            None
-        };
-        if let Err(error) = dispatch_mode_command(
-            ctx,
-            mode_id,
-            ModeCommandArgs {
-                client,
-                session: target.session_key(),
-                winlink: target.winlink_key(),
-                arguments,
-                mouse,
-            },
-        ) {
-            ctx.report(&error);
-            return Err(error);
-        }
-        ctx.set_mouse_event(event.m);
-        return Ok(QueueFlow::Normal);
-    }
-    if arguments.flag_count(b'M') != 0 {
-        let target = command_pack
-            .mux()
-            .with_registry(|registry| {
-                registry
-                    .targets()
-                    .mouse_pane_target(&event.m)
-            });
-        let Some((pane, _, _)) = target else {
-            let error = Error::from(CommandError::TargetMouseMissing);
-            ctx.report(&error);
-            return Err(error);
-        };
-        let input = PaneKeyInput {
-            client,
-            key: event
-                .m
-                .key,
-            mouse: Some(&mut event.m),
-        };
-        let _ = send_key(command_pack, pane, input);
-        ctx.set_mouse_event(event.m);
-        return Ok(QueueFlow::Normal);
-    }
-    if ptr::eq(command.entry(), &CMD_SEND_PREFIX_ENTRY) {
-        let prefix: &[u8] = if arguments.flag_count(b'2') != 0 {
-            b"prefix2"
-        } else {
-            b"prefix"
-        };
-        let options = clients
-            .options()
-            .at(session_owner.expect("send-prefix target session"));
-        let key = Key::from(options.number(prefix) as u64);
-        let _ = cmd_send_keys_inject_key(ctx, Some(item), arguments, key);
-        return Ok(QueueFlow::Normal);
-    }
-    // Step 3: reset before injecting queued keys/strings, retaining the command insertion anchor.
-    if arguments.flag_count(b'R') != 0 {
-        reset_pane_input(ctx, pane);
-    }
+            .key,
+        mouse: Some(&mut event.m),
+    };
+    let _ = send_key(command_pack, pane, input);
+    ctx.set_mouse_event(event.m);
+    Ok(QueueFlow::Normal)
+}
+
+/// Injects repeated arguments or the implicit event key, preserving the queue insertion anchor between keys.
+fn inject_send_keys(ctx: &CmdCtx<'_, '_>, arguments: &Args, repeats: u32, event_key: Key) {
+    let count = arguments.count();
+    let item = ctx.item_id();
+    let mut after = Some(item);
     if count == 0 {
         if arguments.flag_count(b'N') != 0 || arguments.flag_count(b'R') != 0 {
-            return Ok(QueueFlow::Normal);
+            return;
         }
         after = if arguments.flag_count(b'K') != 0 {
             Some(item)
@@ -319,16 +354,15 @@ fn cmd_send_keys_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult 
             None
         };
         for _ in 0..repeats {
-            after = cmd_send_keys_inject_key(ctx, after, arguments, event.key);
+            after = cmd_send_keys_inject_key(ctx, after, arguments, event_key);
         }
-        return Ok(QueueFlow::Normal);
+        return;
     }
     for _ in 0..repeats {
         for index in 0..count {
             after = cmd_send_keys_inject_string(ctx, after, arguments, index);
         }
     }
-    Ok(QueueFlow::Normal)
 }
 
 /// Snapshots mode identity and session option scope before input work can re-enter model storage.
