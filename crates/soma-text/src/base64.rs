@@ -11,7 +11,7 @@
 // Copyright (c) 1996 by Internet Software Consortium.
 // Portions Copyright (c) 1995 by International Business Machines, Inc.
 
-use crate::text::is_c_space;
+use crate::is_c_space;
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const PAD: u8 = b'=';
@@ -37,6 +37,18 @@ fn sextet(byte: u8) -> Option<u8> {
 ///
 /// Returns the encoded length without the NUL, or `None` when `target` is too
 /// small for the text plus terminator (the C `-1`).
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::base64::b64_ntop;
+///
+/// let mut encoded = [0; 5];
+/// assert_eq!(b64_ntop(b"f", &mut encoded), Some(4));
+/// assert_eq!(&encoded, b"Zg==\0");
+/// assert_eq!(b64_ntop(b"f", &mut [0; 4]), None);
+/// assert_eq!(b64_ntop(b"", &mut [0; 1]), Some(0));
+/// ```
 #[must_use]
 pub fn b64_ntop(src: &[u8], target: &mut [u8]) -> Option<usize> {
     let mut length = 0;
@@ -86,6 +98,19 @@ pub fn b64_ntop(src: &[u8], target: &mut [u8]) -> Option<usize> {
 ///
 /// Returns the decoded length, or `None` for malformed input or when the
 /// output does not fit in `target` (the C `-1`).
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::base64::b64_pton;
+///
+/// let mut decoded = [0; 3];
+/// assert_eq!(b64_pton(b" \tZ\ng\x0b==\r\0ignored", &mut decoded), Some(1));
+/// assert_eq!(&decoded[..1], b"f");
+/// assert_eq!(b64_pton(b"Zh==", &mut decoded), None); // Nonzero unused bits.
+/// // Padded input needs a spare slot for the trailing sextet, even for one decoded byte.
+/// assert_eq!(b64_pton(b"Zg==", &mut [0; 1]), None);
+/// ```
 #[must_use]
 pub fn b64_pton(src: &[u8], target: &mut [u8]) -> Option<usize> {
     let text = src

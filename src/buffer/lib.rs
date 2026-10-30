@@ -4,7 +4,7 @@
 use soma_kernel::kernel;
 use soma_platform::fatalx;
 use soma_platform::platform;
-use soma_text::text;
+use soma_text as text;
 
 #[path = "mod.rs"]
 pub mod buffer;

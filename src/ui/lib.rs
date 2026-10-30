@@ -15,7 +15,7 @@ use soma_platform::platform;
 use soma_platform::{fatalx, log_debug};
 use soma_queue::queue;
 use soma_runtime as runtime;
-use soma_text::text;
+use soma_text as text;
 use soma_tty::tty;
 
 #[path = "mod.rs"]

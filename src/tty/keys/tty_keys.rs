@@ -12,7 +12,7 @@ use crate::kernel::geometry::Size;
 use crate::kernel::key::{C0Control, Key, KeyModifiers};
 use crate::kernel::mouse::mouse_button::{BUTTON_MASK, WHEEL_DOWN, WHEEL_UP};
 use crate::kernel::mouse::{MOUSE_PARAM_BTN_OFF, MOUSE_PARAM_POS_OFF, MouseEvent};
-use crate::platform::base64::b64_pton;
+use crate::text::base64::b64_pton;
 use crate::platform::log::LogBytes;
 use crate::platform::text_diagnostics::{LoggedCharacterTable, Utf8CharExt};
 use crate::platform::x11_colour::X11ColourExt;

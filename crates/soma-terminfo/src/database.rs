@@ -15,7 +15,6 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use crate::kernel::error::{Result, TtyError};
 use bstr::BString;
 
 use terminfokit::{
@@ -32,7 +31,46 @@ const MAX_ENTRY_SIZE: usize = 32768;
 /// Owned decoded client-side terminfo entry behind Soma's typed capability-query adapter.
 /// Preserves raw capability bytes and exposes no decoder state through identify IPC; name metadata
 /// may be normalized in the temporary input copy but never in the source database or capability values.
-pub(crate) struct Database(Entry);
+///
+/// # Examples
+///
+/// ```
+/// use soma_terminfo::{Database, load};
+///
+/// let database: Database = load(b"xterm").expect("xterm database");
+/// assert_eq!(database.flag("am"), Some(true));
+/// ```
+pub struct Database(Entry);
+
+/// Why [`load`] found no usable entry, in the three cases ncurses `setupterm()` distinguishes.
+/// Names keep their raw bytes; the caller turns each case into its own user-visible error.
+///
+/// # Examples
+///
+/// ```
+/// use soma_terminfo::{LoadError, load};
+///
+/// let Err(LoadError::Missing {
+///     name,
+/// }) = load(b"bad/name")
+/// else {
+///     panic!("invalid name must be rejected");
+/// };
+/// assert_eq!(name.as_slice(), b"bad/name");
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub enum LoadError {
+    /// A hardcopy entry, or a "generic" one that can position the cursor and clear the screen.
+    Hardcopy {
+        name: BString,
+    },
+    /// An invalid name, or a database exists but holds no usable entry for the name.
+    Missing {
+        name: BString,
+    },
+    /// No database could supply the name at all.
+    NoDatabase,
+}
 
 impl Database {
     /// Looks up an ASCII short capability name of the requested kind, preferring the standard table.
@@ -80,7 +118,17 @@ impl Database {
     }
 
     /// Queries an ASCII boolean capability; absent/cancelled known flags are false, unknown names are `None`.
-    pub(crate) fn flag(&self, name: &str) -> Option<bool> {
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_terminfo::load;
+    ///
+    /// let database = load(b"xterm").expect("xterm database");
+    /// assert_eq!(database.flag("am"), Some(true));
+    /// assert_eq!(database.flag("unknown-flag"), None);
+    /// ```
+    pub fn flag(&self, name: &str) -> Option<bool> {
         match self.query(name, CapabilityKind::Boolean)? {
             CapabilityValueRef::Boolean(value) => Some(value == BooleanState::Set),
             _ => None,
@@ -88,7 +136,21 @@ impl Database {
     }
 
     /// Queries an ASCII numeric capability, returning `None` for unknown, absent or cancelled values.
-    pub(crate) fn number(&self, name: &str) -> Option<i32> {
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_terminfo::load;
+    ///
+    /// let database = load(b"xterm").expect("xterm database");
+    /// assert!(
+    ///     database
+    ///         .number("cols")
+    ///         .is_some_and(|columns| columns > 0)
+    /// );
+    /// assert_eq!(database.number("unknown-number"), None);
+    /// ```
+    pub fn number(&self, name: &str) -> Option<i32> {
         match self.query(name, CapabilityKind::Number)? {
             CapabilityValueRef::Number(CapabilityState::Value(value)) => Some(value.get()),
             _ => None,
@@ -96,7 +158,17 @@ impl Database {
     }
 
     /// Borrows raw string capability bytes; unknown, absent or cancelled values return `None`.
-    pub(crate) fn string(&self, name: &str) -> Option<&[u8]> {
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_terminfo::load;
+    ///
+    /// let database = load(b"xterm").expect("xterm database");
+    /// assert_eq!(database.string("cup"), Some(b"\x1b[%i%p1%d;%p2%dH".as_slice()));
+    /// assert_eq!(database.string("unknown-string"), None);
+    /// ```
+    pub fn string(&self, name: &str) -> Option<&[u8]> {
         match self.query(name, CapabilityKind::String)? {
             CapabilityValueRef::String(CapabilityState::Value(value)) => Some(value),
             _ => None,
@@ -105,7 +177,7 @@ impl Database {
 
     /// Applies fixed ncurses `setupterm()` generic/hardcopy rejection rules to the decoded entry.
     /// Returns the owned entry unchanged when usable, otherwise the name-bearing hardcopy or missing error.
-    fn usable(self, name: &[u8]) -> Result<Self> {
+    fn usable(self, name: &[u8]) -> std::result::Result<Self, LoadError> {
         let hardcopy = if self.flag("gn") == Some(true) {
             // setupterm uses its hardcopy error code for this historical "not really generic" case.
             let has_cursor = self
@@ -128,22 +200,32 @@ impl Database {
         };
         let name = BString::from(name);
         Err(if hardcopy {
-            TtyError::TerminfoHardcopy {
+            LoadError::Hardcopy {
                 name,
             }
         } else {
-            TtyError::TerminfoMissing {
+            LoadError::Missing {
                 name,
             }
-        }
-        .into())
+        })
     }
 }
 
 /// Loads a client terminal using TERMINFO, HOME/.terminfo, TERMINFO_DIRS and frozen default paths.
 /// Adapts ncurses 6.6 search/setup policy; performs environment and filesystem I/O, also accepting
 /// inline entries. Returns no-database, missing-entry or hardcopy errors without native ncurses calls.
-pub(crate) fn load(name: &[u8]) -> Result<Database> {
+///
+/// # Examples
+///
+/// ```
+/// use soma_terminfo::{LoadError, load};
+///
+/// for name in [b"".as_slice(), b"bad/name"] {
+///     assert!(matches!(load(name), Err(LoadError::Missing { .. })));
+/// }
+/// assert!(matches!(load(&[b'x'; 513]), Err(LoadError::NoDatabase)));
+/// ```
+pub fn load(name: &[u8]) -> std::result::Result<Database, LoadError> {
     // The fixed ncurses build enables ROOT_ENVIRON and SETUID_ENVIRON:
     // use_terminfo_vars() is unconditional, not an AT_SECURE policy decision.
     load_paths(
@@ -243,7 +325,7 @@ fn decode_inline(bytes: &[u8]) -> Option<Vec<u8>> {
             return None;
         }
         let mut output = vec![0; MAX_ENTRY_SIZE];
-        let length = crate::platform::base64::b64_pton(&standard, &mut output)?;
+        let length = crate::text::base64::b64_pton(&standard, &mut output)?;
         output.truncate(length);
         Some(output)
     }
@@ -365,16 +447,15 @@ fn normalize_extended_names(bytes: &mut [u8]) -> Option<()> {
 ///
 /// # Errors
 /// Returns no-database, missing-entry or hardcopy errors under the fixed ncurses lookup policy.
-fn load_paths(name: &[u8], paths: &[OsString]) -> Result<Database> {
+fn load_paths(name: &[u8], paths: &[OsString]) -> std::result::Result<Database, LoadError> {
     // Step 1: reject invalid terminal names before probing any inline or filesystem database.
     if name.len() > 512 {
-        return Err(TtyError::TerminfoNoDatabase.into());
+        return Err(LoadError::NoDatabase);
     }
     if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') || name.contains(&b':') {
-        return Err(TtyError::TerminfoMissing {
+        return Err(LoadError::Missing {
             name: BString::from(name),
-        }
-        .into());
+        });
     }
     let mut database_exists = false;
     // Step 2: try candidates in configured order, retaining whether a database existed for the final error.
@@ -432,13 +513,12 @@ fn load_paths(name: &[u8], paths: &[OsString]) -> Result<Database> {
         return Database(entry).usable(name);
     }
     Err(if database_exists {
-        TtyError::TerminfoMissing {
+        LoadError::Missing {
             name: BString::from(name),
         }
     } else {
-        TtyError::TerminfoNoDatabase
-    }
-    .into())
+        LoadError::NoDatabase
+    })
 }
 
 /// Filesystem-candidate phase of ncurses `_nc_read_tic_entry()` for the fixed first-byte directory layout.
@@ -471,7 +551,6 @@ fn read_file_candidate(root: &OsStr, name: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::error::Code;
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -498,7 +577,7 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let root = crate::test_support::repo_root()
+            let root = soma_test_harness::repo_root()
                 .join("_ref/tmp")
                 .join(format!("soma-terminfo-loader-{}-{timestamp}-{id}", std::process::id()));
             fs::create_dir_all(&root).unwrap();
@@ -647,7 +726,7 @@ mod tests {
         assert!(load_paths(b"soma-alias", &[inline(&entry())]).is_ok());
         assert!(
             load_paths(b"soma-copy", &[inline(&entry())])
-                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+                .is_err_and(|error| matches!(error, LoadError::Missing { .. }))
         );
     }
 
@@ -684,7 +763,7 @@ mod tests {
                     .join("absent")
                     .into_os_string()]
             )
-            .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoNoDatabase)))
+            .is_err_and(|error| matches!(error, LoadError::NoDatabase))
         );
         assert!(
             load_paths(
@@ -694,35 +773,29 @@ mod tests {
                     .clone()
                     .into_os_string()]
             )
-            .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+            .is_err_and(|error| matches!(error, LoadError::Missing { .. }))
         );
         let mut hardcopy = entry();
         hardcopy.set_boolean(cap!(Boolean, "hc"));
         assert!(
             load_paths(b"soma-test", &[inline(&hardcopy)])
-                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoHardcopy { .. })))
+                .is_err_and(|error| matches!(error, LoadError::Hardcopy { .. }))
         );
         let mut generic = entry();
         generic.set_boolean(cap!(Boolean, "gn"));
         assert!(
             load_paths(b"soma-test", &[inline(&generic)])
-                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoHardcopy { .. })))
+                .is_err_and(|error| matches!(error, LoadError::Hardcopy { .. }))
         );
         generic.remove_string(cap!(String, "cup"));
         assert!(
             load_paths(b"soma-test", &[inline(&generic)])
-                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+                .is_err_and(|error| matches!(error, LoadError::Missing { .. }))
         );
         for name in [b"".as_slice(), b".", b"..", b"path/name", b"bad:name"] {
-            assert!(
-                load_paths(name, &[])
-                    .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
-            );
+            assert!(load_paths(name, &[]).is_err_and(|error| matches!(error, LoadError::Missing { .. })));
         }
-        assert!(
-            load_paths(&[b'x'; 513], &[])
-                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoNoDatabase)))
-        );
+        assert!(load_paths(&[b'x'; 513], &[]).is_err_and(|error| matches!(error, LoadError::NoDatabase)));
     }
 
     #[test]
@@ -732,7 +805,7 @@ mod tests {
         let path = directory.write("db", "soma-test", &invalid_offset);
         assert!(
             load_paths(b"soma-test", std::slice::from_ref(&path))
-                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+                .is_err_and(|error| matches!(error, LoadError::Missing { .. }))
         );
         fs::remove_dir_all(Path::new(&path).join("s")).unwrap();
         fs::create_dir(Path::new(&path).join("73")).unwrap();
@@ -744,13 +817,12 @@ mod tests {
         )
         .unwrap();
         assert!(
-            load_paths(b"soma-test", &[path])
-                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+            load_paths(b"soma-test", &[path]).is_err_and(|error| matches!(error, LoadError::Missing { .. }))
         );
         for value in ["hex:", "hex:01", "hex:xyz", "b64:", "b64:!!!", "b64:AAAA"] {
             assert!(
                 load_paths(b"soma-test", &[value.into()])
-                    .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+                    .is_err_and(|error| matches!(error, LoadError::Missing { .. }))
             );
         }
     }
@@ -781,7 +853,7 @@ mod tests {
                 * 4
                 + 1
         ];
-        let length = crate::platform::base64::b64_ntop(&bytes, &mut encoded).unwrap();
+        let length = crate::text::base64::b64_ntop(&bytes, &mut encoded).unwrap();
         assert!(length > 0);
         encoded.truncate(length);
         let mut transport = b"b64:".to_vec();
@@ -832,11 +904,11 @@ mod tests {
         assert!(load_paths(raw_description, &[hex_transport(&bytes)]).is_ok());
         assert!(
             load_paths(b"legacy descriptio?", &[hex_transport(&bytes)])
-                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+                .is_err_and(|error| matches!(error, LoadError::Missing { .. }))
         );
         assert!(
             load_paths(b"x", &[hex_transport(&bytes)])
-                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+                .is_err_and(|error| matches!(error, LoadError::Missing { .. }))
         );
     }
 
@@ -899,12 +971,12 @@ mod tests {
         assert_eq!(normalized, bytes);
         assert!(
             load_paths(b"x", &[hex_transport(&bytes)])
-                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+                .is_err_and(|error| matches!(error, LoadError::Missing { .. }))
         );
         for end in 0..bytes.len() {
             assert!(
                 load_paths(b"x", &[hex_transport(&bytes[..end])])
-                    .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+                    .is_err_and(|error| matches!(error, LoadError::Missing { .. }))
                     || end == 14
             );
         }

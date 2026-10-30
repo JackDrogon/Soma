@@ -3,7 +3,6 @@ pub mod log;
 pub use get_opt::GetOpt;
 
 pub mod account;
-pub mod base64;
 pub mod bytes;
 mod calendar;
 mod close_from;

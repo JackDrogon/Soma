@@ -4,15 +4,76 @@ use super::{MAX_CODEPOINT, TextPiece, TextPieces};
 
 /// Incremental terminal decode outcome, mirroring tmux's `enum utf8_state`.
 /// `UTF8_MORE` requires further bytes; completion and malformed input are distinct final outcomes.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+///
+/// let mut character = Utf8Char::EMPTY;
+/// let state: Utf8DecodeStatus = character.open(0xc2);
+/// assert_eq!(state, Utf8DecodeStatus::UTF8_MORE);
+/// assert_eq!(character.append_byte(0xa2), Ok(Utf8DecodeStatus::UTF8_DONE));
+/// assert_eq!(character.as_bytes(), "¢".as_bytes());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Utf8DecodeStatus(u32);
 impl Utf8DecodeStatus {
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    ///
+    /// let mut character = Utf8Char::EMPTY;
+    /// assert_eq!(character.open(0xe4), Utf8DecodeStatus::UTF8_MORE);
+    /// assert_eq!(character.append_byte(0xb8), Ok(Utf8DecodeStatus::UTF8_MORE));
+    /// assert_eq!(character.decoded_len(), 2);
+    /// assert_eq!(character.len(), 3);
+    /// ```
     pub const UTF8_MORE: Self = Self(0);
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    ///
+    /// let mut character = Utf8Char::EMPTY;
+    /// # assert_eq!(character.open(0xc2), Utf8DecodeStatus::UTF8_MORE);
+    /// assert_eq!(character.append_byte(0xa2), Ok(Utf8DecodeStatus::UTF8_DONE));
+    /// assert_eq!(character.as_bytes(), "¢".as_bytes());
+    /// assert_eq!(character.decoded_len(), character.len());
+    /// ```
     pub const UTF8_DONE: Self = Self(1);
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    ///
+    /// let mut character = Utf8Char::EMPTY;
+    /// assert_eq!(character.open(0x80), Utf8DecodeStatus::UTF8_ERROR);
+    /// assert!(character.is_empty());
+    /// # assert_eq!(character.open(0xe4), Utf8DecodeStatus::UTF8_MORE);
+    /// assert_eq!(character.append_byte(b'A'), Ok(Utf8DecodeStatus::UTF8_MORE));
+    /// assert_eq!(character.append_byte(0xb8), Ok(Utf8DecodeStatus::UTF8_ERROR));
+    /// ```
     pub const UTF8_ERROR: Self = Self(2);
 }
 
 /// Attempt to append beyond an opened sequence's expected size, distinct from malformed UTF-8 bytes.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+///
+/// let mut character = Utf8Char::EMPTY;
+/// # assert_eq!(character.open(0xc2), Utf8DecodeStatus::UTF8_MORE);
+/// assert_eq!(character.append_byte(b'X'), Ok(Utf8DecodeStatus::UTF8_ERROR));
+/// let overflow = character
+///     .append_byte(0x80)
+///     .unwrap_err();
+/// assert_eq!(format!("{overflow:?}"), "DecodeOverflow");
+/// assert_eq!(character.as_bytes(), b"\xc2X");
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct DecodeOverflow;
 
@@ -22,6 +83,18 @@ pub struct DecodeOverflow;
 /// counts received bytes. Stored bytes past the length remain observable when a
 /// caller encodes the storage, including a zero-length placeholder's marker.
 /// Mirrors tmux's `struct utf8_data`, owning its fixed-capacity byte storage.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::utf8::Utf8Char;
+///
+/// let mut character = Utf8Char::from_parts(b"e", 1);
+/// character.push_bytes("\u{301}".as_bytes());
+/// assert_eq!(character.as_bytes(), "e\u{301}".as_bytes());
+/// assert_eq!(character.len(), 3);
+/// assert_eq!(character.width(), 1);
+/// ```
 #[derive(Copy, Clone)]
 pub struct Utf8Char {
     bytes: [u8; Self::CAPACITY],
@@ -31,7 +104,29 @@ pub struct Utf8Char {
 }
 
 impl Utf8Char {
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// assert_eq!(Utf8Char::CAPACITY, 32);
+    /// let character = Utf8Char::from_parts(&[b'a'; Utf8Char::CAPACITY], 1);
+    /// assert_eq!(character.len(), Utf8Char::CAPACITY);
+    /// assert_eq!(character.stored_bytes(), &[b'a'; Utf8Char::CAPACITY]);
+    /// ```
     pub const CAPACITY: usize = 32;
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// let empty = Utf8Char::EMPTY;
+    /// assert!(empty.is_empty());
+    /// assert_eq!(empty.as_bytes(), b"");
+    /// assert_eq!(empty.decoded_len(), 0);
+    /// assert_eq!(empty.width(), 0);
+    /// assert_eq!(empty.stored_bytes(), &[0; Utf8Char::CAPACITY]);
+    /// ```
     pub const EMPTY: Self = Self {
         bytes: [0; Self::CAPACITY],
         decoded: 0,
@@ -56,6 +151,18 @@ impl Utf8Char {
 
     /// Port of `utf8_set()`: stores any single byte as a complete one-column character with a cleared tail.
     /// It does not validate UTF-8 or measure the byte's display width.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// let character = Utf8Char::from_byte(0xff);
+    /// assert_eq!(character.as_bytes(), b"\xff");
+    /// assert_eq!(character.width(), 1);
+    /// assert_eq!(character.decoded_len(), 1);
+    /// assert_eq!(&character.stored_bytes()[1..], &[0; Utf8Char::CAPACITY - 1]);
+    /// ```
     #[inline]
     #[must_use]
     pub const fn from_byte(byte: u8) -> Self {
@@ -73,6 +180,18 @@ impl Utf8Char {
     ///
     /// # Panics
     /// If `bytes` exceeds [`Self::CAPACITY`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// let character = Utf8Char::from_parts("世".as_bytes(), 2);
+    /// assert_eq!(character.as_bytes(), b"\xe4\xb8\x96");
+    /// assert_eq!(character.width(), 2);
+    /// assert_eq!(character.decoded_len(), 3);
+    /// assert_eq!(&character.stored_bytes()[3..], &[0; Utf8Char::CAPACITY - 3]);
+    /// ```
     #[inline]
     #[must_use]
     pub const fn from_parts(bytes: &[u8], width: u8) -> Self {
@@ -91,6 +210,20 @@ impl Utf8Char {
     }
 
     /// Restores complete storage, including retained bytes beyond the character length.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// let mut storage = [0; Utf8Char::CAPACITY];
+    /// storage[..2].copy_from_slice(b"ab");
+    /// let character = Utf8Char::from_stored_bytes(storage, 1, 2);
+    /// assert_eq!(character.as_bytes(), b"a");
+    /// assert_eq!(character.stored_bytes(), &storage);
+    /// assert_eq!(character.decoded_len(), 1);
+    /// assert_eq!(character.width(), 2);
+    /// ```
     pub const fn from_stored_bytes(bytes: [u8; Self::CAPACITY], len: u8, width: u8) -> Self {
         Self {
             bytes,
@@ -101,6 +234,19 @@ impl Utf8Char {
     }
 
     /// No character, with a marker retained in storage.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// let placeholder = Utf8Char::placeholder(b'_');
+    /// assert!(placeholder.is_empty());
+    /// assert_eq!(placeholder.as_bytes(), b"");
+    /// assert_eq!(placeholder.first_byte(), b'_');
+    /// assert_eq!(placeholder.width(), 0);
+    /// assert_eq!(placeholder.decoded_len(), 0);
+    /// ```
     #[inline]
     #[must_use]
     pub const fn placeholder(byte: u8) -> Self {
@@ -110,6 +256,18 @@ impl Utf8Char {
     }
 
     /// Stored length in bytes, or expected sequence length during decoding; zero is the empty terminator.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    ///
+    /// assert_eq!(Utf8Char::EMPTY.len(), 0);
+    /// let mut character = Utf8Char::EMPTY;
+    /// # assert_eq!(character.open(0xe4), Utf8DecodeStatus::UTF8_MORE);
+    /// assert_eq!(character.len(), 3);
+    /// assert_eq!(character.decoded_len(), 1);
+    /// ```
     #[inline]
     #[must_use]
     pub const fn len(&self) -> usize {
@@ -117,6 +275,16 @@ impl Utf8Char {
     }
 
     /// Whether this is the zero-length terminator or placeholder, regardless of its retained storage bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// assert!(Utf8Char::EMPTY.is_empty());
+    /// assert!(Utf8Char::placeholder(b'_').is_empty());
+    /// assert!(!Utf8Char::from_byte(0).is_empty());
+    /// ```
     #[inline]
     #[must_use]
     pub const fn is_empty(&self) -> bool {
@@ -124,6 +292,18 @@ impl Utf8Char {
     }
 
     /// Assigned display columns; while decoding, `0xff` records an invalid continuation byte.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    ///
+    /// assert_eq!(Utf8Char::from_parts("世".as_bytes(), 2).width(), 2);
+    /// let mut character = Utf8Char::EMPTY;
+    /// # assert_eq!(character.open(0xe4), Utf8DecodeStatus::UTF8_MORE);
+    /// assert_eq!(character.append_byte(b'A'), Ok(Utf8DecodeStatus::UTF8_MORE));
+    /// assert_eq!(character.width(), 0xff);
+    /// ```
     #[inline]
     #[must_use]
     pub const fn width(&self) -> u8 {
@@ -131,12 +311,38 @@ impl Utf8Char {
     }
 
     /// Assigns the caller-measured display width without changing bytes or decode progress.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// let mut character = Utf8Char::from_parts("世".as_bytes(), 1);
+    /// character.set_width(2);
+    /// assert_eq!(character.width(), 2);
+    /// assert_eq!(character.as_bytes(), "世".as_bytes());
+    /// assert_eq!(character.decoded_len(), 3);
+    /// ```
     #[inline]
     pub fn set_width(&mut self, width: u8) {
         self.width = width;
     }
 
     /// Number of bytes received by the incremental decoder.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    ///
+    /// let mut character = Utf8Char::EMPTY;
+    /// assert_eq!(character.decoded_len(), 0);
+    /// # assert_eq!(character.open(0xe4), Utf8DecodeStatus::UTF8_MORE);
+    /// assert_eq!(character.decoded_len(), 1);
+    /// # assert_eq!(character.append_byte(0xb8), Ok(Utf8DecodeStatus::UTF8_MORE));
+    /// assert_eq!(character.decoded_len(), 2);
+    /// assert_eq!(character.len(), 3);
+    /// ```
     #[inline]
     #[must_use]
     pub const fn decoded_len(&self) -> usize {
@@ -148,6 +354,19 @@ impl Utf8Char {
     ///
     /// # Panics
     /// Panics if internal storage restoration supplied a length greater than `CAPACITY`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    ///
+    /// assert_eq!(Utf8Char::from_parts(b"\xff\0", 1).as_bytes(), b"\xff\0");
+    /// let mut character = Utf8Char::EMPTY;
+    /// # assert_eq!(character.open(0xe4), Utf8DecodeStatus::UTF8_MORE);
+    /// // The declared length includes bytes that have not arrived yet.
+    /// assert_eq!(character.as_bytes(), b"\xe4\0\0");
+    /// assert_eq!(character.decoded_len(), 1);
+    /// ```
     #[inline]
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
@@ -155,11 +374,35 @@ impl Utf8Char {
     }
 
     /// Complete storage, including bytes retained past the current character length.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// let mut character = Utf8Char::from_parts(b"ab", 1);
+    /// character.set_bytes(b"x");
+    /// assert_eq!(character.as_bytes(), b"x");
+    /// assert_eq!(&character.stored_bytes()[..2], b"xb");
+    /// assert_eq!(&character.stored_bytes()[2..], &[0; Utf8Char::CAPACITY - 2]);
+    /// ```
     pub fn stored_bytes(&self) -> &[u8; Self::CAPACITY] {
         &self.bytes
     }
 
     /// First storage byte, including a placeholder marker when the declared character length is zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// assert_eq!(Utf8Char::EMPTY.first_byte(), 0);
+    /// let placeholder = Utf8Char::placeholder(b'_');
+    /// assert!(placeholder.is_empty());
+    /// assert_eq!(placeholder.first_byte(), b'_');
+    /// assert_eq!(Utf8Char::from_byte(b'A').first_byte(), b'A');
+    /// ```
     #[inline]
     #[must_use]
     pub const fn first_byte(&self) -> u8 {
@@ -170,6 +413,19 @@ impl Utf8Char {
     ///
     /// # Panics
     /// If `bytes` exceeds [`Self::CAPACITY`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// let mut character = Utf8Char::from_parts(b"abc", 2);
+    /// character.set_bytes(b"x");
+    /// assert_eq!(character.as_bytes(), b"x");
+    /// assert_eq!(&character.stored_bytes()[..3], b"xbc");
+    /// assert_eq!(character.width(), 2);
+    /// assert_eq!(character.decoded_len(), 3);
+    /// ```
     #[inline]
     pub fn set_bytes(&mut self, bytes: &[u8]) {
         assert!(bytes.len() <= Self::CAPACITY, "UTF-8 character too long");
@@ -181,6 +437,18 @@ impl Utf8Char {
     ///
     /// # Panics
     /// If the combined storage exceeds [`Self::CAPACITY`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// let mut character = Utf8Char::from_byte(b'e');
+    /// character.push_bytes("\u{301}".as_bytes());
+    /// assert_eq!(character.as_bytes(), b"e\xcc\x81");
+    /// assert_eq!(character.width(), 1);
+    /// assert_eq!(character.decoded_len(), 1);
+    /// ```
     #[inline]
     pub fn push_bytes(&mut self, bytes: &[u8]) {
         let start = self.len as usize;
@@ -191,6 +459,22 @@ impl Utf8Char {
     }
 
     /// Copies a character and clears stored bytes past its length.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// let mut source = Utf8Char::from_parts(b"ab", 2);
+    /// source.set_bytes(b"x");
+    /// let mut copy = Utf8Char::EMPTY;
+    /// copy.copy_from(&source);
+    /// assert_eq!(copy.as_bytes(), b"x");
+    /// assert_eq!(copy.width(), 2);
+    /// assert_eq!(copy.decoded_len(), source.decoded_len());
+    /// assert_eq!(&copy.stored_bytes()[1..], &[0; Utf8Char::CAPACITY - 1]);
+    /// assert_eq!(source.stored_bytes()[1], b'b');
+    /// ```
     #[inline]
     pub fn copy_from(&mut self, source: &Self) {
         let mut copy = *source;
@@ -200,6 +484,21 @@ impl Utf8Char {
 
     /// Starts a 2–4 byte sequence; other lead bytes leave the character empty.
     /// Port of `utf8_open()`, resetting all previous storage and decode progress before checking the lead.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    ///
+    /// let mut character = Utf8Char::from_byte(b'q');
+    /// assert_eq!(character.open(0xe4), Utf8DecodeStatus::UTF8_MORE);
+    /// assert_eq!(character.len(), 3);
+    /// assert_eq!(character.decoded_len(), 1);
+    /// assert_eq!(character.open(b'A'), Utf8DecodeStatus::UTF8_ERROR);
+    /// assert!(character.is_empty());
+    /// assert_eq!(character.decoded_len(), 0);
+    /// assert_eq!(character.stored_bytes(), &[0; Utf8Char::CAPACITY]);
+    /// ```
     #[inline]
     pub fn open(&mut self, byte: u8) -> Utf8DecodeStatus {
         *self = Self::EMPTY;
@@ -217,6 +516,21 @@ impl Utf8Char {
     /// Collects bytes without measuring width. Bad continuation bytes are reported only
     /// after the expected sequence length has arrived, so callers can rewind the sequence.
     /// Byte-collection portion of `utf8_append()`; appending without remaining space is `DecodeOverflow`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    ///
+    /// let mut character = Utf8Char::EMPTY;
+    /// # assert_eq!(character.open(0xe4), Utf8DecodeStatus::UTF8_MORE);
+    /// assert_eq!(character.append_byte(b'A'), Ok(Utf8DecodeStatus::UTF8_MORE));
+    /// assert_eq!(character.append_byte(0xb8), Ok(Utf8DecodeStatus::UTF8_ERROR));
+    /// assert_eq!(character.as_bytes(), b"\xe4A\xb8");
+    /// assert_eq!(character.decoded_len(), 3);
+    /// let overflow = character.append_byte(0x96);
+    /// assert!(overflow.is_err());
+    /// ```
     #[inline]
     pub fn append_byte(&mut self, byte: u8) -> std::result::Result<Utf8DecodeStatus, DecodeOverflow> {
         if self.decoded >= self.len {
@@ -239,6 +553,20 @@ impl Utf8Char {
 
     /// Encodes glibc's 1–6 byte range, initially one column wide. NUL is retained.
     /// Surrogates or code points beyond the signed 32-bit wchar range yield `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// let nul = Utf8Char::from_codepoint(0).unwrap();
+    /// assert_eq!(nul.as_bytes(), b"\0");
+    /// let extended = Utf8Char::from_codepoint(0x7fff_ffff).unwrap();
+    /// assert_eq!(extended.as_bytes(), b"\xfd\xbf\xbf\xbf\xbf\xbf");
+    /// assert_eq!(extended.width(), 1);
+    /// assert!(Utf8Char::from_codepoint(0xd800).is_none());
+    /// assert!(Utf8Char::from_codepoint(0x8000_0000).is_none());
+    /// ```
     pub fn from_codepoint(codepoint: u32) -> Option<Self> {
         let length = match codepoint {
             0..=0x7f => return Some(Self::from_byte(codepoint as u8)),
@@ -267,19 +595,61 @@ impl Utf8Char {
     }
 
     /// Whether the declared bytes end in U+200D, including after other code points in a combining sequence.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// let joined = Utf8Char::from_parts("\u{1f468}\u{200d}".as_bytes(), 2);
+    /// assert!(joined.ends_with_zwj());
+    /// assert!(!joined.is_zwj());
+    /// assert!(!Utf8Char::from_byte(b'A').ends_with_zwj());
+    /// ```
     pub fn ends_with_zwj(&self) -> bool {
         self.as_bytes()
             .ends_with(ZERO_WIDTH_JOINER)
     }
     /// Whether the complete declared sequence is exactly the UTF-8 encoding of U+200D.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// assert!(Utf8Char::from_parts("\u{200d}".as_bytes(), 0).is_zwj());
+    /// let joined = Utf8Char::from_parts("a\u{200d}".as_bytes(), 1);
+    /// assert!(!joined.is_zwj());
+    /// assert!(joined.ends_with_zwj());
+    /// ```
     pub fn is_zwj(&self) -> bool {
         self.as_bytes() == ZERO_WIDTH_JOINER
     }
     /// Whether the complete declared sequence is U+FE0F, the emoji presentation selector.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// assert!(Utf8Char::from_parts("\u{fe0f}".as_bytes(), 0).is_emoji_variation_selector());
+    /// assert!(!Utf8Char::from_parts("\u{fe0e}".as_bytes(), 0).is_emoji_variation_selector());
+    /// assert!(!Utf8Char::from_parts("a\u{fe0f}".as_bytes(), 1).is_emoji_variation_selector());
+    /// ```
     pub fn is_emoji_variation_selector(&self) -> bool {
         self.as_bytes() == EMOJI_VARIATION_SELECTOR
     }
     /// Whether the complete declared sequence is U+3164, the Hangul filler used by terminal width rules.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Utf8Char;
+    ///
+    /// assert!(Utf8Char::from_parts("\u{3164}".as_bytes(), 2).is_hangul_filler());
+    /// assert!(!Utf8Char::from_byte(b' ').is_hangul_filler());
+    /// assert!(!Utf8Char::from_parts("a\u{3164}".as_bytes(), 2).is_hangul_filler());
+    /// ```
     pub fn is_hangul_filler(&self) -> bool {
         self.as_bytes() == HANGUL_FILLER
     }
@@ -304,6 +674,21 @@ impl From<u8> for Utf8Char {
 }
 
 /// The first code point, including glibc's extended UTF-8 range, excluding NUL and surrogates.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::utf8::decode_codepoint;
+///
+/// assert_eq!(decode_codepoint("é!".as_bytes()), Some(0xe9));
+/// assert_eq!(decode_codepoint(b"\xfd\xbf\xbf\xbf\xbf\xbf"), Some(0x7fff_ffff));
+/// assert_eq!(decode_codepoint(b""), None);
+/// assert_eq!(decode_codepoint(b"\0"), None);
+/// assert_eq!(decode_codepoint(b"\xe4\xb8"), None);
+/// assert_eq!(decode_codepoint(b"\xc2A"), None);
+/// assert_eq!(decode_codepoint(b"\xe0\x80\x80"), None);
+/// assert_eq!(decode_codepoint(b"\xed\xa0\x80"), None);
+/// ```
 pub fn decode_codepoint(bytes: &[u8]) -> Option<u32> {
     let (&first, rest) = bytes.split_first()?;
     let (length, minimum) = match first {
@@ -337,6 +722,20 @@ impl From<TextPiece> for Utf8Char {
 }
 
 /// Exactly one complete character, without consulting display-width overrides.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::utf8::single_codepoint;
+///
+/// assert_eq!(single_codepoint("é".as_bytes()), Some(0xe9));
+/// assert_eq!(single_codepoint(b"ab"), None);
+/// assert_eq!(single_codepoint("e\u{301}".as_bytes()), None);
+/// assert_eq!(single_codepoint(b""), None);
+/// assert_eq!(single_codepoint(b"\0"), None);
+/// assert_eq!(single_codepoint(b"\xff"), None);
+/// assert_eq!(single_codepoint(b"\xe4\xb8"), None);
+/// ```
 pub fn single_codepoint(name: &[u8]) -> Option<u32> {
     let character = Utf8Char::from(TextPieces::new(name).next()?);
     if character.len() != name.len() {

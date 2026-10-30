@@ -24,12 +24,12 @@ src/mux/session/session.rs	tio
 src/mux/session/sessions.rs	tio
 # 2026-10-17 B5a: the same termios identifier moved with spawn_context.rs to the command context.
 src/command/spawn/spawn_context.rs	tio
-src/platform/base64.rs	fo
+crates/soma-text/src/base64.rs	fo
 src/platform/fnmatch.rs	ba
 # Parser test input: a truncated `infinity` must not read as a number.
-src/text/float.rs	infinit
+crates/soma-text/src/float.rs	infinit
 src/process/pane/pane_spawn_data.rs	tio
-src/tty/terminfo/database.rs	descriptio
+crates/soma-terminfo/src/database.rs	descriptio
 src/tty/term.rs	KEND
 src/tty/term.rs	RIN
 src/tty/client_tty/tty_command.rs	RIN

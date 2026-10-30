@@ -8,8 +8,8 @@ use crate::text::vis::{VisFlags, strnvis};
 use crate::tty::TermId;
 use crate::tty::client_terminal::ClientTerminal;
 use crate::tty::features::{TERM_FEATURES, TerminalFeatures, feature_bit, tty_get_features};
-use crate::tty::terminfo::load;
-use crate::tty::terminfo::tparm::{Param, Variables};
+use crate::terminfo::{LoadError, load};
+use crate::terminfo::tparm::{Param, Variables};
 use crate::tty::tty_state::TtyState;
 use bstr::BString;
 
@@ -690,7 +690,7 @@ impl TermCaps {
 
     /// Reads the client's terminfo entry into ordered `name=value` identify payloads.
     pub fn identify_capabilities(name: &[u8]) -> Result<Vec<BString>> {
-        let database = load(name)?;
+        let database = load(name).map_err(load_failure)?;
         let mut capabilities = Vec::with_capacity(TERM_CAPABILITY_COUNT);
         for definition in &TERM_CAPABILITIES {
             let key = definition.name;
@@ -740,7 +740,7 @@ impl TermCaps {
         params: &[Param<'_>],
         output: &mut Vec<u8>,
     ) {
-        if crate::tty::terminfo::tparm::expand_into(variables, self.string(code), params, output).is_none() {
+        if crate::terminfo::tparm::expand_into(variables, self.string(code), params, output).is_none() {
             crate::log_debug!("could not expand {}", LogBytes::new(capability_name(code)));
         }
     }
@@ -1076,6 +1076,23 @@ static TERM_CAPABILITIES: [TermCapDefinition; TERM_CAPABILITY_COUNT] = [
     flag("XT"),
 ];
 
+/// The error tmux reports to the user when the client's terminfo entry cannot be loaded.
+fn load_failure(error: LoadError) -> TtyError {
+    match error {
+        LoadError::Hardcopy {
+            name,
+        } => TtyError::TerminfoHardcopy {
+            name,
+        },
+        LoadError::Missing {
+            name,
+        } => TtyError::TerminfoMissing {
+            name,
+        },
+        LoadError::NoDatabase => TtyError::TerminfoNoDatabase,
+    }
+}
+
 /// The capability code named exactly `name`.
 fn capability_code(name: &[u8]) -> Option<TtyCode> {
     TtyCode::all().find(|&code| capability_name(code) == name)
@@ -1352,6 +1369,27 @@ const DESCRIBED_STRING_SIZE: usize = 128;
 #[cfg(test)]
 mod tests {
     use super::{TERM_CAPABILITY_COUNT, TtyCode};
+
+    #[test]
+    fn reusable_expansion_preserves_variables_truncation_and_rejection() {
+        use crate::terminfo::tparm::{Param, Variables, expand_into};
+
+        let variables = Variables::default();
+        let mut output = Vec::with_capacity(128);
+        let pointer = output.as_ptr();
+        let before = crate::process::test_support::allocation_stats::count();
+        assert_eq!(expand_into(&variables, b"%p1%PZ%gZ%d", &[Param::Number(73)], &mut output), Some(()));
+        assert_eq!(output, b"73");
+        assert_eq!(expand_into(&variables, b"a%p1%cb%gZ%d", &[Param::Number(256)], &mut output), Some(()));
+        assert_eq!(output, b"a");
+        assert_eq!(expand_into(&variables, b"%p1%PZ%p2%d", &[Param::Number(7)], &mut output), None);
+        assert!(output.is_empty());
+        assert_eq!(expand_into(&variables, b"%gZ%d", &[], &mut output), Some(()));
+        assert_eq!(output, b"73");
+        assert_eq!(crate::process::test_support::allocation_stats::count() - before, 0);
+        assert_eq!(output.as_ptr(), pointer);
+    }
+
 
     mod retirement {
         use crate::app::core::test_support::test_core;
@@ -2138,7 +2176,7 @@ mod tests {
         use crate::tty::features::{
             TerminalFeatures, tty_feature_present, tty_get_features, tty_parse_features,
         };
-        use crate::tty::terminfo::tparm::{Param, Variables};
+        use crate::terminfo::tparm::{Param, Variables};
 
         use crate::server::client_terminal::create_term;
         use crate::tty::term::TermCaps;

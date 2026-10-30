@@ -1,0 +1,24 @@
+[package]
+name = "soma-terminfo"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Byte-preserving terminfo lookup, typed capability queries and ncurses-compatible parameter expansion"
+readme = "README.md"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+soma-text.workspace = true
+terminfokit.workspace = true
+bstr.workspace = true
+rustix.workspace = true
+
+[dev-dependencies]
+soma-test-harness.workspace = true
+
+[lints]
+workspace = true

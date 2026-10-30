@@ -725,11 +725,11 @@ dependencies = [
  "soma-app",
  "soma-runtime",
  "soma-slots",
+ "soma-terminfo",
+ "soma-text",
  "soma-tmux-ipc",
  "soma-tmux-transport",
- "terminfokit",
  "tokio",
- "unicode-width",
  "usdt",
  "xerror",
 ]
@@ -1124,6 +1124,25 @@ name = "soma-slots"
 version = "0.1.0"
 
 [[package]]
+name = "soma-terminfo"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "rustix",
+ "soma-test-harness",
+ "soma-text",
+ "terminfokit",
+]
+
+[[package]]
+name = "soma-test-harness"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "rustix",
+]
+
+[[package]]
 name = "soma-text"
 version = "0.1.0"
 dependencies = [
@@ -1161,8 +1180,8 @@ dependencies = [
  "soma-mux",
  "soma-platform",
  "soma-runtime",
+ "soma-terminfo",
  "soma-text",
- "terminfokit",
  "tokio",
 ]
 
@@ -1210,11 +1229,11 @@ dependencies = [
  "smallvec",
  "soma-runtime",
  "soma-slots",
+ "soma-terminfo",
+ "soma-text",
  "soma-tmux-ipc",
  "soma-tmux-transport",
- "terminfokit",
  "tokio",
- "unicode-width",
  "usdt",
  "xerror",
 ]

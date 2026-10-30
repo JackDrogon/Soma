@@ -11,7 +11,7 @@ use soma_platform::{fatalx, log_debug};
 use soma_process::process;
 use soma_resource_probe::resource_probe;
 use soma_runtime as runtime;
-use soma_text::text;
+use soma_text as text;
 
 #[path = "mod.rs"]
 pub mod mux;

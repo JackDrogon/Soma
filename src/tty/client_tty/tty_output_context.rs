@@ -5,7 +5,7 @@ use crate::kernel::colour::{Colour, ThemeColour};
 use crate::kernel::theme::ClientTheme;
 use crate::platform::log::LogBytes;
 use crate::tty::TTY_BLOCK_INTERVAL;
-use crate::tty::terminfo::tparm::Variables;
+use crate::terminfo::tparm::Variables;
 use crate::tty::tty_state::TtyState;
 use std::cell::RefCell;
 use std::fs::File;

@@ -19,7 +19,7 @@ use soma_process::process;
 use soma_queue::queue;
 use soma_runtime as runtime;
 use soma_server::server;
-use soma_text::text;
+use soma_text as text;
 use soma_tty::tty;
 use soma_ui::ui;
 

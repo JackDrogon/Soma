@@ -160,7 +160,7 @@ mod tests {
         use super::*;
         use crate::kernel::client_flags::ClientFlags;
         use crate::tty::term::TermCaps;
-        use crate::tty::terminfo::tparm::Variables;
+        use crate::terminfo::tparm::Variables;
 
         /// Given a UTF-8 client without forced ACS, known drawings use UTF-8 and unknown bytes stay unmapped.
         #[test]

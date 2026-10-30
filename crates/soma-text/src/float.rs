@@ -7,6 +7,22 @@ use super::is_c_space;
 /// `run-shell -d` delays: leading white space, a sign, then a decimal or hexadecimal float, `inf`/`infinity` or
 /// `nan` with an optional `(n-char-sequence)`, in the C locale. Empty input reads as 0, as it did in tmux,
 /// where `strtod` converted nothing and still stopped at the end.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::parse_c_float;
+///
+/// assert_eq!(parse_c_float(b" \t-0x1.8p+2"), Some(-6.0));
+/// assert_eq!(parse_c_float(b""), Some(0.0));
+/// assert_eq!(parse_c_float(b"2.5 "), None);
+/// assert_eq!(parse_c_float(b"1e+"), None);
+/// assert!(
+///     parse_c_float(b"nan(tag)")
+///         .unwrap()
+///         .is_nan()
+/// );
+/// ```
 pub fn parse_c_float(bytes: &[u8]) -> Option<f64> {
     let space = bytes
         .iter()
@@ -125,6 +141,17 @@ fn float_length(bytes: &[u8], hexadecimal: bool) -> Option<usize> {
 
 /// The value of a hexadecimal float's digits after `0x`, rounded to nearest even as C does; `digits` are
 /// hexadecimal digits with at most one point, then an optional `p` exponent.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::hex_float_magnitude;
+///
+/// assert_eq!(hex_float_magnitude(b"1.8p+2"), 6.0);
+/// assert_eq!(hex_float_magnitude(b"1.00000000000008"), 1.0); // Halfway rounds to even.
+/// assert_eq!(hex_float_magnitude(b"1p-1074").to_bits(), 1); // Smallest subnormal.
+/// assert_eq!(hex_float_magnitude(b"1p-1075"), 0.0);
+/// ```
 pub fn hex_float_magnitude(digits: &[u8]) -> f64 {
     let (mantissa, exponent) = match digits
         .iter()

@@ -3,11 +3,12 @@ name = "soma-text"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+description = "Byte-preserving text codecs, C-style number parsing, UTF-8 storage and display-width operations"
+readme = "README.md"
+publish = false
 
-# Unit tests run in the root package's `unit` target, which compiles the whole tree as one crate.
 [lib]
-path = "lib.rs"
-test = false
+path = "src/lib.rs"
 bench = false
 
 [dependencies]

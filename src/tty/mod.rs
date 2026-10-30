@@ -7,7 +7,6 @@ pub mod keys;
 pub mod term;
 mod term_id;
 pub mod terminal_key_input;
-pub mod terminfo;
 pub mod tty_state;
 
 use std::time::Duration;

@@ -26,7 +26,7 @@ use super::terminal_modes::{set_nonblocking, terminal_size};
 use crate::platform::apply_termios;
 use crate::runtime::QuiescingLease;
 use crate::runtime::flow::{IoTaskExit, ResourceEpoch, ResourceFlowProducer, TerminalCause};
-use crate::tty::terminfo::tparm::{Param, Variables, expand};
+use crate::terminfo::tparm::{Param, Variables, expand};
 use crate::tty::tty_state::TtyState;
 
 const TTY_RAW_ATTEMPTS: usize = 5;

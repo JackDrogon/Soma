@@ -6,11 +6,23 @@
 //! the ASCII ones: tmux runs with a UTF-8 `LC_CTYPE`, where no byte above 0x7f
 //! is graphic, so the old `<ctype.h>` lookups reduce to these ranges.
 
-use crate::text::c_string_bytes;
+use crate::c_string_bytes;
 use bitflags::bitflags;
 
 bitflags! {
     /// OpenBSD `vis(3)` encoding rules; flags combine without changing their fixed bit values.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::vis::{VisFlags, strvisx_into};
+    ///
+    /// let flags = VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL;
+    /// assert_eq!(flags.bits(), 0x1a);
+    /// let mut encoded = Vec::new();
+    /// strvisx_into(&mut encoded, b"a\tb\n", flags);
+    /// assert_eq!(encoded, b"a\\tb\\n");
+    /// ```
     #[derive(Clone, Copy)]
     pub struct VisFlags: i32 {
         const OCTAL = 0x1;
@@ -140,6 +152,17 @@ fn encode(c: u8, flags: VisFlags, next: u8) -> Encoded {
 /// Encodes every byte of `src`, appending to an existing buffer, so a caller that builds a
 /// larger record encodes in place instead of through a temporary.
 /// Port of `strvisx()` without a trailing terminator; embedded NUL is encoded rather than ending input.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::vis::{VisFlags, strvisx_into};
+///
+/// let mut encoded = b"record: ".to_vec();
+/// strvisx_into(&mut encoded, b"\x001\xff", VisFlags::CSTYLE | VisFlags::OCTAL);
+/// // The NUL needs three octal digits before `1` to keep the escape unambiguous.
+/// assert_eq!(encoded, b"record: \\0001\\377");
+/// ```
 pub fn strvisx_into(out: &mut Vec<u8>, src: &[u8], flags: VisFlags) {
     out.reserve(src.len());
     // `windows` would miss the last byte; pairing with the shifted tail keeps
@@ -167,6 +190,18 @@ pub(crate) fn vis_into(out: &mut Vec<u8>, c: u8, flags: VisFlags, next: u8) {
 /// Returns the bytes that fit (without the terminator) and the C return
 /// value: the full encoded length when the output was truncated, else the
 /// written length. The C quirk that a one-byte buffer reports 0 is kept.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::vis::{VisFlags, strnvis};
+///
+/// let flags = VisFlags::CSTYLE | VisFlags::TAB;
+/// assert_eq!(strnvis(b"a\tb", 5, flags), (b"a\\tb".to_vec(), 4));
+/// assert_eq!(strnvis(b"a\tb", 3, flags), (b"a".to_vec(), 4)); // Never splits an escape.
+/// assert_eq!(strnvis(b"ab", 1, flags), (Vec::new(), 0));
+/// assert_eq!(strnvis(b"ab\0hidden", 8, flags), (b"ab".to_vec(), 2));
+/// ```
 #[must_use]
 pub fn strnvis(src: &[u8], size: usize, flags: VisFlags) -> (Vec<u8>, usize) {
     let src = c_string_bytes(src);

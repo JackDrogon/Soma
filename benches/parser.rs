@@ -45,8 +45,8 @@ mod resource_probe;
 use soma_runtime as runtime;
 #[path = "../src/server/mod.rs"]
 mod server;
-#[path = "../src/text/mod.rs"]
-mod text;
+use soma_terminfo as terminfo;
+use soma_text as text;
 use soma_tmux_transport as tmux_transport;
 #[path = "../src/tty/mod.rs"]
 mod tty;

@@ -1,12 +1,33 @@
 use super::decode_codepoint;
 
 /// Each component of a stored combining sequence, stopping at malformed or truncated bytes.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::utf8::Codepoints;
+///
+/// let components: Vec<_> = Codepoints::new("e\u{301}".as_bytes()).collect();
+/// assert_eq!(components, [(b"e".as_slice(), 0x65), ("\u{301}".as_bytes(), 0x301)]);
+/// ```
 pub struct Codepoints<'a> {
     rest: &'a [u8],
 }
 
 impl<'a> Codepoints<'a> {
     /// Borrows bytes for code-point iteration without validating them eagerly; malformed input stops iteration.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::Codepoints;
+    ///
+    /// let mut points = Codepoints::new(b"\0A\xe4");
+    /// assert_eq!(points.next(), Some((b"\0".as_slice(), 0)));
+    /// assert_eq!(points.next(), Some((b"A".as_slice(), 0x41)));
+    /// assert_eq!(points.next(), None);
+    /// assert_eq!(Codepoints::new(b"\xc2A ").next(), None);
+    /// ```
     pub fn new(bytes: &'a [u8]) -> Self {
         Self {
             rest: bytes,
@@ -51,6 +72,17 @@ impl<'a> Iterator for Codepoints<'a> {
 }
 
 /// Classifies the fixed code point set used by `utf8_has_whitespace()`, independently of locale.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::utf8::is_whitespace;
+///
+/// assert!(is_whitespace(0x3000));
+/// assert!(is_whitespace(0x85));
+/// assert!(!is_whitespace(0x200b));
+/// assert!(!is_whitespace(u32::from('x')));
+/// ```
 #[inline]
 pub const fn is_whitespace(codepoint: u32) -> bool {
     matches!(codepoint, 0x09..=0x0d | 0x20 | 0x85 | 0xa0 | 0x1680 | 0x2000..=0x200a

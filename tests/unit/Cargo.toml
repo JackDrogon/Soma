@@ -25,9 +25,9 @@ regex.workspace = true
 rustix.workspace = true
 signal-hook-registry.workspace = true
 smallvec.workspace = true
-terminfokit.workspace = true
+soma-terminfo.workspace = true
+soma-text.workspace = true
 tokio.workspace = true
-unicode-width.workspace = true
 usdt = { workspace = true, optional = true }
 xerror.workspace = true
 soma-slots.workspace = true

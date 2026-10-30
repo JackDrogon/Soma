@@ -21,7 +21,7 @@ use soma_queue::queue;
 use soma_resource_probe::resource_probe;
 use soma_runtime as runtime;
 use soma_server::server;
-use soma_text::text;
+use soma_text as text;
 use soma_tmux_transport as tmux_transport;
 use soma_tty::tty;
 use soma_ui::ui;

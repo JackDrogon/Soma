@@ -9,7 +9,8 @@ use soma_mux::mux;
 use soma_platform::platform;
 use soma_platform::{fatalx, log_debug};
 use soma_runtime as runtime;
-use soma_text::text;
+use soma_terminfo as terminfo;
+use soma_text as text;
 
 #[path = "mod.rs"]
 pub mod tty;

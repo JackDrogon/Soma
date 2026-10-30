@@ -23,7 +23,7 @@ bitflags.workspace = true
 bstr.workspace = true
 rustix.workspace = true
 smallvec.workspace = true
-terminfokit.workspace = true
+soma-terminfo.workspace = true
 tokio.workspace = true
 
 [lints]

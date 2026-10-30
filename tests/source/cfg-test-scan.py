@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""List `#[cfg(test)]` attributes in production code, classified by what they gate.
+"""List test-only `cfg` attributes in production code, classified by what they gate.
+
+A test-only gate is `#[cfg(test)]` or the fixture form `#[cfg(any(test, feature = "test-support"))]` (other crates' tests
+reach a crate's fixtures through that feature), optionally inside `all(<cfg>, …)`.
 
 Usage: scan.py <tree-root>   → TSV on stdout: file, line, kind, gated line
 kind: module (a `mod` item — test module or test-support module), item (a whole fn/impl/struct/const/use…),
 inline (field, struct-literal field, match arm, statement, expression: test-only code inside an implementation).
-Bodies of `#[cfg(test)] mod x { … }` and files declared by `#[cfg(test)] mod x;` are test code and are skipped.
+Bodies of gated `mod x { … }` and files declared by gated `mod x;` are test code and are skipped.
 Brace counting ignores strings/comments; good enough for a census, not for a parser.
 """
 import pathlib
@@ -15,6 +18,13 @@ ITEM = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?(unsafe\s+)?(const\s+)?(async\s+)?"
                   r"(fn|impl|struct|enum|union|trait|type|const|static|use|macro_rules!|extern)\b")
 MOD = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?mod\s+(\w+)")
 ATTR = re.compile(r"^\s*#\[")
+TEST_GATE = r'(?:test|any\(test, feature = "test-support"\))'
+TEST_CFG = re.compile(rf"^#\[cfg\((?:{TEST_GATE}|all\(\w+, {TEST_GATE}\))\)\]")
+
+
+def is_test_cfg(line):
+    """Whether `line` is an attribute that compiles what follows only for tests or test fixtures."""
+    return TEST_CFG.match(line.strip()) is not None
 
 
 def gated_line(lines, index):
@@ -33,12 +43,12 @@ def rust_sources(root):
 
 
 def test_module_files(root):
-    """Files that are whole test modules (`#[cfg(test)] mod name;`)."""
+    """Files that are whole test modules (a test-gated `mod name;`)."""
     files = set()
     for path in rust_sources(root):
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         for index, line in enumerate(lines):
-            if not line.strip().startswith("#[cfg(test)]"):
+            if not is_test_cfg(line):
                 continue
             follow = gated_line(lines, index)
             match = MOD.match(lines[follow]) if follow < len(lines) else None
@@ -59,7 +69,7 @@ def scan(root):
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         index = 0
         while index < len(lines):
-            if not lines[index].strip().startswith("#[cfg(test)]"):
+            if not is_test_cfg(lines[index]):
                 index += 1
                 continue
             follow = gated_line(lines, index)

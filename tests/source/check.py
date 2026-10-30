@@ -42,6 +42,10 @@ BOUNDARY_PORTS = {
 # root), error-deps (kernel's error module), crate-manifest (reads Cargo metadata for every member instead) and
 # bare-std-result (about kernel's `Result` alias), because crates are not contexts and cannot see kernel.
 SOURCE_TREES = ("src", "crates")
+# Crates that are test code throughout: only test builds reach them (crate-manifest's `harness-edge`), so the rules
+# that read `production_sources` skip them as they skip `test_support.rs`, and the unsafe census counts their lines as
+# test code. The scanner scripts read them like any `test_support.rs` file.
+TEST_ONLY_TREES = ("crates/soma-test-harness",)
 SCANNERS = {
     "c-scalars": ("c-scalars.py", *SOURCE_TREES),
     "c-enum-newtypes": ("c-enum-newtypes.py", *SOURCE_TREES),
@@ -51,7 +55,8 @@ SCANNERS = {
     "test-backdoors": ("test-backdoor-scan.py", *SOURCE_TREES),
     "prefixed-free-fns": ("prefixed-free-fns.py", *SOURCE_TREES),
     "dead-fns": ("dead-fns.py", *SOURCE_TREES),
-    "unsafe-allowlist": ("unsafe-lines.py", *SOURCE_TREES, "--files", "1000000"),
+    "unsafe-allowlist": ("unsafe-lines.py", *SOURCE_TREES, "--files", "1000000",
+                         *(arg for tree in TEST_ONLY_TREES for arg in ("--test-tree", tree))),
 }
 FOR_TEST_NAME = re.compile(r"\b(?:[A-Za-z_][A-Za-z_0-9]*)?_for_test[A-Za-z_0-9]*\b")
 PATH_ATTRIBUTE = re.compile(r'#\s*\[\s*path\s*=\s*"[^"\n]*"\s*\]')
@@ -73,13 +78,13 @@ USE_DECLARATION = re.compile(r"(?<![\w#])use\b\s*([^;]+);")
 TEST_MOD_OPEN = re.compile(r"^(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{")
 
 # Target ownership from plans/ddd-architecture.md §3.1 and §7: every top-level `src/` directory is one context
-# (and one crate), and the binary root and the unit-test crate root belong to app. `.rs` entries are exact files,
+# (and one crate), and the binary root and the dead-code check root belong to app. `.rs` entries are exact files,
 # trailing `/` entries are directories.
 CONTEXT_PREFIXES = tuple(sorted((
     ("src/unit.rs", "app"), ("src/main.rs", "app"),
     *((f"src/{context}/", context) for context in (
         "app", "command", "config", "control", "events", "format", "mux",
-        "platform", "process", "ui", "kernel", "buffer", "emulator", "server", "client", "tty", "text",
+        "platform", "process", "ui", "kernel", "buffer", "emulator", "server", "client", "tty",
         "language", "parser", "queue", "connection", "deadline", "resource_probe",
     )),
 ), key=lambda entry: len(entry[0]), reverse=True))
@@ -91,11 +96,13 @@ CONTEXT_PREFIXES = tuple(sorted((
 # says who may use it. The deadline owners/kinds and the internal resource probe recorder sit directly above it.
 # docs/transport-extraction-design.md: the tmux transport is likewise the standalone crate `soma-tmux-transport`
 # (`TRANSPORT_PACKAGE`), and `tmux_transport` stays as its edge label.
+# docs/text-terminfo-extraction-design.md §3.2: the pure text tools are the standalone crate `soma-text` (`TEXT_PACKAGE`);
+# `text` stays as the edge label every context gets. §3.4: terminfo is the standalone crate `soma-terminfo`
+# (`TERMINFO_PACKAGE`), used by tty only; `terminfo` is its edge label.
 INFRASTRUCTURE = {"platform", "runtime", "process", "deadline", "resource_probe"}
 DOMAIN = {"mux", "emulator", "config", "buffer"}
 APPLICATION_BASE = DOMAIN | INFRASTRUCTURE | {"kernel"}
 ALLOWED_DEPS = {
-    "text": set(),
     "kernel": set(),
     "platform": {"kernel"},
     "deadline": {"kernel", "runtime"},
@@ -122,7 +129,7 @@ ALLOWED_DEPS = {
     "server": APPLICATION_BASE | {"client", "ui", "events", "format", "tty", "queue", "control", "language",
                "tmux_transport"},
     "ui": APPLICATION_BASE | {"client", "tty", "format", "events", "language", "parser", "queue"},
-    "tty": APPLICATION_BASE,
+    "tty": APPLICATION_BASE | {"terminfo"},
     "control": APPLICATION_BASE | {"client", "events", "format", "queue"},
     "format": APPLICATION_BASE | {"client", "queue"},
     # M-APP MA-1 (design/context/app.md §0 item 3, 订正 3): events reads client storage directly (key validation, current-item rule,
@@ -132,44 +139,60 @@ ALLOWED_DEPS = {
     # calls the client, server, control and command operations directly; it is a tmux protocol endpoint.
     "connection": APPLICATION_BASE | {"command", "server", "client", "control", "events", "tmux_transport"},
 }
-# Pure text tools are available to every other context, without granting text any internal dependency.
+# Pure text tools are available to every context; text itself depends on no Soma package (`STANDALONE_DEPS`).
 for context, targets in ALLOWED_DEPS.items():
-    if context != "text":
-        ALLOWED_DEPS[context] = targets | {"text"}
-ALLOWED_DEPS["app"] = set(ALLOWED_DEPS) | {"runtime", "tmux_transport"}
+    ALLOWED_DEPS[context] = targets | {"text"}
+ALLOWED_DEPS["app"] = set(ALLOWED_DEPS) | {"runtime", "tmux_transport", "text"}
 # Every `src/` crate root says `use soma_runtime as runtime;`, so `crate::runtime::…` in a context names the standalone
-# runtime crate; layer-deps resolves that root path to the `runtime` edge label. The transport's users likewise say
-# `use soma_tmux_transport as tmux_transport;`.
-CRATE_ROOT_ALIASES = {"crate::runtime": "runtime", "crate::tmux_transport": "tmux_transport"}
+# runtime crate; layer-deps resolves that root path to the `runtime` edge label. The transport's, text's and
+# terminfo's users likewise say `use soma_tmux_transport as tmux_transport;`, `use soma_text as text;` and
+# `use soma_terminfo as terminfo;`.
+CRATE_ROOT_ALIASES = {"crate::runtime": "runtime", "crate::tmux_transport": "tmux_transport", "crate::text": "text",
+                      "crate::terminfo": "terminfo"}
 RUNTIME_PACKAGE = "soma-runtime"
 RUNTIME_USERS = {context for context, targets in ALLOWED_DEPS.items() if "runtime" in targets}
 TRANSPORT_PACKAGE = "soma-tmux-transport"
 TRANSPORT_USERS = {context for context, targets in ALLOWED_DEPS.items() if "tmux_transport" in targets}
+TEXT_PACKAGE = "soma-text"
+TEXT_USERS = {context for context, targets in ALLOWED_DEPS.items() if "text" in targets}
+TERMINFO_PACKAGE = "soma-terminfo"
+TERMINFO_USERS = {context for context, targets in ALLOWED_DEPS.items() if "terminfo" in targets}
 
 # docs/tmux-ipc-design.md §1, §6: only the tmux transport and the two ends may depend on and name the tmux private
 # protocol.
 TMUX_IPC_USERS = {"tmux_transport", "client", "server", "app", "connection"}
 # Within app only the process roles and the driver are endpoints; its other files compose or provide fixtures.
 ENDPOINT_APP_FILES = ("src/app/driver.rs", "src/app/role/")
-# Workspace members outside the context matrix: the tmux protocol crate (no dependencies at all) and the two crates
-# that compile the whole tree (the binary package and the unit-test crate), which may use every context.
+# Workspace members outside the context matrix: the tmux protocol crate (no dependencies at all) and the two packages
+# that reach the whole tree (the binary package and the dead-code check soma-unit), which may use every context.
 PROTOCOL_PACKAGE = "soma-tmux-ipc"
 # Standalone crates under `crates/`, outside the context matrix: each lists the contexts that may depend on it
 # (`runtime` there means `soma-runtime`) and, in `STANDALONE_DEPS`, the only packages it may depend on itself.
 # `soma-slots` is the generational slot storage below kernel and runtime (docs/runtime-extraction-design.md §3.1);
 # other contexts reach it through `kernel::slots`. `soma-runtime` depends on external crates and `soma-slots` only (§1).
 # `soma-tmux-transport` sits on the runtime and the protocol crate, and logs through the `log` facade.
+# `soma-text` is the bottom of every context and depends on external crates only. `soma-terminfo` (the client-side
+# terminfo reader and `tparm`) sits on text and the `terminfokit` decoder, and opens candidates with rustix's
+# `O_NONBLOCK`. `soma-test-harness` holds the test-process tools (docs/test-placement-design.md §4): every package's
+# tests may use it, so no policy lists it as a dependency, and `harness-edge` keeps it out of every build.
+HARNESS_PACKAGE = "soma-test-harness"
 STANDALONE_PACKAGES = {
     PROTOCOL_PACKAGE: TMUX_IPC_USERS,
     "soma-slots": {"kernel", "runtime"},
     RUNTIME_PACKAGE: RUNTIME_USERS,
     TRANSPORT_PACKAGE: TRANSPORT_USERS,
+    TEXT_PACKAGE: TEXT_USERS,
+    TERMINFO_PACKAGE: TERMINFO_USERS,
+    HARNESS_PACKAGE: set(ALLOWED_DEPS),
 }
 STANDALONE_DEPS = {
     PROTOCOL_PACKAGE: set(),
     "soma-slots": set(),
     RUNTIME_PACKAGE: {"soma-slots", "nix", "rustix", "signal-hook-registry", "tokio", "usdt"},
     TRANSPORT_PACKAGE: {RUNTIME_PACKAGE, PROTOCOL_PACKAGE, "log", "rustix", "tokio"},
+    TEXT_PACKAGE: {"bitflags", "unicode-width"},
+    TERMINFO_PACKAGE: {TEXT_PACKAGE, "terminfokit", "bstr", "rustix"},
+    HARNESS_PACKAGE: {"nix", "rustix"},
 }
 WHOLE_TREE_PACKAGES = {"soma", "soma-unit"}
 
@@ -314,7 +337,7 @@ def normalize(rule, output):
                 raise ValueError(f"invalid scanner finding: {line}")
             found.add(line)
         elif rule == "crate-manifest":
-            if not re.fullmatch(r"\w+\t(?:manifest-edge|import-mismatch)\t\w+", line):
+            if not re.fullmatch(r"\w+\t(?:manifest-edge|import-mismatch|harness-edge)\t\w+", line):
                 raise ValueError(f"invalid scanner finding: {line}")
             found.add(line)
         elif rule == "port-shape":
@@ -524,8 +547,10 @@ def scan_crate_manifest(root):
     `crate::<ctx>::…`. Findings: `<ctx>\tmanifest-edge\t<dep>` (outside the matrix) and `<ctx>\timport-mismatch\t<dep>`
     (declared but not imported, or imported but not declared). Standalone crates are outside the matrix: only their
     listed users may declare one (`<ctx>\tmanifest-edge\tsoma_tmux_ipc`), and each declares only what `STANDALONE_DEPS`
-    grants it (`soma_runtime\tmanifest-edge\t<dep>`). A member outside the policy, a missing context or a missing crate
-    root raises (ERROR).
+    grants it (`soma_runtime\tmanifest-edge\t<dep>`). Any member's tests may use `soma-test-harness`, but only test builds
+    may reach it: as a dev-dependency, or as an optional dependency that the member's own `test-support` feature alone
+    enables (`<ctx>\tharness-edge\tsoma_test_harness`, with the package name for members that are not contexts,
+    whole-tree packages included). A member outside the policy, a missing context or a missing crate root raises (ERROR).
     """
     def context_of(package):
         """The context a `soma-<ctx>` package compiles (`soma-tmux-transport` → `tmux_transport`), else None."""
@@ -533,16 +558,34 @@ def scan_crate_manifest(root):
             return None
         return package.removeprefix("soma-").replace("-", "_")
 
+    def test_build_only(package, dependency):
+        """Whether `dependency` reaches only the package's test builds or other packages' tests through `test-support`.
+
+        An optional dependency is enabled by every feature that names it (`dep:x`, `x`, or `x/feature`; `x?/feature`
+        does not enable it); an implicit feature named after it counts as a second one."""
+        if dependency["kind"] == "dev":
+            return True
+        if dependency["kind"] is not None or not dependency["optional"]:
+            return False
+        crate = dependency["rename"] or dependency["name"]
+        enabling = {feature for feature, values in package["features"].items()
+                    if any(value in (f"dep:{crate}", crate) or value.startswith(f"{crate}/") for value in values)}
+        return enabling == {"test-support"}
+
     rows, seen = [], set()
     import_line = re.compile(r"^use (\w+)::(\w+);$", re.M)
     root_use = re.compile(r"^use (\w+)::", re.M)
     for package in cargo_metadata(root)["packages"]:
         name, dependencies = package["name"], package["dependencies"]
+        rows.extend(f"{context_of(name) or name.replace('-', '_')}\tharness-edge\t{HARNESS_PACKAGE.replace('-', '_')}"
+                    for dependency in dependencies
+                    if dependency["name"] == HARNESS_PACKAGE and not test_build_only(package, dependency))
         if name in WHOLE_TREE_PACKAGES:
             continue
         if name in STANDALONE_PACKAGES:
             rows.extend(f"{name.replace('-', '_')}\tmanifest-edge\t{dependency['name'].replace('-', '_')}"
-                        for dependency in dependencies if dependency["name"] not in STANDALONE_DEPS[name])
+                        for dependency in dependencies
+                        if dependency["name"] not in STANDALONE_DEPS[name] | {HARNESS_PACKAGE})
             continue
         context = context_of(name)
         if context not in ALLOWED_DEPS:
@@ -786,7 +829,8 @@ def test_module_spans(code, path):
 
 
 def production_sources(root, deadline, trees=("src",)):
-    """Shared DDD scan input: no test modules, conventional test files, or cfg(test) external module trees.
+    """Shared DDD scan input: no test modules, conventional test files, cfg(test) external module trees or test-only
+    crates (`TEST_ONLY_TREES`).
 
     Context rules read `src/` only; the readability rules pass `SOURCE_TREES`."""
     sources, test_roots = {}, set()
@@ -805,7 +849,8 @@ def production_sources(root, deadline, trees=("src",)):
     return {path.relative_to(root).as_posix(): code for path, code in sources.items()
             if not any(part in ("tests", "test_support") for part in path.relative_to(root).parts)
             and path.name not in ("tests.rs", "test_support.rs") and not path.name.endswith("_tests.rs")
-            and not any(path == test or path.is_relative_to(test) for test in test_roots)}
+            and not any(path == test or path.is_relative_to(test) for test in test_roots)
+            and not any(path.is_relative_to(root / tree) for tree in TEST_ONLY_TREES)}
 
 
 def crate_references(code):

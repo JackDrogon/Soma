@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Split `rg unsafe <src>` lines into production keyword, test-module, lint-attribute, comment and other lines.
 
-Usage: unsafe-lines.py [SRC_DIR] [--files N]
+Usage: unsafe-lines.py [SRC_DIR ...] [--files N] [--test-tree DIR ...]
 Test modules follow the census rule: a top-level `#[cfg(test)] [pub(..)] mod x {` up to the next line starting `}`.
 A shared fixture file `test_support.rs` (declared `#[cfg(test)]` by its parent) is test code throughout, the same
-exclusion `check.py` layer-deps uses.
+exclusion `check.py` layer-deps uses, and so is every file under a `--test-tree` (a crate only tests reach,
+`check.py`'s `TEST_ONLY_TREES`).
 """
+import argparse
 import collections
 import os
 import re
-import sys
 
 TEST_MOD_OPEN = re.compile(r"^(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{")
 KEYWORD = re.compile(r"\bunsafe\b")
@@ -26,9 +27,11 @@ def kind(stripped, code):
     return code if KEYWORD.search(STRING.sub('""', stripped)) else "other"
 
 
-def classify(path):
-    """Yields (category, line) for every line of `path` containing `unsafe`."""
-    fixture_file = os.path.basename(path) == "test_support.rs"
+def classify(path, test_trees=()):
+    """Yields (category, line) for every line of `path` containing `unsafe`; files under `test_trees` are test code."""
+    under_test_tree = any(os.path.commonpath([os.path.normpath(path), os.path.normpath(tree)]) == os.path.normpath(tree)
+                          for tree in test_trees)
+    fixture_file = os.path.basename(path) == "test_support.rs" or under_test_tree
     in_test = pending = False
     with open(path, encoding="utf-8", errors="replace") as source:
         for line in source:
@@ -52,9 +55,12 @@ def classify(path):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--") and not a.isdigit()]
-    roots = args or ["src"]
-    top = int(sys.argv[sys.argv.index("--files") + 1]) if "--files" in sys.argv else 0
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("roots", nargs="*", default=["src"])
+    parser.add_argument("--files", type=int, default=0, help="list the N files with most lines per category")
+    parser.add_argument("--test-tree", action="append", default=[], help="a directory whose files are test code")
+    arguments = parser.parse_args()
+    roots, top = arguments.roots, arguments.files
     totals = collections.Counter()
     by_file = {"production": collections.Counter(), "test": collections.Counter()}
     for root in roots:
@@ -64,7 +70,7 @@ def main():
                     continue
                 # Paths stay relative to the working directory (`src/…`, `crates/…`) so several trees never collide.
                 path = os.path.join(directory, name)
-                for category, _ in classify(path):
+                for category, _ in classify(path, arguments.test_tree):
                     totals[category] += 1
                     if category in by_file:
                         by_file[category][os.path.normpath(path)] += 1

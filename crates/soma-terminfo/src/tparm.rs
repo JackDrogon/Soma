@@ -42,12 +42,32 @@ const STACK_SIZE: usize = 20;
 const VARIABLE_COUNT: usize = 26;
 
 /// Uppercase `%P`/`%g` variables shared by every terminal of one role.
-pub(crate) type Variables = Cell<[i32; VARIABLE_COUNT]>;
+///
+/// # Examples
+///
+/// ```
+/// use soma_terminfo::tparm::{Param, Variables, expand};
+///
+/// let variables = Variables::default();
+/// assert_eq!(expand(&variables, b"%p1%PA", &[Param::Number(42)]), Some(Vec::new()));
+/// assert_eq!(expand(&variables, b"%gA%d", &[]).as_deref(), Some(b"42".as_slice()));
+/// ```
+pub type Variables = Cell<[i32; VARIABLE_COUNT]>;
 
 /// Caller-supplied numeric or borrowed byte-string parameter for one capability expansion.
 /// The analyzed format determines each parameter's required kind; no C varargs cross this boundary.
+///
+/// # Examples
+///
+/// ```
+/// use soma_terminfo::tparm::{Param, Variables, expand};
+///
+/// let params = [Param::Number(7), Param::String(b"raw\xff")];
+/// let output = expand(&Variables::default(), b"%p1%d:%p2%s", &params);
+/// assert_eq!(output.as_deref(), Some(b"7:raw\xff".as_slice()));
+/// ```
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Param<'a> {
+pub enum Param<'a> {
     Number(i32),
     String(&'a [u8]),
 }
@@ -128,14 +148,40 @@ impl<'a> Stack<'a> {
 /// a `%c` of a nonzero multiple of 256 cuts it short there.
 /// Successful interpretation updates the role-shared uppercase variables; lowercase variables
 /// are fresh for each call. Rejected signatures leave shared variables unchanged.
-pub(crate) fn expand(variables: &Variables, format: &[u8], params: &[Param<'_>]) -> Option<Vec<u8>> {
+///
+/// # Examples
+///
+/// ```
+/// use soma_terminfo::tparm::{Param, Variables, expand};
+///
+/// let variables = Variables::default();
+/// let output = expand(&variables, b"\x1b[%i%p1%d;%p2%dH", &[Param::Number(0), Param::Number(4)]);
+/// assert_eq!(output.as_deref(), Some(b"\x1b[1;5H".as_slice()));
+/// assert_eq!(expand(&variables, b"%p1%s", &[Param::Number(4)]), None);
+/// ```
+pub fn expand(variables: &Variables, format: &[u8], params: &[Param<'_>]) -> Option<Vec<u8>> {
     let mut output = Vec::new();
     expand_into(variables, format, params, &mut output)?;
     Some(output)
 }
 
 /// Replaces a caller-owned expansion buffer, retaining capacity even when a signature is rejected.
-pub(crate) fn expand_into(
+///
+/// # Examples
+///
+/// ```
+/// use soma_terminfo::tparm::{Param, Variables, expand_into};
+///
+/// let variables = Variables::default();
+/// let mut output = Vec::with_capacity(64);
+/// assert_eq!(expand_into(&variables, b"%p1%03d", &[Param::Number(7)], &mut output), Some(()));
+/// assert_eq!(output, b"007");
+/// let capacity = output.capacity();
+/// assert_eq!(expand_into(&variables, b"%p1%s", &[Param::Number(7)], &mut output), None);
+/// assert!(output.is_empty());
+/// assert_eq!(output.capacity(), capacity);
+/// ```
+pub fn expand_into(
     variables: &Variables,
     format: &[u8],
     params: &[Param<'_>],
@@ -632,7 +678,7 @@ fn advance(index: usize, amount: usize, limit: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use crate::tty::terminfo::tparm::{Param, Variables, analyze, expand, expand_into};
+    use crate::tparm::{Param, Variables, analyze, expand};
 
     mod parameter_origins {
         use super::*;
@@ -702,7 +748,7 @@ mod tests {
     }
 
     mod printf_bytes {
-        use crate::tty::terminfo::tparm::tests::{Param, Variables, expand};
+        use crate::tparm::tests::{Param, Variables, expand};
 
         const NUMBERS: [i32; 6] = [0, 1, -1, 42, i32::MIN, i32::MAX];
         const STRINGS: [&[u8]; 4] = [b"", b"a", b"abc", b"\x80\xffa"];
@@ -1127,24 +1173,6 @@ mod tests {
         assert!(expand(&variables, b"%p1%s", &[Param::Number(7)]).is_none());
         assert!(expand(&variables, b"%p1%d", &[Param::String(b"7")]).is_none());
         assert_expansion(b"%d,%d", &[Param::Number(3), Param::Number(7)], b"3,7");
-    }
-
-    #[test]
-    fn reusable_expansion_preserves_variables_truncation_and_rejection() {
-        let variables = Variables::default();
-        let mut output = Vec::with_capacity(128);
-        let pointer = output.as_ptr();
-        let before = crate::process::test_support::allocation_stats::count();
-        assert_eq!(expand_into(&variables, b"%p1%PZ%gZ%d", &[Param::Number(73)], &mut output), Some(()));
-        assert_eq!(output, b"73");
-        assert_eq!(expand_into(&variables, b"a%p1%cb%gZ%d", &[Param::Number(256)], &mut output), Some(()));
-        assert_eq!(output, b"a");
-        assert_eq!(expand_into(&variables, b"%p1%PZ%p2%d", &[Param::Number(7)], &mut output), None);
-        assert!(output.is_empty());
-        assert_eq!(expand_into(&variables, b"%gZ%d", &[], &mut output), Some(()));
-        assert_eq!(output, b"73");
-        assert_eq!(crate::process::test_support::allocation_stats::count() - before, 0);
-        assert_eq!(output.as_ptr(), pointer);
     }
 
     #[test]

@@ -6,6 +6,17 @@ pub(crate) const fn is_printable_ascii(byte: u8) -> bool {
 
 /// C `isspace` in the C and UTF-8 locales tmux runs under. Unlike
 /// [`u8::is_ascii_whitespace`] it includes the vertical tab.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::is_c_space;
+///
+/// assert!(is_c_space(0x0b));
+/// assert!(is_c_space(b'\n'));
+/// assert!(!is_c_space(0));
+/// assert!(!is_c_space(0xa0));
+/// ```
 #[inline]
 pub const fn is_c_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')

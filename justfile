@@ -99,7 +99,7 @@ ipc-boundary *args:
 # docs); their doctests run in `just test` (docs/slots-design.md §2.5)
 [group('quality')]
 doc-check:
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p soma-slots -p soma-tmux-ipc -p soma-runtime -p soma-tmux-transport --features soma-slots/test-support,soma-runtime/usdt-probes,soma-runtime/test-support,soma-tmux-transport/test-support
+    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p soma-slots -p soma-tmux-ipc -p soma-runtime -p soma-tmux-transport -p soma-text -p soma-terminfo -p soma-test-harness --features soma-slots/test-support,soma-runtime/usdt-probes,soma-runtime/test-support,soma-tmux-transport/test-support
 
 # Type-check the libraries (every context crate plus the unit-test crate's whole-tree lib), without test code:
 # the fast loop while editing, one line per diagnostic
@@ -273,7 +273,7 @@ test-quick *args:
 # Unit tests only (the `soma-unit` crate), in the default feature set (the sub-agent end gate)
 [group('test')]
 test-lib *args:
-    cargo nextest run --locked -p soma-unit -p soma-runtime -p soma-tmux-ipc -p soma-slots -p soma-tmux-transport --lib {{ args }}
+    cargo nextest run --locked -p soma-unit -p soma-runtime -p soma-tmux-ipc -p soma-slots -p soma-tmux-transport -p soma-text -p soma-terminfo -p soma-test-harness --lib {{ args }}
 
 # Run the tests with the plain libtest harness (fallback when nextest is missing)
 [group('test')]

@@ -6,7 +6,7 @@ use crate::emulator::input_effects::{InputEffect, InputEffects};
 use crate::emulator::input_notifications::InputNotice;
 use crate::emulator::screen_write::ScreenWriter;
 use crate::kernel::option_choices::{GetClipboard, SetClipboard};
-use crate::platform::base64::{b64_ntop, b64_pton};
+use crate::text::base64::{b64_ntop, b64_pton};
 use crate::platform::log::LogBytes;
 use crate::text::c_string_bytes;
 

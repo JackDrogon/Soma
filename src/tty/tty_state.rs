@@ -4,7 +4,7 @@ use std::rc::{Rc, Weak};
 
 use crate::tty::TermId;
 use crate::tty::term::TermRegistration;
-use crate::tty::terminfo::tparm::Variables;
+use crate::terminfo::tparm::Variables;
 
 /// Role-owned terminal diagnostics, debug log and shared parameter variables.
 /// Terminal IDs name list entries; they do not own terminal descriptors.

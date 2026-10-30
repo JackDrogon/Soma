@@ -14,7 +14,8 @@ mod language;
 mod parser;
 mod queue;
 mod resource_probe;
-mod text;
+use soma_terminfo as terminfo;
+use soma_text as text;
 // The runtime and the tmux transport are standalone crates with their own tests; the tree reaches them under their
 // old module names.
 use soma_runtime as runtime;

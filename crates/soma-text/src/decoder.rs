@@ -1,7 +1,7 @@
 //! OpenBSD `unvis(3)` byte decoding, adapted from tmux `compat/unvis.c`
 //! (Copyright (c) 1989, 1993 The Regents of the University of California).
 //!
-//! The inverse of [`crate::text::vis`]: backslash escapes (`\n`, `\M-x`, `\^x`, octal)
+//! The inverse of [`crate::vis`]: backslash escapes (`\n`, `\M-x`, `\^x`, octal)
 //! decode to one byte each; `\` + newline and `\$` decode to nothing.
 
 /// Where the decoder is inside one `vis(3)` encoding.
@@ -159,6 +159,17 @@ fn decode_into(out: &mut Vec<u8>, src: &[u8]) -> std::result::Result<(), SyntaxE
 ///
 /// The decoded text is never longer than `src`.
 /// Port of `strunvis()` over a byte slice; incomplete non-octal escapes at the end are discarded.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::strunvis;
+///
+/// assert_eq!(strunvis(b"line\\n\\000\\M-a").unwrap(), b"line\n\0\xe1");
+/// assert_eq!(strunvis(b"\\q"), None);
+/// assert_eq!(strunvis(b"tail\\").unwrap(), b"tail");
+/// assert_eq!(strunvis(b"\\12").unwrap(), b"\n");
+/// ```
 #[must_use]
 pub fn strunvis(src: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(src.len());

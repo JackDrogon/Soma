@@ -5,9 +5,19 @@
 //! whitespace, an optional sign) but rejects trailing bytes and out-of-range
 //! values instead of truncating or clamping.
 
-use crate::text::is_c_space;
+use crate::is_c_space;
 
 /// Why a string is not a number within the requested range.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::{StrtonumError, strtonum};
+///
+/// assert_eq!(strtonum(b"1x", 0, 10), Err(StrtonumError::Invalid));
+/// assert_eq!(strtonum(b"-1", 0, 10), Err(StrtonumError::TooSmall));
+/// assert_eq!(strtonum(b"11", 0, 10), Err(StrtonumError::TooLarge));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StrtonumError {
     /// No digits, trailing bytes, or `min > max`.
@@ -18,6 +28,16 @@ pub enum StrtonumError {
 
 impl StrtonumError {
     /// The exact bytes tmux prints for this error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::StrtonumError;
+    ///
+    /// assert_eq!(StrtonumError::Invalid.as_bytes(), b"invalid");
+    /// assert_eq!(StrtonumError::TooSmall.as_bytes(), b"too small");
+    /// assert_eq!(StrtonumError::TooLarge.as_bytes(), b"too large");
+    /// ```
     pub const fn as_bytes(self) -> &'static [u8] {
         match self {
             Self::Invalid => b"invalid",
@@ -28,6 +48,18 @@ impl StrtonumError {
 }
 
 /// Parses `src` as a decimal number in `min..=max`.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::{StrtonumError, strtonum};
+///
+/// assert_eq!(strtonum(b" \t-5", -5, 5), Ok(-5));
+/// assert_eq!(strtonum(b"+5", -5, 5), Ok(5));
+/// assert_eq!(strtonum(b"6", -5, 5), Err(StrtonumError::TooLarge));
+/// assert_eq!(strtonum(b"1 ", -5, 5), Err(StrtonumError::Invalid));
+/// assert_eq!(strtonum(b"1", 5, -5), Err(StrtonumError::Invalid));
+/// ```
 pub fn strtonum(src: &[u8], min: i64, max: i64) -> std::result::Result<i64, StrtonumError> {
     if min > max {
         return Err(StrtonumError::Invalid);

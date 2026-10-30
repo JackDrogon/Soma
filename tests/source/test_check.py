@@ -303,7 +303,7 @@ class ArchitectureTests(unittest.TestCase):
             'src/emulator/grid/mod.rs': "emulator",
             'src/tty/client_tty/attributes.rs': "tty",
             'src/tty/keys.rs': "tty",
-            'src/tty/terminfo/tparm.rs': "tty",
+            'src/tty/driver/tty_restore.rs': "tty",
             'src/tty/dispatch.rs': "tty",
             'src/ui/overlay/menu_draw.rs': "ui",
             "src/kernel/colour.rs": "kernel",
@@ -312,11 +312,6 @@ class ArchitectureTests(unittest.TestCase):
             "src/kernel/utf8.rs": "kernel",
             "src/emulator/screen_write/combined.rs": "emulator",
             "src/kernel/name.rs": "kernel",
-            "src/text/mod.rs": "text",
-            "src/text/vis.rs": "text",
-            "src/text/unvis.rs": "text",
-            "src/text/strtonum.rs": "text",
-            "src/text/space.rs": "text",
             'src/buffer/mod.rs': "buffer",
             'src/server/actions.rs': "server",
             'src/server/option_changes.rs': "server",
@@ -345,13 +340,13 @@ class ArchitectureTests(unittest.TestCase):
         }
         for context in ("command", "config", "control", "events", "format", "mux",
                         "platform", "process", "ui", "kernel", "tty", "emulator", "deadline", "resource_probe",
-                          "buffer", "server", "client", "text", "language", "parser", "queue"):
+                          "buffer", "server", "client", "language", "parser", "queue"):
             cases[f"src/{context}/nested/item.rs"] = context
         for path, expected in cases.items():
             with self.subTest(path=path):
                 self.assertEqual(check.context_for_source(path), expected)
-        # The runtime is the standalone crate under `crates/`, not a `src/` context.
-        for path in ("src/unmapped.rs", "src/runtime/io.rs"):
+        # The runtime and text are standalone crates under `crates/`, not `src/` contexts.
+        for path in ("src/unmapped.rs", "src/runtime/io.rs", "src/text/vis.rs"):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "ownership"):
                 check.context_for_source(path)
         kernel_prefixes = [prefix for prefix, context in check.CONTEXT_PREFIXES if context == "kernel"]
@@ -385,6 +380,14 @@ class ArchitectureTests(unittest.TestCase):
             'src/mux/registry.rs\tmux -> app\tcrate::app::core::CoreState::new',
         })
 
+    def test_given_the_terminfo_crate_alias_when_scanning_then_only_tty_may_name_it(self):
+        # `crate::terminfo::…` resolves through the crate-root alias; tty is the crate's only user.
+        self.fixture("src/tty/term.rs", "use crate::terminfo::{LoadError, load};\n")
+        self.fixture("src/mux/registry.rs", "fn f() { crate::terminfo::tparm::expand(); }\n")
+        self.assertEqual(self.findings("layer-deps"), {
+            "src/mux/registry.rs\tmux -> terminfo\tcrate::terminfo::tparm::expand",
+        })
+
     def test_given_the_edge_table_when_checked_then_infrastructure_and_same_layer_directions_hold(self):
         for source, target in (("deadline", "runtime"), ("deadline", "kernel"), ("resource_probe", "runtime"),
                                ("process", "resource_probe"),
@@ -416,13 +419,20 @@ class ArchitectureTests(unittest.TestCase):
                 self.assertNotIn(target, check.ALLOWED_DEPS[source])
         for context, targets in check.ALLOWED_DEPS.items():
             self.assertNotIn("app", targets)
-            if context not in ("kernel", "text", "resource_probe"):
+            if context not in ("kernel", "resource_probe"):
                 self.assertIn("kernel", targets)
-            if context != "text":
-                self.assertIn("text", targets)
+            self.assertIn("text", targets)
         self.assertEqual(check.ALLOWED_DEPS["kernel"], {"text"})
-        self.assertEqual(check.ALLOWED_DEPS["text"], set())
         self.assertEqual(check.ALLOWED_DEPS["resource_probe"], {"runtime", "text"})
+        # docs/text-terminfo-extraction-design.md §3.2: text is a standalone crate every context may use, and it
+        # depends on no Soma package at all.
+        self.assertNotIn("text", check.ALLOWED_DEPS)
+        self.assertEqual(check.STANDALONE_DEPS["soma-text"], {"bitflags", "unicode-width"})
+        self.assertEqual(check.STANDALONE_PACKAGES["soma-text"], set(check.ALLOWED_DEPS))
+        # §3.4: terminfo is a standalone crate on text and its decoder only, and tty is its only user.
+        self.assertNotIn("terminfo", check.ALLOWED_DEPS)
+        self.assertEqual(check.STANDALONE_DEPS["soma-terminfo"], {"soma-text", "terminfokit", "bstr", "rustix"})
+        self.assertEqual(check.STANDALONE_PACKAGES["soma-terminfo"], {"tty"})
         # docs/runtime-extraction-design.md §1: the runtime is a standalone crate, not a context, and the only Soma
         # package it may depend on is `soma-slots`; its users are exactly the contexts the matrix grants the label.
         self.assertNotIn("runtime", check.ALLOWED_DEPS)
@@ -437,6 +447,10 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual({dep for dep in check.STANDALONE_DEPS["soma-tmux-transport"] if dep.startswith("soma-")},
                          {"soma-runtime", "soma-tmux-ipc"})
         self.assertEqual(check.STANDALONE_PACKAGES["soma-tmux-transport"], {"client", "server", "connection", "app"})
+        # docs/test-placement-design.md §4: the test harness sits on nix and rustix only, and every context's tests may
+        # use it (harness-edge keeps it out of the builds).
+        self.assertEqual(check.STANDALONE_DEPS["soma-test-harness"], {"nix", "rustix"})
+        self.assertEqual(check.STANDALONE_PACKAGES["soma-test-harness"], set(check.ALLOWED_DEPS))
         self.assertEqual(check.ALLOWED_DEPS["parser"], {"kernel", "platform", "language", "text"})
 
     def test_given_parser_when_scanning_then_language_values_do_not_depend_on_the_machine(self):
@@ -449,42 +463,16 @@ class ArchitectureTests(unittest.TestCase):
         })
 
     def test_given_each_context_when_using_text_then_the_dependency_is_allowed(self):
-        self.fixture("src/text/vis.rs", "pub struct VisFlags;\n")
-        self.fixture("src/text/unvis.rs", "use crate::text::vis::VisFlags;\n")
-        for context in check.ALLOWED_DEPS.keys() | {"text"}:
-            if context != "text":
-                self.fixture(f"src/{context}/mod.rs", "use crate::text::vis::VisFlags;\n")
+        # `crate::text::…` resolves through the crate-root alias, with no `src/text` file behind it.
+        for context in check.ALLOWED_DEPS:
+            self.fixture(f"src/{context}/mod.rs", "use crate::text::{vis::VisFlags, is_c_space};\n")
         self.assertEqual(self.findings("layer-deps"), set())
 
-    def test_given_text_when_using_other_contexts_then_every_dependency_is_forbidden(self):
-        contexts = check.ALLOWED_DEPS.keys() - {"text"}
-        for context in contexts:
-            self.fixture(f"src/{context}/mod.rs", "pub struct Value;\n")
-        self.fixture("src/text/mod.rs", "\n".join(
-            f"use crate::{context}::Value;" for context in sorted(contexts)
-        ))
-        self.assertEqual(self.findings("layer-deps"), {
-            f"src/text/mod.rs\ttext -> {context}\tcrate::{context}::Value" for context in contexts
-        })
-
-    def test_given_text_brace_and_inline_paths_when_scanning_then_only_siblings_are_allowed(self):
-        self.fixture("src/text/space.rs", "pub fn is_c_space() {}\n")
-        self.fixture("src/kernel/name.rs", "pub fn check_name() {}\n")
-        self.fixture("src/platform/bytes.rs", "pub fn c_string_bytes() {}\n")
-        self.fixture("src/text/strtonum.rs", (
-            "use crate::{text::space::is_c_space, kernel::name::check_name};\n"
-            "fn f() { crate::platform::bytes::c_string_bytes(); }\n"
-        ))
-        self.assertEqual(self.findings("layer-deps"), {
-            "src/text/strtonum.rs\ttext -> kernel\tcrate::kernel::name::check_name",
-            "src/text/strtonum.rs\ttext -> platform\tcrate::platform::bytes::c_string_bytes",
-        })
-
-    def test_given_moved_text_types_when_implemented_then_only_foreign_inherent_impls_fail(self):
-        self.fixture("src/text/vis.rs", "pub struct VisFlags;\nimpl VisFlags {}\n")
-        self.fixture("src/platform/log.rs", "impl VisFlags {}\nimpl Trait for VisFlags {}\n")
+    def test_given_moved_types_when_implemented_then_only_foreign_inherent_impls_fail(self):
+        self.fixture("src/kernel/name.rs", "pub struct NameRules;\nimpl NameRules {}\n")
+        self.fixture("src/platform/log.rs", "impl NameRules {}\nimpl Trait for NameRules {}\n")
         self.assertEqual(self.findings("foreign-impl"), {
-            "src/platform/log.rs\tplatform -> text\timpl VisFlags",
+            "src/platform/log.rs\tplatform -> kernel\timpl NameRules",
         })
 
     def test_given_mapped_module_paths_when_resolving_then_the_longest_existing_prefix_wins(self):
@@ -505,13 +493,11 @@ class ArchitectureTests(unittest.TestCase):
     def test_given_root_exported_macros_when_referenced_then_the_defining_file_owns_them(self):
         self.fixture('src/platform/log.rs', "#[macro_export]\nmacro_rules! log_debug { () => {}; }\n")
         self.fixture('src/platform/bytes.rs', "#[macro_export]\nmacro_rules! fatalx { () => {}; }\n")
-        self.fixture("src/text/vis.rs", "fn f() { crate::log_debug!(); crate::fatalx!(); }\n")
-        self.fixture("src/kernel/geometry.rs", "fn f() { crate::log_debug!(); }\n")
+        self.fixture("src/kernel/geometry.rs", "fn f() { crate::log_debug!(); crate::fatalx!(); }\n")
         self.fixture('src/mux/registry.rs', "fn f() { crate::log_debug!(); }\n")
         self.assertEqual(self.findings("layer-deps"), {
             "src/kernel/geometry.rs\tkernel -> platform\tcrate::log_debug",
-            "src/text/vis.rs\ttext -> platform\tcrate::log_debug",
-            "src/text/vis.rs\ttext -> platform\tcrate::fatalx",
+            "src/kernel/geometry.rs\tkernel -> platform\tcrate::fatalx",
         })
 
     def test_given_tests_and_literals_when_scanning_then_only_production_code_is_checked(self):
@@ -924,6 +910,43 @@ class RunnerTests(unittest.TestCase):
                 status, *_ = check.check_rule(self.root, run, rule, time.monotonic() + 60)
                 self.assertEqual(status, "FAIL", (run / f"{rule}.log").read_text())
 
+    def test_test_only_crates_are_test_code_for_every_rule(self):
+        """The test harness is test code throughout: production rules skip it and its `unsafe` counts as test code."""
+        real = Path(check.__file__).resolve().parent
+        for script in real.glob("*.py"):
+            (self.source / script.name).symlink_to(script)
+        self.fixture_file("crates/soma-test-harness/src/lib.rs", "pub fn undocumented() {\n    unsafe { g() }\n}\n")
+        known = {"doc-gap": "", "doc-examples": "", "fn-complexity": "",
+                 "unsafe-allowlist": "test\tcrates/soma-test-harness/src/lib.rs\t1\n"}
+        for rule, entries in known.items():
+            with self.subTest(rule=rule):
+                (self.source / f"known/{rule}.txt").write_text(entries, encoding="utf-8")
+                run = self.root / f"evidence-{rule}"
+                run.mkdir()
+                status, *_ = check.check_rule(self.root, run, rule, time.monotonic() + 60)
+                self.assertEqual(status, "PASS", (run / f"{rule}.log").read_text())
+
+    def test_fixture_gates_are_test_code_like_cfg_test(self):
+        """A `test-support` fixture gate hides what it gates like `cfg(test)`; a production cfg mentioning test does not."""
+        scanner = Path(check.__file__).resolve().parent / "cfg-test-scan.py"
+        self.fixture_file("src/a/mod.rs", (
+            '#[cfg(any(test, feature = "test-support"))]\npub mod test_support;\n'
+            '#[cfg(any(test, feature = "test-support"))]\npub mod inline {\n    #[cfg(test)]\n    fn hidden() {}\n}\n'
+            '#[cfg(all(probe, any(test, feature = "test-support")))]\npub(crate) use x::fixture;\n'
+            '#[cfg(any(test, feature = "test-support"))]\nfn fixture_item() {}\n'
+            '#[cfg(not(test))]\nfn production() {}\n'
+        ))
+        self.fixture_file("src/a/test_support.rs", "#[cfg(test)]\nfn inside_fixture_file() {}\n")
+        output = subprocess.run(["python3", "-B", str(scanner), str(self.root), "src"], check=True,
+                                capture_output=True, text=True, timeout=30).stdout
+        rows = [line.split("\t") for line in output.splitlines()]
+        self.assertEqual([(row[2], row[3]) for row in rows], [
+            ("module", "pub mod test_support;"),
+            ("module", "pub mod inline {"),
+            ("item", "pub(crate) use x::fixture;"),
+            ("item", "fn fixture_item() {}"),
+        ])
+
     def test_impl_placement_resolves_names_per_source_tree(self):
         """A crate's impl of its own type is not judged against a homonym in another tree."""
         self.fixture_file("crates/x/src/lib.rs", "/// Doc.\npub struct Item;\nimpl Item {}\n")
@@ -1313,30 +1336,30 @@ type Allowed = Result<Array<{ ('>', ',', "Result<A, B>") }>>;
             (directory / "lib.rs").write_text(
                 f"use soma_platform::log_debug;\n{imports}\n#[path = \"mod.rs\"]\npub mod {context};\n", encoding="utf-8"
             )
-            dependencies = [{"name": "bstr", "rename": None, "kind": None, "target": None}]
+            dependencies = [{"name": "bstr", "rename": None, "kind": None, "target": None, "optional": False}]
             for dependency in declared:
                 record = {"name": f"soma-{dependency.replace('_', '-')}"} if isinstance(dependency, str) else dependency
-                dependencies.append({"rename": None, "kind": None, "target": None, **record})
+                dependencies.append({"rename": None, "kind": None, "target": None, "optional": False, **record})
             packages.append({"name": f"soma-{context.replace('_', '-')}", "manifest_path": str(directory / "Cargo.toml"),
                              "dependencies": dependencies})
         if allowed is None:
-            allowed = {"text": set(), "kernel": {"text"}, "mux": {"kernel", "text"}}
+            allowed = {"tty": set(), "kernel": {"tty"}, "mux": {"kernel", "tty"}}
         with (mock.patch.object(check, "ALLOWED_DEPS", allowed),
               mock.patch.object(check, "cargo_metadata", return_value={"packages": packages})):
             return check.scan_crate_manifest(self.root)
 
     def test_crate_manifest_accepts_matching_declarations_and_imports(self):
         self.assertEqual(self.crate_manifest_scan({
-            "text": ((), ()), "kernel": (("text",), ("text",)), "mux": (("kernel",), ("kernel",)),
+            "tty": ((), ()), "kernel": (("tty",), ("tty",)), "mux": (("kernel",), ("kernel",)),
         }), "")
 
     def test_crate_manifest_reports_edges_outside_the_matrix_and_import_mismatches(self):
         output = self.crate_manifest_scan({
-            "text": (("kernel",), ("kernel",)),
-            "kernel": (("text",), ()),
-            "mux": (("kernel",), ("kernel", "text")),
+            "tty": (("kernel",), ("kernel",)),
+            "kernel": (("tty",), ()),
+            "mux": (("kernel",), ("kernel", "tty")),
         })
-        self.assertEqual(output, "kernel\timport-mismatch\ttext\nmux\timport-mismatch\ttext\ntext\tmanifest-edge\tkernel\n")
+        self.assertEqual(output, "kernel\timport-mismatch\ttty\nmux\timport-mismatch\ttty\ntty\tmanifest-edge\tkernel\n")
 
     def test_crate_manifest_accepts_a_dependency_used_only_through_its_macros(self):
         output = self.crate_manifest_scan({
@@ -1348,28 +1371,28 @@ type Allowed = Result<Array<{ ('>', ',', "Result<A, B>") }>>;
         self.assertEqual(output, "mux\timport-mismatch\tkernel\n")
 
     def test_crate_manifest_missing_crate_root_raises(self):
-        package = {"name": "soma-text", "manifest_path": str(self.root / "src/text/Cargo.toml"), "dependencies": []}
-        with (mock.patch.object(check, "ALLOWED_DEPS", {"text": set()}),
+        package = {"name": "soma-tty", "manifest_path": str(self.root / "src/tty/Cargo.toml"), "dependencies": []}
+        with (mock.patch.object(check, "ALLOWED_DEPS", {"tty": set()}),
               mock.patch.object(check, "cargo_metadata", return_value={"packages": [package]}),
               self.assertRaises(FileNotFoundError)):
             check.scan_crate_manifest(self.root)
 
     def test_crate_manifest_counts_every_dependency_table_and_resolves_renames(self):
         output = self.crate_manifest_scan({
-            "text": (({"name": "soma-kernel", "kind": "build"},), ()),
-            "kernel": (({"name": "soma-text", "rename": "plain"},), ("plain::text",)),
+            "tty": (({"name": "soma-kernel", "kind": "build"},), ()),
+            "kernel": (({"name": "soma-tty", "rename": "plain"},), ("plain::tty",)),
             "mux": (("kernel", {"name": "soma-ui", "kind": "dev"}, {"name": "soma-app", "target": "cfg(unix)"}),
                     ("kernel",)),
         })
         self.assertEqual(output, "mux\timport-mismatch\tapp\nmux\tmanifest-edge\tapp\nmux\tmanifest-edge\tui\n"
-                                 "text\tmanifest-edge\tkernel\n")
+                                 "tty\tmanifest-edge\tkernel\n")
 
     def test_crate_manifest_rejects_members_outside_the_policy(self):
         stray = {"name": "soma-stray", "manifest_path": str(self.root / "src/stray/Cargo.toml"), "dependencies": []}
         with self.assertRaisesRegex(ValueError, "outside the dependency policy"):
-            self.crate_manifest_scan({"text": ((), ())}, allowed={"text": set()}, extra_packages=[stray])
+            self.crate_manifest_scan({"tty": ((), ())}, allowed={"tty": set()}, extra_packages=[stray])
         with self.assertRaisesRegex(ValueError, "without a workspace member"):
-            self.crate_manifest_scan({"text": ((), ())}, allowed={"text": set(), "kernel": set()})
+            self.crate_manifest_scan({"tty": ((), ())}, allowed={"tty": set(), "kernel": set()})
 
     def field_privacy_scan(self, source, pod_lines=""):
         path = self.root / "src/mux/item.rs"
@@ -1411,11 +1434,37 @@ type Allowed = Result<Array<{ ('>', ',', "Result<A, B>") }>>;
             "client": (({"name": "soma-tmux-ipc"},), ()),
             "mux": (({"name": "soma-tmux-ipc", "kind": "dev"},), ()),
             "kernel": (({"name": "soma-tmux-ipc", "target": "cfg(unix)"},), ()),
-            "text": (({"name": "soma-tmux-ipc", "rename": "wire"},), ()),
-        }, allowed={"client": set(), "mux": set(), "kernel": set(), "text": set()}, extra_packages=[protocol])
+            "tty": (({"name": "soma-tmux-ipc", "rename": "wire"},), ()),
+        }, allowed={"client": set(), "mux": set(), "kernel": set(), "tty": set()}, extra_packages=[protocol])
         self.assertEqual(output, "kernel\tmanifest-edge\tsoma_tmux_ipc\nmux\tmanifest-edge\tsoma_tmux_ipc\n"
                                  "soma_tmux_ipc\tmanifest-edge\tsignal_hook_registry\n"
-                                 "text\tmanifest-edge\tsoma_tmux_ipc\n")
+                                 "tty\tmanifest-edge\tsoma_tmux_ipc\n")
+
+    def test_crate_manifest_keeps_the_test_harness_out_of_every_build(self):
+        """Any member's tests may use the harness; a dependency that a build could reach is reported."""
+        def member(name, optional, features):
+            return {"name": name, "manifest_path": str(self.root / name / "Cargo.toml"), "features": features,
+                    "dependencies": [{"name": "soma-test-harness", "rename": None, "kind": None, "target": None,
+                                      "optional": optional}]}
+        # A whole-tree package may reach it as a dev-dependency.
+        unit = member("soma-unit", False, {})
+        unit["dependencies"][0]["kind"] = "dev"
+        output = self.crate_manifest_scan({
+            "tty": (({"name": "soma-test-harness", "kind": "dev"},), ()),
+            "mux": (({"name": "soma-test-harness"},), ()),
+        }, allowed={"tty": set(), "mux": set()}, extra_packages=[
+            unit,
+            member("soma", False, {}),
+            # Only its own `test-support` feature enables it: other crates' tests reach it through that fixture.
+            member("soma-runtime", True, {"test-support": ["soma-slots/test-support", "dep:soma-test-harness"]}),
+            # Without `dep:` Cargo also adds an implicit feature named after the dependency: a second way in.
+            member("soma-slots", True, {"soma-test-harness": ["dep:soma-test-harness"],
+                                        "test-support": ["soma-test-harness"]}),
+            # Naming one of its features enables the dependency too.
+            member("soma-text", True, {"test-support": ["dep:soma-test-harness"], "extra": ["soma-test-harness/x"]}),
+        ])
+        self.assertEqual(output, "mux\tharness-edge\tsoma_test_harness\nsoma\tharness-edge\tsoma_test_harness\n"
+                                 "soma_slots\tharness-edge\tsoma_test_harness\nsoma_text\tharness-edge\tsoma_test_harness\n")
 
     def test_crate_manifest_limits_the_slots_crate_to_kernel_and_runtime(self):
         slots = {"name": "soma-slots", "manifest_path": str(self.root / "crates/soma-slots/Cargo.toml"),

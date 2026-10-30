@@ -5,7 +5,7 @@ use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::colour::Colour;
 use crate::tty::driver::RestorePlan;
 use crate::tty::term::{TermCapValue, TermFlags};
-use crate::tty::terminfo::tparm::Variables;
+use crate::terminfo::tparm::Variables;
 use crate::tty::tty_state::TtyState;
 use crate::tty::{Tty, TtyCode};
 use std::fs::OpenOptions;

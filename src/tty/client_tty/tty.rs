@@ -38,7 +38,7 @@ use crate::tty::acs::{AcsDrawing, tty_acs_get, tty_acs_reverse_get};
 use crate::tty::driver::{RestorePlan, TtyOutputSender};
 use crate::tty::keys::KeyTrie;
 use crate::tty::term::{TermCaps, TermFlags};
-use crate::tty::terminfo::tparm::{Param, Variables};
+use crate::terminfo::tparm::{Param, Variables};
 use crate::{fatalx, log_debug};
 use rustix::termios::{Termios, tcgetattr};
 use std::io::{self, IsTerminal};
@@ -916,7 +916,7 @@ impl Tty {
                 + 1
         ];
         let length =
-            crate::platform::base64::b64_ntop(data, &mut encoded).expect("base64 buffer is sized for the input");
+            crate::text::base64::b64_ntop(data, &mut encoded).expect("base64 buffer is sized for the input");
         self.flags |= TtyFlags::NO_BLOCK;
         self.put_code_ss(out, TtyCode::TTYC_MS, clip, &encoded[..length]);
         out.effects()

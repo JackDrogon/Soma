@@ -3,7 +3,7 @@
 //! exported at this crate's root (`soma_platform::log_debug!`).
 
 use soma_kernel::kernel;
-use soma_text::text;
+use soma_text as text;
 
 #[path = "mod.rs"]
 pub mod platform;

@@ -4,7 +4,9 @@ cargo-features = ["profile-rustflags"]
 # Each context keeps its directory: `src/<context>/Cargo.toml`, crate root `src/<context>/lib.rs`.
 [workspace]
 members = [
-    "src/text",
+    "crates/soma-text",
+    "crates/soma-terminfo",
+    "crates/soma-test-harness",
     "src/kernel",
     "src/platform",
     "crates/soma-runtime",
@@ -41,7 +43,9 @@ edition = "2024"
 authors = ["JackDrogon"]
 
 [workspace.dependencies]
-soma-text = { path = "src/text" }
+soma-text = { path = "crates/soma-text" }
+soma-terminfo = { path = "crates/soma-terminfo" }
+soma-test-harness = { path = "crates/soma-test-harness" }
 soma-kernel = { path = "src/kernel" }
 soma-platform = { path = "src/platform" }
 soma-runtime = { path = "crates/soma-runtime" }
@@ -146,6 +150,8 @@ usdt = { workspace = true, optional = true }
 
 # The parser bench compiles every context's sources itself, so it needs every external crate those sources use.
 [dev-dependencies]
+soma-text.workspace = true
+soma-terminfo.workspace = true
 # The runtime is a standalone crate; the bench links it instead of compiling its sources. The bench also compiles
 # every context's test modules, which reach runtime fixtures; a dev-dependency feature never reaches the binary.
 soma-runtime = { workspace = true, features = ["test-support"] }
@@ -155,7 +161,6 @@ nix.workspace = true
 log.workspace = true
 signal-hook-registry.workspace = true
 rustix.workspace = true
-terminfokit.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 bstr.workspace = true
 smallvec.workspace = true
@@ -163,7 +168,6 @@ bitflags.workspace = true
 regex.workspace = true
 jiff.workspace = true
 pure-rust-locales.workspace = true
-unicode-width.workspace = true
 xerror.workspace = true
 soma-tmux-ipc.workspace = true
 criterion.workspace = true

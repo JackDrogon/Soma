@@ -1,18 +1,63 @@
 use super::{Utf8Char, Utf8DecodeStatus, decode_codepoint};
 
 /// A complete multibyte character or one fallback byte, with the next raw byte for vis lookahead.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::utf8::{TextPiece, TextPieces};
+///
+/// let mut pieces = TextPieces::new(b"\xff\xc3\xa9");
+/// assert!(matches!(pieces.next(), Some(TextPiece::Byte(0xff, 0xc3))));
+/// let Some(TextPiece::Character(character, codepoint)) = pieces.next() else {
+///     panic!("expected a complete character");
+/// };
+/// assert_eq!(character.as_bytes(), "é".as_bytes());
+/// assert_eq!(codepoint, 0xe9);
+/// ```
 pub enum TextPiece {
     Character(Utf8Char, u32),
     Byte(u8, u8),
 }
 
 /// Complete UTF-8 pieces before display-width measurement.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::utf8::{TextPiece, TextPieces};
+///
+/// let mut pieces = TextPieces::new(b"\xe4A");
+/// assert!(matches!(pieces.next(), Some(TextPiece::Byte(0xe4, b'A'))));
+/// assert!(matches!(pieces.next(), Some(TextPiece::Byte(b'A', 0))));
+/// assert!(
+///     pieces
+///         .next()
+///         .is_none()
+/// );
+/// ```
 pub struct TextPieces<'a> {
     rest: &'a [u8],
 }
 
 impl<'a> TextPieces<'a> {
     /// Borrows raw text for incremental decoding with one-byte fallback, retaining embedded NUL bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::utf8::{TextPiece, TextPieces};
+    ///
+    /// let mut pieces = TextPieces::new(b"A\0B");
+    /// assert!(matches!(pieces.next(), Some(TextPiece::Byte(b'A', 0))));
+    /// assert!(matches!(pieces.next(), Some(TextPiece::Byte(0, b'B'))));
+    /// assert!(matches!(pieces.next(), Some(TextPiece::Byte(b'B', 0))));
+    /// assert!(
+    ///     pieces
+    ///         .next()
+    ///         .is_none()
+    /// );
+    /// ```
     pub fn new(text: &'a [u8]) -> Self {
         Self {
             rest: text,

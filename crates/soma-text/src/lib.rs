@@ -1,3 +1,6 @@
+//! Byte-preserving text codecs, C-style number parsing, UTF-8 storage and display-width operations.
+
+pub mod base64;
 mod c_string;
 mod decoder;
 mod float;

@@ -1,0 +1,21 @@
+[package]
+name = "soma-test-harness"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Test-process tools of Soma's unit tests: re-running one test in a child, the repository root, forked children and the fork-aware allocator"
+readme = "README.md"
+publish = false
+
+# Test code only: packages reach it as a dev-dependency, or as an optional dependency that only their own
+# `test-support` feature enables (tests/source/check.py, crate-manifest), so ordinary builds never compile it.
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+nix.workspace = true
+rustix.workspace = true
+
+[lints]
+workspace = true

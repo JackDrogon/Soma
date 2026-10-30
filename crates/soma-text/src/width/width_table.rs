@@ -6,6 +6,16 @@ use std::collections::BTreeMap;
 use unicode_width::UnicodeWidthChar;
 
 /// A shared, replaceable width table. Defaults contain no application policy overrides.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::width::WidthTable;
+///
+/// let table = WidthTable::default();
+/// assert_eq!(table.lookup(u32::from('界')), (2, false));
+/// assert_eq!(table.lookup(0x301), (0, false));
+/// ```
 #[derive(Default)]
 pub struct WidthTable {
     overrides: RefCell<BTreeMap<u32, u8>>,
@@ -13,6 +23,21 @@ pub struct WidthTable {
 
 impl WidthTable {
     /// Replaces all role-selected overrides in place, preserving the identity seen by shared borrowers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::width::WidthTable;
+    /// use std::collections::BTreeMap;
+    ///
+    /// let table = WidthTable::default();
+    /// let borrowed = &table;
+    /// table.replace_overrides(BTreeMap::from([(0xe9, 2)]));
+    /// assert_eq!(borrowed.lookup(0xe9), (2, true));
+    /// assert_eq!(WidthTable::default().lookup(0xe9), (1, false));
+    /// table.replace_overrides(BTreeMap::new());
+    /// assert_eq!(borrowed.lookup(0xe9), (1, false));
+    /// ```
     pub fn replace_overrides(&self, overrides: BTreeMap<u32, u8>) {
         *self
             .overrides
@@ -29,6 +54,19 @@ impl WidthTable {
     }
 
     /// Returns both the chosen width and whether it came from this table.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_text::width::WidthTable;
+    /// use std::collections::BTreeMap;
+    ///
+    /// let table = WidthTable::default();
+    /// table.replace_overrides(BTreeMap::from([(0x301, 1)]));
+    /// assert_eq!(table.lookup(0x301), (1, true));
+    /// assert_eq!(table.lookup(0x85), (0, false));
+    /// assert_eq!(table.lookup(0x110000), (1, false));
+    /// ```
     #[inline]
     pub fn lookup(&self, codepoint: u32) -> (u8, bool) {
         if let Some(width) = self.override_width(codepoint) {
@@ -44,8 +82,8 @@ impl WidthTable {
 #[cfg(test)]
 mod tests {
     use super::WidthTable;
-    use crate::text::test_support::pieces;
-    use crate::text::width::width;
+    use crate::test_support::pieces;
+    use crate::width::width;
     use std::collections::BTreeMap;
 
     #[test]

@@ -1,10 +1,22 @@
 //! C-style decimal number conversion over byte slices.
 
-use crate::text::is_c_space;
+use crate::is_c_space;
 
 /// Scans a decimal prefix like glibc `%u`: leading C whitespace, an optional sign,
 /// then digits. Trailing bytes are ignored; missing digits return `None`.
 /// Magnitudes saturate at `u64::MAX`; representable negatives wrap before narrowing to `u32`.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::number::scan_unsigned_prefix;
+///
+/// assert_eq!(scan_unsigned_prefix(b" \t+12ms"), Some(12));
+/// assert_eq!(scan_unsigned_prefix(b"-1"), Some(u32::MAX));
+/// assert_eq!(scan_unsigned_prefix(b"4294967296tail"), Some(0));
+/// assert_eq!(scan_unsigned_prefix(b"18446744073709551616"), Some(u32::MAX));
+/// assert_eq!(scan_unsigned_prefix(b"+ 1"), None);
+/// ```
 pub fn scan_unsigned_prefix(input: &[u8]) -> Option<u32> {
     let start = input
         .iter()
@@ -32,6 +44,17 @@ pub fn scan_unsigned_prefix(input: &[u8]) -> Option<u32> {
 
 /// The value of ASCII `digits`; `None` past `u64::MAX`.
 /// The caller has already checked every byte is a decimal digit; no input is consumed.
+///
+/// # Examples
+///
+/// ```
+/// use soma_text::number::decimal_value;
+///
+/// assert_eq!(decimal_value(b"0042"), Some(42));
+/// assert_eq!(decimal_value(b"18446744073709551615"), Some(u64::MAX));
+/// assert_eq!(decimal_value(b"18446744073709551616"), None);
+/// assert_eq!(decimal_value(b""), Some(0));
+/// ```
 pub fn decimal_value(digits: &[u8]) -> Option<u64> {
     digits
         .iter()
