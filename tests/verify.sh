@@ -23,7 +23,7 @@ QUICK_CASES=(
 # Stage catalogue, in summary order. Quick stages always belong to the scope; --full adds the rest.
 QUICK_STAGES=(
     fmt-check source-rules upstream-runner-tests tool-tests typecheck lint ipc-boundary doc-check cargo-build cargo-test
-    cli-smoke pty-32-facts lifecycle-contracts upstream-regress
+    cli-smoke pty-32-facts lifecycle-contracts upstream-regress writeback
 )
 FULL_STAGES=(
     typecheck-probe resource-probe layout-contracts
@@ -65,6 +65,11 @@ representative upstream cases alongside each other.
 --full adds the resource-probe cfg typecheck, the resource probe, all-features Cargo tests with
 doctests, the layout contracts, the differential comparisons of tests/diff against the frozen
 Soma baseline build, and replaces the four upstream cases with all 216.
+
+Every invocation that runs stages first keeps the Cargo target directory under 40G
+(tests/lib/prune-target.py; logs/prune-target.log), and ends with the writeback stage: it fails
+when the filesystem of the Cargo target directory or of the run root lost written data since the
+invocation started.
 
 Options:
   --full            use the full scope
@@ -157,6 +162,8 @@ for stage in "${RUNTIME_STAGES[@]}"; do
     SELECTED[cargo-build]=1
     [[ $stage == layout-contracts || $stage == diff-* ]] && needs_baseline=true
 done
+# Whatever this invocation builds or writes, the writeback stage vouches that the data survived.
+[[ $REPORT_ONLY == false ]] && SELECTED[writeback]=1
 
 # Step 2: check the environment the selected stages need.
 for command in /usr/bin/python3 /usr/bin/sha256sum /usr/bin/timeout cargo just; do
@@ -196,6 +203,24 @@ else
         "$SCOPE" "$JOBS" "$SOURCE" "$BASELINE" "$BUILD_BINARY" "$BINARY" \
         >"$RUN_ROOT/config.txt"
 fi
+# A descriptor on each filesystem this invocation writes to, opened before the first stage: syncfs on
+# it reports any writeback error since (tests/lib/check-writeback.py), which a successful write() never
+# does. target/ may be a symlink into a separate build filesystem; the descriptor follows it.
+if [[ $REPORT_ONLY == false ]]; then
+    TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/target}
+    mkdir -p "$TARGET_DIR" || die "cannot create the Cargo target directory: $TARGET_DIR"
+    exec {TARGET_FD}<"$TARGET_DIR" {RUN_ROOT_FD}<"$RUN_ROOT" || die "cannot open $TARGET_DIR or $RUN_ROOT"
+
+    # Step 3b: bound the target directory before anything builds into it. Cargo never shrinks it, and on
+    # the reference host it shares a memory-limited zram device with nothing to spare (LIA-190). Not a
+    # stage: it decides nothing about the tree under test; an error means the tool cannot do its job.
+    prune_log="$RUN_ROOT/logs/prune-target.log"
+    [[ -e $prune_log ]] && mv -- "$prune_log" "$prune_log.prev-$(date +%s%N)"
+    /usr/bin/timeout --foreground -k 2s 60s /usr/bin/python3 "$ROOT/tests/lib/prune-target.py" "$TARGET_DIR" \
+        >"$prune_log" 2>&1 {TARGET_FD}<&- {RUN_ROOT_FD}<&- ||
+        die "prune-target failed (exit $?), see $prune_log"
+    printf 'PRUNE %s log=%s\n' "$(grep -E '^(OK|WARN) ' "$prune_log" | tail -1)" "$prune_log"
+fi
 STARTED_NS=$(date +%s%N)
 
 # Moves the evidence of an earlier invocation aside so a rerun of a stage starts clean.
@@ -214,7 +239,12 @@ run_stage() {
     printf '\n' >>"$RUN_ROOT/stages/$label.argv"
     started_ns=$(date +%s%N)
     set +e
-    /usr/bin/timeout --foreground -k 2s "${limit}s" "$@" >"$log" 2>&1
+    if [[ $label == writeback ]]; then
+        /usr/bin/timeout --foreground -k 2s "${limit}s" "$@" >"$log" 2>&1
+    else
+        # The writeback descriptors are for the writeback check alone; no stage inherits them.
+        /usr/bin/timeout --foreground -k 2s "${limit}s" "$@" >"$log" 2>&1 {TARGET_FD}<&- {RUN_ROOT_FD}<&-
+    fi
     exit_code=$?
     ended_ns=$(date +%s%N)
     elapsed_ms=$(((ended_ns - started_ns) / 1000000))
@@ -280,8 +310,10 @@ if [[ $REPORT_ONLY == false ]]; then
             run_stage source-rules 150 /usr/bin/python3 "$ROOT/tests/source/check.py" \
                 --run-root "$RUN_ROOT/source-rules"
         fi
-        selected tool-tests && run_stage tool-tests 60 env PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 \
-            -m unittest discover -s "$ROOT/tests/source" -p 'test_*.py'
+        selected tool-tests && run_stage tool-tests 60 /bin/bash -c '
+            for suite in "$@"; do
+                env PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest discover -s "$suite" -p "test_*.py" || exit
+            done' tool-tests "$ROOT/tests/source" "$ROOT/tests/lib"
         :
     ) &
     static_pid=$!
@@ -413,9 +445,22 @@ if [[ $REPORT_ONLY == false ]]; then
     wait "$cargo_test_pid" || :
     wait "$static_pid" || :
     [[ -n $runner_tests_pid ]] && { wait "$runner_tests_pid" || :; }
+
+    # Step 9: no data written since Step 3 may have been lost at writeback. A failure that an earlier
+    # invocation recorded into this run root stands: the artifacts it put at risk are still the ones in use.
+    writeback_status=
+    if [[ -f $RUN_ROOT/stages/writeback.tsv ]]; then
+        IFS=$'\t' read -r _ writeback_status _ <"$RUN_ROOT/stages/writeback.tsv"
+    fi
+    if [[ -n $writeback_status && $writeback_status != PASS ]]; then
+        printf '%-24s %s kept from an earlier invocation into this run root\n' writeback "$writeback_status"
+    else
+        run_stage writeback 120 /usr/bin/python3 "$ROOT/tests/lib/check-writeback.py" \
+            "$TARGET_FD=$TARGET_DIR" "$RUN_ROOT_FD=$RUN_ROOT" || :
+    fi
 fi
 
-# Step 9: summarize every stage of the scope that this run root has recorded.
+# Step 10: summarize every stage of the scope that this run root has recorded.
 ENDED_NS=$(date +%s%N)
 TOTAL_MS=$(((ENDED_NS - STARTED_NS) / 1000000))
 EXPECTED_REGRESS=${#QUICK_CASES[@]}

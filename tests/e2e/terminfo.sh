@@ -81,9 +81,8 @@ fi
 
 sandbox_new_run soma-terminfo "$run_root"
 source_binary=$binary
-binary="$SANDBOX_RUN_ROOT/tmux"
-cp "$source_binary" "$binary"
-chmod a-w "$binary"
+binary=/tmp/work/tmux
+sandbox_bind_binary "$source_binary" "$SANDBOX_RUN_ROOT" "$binary" >"$SANDBOX_RUN_ROOT/binary.sha256"
 secure_env_shim=""
 if ((needs_secure_env)); then
     [[ -x /usr/bin/cc ]] || { printf 'ERROR missing required command: /usr/bin/cc\n' >&2; exit 2; }
@@ -111,7 +110,6 @@ socket="$SANDBOX_RUN_ROOT/sockets/terminfo.sock"
 printf '%s\0' "$0" --binary "$binary" --ld-library-path "$library_path" \
     --run-root "$SANDBOX_RUN_ROOT" --quickdump "$quickdump" \
     "${case_args[@]}" >"$SANDBOX_RUN_ROOT/driver-argv.nul"
-sha256sum "$binary" >"$SANDBOX_RUN_ROOT/binary.sha256"
 sha256sum "$fixture" >"$SANDBOX_RUN_ROOT/fixture.sha256"
 sha256sum "$quickdump" >"$SANDBOX_RUN_ROOT/quickdump.sha256"
 if ((needs_secure_env)); then

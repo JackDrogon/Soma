@@ -47,10 +47,29 @@ build-release:
 run:
     cargo run
 
-# Remove Cargo build artifacts
+# Remove Cargo build artifacts. target/ may be a symlink into a separate build filesystem (a zram
+# device on the reference host, created at boot); `cargo clean` deletes only such a link, leaving every
+# artifact and the memory behind it in place, and refuses the directory itself without the
+# CACHEDIR.TAG it never wrote there. So empty the directory the link resolves to and keep both.
 [group('build')]
 clean:
-    cargo clean
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(readlink -f "${CARGO_TARGET_DIR:-target}")
+    [[ -d $dir && -n $(ls -A "$dir") ]] || exit 0
+    # Cargo writes .rustc_info.json at the root of every target directory it uses; refuse anything else.
+    if [[ ! -f $dir/.rustc_info.json ]]; then
+        echo "refusing to clean $dir: no .rustc_info.json, so it is not a Cargo target directory" >&2
+        exit 1
+    fi
+    find "$dir" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+
+# Keep the Cargo target directory under a size budget (default 40G): over it, remove the least
+# recently built units of the profile directories no Cargo build holds; `--dry-run` lists them.
+# verify runs it before its first stage (tests/lib/prune-target.py)
+[group('build')]
+prune-target *args:
+    python3 -B tests/lib/prune-target.py {{ args }}
 
 # Update Cargo.lock to the newest versions compatible with Cargo.toml
 [group('build')]

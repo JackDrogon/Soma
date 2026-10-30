@@ -12,6 +12,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_ROOT = REPO_ROOT / "_ref/tmp"
 VERIFY = REPO_ROOT / "tests/verify.sh"
+WRITEBACK_CHECK = REPO_ROOT / "tests/lib/check-writeback.py"
+PRUNE_TARGET = REPO_ROOT / "tests/lib/prune-target.py"
 BINARY_A = b"#!/usr/bin/env bash\nprintf 'A\\n'\n"
 BINARY_B = b"#!/usr/bin/env bash\nprintf 'B\\n'\n"
 
@@ -29,11 +31,14 @@ class VerifySnapshotTest(unittest.TestCase):
             project / "tests/e2e",
             project / "tests/upstream",
             project / "tests/source",
+            project / "tests/lib",
             project / "fake-bin",
             source / "regress",
         ):
             directory.mkdir(parents=True, exist_ok=True)
         shutil.copy2(VERIFY, project / "tests/verify.sh")
+        shutil.copy2(WRITEBACK_CHECK, project / "tests/lib/check-writeback.py")
+        shutil.copy2(PRUNE_TARGET, project / "tests/lib/prune-target.py")
         (source / "tmux.c").write_text("mock source\n")
         noop_test = (
             "import unittest\n\n"
@@ -43,6 +48,7 @@ class VerifySnapshotTest(unittest.TestCase):
         )
         (project / "tests/upstream/test_noop.py").write_text(noop_test)
         (project / "tests/source/test_noop.py").write_text(noop_test)
+        (project / "tests/lib/test_noop.py").write_text(noop_test)
         # The static stages (rustfmt, typecheck, Clippy, source rules) are not under test here.
         (project / "tests/source/check.py").write_text("print('RESULT PASS rules=0 failed=0')\n")
         just = project / "fake-bin/just"
@@ -61,6 +67,8 @@ class VerifySnapshotTest(unittest.TestCase):
                 set -eu
                 case $1 in
                     build)
+                        # The glob also lists the descriptor that read /proc, gone by the time readlink runs.
+                        for fd in /proc/$$/fd/*; do readlink "$fd" || :; done >_ref/tmp/cargo-build-fds.txt
                         mkdir -p target/debug
                         rm -rf target/debug/tmux
                         if [[ -e _ref/tmp/failure-mode ]]; then
@@ -242,6 +250,60 @@ class VerifySnapshotTest(unittest.TestCase):
             self.assertEqual(observed["identity"], "A")
             self.assertEqual(observed["mode"], "555")
             self.assertEqual(observed["sha256"], expected_hash)
+
+        writeback = (run_root / "stages/writeback.tsv").read_text().split("\t")
+        self.assertEqual(writeback[1], "PASS")
+        # The target directory was bounded before the first stage; a tiny one is within the budget.
+        self.assertIn("within the budget", (run_root / "logs/prune-target.log").read_text())
+        # Only the writeback check holds the descriptors verify.sh opened on the filesystems it writes to.
+        inherited = (project / "_ref/tmp/cargo-build-fds.txt").read_text().splitlines()
+        self.assertNotIn(str(project / "target"), inherited)
+        self.assertNotIn(str(run_root), inherited)
+
+    def test_writeback_check_fails_when_syncfs_fails(self) -> None:
+        directory = Path(tempfile.mkdtemp(prefix="verify-writeback-", dir=OUTPUT_ROOT))
+        open_fd = os.open(directory, os.O_RDONLY)
+        # Far above anything the child interpreter opens for itself, and not passed to it.
+        closed_fd = 999
+        try:
+            healthy = subprocess.run(
+                ["/usr/bin/python3", str(WRITEBACK_CHECK), f"{open_fd}={directory}"],
+                pass_fds=(open_fd,), capture_output=True, text=True, timeout=30, check=False,
+            )
+            # A descriptor the check cannot sync takes the same branch as a writeback error (EIO).
+            failing = subprocess.run(
+                ["/usr/bin/python3", str(WRITEBACK_CHECK), f"{open_fd}={directory}", f"{closed_fd}={directory}"],
+                pass_fds=(open_fd,), capture_output=True, text=True, timeout=30, check=False,
+            )
+        finally:
+            os.close(open_fd)
+            directory.rmdir()
+        self.assertEqual(healthy.returncode, 0, healthy.stdout + healthy.stderr)
+        self.assertIn(f"OK no writeback error on the filesystem of {directory}", healthy.stdout)
+        self.assertEqual(failing.returncode, 1, failing.stdout + failing.stderr)
+        self.assertIn(f"ERROR syncfs on the filesystem of {directory} (fd {closed_fd}) failed", failing.stdout)
+
+    def test_failed_writeback_stands_for_later_invocations_into_the_run_root(self) -> None:
+        harness_root, project = self.make_project()
+        run_root = project / "_ref/tmp/verify-staged"
+        staged = ("--run-root", str(run_root))
+        diagnostic = f"harness: {harness_root}"
+
+        first, _ = self.run_verify(project, args=("--only", "static,check", *staged))
+        self.assertEqual(first.returncode, 0, diagnostic + first.stdout)
+        record = run_root / "stages/writeback.tsv"
+        fields = record.read_text().split("\t")
+        self.assertEqual(fields[1], "PASS")
+        # What a write lost during the first invocation would have recorded.
+        fields[1:3] = ["FAIL", "1"]
+        record.write_text("\t".join(fields))
+
+        second, _ = self.run_verify(project, args=("--only", "test,runtime", *staged))
+        self.assertNotEqual(second.returncode, 0, diagnostic + second.stdout)
+        self.assertIn("FAILED writeback", second.stdout)
+        self.assertEqual(record.read_text().split("\t")[1], "FAIL")
+        report, _ = self.run_verify(project, args=("--report", *staged))
+        self.assertNotEqual(report.returncode, 0, diagnostic + report.stdout)
 
     def test_snapshot_failure_blocks_runtime_stages_and_fails_the_run(self) -> None:
         harness_root, project = self.make_project(snapshot_failure=True)
