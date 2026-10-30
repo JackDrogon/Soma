@@ -3,6 +3,35 @@ use crate::identity::PhysicalOffset;
 
 /// Invalid acknowledgement or exit ordering detected by the core-side flow ledger.
 /// These errors classify stale identity, sequence/offset disagreement, and incompatible exit fences.
+///
+/// # Examples
+///
+/// Consuming the same acknowledgement twice faults the resource rather than advancing it twice:
+///
+/// ```
+/// use soma_runtime::flow::{FlowProtocolError, ResourceFlowProducer, TryDataEntry, data_entry};
+/// use soma_runtime::{IoResources, ResourceFault, ResourceLifecycle, UnregisteredResource};
+/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # runtime.block_on(async {
+/// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+/// # let mut resources = IoResources::default();
+/// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+/// # let source = resources.source(resource).unwrap();
+/// # let (sender, mut receiver) = data_entry();
+/// # let mut producer = ResourceFlowProducer::new(source, sender);
+/// producer.report_write(3).await.unwrap();
+/// let TryDataEntry::Ready(fact) = receiver.try_recv_entry() else { panic!("missing fact") };
+/// assert_eq!(resources.observe_data(fact), Ok(Some(false)));
+/// assert!(matches!(
+///     resources.observe_data(fact),
+///     Err((_, FlowProtocolError::UnexpectedWriteSequence { .. }))
+/// ));
+/// assert_eq!(
+///     resources.lifecycle(resource).unwrap(),
+///     ResourceLifecycle::Faulted(ResourceFault::ProtocolViolation)
+/// );
+/// # });
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FlowProtocolError {
     /// The acknowledgement names a different resource identity or I/O epoch from this flow.
@@ -32,6 +61,42 @@ pub(crate) enum ExitObservation {
 
 /// Owned successful join output identifying an epoch and its final write-publication fence.
 /// It contains no lease or fd; observing it settles join bookkeeping but may leave data pending.
+///
+/// # Examples
+///
+/// A joined task's resource cannot close until its queued acknowledgement is consumed:
+///
+/// ```
+/// use soma_runtime::flow::{IoTaskExit, ResourceFlowProducer, TerminalCause, TryDataEntry, data_entry};
+/// use soma_runtime::{
+///     IoContext, IoResources, IoTaskKind, ObservedTaskExit, QuiesceIntent, QuiesceOutcome,
+///     ResourceOperationError, TaskMetadata, UnregisteredResource,
+/// };
+/// # use tokio::task::{JoinSet, LocalSet};
+/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # runtime.block_on(LocalSet::new().run_until(async {
+/// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+/// # let mut resources = IoResources::default();
+/// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+/// # let source = resources.source(resource).unwrap();
+/// # let (sender, mut receiver) = data_entry();
+/// # let mut producer = ResourceFlowProducer::new(source, sender);
+/// # let mut tasks = JoinSet::new();
+/// # let metadata = TaskMetadata::new(source, IoTaskKind::Pollable);
+/// let admitted = IoContext::try_spawn_io_task(&mut resources, &mut tasks, metadata, async move {
+///     producer.report_write(4).await.unwrap();
+///     IoTaskExit::new(source, producer.write_fence(TerminalCause::Drained))
+/// });
+/// assert!(admitted.is_ok());
+/// let (task, exit) = tasks.join_next_with_id().await.unwrap().unwrap();
+/// assert!(matches!(resources.observe_task_exit(task, exit), Ok(ObservedTaskExit::Current)));
+/// resources.begin_quiesce(resource, QuiesceIntent::Close).unwrap();
+/// assert!(matches!(resources.finish_quiesce(resource), Err(ResourceOperationError::TaskBarrierPending)));
+/// let TryDataEntry::Ready(fact) = receiver.try_recv_entry() else { panic!("missing fact") };
+/// assert_eq!(resources.observe_data(fact), Ok(Some(true)));
+/// assert!(matches!(resources.finish_quiesce(resource), Ok(QuiesceOutcome::Closed)));
+/// # }));
+/// ```
 pub struct IoTaskExit {
     source: ResourceEpoch,
     write_fence: WriteTerminalFence,
@@ -39,6 +104,36 @@ pub struct IoTaskExit {
 
 impl IoTaskExit {
     /// Package a task's source and final fence; observation validates that their identities agree.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::{IoTaskExit, ResourceFlowProducer, TerminalCause, data_entry};
+    /// use soma_runtime::{
+    ///     IoContext, IoResources, IoTaskKind, ObservedTaskExit, TaskMetadata, UnregisteredResource,
+    /// };
+    /// # use tokio::task::{JoinSet, LocalSet};
+    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # runtime.block_on(LocalSet::new().run_until(async {
+    /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    /// # let mut resources = IoResources::default();
+    /// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+    /// # let source = resources.source(resource).unwrap();
+    /// # let (sender, _receiver) = data_entry();
+    /// # let producer = ResourceFlowProducer::new(source, sender);
+    /// let exit = IoTaskExit::new(source, producer.write_fence(TerminalCause::Cancelled));
+    /// # let mut tasks = JoinSet::new();
+    /// # let metadata = TaskMetadata::new(source, IoTaskKind::Pollable);
+    /// # let admitted = IoContext::try_spawn_io_task(
+    /// #     &mut resources, &mut tasks, metadata, async move { exit },
+    /// # );
+    /// # assert!(admitted.is_ok());
+    /// assert_eq!(resources.tracked_task_count(), 1);
+    /// let (task, exit) = tasks.join_next_with_id().await.unwrap().unwrap();
+    /// assert!(matches!(resources.observe_task_exit(task, exit), Ok(ObservedTaskExit::Current)));
+    /// assert_eq!(resources.tracked_task_count(), 0);
+    /// # }));
+    /// ```
     pub fn new(source: ResourceEpoch, write_fence: WriteTerminalFence) -> Self {
         Self {
             source,

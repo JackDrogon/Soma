@@ -4,6 +4,29 @@ use crate::identity::PhysicalOffset;
 /// Task-local write publication cursor for one resource epoch.
 /// Sequence and physical offset advance only after the shared queue takes a fact, so an exit
 /// fence names exactly the acknowledgements the driver still owes consumption.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::flow::{ResourceFlowProducer, TryDataEntry, data_entry};
+/// # use soma_runtime::{IoResources, UnregisteredResource};
+/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # runtime.block_on(async {
+/// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+/// # let mut resources = IoResources::default();
+/// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+/// # let source = resources.source(resource).unwrap();
+/// let (sender, mut receiver) = data_entry();
+/// let mut producer = ResourceFlowProducer::new(source, sender);
+/// producer.report_write(3).await.unwrap();
+/// producer.report_write(5).await.unwrap();
+/// for cumulative in [3, 8] {
+///     let TryDataEntry::Ready(fact) = receiver.try_recv_entry() else { panic!("missing fact") };
+///     assert_eq!(fact.physical_offset().get(), cumulative);
+///     assert_eq!(resources.observe_data(fact), Ok(Some(false)));
+/// }
+/// # });
+/// ```
 pub struct ResourceFlowProducer {
     source: ResourceEpoch,
     data_entry: DataEntrySender,
@@ -13,6 +36,31 @@ pub struct ResourceFlowProducer {
 
 /// Reasons a write report was not admitted; none commits a sequence or physical offset.
 /// These describe acknowledgement publication, not rollback of an already completed syscall.
+///
+/// # Examples
+///
+/// Handle rejections through the report result without naming the error type:
+///
+/// ```
+/// use soma_runtime::flow::{ResourceFlowProducer, TerminalCause, data_entry};
+/// # use soma_runtime::{IoResources, UnregisteredResource};
+/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # runtime.block_on(async {
+/// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+/// # let mut resources = IoResources::default();
+/// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+/// # let source = resources.source(resource).unwrap();
+/// let (sender, receiver) = data_entry();
+/// let mut producer = ResourceFlowProducer::new(source, sender);
+/// let before = producer.write_fence(TerminalCause::Cancelled);
+/// let error = producer.report_write(0).await.unwrap_err();
+/// assert_eq!(format!("{error:?}"), "NoWriteProgress");
+/// drop(receiver);
+/// let error = producer.report_write(4).await.unwrap_err();
+/// assert_eq!(format!("{error:?}"), "DataEntryClosed");
+/// assert_eq!(producer.write_fence(TerminalCause::Cancelled), before);
+/// # });
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DataAdmissionError {
     DataEntryClosed,
@@ -24,6 +72,28 @@ pub enum DataAdmissionError {
 impl ResourceFlowProducer {
     /// Start a fresh epoch's publication cursor at sequence and physical offset zero.
     /// The supplied queue handle is retained; this producer owns neither the fd nor its join handle.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::{ResourceFlowProducer, TerminalCause, TryDataEntry, data_entry};
+    /// # use soma_runtime::{IoResources, UnregisteredResource};
+    /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    /// # let mut resources = IoResources::default();
+    /// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+    /// # let source = resources.source(resource).unwrap();
+    /// let (sender, mut receiver) = data_entry();
+    /// let producer = ResourceFlowProducer::new(source, sender.clone());
+    /// let another = ResourceFlowProducer::new(source, sender);
+    /// assert_eq!(
+    ///     producer.write_fence(TerminalCause::Drained),
+    ///     another.write_fence(TerminalCause::Drained),
+    /// );
+    /// drop(another);
+    /// assert!(matches!(receiver.try_recv_entry(), TryDataEntry::Empty));
+    /// drop(producer);
+    /// assert!(matches!(receiver.try_recv_entry(), TryDataEntry::Closed));
+    /// ```
     pub fn new(source: ResourceEpoch, data_entry: DataEntrySender) -> Self {
         Self {
             source,
@@ -36,6 +106,29 @@ impl ResourceFlowProducer {
     /// Publish nonzero successful write progress, waiting for a queue slot before committing cursors.
     /// Zero progress, sequence/offset overflow, or queue closure returns an admission error.
     /// Cancelling the wait leaves publication state unchanged, but cannot undo the caller's syscall.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::{ResourceFlowProducer, TerminalCause, TryDataEntry, data_entry};
+    /// # use soma_runtime::{IoResources, UnregisteredResource};
+    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # runtime.block_on(async {
+    /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    /// # let mut resources = IoResources::default();
+    /// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+    /// # let source = resources.source(resource).unwrap();
+    /// let (sender, mut receiver) = data_entry();
+    /// let mut producer = ResourceFlowProducer::new(source, sender);
+    /// producer.report_write(4).await.unwrap();
+    /// let before = producer.write_fence(TerminalCause::Drained);
+    /// assert!(producer.report_write(0).await.is_err());
+    /// assert_eq!(producer.write_fence(TerminalCause::Drained), before);
+    /// let TryDataEntry::Ready(fact) = receiver.try_recv_entry() else { panic!("missing fact") };
+    /// assert_eq!(fact.physical_offset().get(), 4);
+    /// assert!(matches!(receiver.try_recv_entry(), TryDataEntry::Empty));
+    /// # });
+    /// ```
     pub async fn report_write(&mut self, written: usize) -> std::result::Result<(), DataAdmissionError> {
         if written == 0 {
             return Err(DataAdmissionError::NoWriteProgress);
@@ -63,6 +156,30 @@ impl ResourceFlowProducer {
 
     /// Snapshot the next unpublished sequence and last published physical offset for task termination.
     /// The supplied cause records why writing ended; this neither publishes nor joins anything.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::{ResourceFlowProducer, TerminalCause, TryDataEntry, data_entry};
+    /// # use soma_runtime::{IoResources, UnregisteredResource};
+    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # runtime.block_on(async {
+    /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    /// # let mut resources = IoResources::default();
+    /// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+    /// # let source = resources.source(resource).unwrap();
+    /// let (sender, mut receiver) = data_entry();
+    /// let mut producer = ResourceFlowProducer::new(source, sender);
+    /// let empty = producer.write_fence(TerminalCause::Drained);
+    /// producer.report_write(3).await.unwrap();
+    /// let fence = producer.write_fence(TerminalCause::Drained);
+    /// assert_ne!(fence, empty);
+    /// assert_ne!(fence, producer.write_fence(TerminalCause::Cancelled));
+    /// assert!(matches!(receiver.try_recv_entry(), TryDataEntry::Ready(_)));
+    /// assert!(matches!(receiver.try_recv_entry(), TryDataEntry::Empty));
+    /// assert_eq!(producer.write_fence(TerminalCause::Drained), fence);
+    /// # });
+    /// ```
     pub const fn write_fence(&self, cause: TerminalCause) -> WriteTerminalFence {
         WriteTerminalFence::new(self.source, self.next_write, self.physical_offset, cause)
     }

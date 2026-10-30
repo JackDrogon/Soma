@@ -8,6 +8,19 @@ use crate::witness::Payload;
 /// their whole count. A partial write moves the cursor, which shortens the
 /// payload without returning any of the allocation -- and keeping the cursor
 /// inside the carrier is what makes the two impossible to disagree.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::flow::PendingWrite;
+///
+/// let mut pending = PendingWrite::hold(b"frame".to_vec());
+/// pending.advance(2);
+/// assert_eq!(pending.remaining(), b"ame");
+/// assert!(!pending.is_drained());
+/// pending.advance(3);
+/// assert!(pending.is_drained());
+/// ```
 pub struct PendingWrite {
     bytes: Vec<u8>,
     cursor: usize,
@@ -16,6 +29,23 @@ pub struct PendingWrite {
 
 impl PendingWrite {
     /// Take ownership of an output buffer, initially accounting every byte as unwritten.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::PendingWrite;
+    ///
+    /// let bytes = vec![0, 0xff, b'\n'];
+    /// let allocation = bytes.as_ptr();
+    /// let pending = PendingWrite::hold(bytes);
+    /// assert_eq!(pending.remaining(), &[0, 0xff, b'\n']);
+    /// assert_eq!(
+    ///     pending
+    ///         .remaining()
+    ///         .as_ptr(),
+    ///     allocation
+    /// );
+    /// ```
     pub fn hold(bytes: Vec<u8>) -> Self {
         Self {
             witness: Payload::hold(bytes.len(), bytes.capacity()),
@@ -28,11 +58,40 @@ impl PendingWrite {
     ///
     /// # Panics
     /// Panics if a prior `advance` exceeded the then-remaining byte count.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::PendingWrite;
+    ///
+    /// let mut pending = PendingWrite::hold(b"sent\0\xff".to_vec());
+    /// pending.advance(4);
+    /// assert_eq!(pending.remaining(), b"\0\xff");
+    /// pending.advance(2);
+    /// assert!(
+    ///     pending
+    ///         .remaining()
+    ///         .is_empty()
+    /// );
+    /// ```
     pub fn remaining(&self) -> &[u8] {
         &self.bytes[self.cursor..]
     }
 
     /// Check whether the descriptor has taken the whole payload; retained storage may still be nonzero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::PendingWrite;
+    ///
+    /// assert!(PendingWrite::hold(Vec::new()).is_drained());
+    /// let mut pending = PendingWrite::hold(b"ok".to_vec());
+    /// pending.advance(1);
+    /// assert!(!pending.is_drained());
+    /// pending.advance(1);
+    /// assert!(pending.is_drained());
+    /// ```
     pub fn is_drained(&self) -> bool {
         self.cursor
             == self
@@ -42,6 +101,18 @@ impl PendingWrite {
 
     /// Advance after a successful write and shorten the witnessed payload without freeing storage.
     /// The caller must supply no more than the remaining byte count.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::PendingWrite;
+    ///
+    /// let mut pending = PendingWrite::hold(b"frame".to_vec());
+    /// pending.advance(2);
+    /// assert_eq!(pending.remaining(), b"ame");
+    /// pending.advance(1);
+    /// assert_eq!(pending.remaining(), b"me");
+    /// ```
     pub fn advance(&mut self, written: usize) {
         self.cursor += written;
         self.restate();
@@ -49,6 +120,21 @@ impl PendingWrite {
 
     /// Coalesce a newly queued chunk into this one, dropping the prefix the
     /// descriptor has already taken so that it is never written twice.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::PendingWrite;
+    ///
+    /// let mut pending = PendingWrite::hold(b"sent\0\xff".to_vec());
+    /// pending.advance(4);
+    /// let mut queued = b"next".to_vec();
+    /// pending.absorb(&mut queued);
+    /// assert!(queued.is_empty());
+    /// assert_eq!(pending.remaining(), b"\0\xffnext");
+    /// pending.advance(6);
+    /// assert!(pending.is_drained());
+    /// ```
     pub fn absorb(&mut self, bytes: &mut Vec<u8>) {
         self.bytes
             .drain(..self.cursor);

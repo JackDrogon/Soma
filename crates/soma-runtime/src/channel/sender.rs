@@ -43,6 +43,25 @@ use super::{OwnedPermit, Queued, Receiver};
 ///
 /// Capacity must be nonzero. Both halves retain the diagnostic ledger when enabled;
 /// queued payload and held permits release their own accounting as they leave or drop.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::channel::bounded;
+/// use tokio::sync::mpsc::error::TrySendError;
+///
+/// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
+/// sender
+///     .try_send(vec![1, 2, 3])
+///     .unwrap();
+/// assert!(matches!(sender.try_send(vec![4]), Err(TrySendError::Full(_))));
+/// assert_eq!(
+///     receiver
+///         .try_recv()
+///         .unwrap(),
+///     vec![1, 2, 3]
+/// );
+/// ```
 pub fn bounded<T: Queued>(capacity: usize) -> (Sender<T>, Receiver<T>) {
     assert!(capacity > 0, "an owner channel must have a message slot");
     let (sender, receiver) = mpsc::channel(capacity);
@@ -64,6 +83,35 @@ pub fn bounded<T: Queued>(capacity: usize) -> (Sender<T>, Receiver<T>) {
 
 /// Cloneable producer half of a bounded owner channel.
 /// Clones share capacity and the optional ledger; this handle does not own the receiver's task.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::channel::{Sender, bounded};
+///
+/// let (sender, mut receiver): (Sender<Vec<u8>>, _) = bounded(2);
+/// let other = sender.clone();
+/// sender
+///     .try_send(vec![1])
+///     .unwrap();
+/// other
+///     .try_send(vec![2])
+///     .unwrap();
+/// drop(sender);
+/// assert!(!receiver.is_closed());
+/// assert_eq!(
+///     receiver
+///         .try_recv()
+///         .unwrap(),
+///     vec![1]
+/// );
+/// assert_eq!(
+///     receiver
+///         .try_recv()
+///         .unwrap(),
+///     vec![2]
+/// );
+/// ```
 pub struct Sender<T: Queued> {
     inner: mpsc::Sender<Carried<T>>,
     ledger: Handle,
@@ -71,6 +119,29 @@ pub struct Sender<T: Queued> {
 
 /// A slot reserved ahead of the message that will fill it, borrowed from the
 /// sender that claimed it.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::channel::bounded;
+/// use tokio::sync::mpsc::error::TrySendError;
+///
+/// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
+/// let permit = sender
+///     .try_reserve()
+///     .unwrap();
+/// assert!(matches!(sender.try_send(vec![1]), Err(TrySendError::Full(_))));
+/// drop(permit);
+/// sender
+///     .try_send(vec![2])
+///     .unwrap();
+/// assert_eq!(
+///     receiver
+///         .try_recv()
+///         .unwrap(),
+///     vec![2]
+/// );
+/// ```
 pub struct Permit<'a, T: Queued> {
     inner: mpsc::Permit<'a, Carried<T>>,
     reservation: Reservation,
@@ -79,6 +150,26 @@ pub struct Permit<'a, T: Queued> {
 impl<T: Queued> Permit<'_, T> {
     /// Move a message into this reserved slot, replacing reservation accounting with payload accounting.
     /// Consuming the permit releases the reservation; no capacity wait occurs here.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::channel::bounded;
+    /// use tokio::sync::mpsc::error::TrySendError;
+    ///
+    /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
+    /// let permit = sender
+    ///     .try_reserve()
+    ///     .unwrap();
+    /// permit.send(vec![1, 2]);
+    /// assert!(matches!(sender.try_send(vec![3]), Err(TrySendError::Full(_))));
+    /// assert_eq!(
+    ///     receiver
+    ///         .try_recv()
+    ///         .unwrap(),
+    ///     vec![1, 2]
+    /// );
+    /// ```
     pub fn send(self, message: T) {
         // The message takes over the slot the reservation was holding; the
         // reservation itself is released when it drops at the end of the call.
@@ -109,6 +200,25 @@ impl<T: Queued> Clone for Sender<T> {
 impl<T: Queued> Sender<T> {
     /// Attempt immediate admission, returning the original owned message on full or closed.
     /// Failed admission releases the temporary slot witness and leaves no queued payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::channel::bounded;
+    /// use tokio::sync::mpsc::error::TrySendError;
+    ///
+    /// let (sender, receiver) = bounded::<Vec<u8>>(1);
+    /// sender.try_send(vec![1]).unwrap();
+    /// assert!(matches!(
+    ///     sender.try_send(vec![2]),
+    ///     Err(TrySendError::Full(message)) if message == vec![2]
+    /// ));
+    /// drop(receiver);
+    /// assert!(matches!(
+    ///     sender.try_send(vec![3]),
+    ///     Err(TrySendError::Closed(message)) if message == vec![3]
+    /// ));
+    /// ```
     pub fn try_send(&self, message: T) -> std::result::Result<(), TrySendError<T>> {
         self.inner
             .try_send(self.carry(message))
@@ -121,6 +231,33 @@ impl<T: Queued> Sender<T> {
     /// Wait for a slot before transferring the message into the queue.
     /// A closed receiver returns the original message; cancelling this future drops its
     /// still-owned message, so callers needing to retain it must reserve before moving it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::channel::bounded;
+    ///
+    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # runtime.block_on(async {
+    /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
+    /// sender
+    ///     .send(vec![1, 2])
+    ///     .await
+    ///     .unwrap();
+    /// assert_eq!(
+    ///     receiver
+    ///         .recv()
+    ///         .await,
+    ///     Some(vec![1, 2])
+    /// );
+    /// drop(receiver);
+    /// let refused = sender
+    ///     .send(vec![3])
+    ///     .await
+    ///     .unwrap_err();
+    /// assert_eq!(refused.0, vec![3]);
+    /// # });
+    /// ```
     pub async fn send(&self, message: T) -> std::result::Result<(), SendError<T>> {
         // A waiting send still belongs to the caller. Occupying a slot before
         // Tokio admits it makes a full channel report more queued messages
@@ -141,6 +278,28 @@ impl<T: Queued> Sender<T> {
     /// Claim a slot without waiting, for an owner that only wants to move a
     /// chunk when the channel can already take it.
     /// Full or closed channels return the corresponding error without claiming a slot.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::channel::bounded;
+    /// use tokio::sync::mpsc::error::TrySendError;
+    ///
+    /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
+    /// let permit = sender
+    ///     .try_reserve()
+    ///     .unwrap();
+    /// assert!(matches!(sender.try_reserve(), Err(TrySendError::Full(()))));
+    /// permit.send(vec![1]);
+    /// assert_eq!(
+    ///     receiver
+    ///         .try_recv()
+    ///         .unwrap(),
+    ///     vec![1]
+    /// );
+    /// drop(receiver);
+    /// assert!(matches!(sender.try_reserve(), Err(TrySendError::Closed(()))));
+    /// ```
     pub fn try_reserve(&self) -> std::result::Result<Permit<'_, T>, TrySendError<()>> {
         let inner = self
             .inner
@@ -155,6 +314,38 @@ impl<T: Queued> Sender<T> {
     /// spoken for until the permit is used or dropped, which is what makes a
     /// task parked on a reservation visible.
     /// Consumes this sender handle and returns an error if the receiver has closed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::channel::bounded;
+    /// use tokio::sync::mpsc::error::TrySendError;
+    ///
+    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # runtime.block_on(async {
+    /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
+    /// let permit = sender
+    ///     .clone()
+    ///     .reserve_owned()
+    ///     .await
+    ///     .unwrap();
+    /// assert!(matches!(sender.try_send(vec![1]), Err(TrySendError::Full(_))));
+    /// permit.send(vec![2]);
+    /// assert_eq!(
+    ///     receiver
+    ///         .recv()
+    ///         .await,
+    ///     Some(vec![2])
+    /// );
+    /// drop(receiver);
+    /// assert!(
+    ///     sender
+    ///         .reserve_owned()
+    ///         .await
+    ///         .is_err()
+    /// );
+    /// # });
+    /// ```
     pub async fn reserve_owned(self) -> std::result::Result<OwnedPermit<T>, SendError<()>> {
         let Self {
             inner,
@@ -178,6 +369,27 @@ pub(crate) mod fixture {
     use super::{Queued, Sender};
 
     /// One sender's queued bytes and storage, read from its ledger for other crates' tests.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::channel::bounded;
+    /// use soma_runtime::test_support::queued_payload;
+    ///
+    /// let (sender, mut receiver) = bounded(2);
+    /// let mut message = Vec::with_capacity(16);
+    /// message.extend_from_slice(b"raw");
+    /// assert!(
+    ///     sender
+    ///         .try_send(message)
+    ///         .is_ok()
+    /// );
+    /// assert_eq!(queued_payload(&sender), (3, 16));
+    /// receiver
+    ///     .try_recv()
+    ///     .unwrap();
+    /// assert_eq!(queued_payload(&sender), (0, 0));
+    /// ```
     pub fn queued_payload<T: Queued>(sender: &Sender<T>) -> (usize, usize) {
         let accounting = sender
             .ledger

@@ -42,6 +42,26 @@ use std::ops::Deref;
 /// endpoint, or into an `Rc` a task leases -- and it stops being counted only
 /// when the value is really dropped, which is when the descriptor is really
 /// closed.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::witness::Descriptor;
+/// use std::os::fd::AsRawFd;
+/// use std::rc::Rc;
+///
+/// let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+/// let original = socket.as_raw_fd();
+/// let owner = Rc::new(Descriptor::owned(socket));
+/// let lease = Rc::clone(&owner);
+/// drop(owner);
+/// assert_eq!(lease.as_raw_fd(), original);
+/// assert!(
+///     lease
+///         .peer_addr()
+///         .is_ok()
+/// );
+/// ```
 pub struct Descriptor<T> {
     value: T,
     _witness: DescriptorWitness,
@@ -49,6 +69,18 @@ pub struct Descriptor<T> {
 
 impl<T> Descriptor<T> {
     /// A descriptor with no reactor registration of its own.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::witness::Descriptor;
+    /// use std::os::fd::AsRawFd;
+    ///
+    /// let file = std::fs::File::open("/dev/null").unwrap();
+    /// let original = file.as_raw_fd();
+    /// let descriptor = Descriptor::owned(file);
+    /// assert_eq!(descriptor.as_raw_fd(), original);
+    /// ```
     pub fn owned(value: T) -> Self {
         Self {
             value,
@@ -57,6 +89,25 @@ impl<T> Descriptor<T> {
     }
 
     /// A descriptor whose type keeps a reactor registration for its whole life.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::witness::Descriptor;
+    /// use std::os::fd::AsRawFd;
+    ///
+    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let _context = runtime.enter();
+    /// let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
+    /// let original = socket.as_raw_fd();
+    /// let descriptor = Descriptor::registered(socket);
+    /// assert_eq!(descriptor.as_raw_fd(), original);
+    /// assert!(
+    ///     descriptor
+    ///         .peer_addr()
+    ///         .is_ok()
+    /// );
+    /// ```
     pub fn registered(value: T) -> Self {
         Self {
             value,
@@ -76,6 +127,25 @@ impl<T> Descriptor<T> {
     /// only correct where ownership leaves the native resource system for good
     /// -- handing the descriptor to another process, or back to code that
     /// closes it itself.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::witness::Descriptor;
+    /// use std::io::{Read, Write};
+    ///
+    /// # let (socket, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    /// # peer.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
+    /// let descriptor = Descriptor::owned(socket);
+    /// let mut socket = descriptor.release_ownership();
+    /// socket
+    ///     .write_all(b"open")
+    ///     .unwrap();
+    /// let mut received = [0; 4];
+    /// peer.read_exact(&mut received)
+    ///     .unwrap();
+    /// assert_eq!(&received, b"open");
+    /// ```
     pub fn release_ownership(self) -> T {
         self.value
     }

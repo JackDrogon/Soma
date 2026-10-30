@@ -4,6 +4,22 @@ use crate::identity::{IoEpoch, PhysicalOffset, ResourceId};
 
 /// Generational resource identity paired with its current I/O takeover epoch.
 /// A copy routes progress but owns no fd, lease, or task; matching both parts rejects stale work.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::{IoResources, QuiesceIntent, UnregisteredResource};
+///
+/// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+/// # let mut resources = IoResources::default();
+/// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+/// let before = resources.source(resource).unwrap();
+/// resources.begin_quiesce(resource, QuiesceIntent::Suspend).unwrap();
+/// resources.finish_quiesce(resource).unwrap();
+/// let after = resources.resume(resource).unwrap();
+/// assert_eq!(before.resource(), after.resource());
+/// assert_ne!(before, after);
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ResourceEpoch {
     resource: ResourceId,
@@ -20,11 +36,43 @@ impl ResourceEpoch {
     }
 
     /// Generational slot identity; comparing it alone does not detect a later I/O takeover.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::{IoResources, UnregisteredResource};
+    ///
+    /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    /// # let mut resources = IoResources::default();
+    /// let resource = resources
+    ///     .try_register(UnregisteredResource::fd(socket.into()))
+    ///     .unwrap();
+    /// let source = resources
+    ///     .source(resource)
+    ///     .unwrap();
+    /// assert_eq!(source.resource(), resource);
+    /// ```
     pub const fn resource(self) -> ResourceId {
         self.resource
     }
 
     /// I/O takeover incarnation within this resource identity, not its slot generation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::{IoResources, QuiesceIntent, UnregisteredResource};
+    ///
+    /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    /// # let mut resources = IoResources::default();
+    /// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+    /// let initial = resources.source(resource).unwrap();
+    /// assert_eq!(initial.epoch().get(), 1);
+    /// resources.begin_quiesce(resource, QuiesceIntent::Suspend).unwrap();
+    /// resources.finish_quiesce(resource).unwrap();
+    /// let resumed = resources.resume(resource).unwrap();
+    /// assert_eq!(resumed.epoch().get(), 2);
+    /// ```
     pub const fn epoch(self) -> IoEpoch {
         self.epoch
     }
@@ -32,6 +80,32 @@ impl ResourceEpoch {
 
 /// Zero-based acknowledgement order within one resource epoch's write direction.
 /// The terminal fence carries the next unpublished sequence, not the last published one.
+///
+/// # Examples
+///
+/// Sequence values are exposed when a fact arrives out of order:
+///
+/// ```
+/// use soma_runtime::flow::{FlowProtocolError, ResourceFlowProducer, TryDataEntry, data_entry};
+/// # use soma_runtime::{IoResources, UnregisteredResource};
+/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # runtime.block_on(async {
+/// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+/// # let mut resources = IoResources::default();
+/// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+/// # let source = resources.source(resource).unwrap();
+/// # let (sender, mut receiver) = data_entry();
+/// let mut producer = ResourceFlowProducer::new(source, sender);
+/// producer.report_write(3).await.unwrap();
+/// producer.report_write(2).await.unwrap();
+/// assert!(matches!(receiver.try_recv_entry(), TryDataEntry::Ready(_)));
+/// let TryDataEntry::Ready(second) = receiver.try_recv_entry() else { panic!("missing fact") };
+/// let Err((_, FlowProtocolError::UnexpectedWriteSequence { expected, actual })) =
+///     resources.observe_data(second)
+/// else { panic!("expected an out-of-order sequence") };
+/// assert_ne!(expected, actual);
+/// # });
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WriteSequence(u64);
 
@@ -54,6 +128,26 @@ impl WriteSequence {
 
 /// One published write acknowledgement with a strictly advancing cumulative physical byte offset.
 /// Sequence order is local to its resource epoch; the fact carries no output buffer.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::flow::{ResourceFlowProducer, TryDataEntry, data_entry};
+/// # use soma_runtime::{IoResources, UnregisteredResource};
+/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # runtime.block_on(async {
+/// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+/// # let mut resources = IoResources::default();
+/// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+/// # let source = resources.source(resource).unwrap();
+/// let (sender, mut receiver) = data_entry();
+/// let mut producer = ResourceFlowProducer::new(source, sender);
+/// producer.report_write(4).await.unwrap();
+/// let TryDataEntry::Ready(fact) = receiver.try_recv_entry() else { panic!("missing fact") };
+/// assert_eq!(fact.physical_offset().get(), 4);
+/// assert_eq!(resources.observe_data(fact), Ok(Some(false)));
+/// # });
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DataFact {
     source: ResourceEpoch,
@@ -86,6 +180,28 @@ impl DataFact {
     }
 
     /// Cumulative physical byte offset acknowledged by this fact.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::{ResourceFlowProducer, TryDataEntry, data_entry};
+    /// # use soma_runtime::{IoResources, UnregisteredResource};
+    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # runtime.block_on(async {
+    /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    /// # let mut resources = IoResources::default();
+    /// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+    /// # let source = resources.source(resource).unwrap();
+    /// # let (sender, mut receiver) = data_entry();
+    /// let mut producer = ResourceFlowProducer::new(source, sender);
+    /// producer.report_write(3).await.unwrap();
+    /// producer.report_write(5).await.unwrap();
+    /// for cumulative in [3, 8] {
+    ///     let TryDataEntry::Ready(fact) = receiver.try_recv_entry() else { panic!("missing fact") };
+    ///     assert_eq!(fact.physical_offset().get(), cumulative);
+    /// }
+    /// # });
+    /// ```
     pub const fn physical_offset(&self) -> PhysicalOffset {
         self.physical_offset
     }
@@ -93,6 +209,20 @@ impl DataFact {
 
 /// Why a resource task's write direction ended, independent of join failure or child reaping.
 /// A cause alone does not establish that all preceding progress has reached the core.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::flow::{IoFailure, TerminalCause};
+/// use std::io;
+///
+/// let cause = TerminalCause::Failed(IoFailure::from_parts(io::ErrorKind::BrokenPipe, None));
+/// let TerminalCause::Failed(failure) = cause else {
+///     panic!("expected I/O failure")
+/// };
+/// assert_eq!(failure, IoFailure::from_error(&io::Error::from(io::ErrorKind::BrokenPipe)));
+/// assert_ne!(TerminalCause::Drained, TerminalCause::Eof);
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TerminalCause {
     /// The transport observed end-of-input and stopped producing write progress.
@@ -107,6 +237,27 @@ pub enum TerminalCause {
 
 /// Task's final published write cursor, used to fence completion behind queued acknowledgements.
 /// Completion requires consuming exactly `next_sequence` facts and matching the final physical offset.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::flow::{ResourceFlowProducer, TerminalCause, data_entry};
+/// # use soma_runtime::{IoResources, UnregisteredResource};
+/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # runtime.block_on(async {
+/// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+/// # let mut resources = IoResources::default();
+/// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+/// # let source = resources.source(resource).unwrap();
+/// # let (sender, _receiver) = data_entry();
+/// let mut producer = ResourceFlowProducer::new(source, sender);
+/// let empty = producer.write_fence(TerminalCause::Drained);
+/// producer.report_write(4).await.unwrap();
+/// let final_fence = producer.write_fence(TerminalCause::Drained);
+/// assert_ne!(final_fence, empty);
+/// assert_ne!(final_fence, producer.write_fence(TerminalCause::Cancelled));
+/// # });
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WriteTerminalFence {
     source: ResourceEpoch,
@@ -149,6 +300,20 @@ impl WriteTerminalFence {
 
 /// Copyable I/O failure classification carried in terminal facts after the original error is gone.
 /// Preserves error kind and optional OS errno, not the error's owned message or source chain.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::flow::IoFailure;
+/// use std::io;
+///
+/// let failure = {
+///     let error = io::Error::new(io::ErrorKind::TimedOut, "peer did not respond");
+///     IoFailure::from_error(&error)
+/// };
+/// assert_eq!(failure, IoFailure::from_parts(io::ErrorKind::TimedOut, None));
+/// assert_ne!(failure, IoFailure::from_parts(io::ErrorKind::Interrupted, None));
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IoFailure {
     kind: io::ErrorKind,
@@ -157,6 +322,18 @@ pub struct IoFailure {
 
 impl IoFailure {
     /// Capture kind and OS errno without taking ownership of the error or its diagnostic text.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::IoFailure;
+    /// use std::io;
+    ///
+    /// let error = io::Error::from_raw_os_error(32);
+    /// let failure = IoFailure::from_error(&error);
+    /// assert_eq!(failure.raw_os_error(), Some(32));
+    /// assert_eq!(failure, IoFailure::from_parts(error.kind(), error.raw_os_error()));
+    /// ```
     pub fn from_error(error: &io::Error) -> Self {
         Self {
             kind: error.kind(),
@@ -165,6 +342,17 @@ impl IoFailure {
     }
 
     /// Carry an already classified failure unchanged, without deriving kind from its optional errno.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::IoFailure;
+    /// use std::io;
+    ///
+    /// let failure = IoFailure::from_parts(io::ErrorKind::Other, Some(32));
+    /// assert_eq!(failure.raw_os_error(), Some(32));
+    /// assert_ne!(failure, IoFailure::from_parts(io::ErrorKind::BrokenPipe, Some(32)));
+    /// ```
     pub const fn from_parts(kind: io::ErrorKind, raw_os_error: Option<i32>) -> Self {
         Self {
             kind,
@@ -173,6 +361,18 @@ impl IoFailure {
     }
 
     /// Original OS errno, or `None` when the failure had only an I/O error kind.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::IoFailure;
+    /// use std::io;
+    ///
+    /// let os_failure = IoFailure::from_error(&io::Error::from_raw_os_error(32));
+    /// let classified = IoFailure::from_error(&io::Error::from(io::ErrorKind::UnexpectedEof));
+    /// assert_eq!(os_failure.raw_os_error(), Some(32));
+    /// assert_eq!(classified.raw_os_error(), None);
+    /// ```
     pub const fn raw_os_error(self) -> Option<i32> {
         self.raw_os_error
     }

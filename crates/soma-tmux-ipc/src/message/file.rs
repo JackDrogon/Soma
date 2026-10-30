@@ -6,9 +6,45 @@ use crate::payload::{exact, int_fields, push_c_string};
 use crate::{MAX_PAYLOAD_LEN, MessageType, Outgoing, PayloadError};
 
 /// Largest data chunk of one `MSG_READ`/`MSG_WRITE`: one frame minus the stream number (upstream file.c).
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MAX_PAYLOAD_LEN;
+/// use soma_tmux_ipc::message::{MAX_DATA_LEN, ReadData};
+///
+/// assert_eq!(MAX_DATA_LEN, 16_364);
+/// let data = vec![0; MAX_DATA_LEN];
+/// let message = ReadData {
+///     stream: 7,
+///     data: &data,
+/// }
+/// .encode();
+/// assert_eq!(
+///     message
+///         .payload()
+///         .len(),
+///     MAX_PAYLOAD_LEN
+/// );
+/// assert!(message.fits());
+/// ```
 pub const MAX_DATA_LEN: usize = MAX_PAYLOAD_LEN - size_of::<i32>();
 
 /// `MSG_READ_OPEN`: upstream `struct msg_read_open` followed by an optional path.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::message::ReadOpen;
+///
+/// let open = ReadOpen {
+///     stream: 7,
+///     fd: -1,
+///     path: Some(b"input"),
+/// };
+/// let message = open.encode();
+/// assert_eq!(ReadOpen::decode(message.payload()), Ok(open));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadOpen<'a> {
     /// The `msg_read_open` stream number.
@@ -21,6 +57,24 @@ pub struct ReadOpen<'a> {
 
 impl<'a> ReadOpen<'a> {
     /// Encodes `MSG_READ_OPEN`, appending one NUL only when a path is supplied.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::ReadOpen;
+    ///
+    /// let open = ReadOpen {
+    ///     stream: 7,
+    ///     fd: -1,
+    ///     path: Some(b"input"),
+    /// };
+    /// let message = open.encode();
+    /// let mut expected = [7_i32.to_ne_bytes(), (-1_i32).to_ne_bytes()].concat();
+    /// expected.extend_from_slice(b"input\0");
+    /// assert_eq!(message.message_type(), MessageType::MSG_READ_OPEN);
+    /// assert_eq!(message.payload(), expected);
+    /// ```
     pub fn encode(&self) -> Outgoing {
         let mut payload = self
             .stream
@@ -38,6 +92,26 @@ impl<'a> ReadOpen<'a> {
     }
 
     /// Decodes `MSG_READ_OPEN`, requiring its two native-endian integers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::ReadOpen;
+    ///
+    /// let mut payload = [7_i32.to_ne_bytes(), (-1_i32).to_ne_bytes()].concat();
+    /// payload.extend_from_slice(b"input\0ignored");
+    /// let open = ReadOpen::decode(&payload).unwrap();
+    /// assert_eq!(
+    ///     open,
+    ///     ReadOpen {
+    ///         stream: 7,
+    ///         fd: -1,
+    ///         path: Some(b"input")
+    ///     }
+    /// );
+    /// assert_eq!(ReadOpen::decode(&[0; 7]), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &'a [u8]) -> Result<Self, PayloadError> {
         let ([stream, fd], tail) = int_fields::<2>(payload).ok_or(PayloadError::Size)?;
         Ok(Self {
@@ -48,6 +122,29 @@ impl<'a> ReadOpen<'a> {
     }
 
     /// The path opened for `MSG_READ_OPEN`, with an absent wire path meaning `-`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::message::ReadOpen;
+    ///
+    /// let open = ReadOpen {
+    ///     stream: 7,
+    ///     fd: -1,
+    ///     path: None,
+    /// };
+    /// assert_eq!(open.path(), b"-");
+    /// let named = ReadOpen {
+    ///     path: Some(b"input"),
+    ///     ..open
+    /// };
+    /// assert_eq!(named.path(), b"input");
+    /// let empty = ReadOpen {
+    ///     path: Some(b""),
+    ///     ..open
+    /// };
+    /// assert_eq!(empty.path(), b"");
+    /// ```
     pub fn path(&self) -> &'a [u8] {
         self.path
             .unwrap_or(b"-")
@@ -55,6 +152,19 @@ impl<'a> ReadOpen<'a> {
 }
 
 /// `MSG_READ`: upstream `struct msg_read_data` followed by raw data.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::message::ReadData;
+///
+/// let read = ReadData {
+///     stream: 7,
+///     data: b"a\0\xff",
+/// };
+/// let message = read.encode();
+/// assert_eq!(ReadData::decode(message.payload()), Ok(read));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadData<'a> {
     /// The `msg_read_data` stream number.
@@ -65,6 +175,21 @@ pub struct ReadData<'a> {
 
 impl<'a> ReadData<'a> {
     /// Encodes `MSG_READ` as its native-endian stream number followed by raw data.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::ReadData;
+    ///
+    /// let read = ReadData {
+    ///     stream: 7,
+    ///     data: b"a\0\xff",
+    /// };
+    /// let message = read.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_READ);
+    /// assert_eq!(message.payload(), [&7_i32.to_ne_bytes()[..], b"a\0\xff"].concat());
+    /// ```
     pub fn encode(&self) -> Outgoing {
         let mut payload = Vec::with_capacity(
             size_of::<i32>()
@@ -82,6 +207,24 @@ impl<'a> ReadData<'a> {
     }
 
     /// Decodes `MSG_READ`, requiring a complete stream number and preserving the tail.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::ReadData;
+    ///
+    /// let payload = [&7_i32.to_ne_bytes()[..], b"a\0\xff"].concat();
+    /// let read = ReadData::decode(&payload).unwrap();
+    /// assert_eq!(
+    ///     read,
+    ///     ReadData {
+    ///         stream: 7,
+    ///         data: b"a\0\xff"
+    ///     }
+    /// );
+    /// assert_eq!(ReadData::decode(&[0; 3]), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &'a [u8]) -> Result<Self, PayloadError> {
         let ([stream], data) = int_fields::<1>(payload).ok_or(PayloadError::Size)?;
         Ok(Self {
@@ -92,6 +235,19 @@ impl<'a> ReadData<'a> {
 }
 
 /// `MSG_READ_DONE`: upstream `struct msg_read_done` carrying stream and errno.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::message::ReadDone;
+///
+/// let done = ReadDone {
+///     stream: 7,
+///     error: 0,
+/// };
+/// let message = done.encode();
+/// assert_eq!(ReadDone::decode(message.payload()), Ok(done));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadDone {
     /// The `msg_read_done` stream number.
@@ -102,6 +258,21 @@ pub struct ReadDone {
 
 impl ReadDone {
     /// Encodes `MSG_READ_DONE` as two native-endian integers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::ReadDone;
+    ///
+    /// let done = ReadDone {
+    ///     stream: 7,
+    ///     error: 2,
+    /// };
+    /// let message = done.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_READ_DONE);
+    /// assert_eq!(message.payload(), [7_i32.to_ne_bytes(), 2_i32.to_ne_bytes()].concat());
+    /// ```
     pub fn encode(&self) -> Outgoing {
         let mut payload = self
             .stream
@@ -116,6 +287,23 @@ impl ReadDone {
     }
 
     /// Decodes `MSG_READ_DONE`, requiring exactly eight bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::ReadDone;
+    ///
+    /// let payload = [7_i32.to_ne_bytes(), 2_i32.to_ne_bytes()].concat();
+    /// assert_eq!(
+    ///     ReadDone::decode(&payload),
+    ///     Ok(ReadDone {
+    ///         stream: 7,
+    ///         error: 2
+    ///     })
+    /// );
+    /// assert_eq!(ReadDone::decode(&[0; 9]), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         let bytes = exact::<8>(payload)?;
         let (fields, _) = bytes.as_chunks::<4>();
@@ -126,12 +314,50 @@ impl ReadDone {
     }
 
     /// The `MSG_READ_DONE` result, preserving a nonzero wire errno as an OS error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::message::ReadDone;
+    ///
+    /// let done = ReadDone {
+    ///     stream: 7,
+    ///     error: 0,
+    /// };
+    /// assert!(
+    ///     done.result()
+    ///         .is_ok()
+    /// );
+    /// let failed = ReadDone {
+    ///     error: 2,
+    ///     ..done
+    /// };
+    /// let error = failed
+    ///     .result()
+    ///     .unwrap_err();
+    /// assert_eq!(error.raw_os_error(), Some(2));
+    /// ```
     pub fn result(&self) -> io::Result<()> {
         file_result(self.error)
     }
 }
 
 /// `MSG_WRITE_OPEN`: upstream `struct msg_write_open` followed by an optional path.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::message::WriteOpen;
+///
+/// let open = WriteOpen {
+///     stream: 7,
+///     fd: -1,
+///     flags: 0x400,
+///     path: Some(b"output"),
+/// };
+/// let message = open.encode();
+/// assert_eq!(WriteOpen::decode(message.payload()), Ok(open));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteOpen<'a> {
     /// The `msg_write_open` stream number.
@@ -146,6 +372,26 @@ pub struct WriteOpen<'a> {
 
 impl<'a> WriteOpen<'a> {
     /// Encodes `MSG_WRITE_OPEN`, appending one NUL only when a path is supplied.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::WriteOpen;
+    ///
+    /// let open = WriteOpen {
+    ///     stream: 7,
+    ///     fd: -1,
+    ///     flags: 0x400,
+    ///     path: Some(b"output"),
+    /// };
+    /// let message = open.encode();
+    /// let mut expected =
+    ///     [7_i32.to_ne_bytes(), (-1_i32).to_ne_bytes(), 0x400_i32.to_ne_bytes()].concat();
+    /// expected.extend_from_slice(b"output\0");
+    /// assert_eq!(message.message_type(), MessageType::MSG_WRITE_OPEN);
+    /// assert_eq!(message.payload(), expected);
+    /// ```
     pub fn encode(&self) -> Outgoing {
         let mut payload = self
             .stream
@@ -168,6 +414,28 @@ impl<'a> WriteOpen<'a> {
     }
 
     /// Decodes `MSG_WRITE_OPEN`, requiring its three native-endian integers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::WriteOpen;
+    ///
+    /// let mut payload =
+    ///     [7_i32.to_ne_bytes(), (-1_i32).to_ne_bytes(), 0x400_i32.to_ne_bytes()].concat();
+    /// payload.extend_from_slice(b"output\0ignored");
+    /// let open = WriteOpen::decode(&payload).unwrap();
+    /// assert_eq!(
+    ///     open,
+    ///     WriteOpen {
+    ///         stream: 7,
+    ///         fd: -1,
+    ///         flags: 0x400,
+    ///         path: Some(b"output")
+    ///     }
+    /// );
+    /// assert_eq!(WriteOpen::decode(&[0; 11]), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &'a [u8]) -> Result<Self, PayloadError> {
         let ([stream, fd, flags], tail) = int_fields::<3>(payload).ok_or(PayloadError::Size)?;
         Ok(Self {
@@ -179,6 +447,30 @@ impl<'a> WriteOpen<'a> {
     }
 
     /// The path opened for `MSG_WRITE_OPEN`, with an absent wire path meaning `-`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::message::WriteOpen;
+    ///
+    /// let open = WriteOpen {
+    ///     stream: 7,
+    ///     fd: -1,
+    ///     flags: 0x400,
+    ///     path: None,
+    /// };
+    /// assert_eq!(open.path(), b"-");
+    /// let named = WriteOpen {
+    ///     path: Some(b"output"),
+    ///     ..open
+    /// };
+    /// assert_eq!(named.path(), b"output");
+    /// let empty = WriteOpen {
+    ///     path: Some(b""),
+    ///     ..open
+    /// };
+    /// assert_eq!(empty.path(), b"");
+    /// ```
     pub fn path(&self) -> &'a [u8] {
         self.path
             .unwrap_or(b"-")
@@ -186,6 +478,19 @@ impl<'a> WriteOpen<'a> {
 }
 
 /// `MSG_WRITE`: upstream `struct msg_write_data` followed by raw data.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::message::WriteData;
+///
+/// let write = WriteData {
+///     stream: 7,
+///     data: b"a\0\xff",
+/// };
+/// let message = write.encode();
+/// assert_eq!(WriteData::decode(message.payload()), Ok(write));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteData<'a> {
     /// The `msg_write_data` stream number.
@@ -196,6 +501,21 @@ pub struct WriteData<'a> {
 
 impl<'a> WriteData<'a> {
     /// Encodes `MSG_WRITE` as its native-endian stream number followed by raw data.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::WriteData;
+    ///
+    /// let write = WriteData {
+    ///     stream: 7,
+    ///     data: b"a\0\xff",
+    /// };
+    /// let message = write.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_WRITE);
+    /// assert_eq!(message.payload(), [&7_i32.to_ne_bytes()[..], b"a\0\xff"].concat());
+    /// ```
     pub fn encode(&self) -> Outgoing {
         let mut payload = Vec::with_capacity(
             size_of::<i32>()
@@ -213,6 +533,24 @@ impl<'a> WriteData<'a> {
     }
 
     /// Decodes `MSG_WRITE`, requiring a complete stream number and preserving the tail.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::WriteData;
+    ///
+    /// let payload = [&7_i32.to_ne_bytes()[..], b"a\0\xff"].concat();
+    /// let write = WriteData::decode(&payload).unwrap();
+    /// assert_eq!(
+    ///     write,
+    ///     WriteData {
+    ///         stream: 7,
+    ///         data: b"a\0\xff"
+    ///     }
+    /// );
+    /// assert_eq!(WriteData::decode(&[0; 3]), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &'a [u8]) -> Result<Self, PayloadError> {
         let ([stream], data) = int_fields::<1>(payload).ok_or(PayloadError::Size)?;
         Ok(Self {
@@ -223,6 +561,19 @@ impl<'a> WriteData<'a> {
 }
 
 /// `MSG_WRITE_READY`: upstream `struct msg_write_ready` carrying stream and errno.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::message::WriteReady;
+///
+/// let ready = WriteReady {
+///     stream: 7,
+///     error: 0,
+/// };
+/// let message = ready.encode();
+/// assert_eq!(WriteReady::decode(message.payload()), Ok(ready));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteReady {
     /// The `msg_write_ready` stream number.
@@ -233,6 +584,21 @@ pub struct WriteReady {
 
 impl WriteReady {
     /// Encodes `MSG_WRITE_READY` as two native-endian integers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::WriteReady;
+    ///
+    /// let ready = WriteReady {
+    ///     stream: 7,
+    ///     error: 2,
+    /// };
+    /// let message = ready.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_WRITE_READY);
+    /// assert_eq!(message.payload(), [7_i32.to_ne_bytes(), 2_i32.to_ne_bytes()].concat());
+    /// ```
     pub fn encode(&self) -> Outgoing {
         let mut payload = self
             .stream
@@ -247,6 +613,23 @@ impl WriteReady {
     }
 
     /// Decodes `MSG_WRITE_READY`, requiring exactly eight bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::WriteReady;
+    ///
+    /// let payload = [7_i32.to_ne_bytes(), 2_i32.to_ne_bytes()].concat();
+    /// assert_eq!(
+    ///     WriteReady::decode(&payload),
+    ///     Ok(WriteReady {
+    ///         stream: 7,
+    ///         error: 2
+    ///     })
+    /// );
+    /// assert_eq!(WriteReady::decode(&[0; 9]), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         let bytes = exact::<8>(payload)?;
         let (fields, _) = bytes.as_chunks::<4>();
@@ -257,12 +640,48 @@ impl WriteReady {
     }
 
     /// The `MSG_WRITE_READY` result, preserving a nonzero wire errno as an OS error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::message::WriteReady;
+    ///
+    /// let ready = WriteReady {
+    ///     stream: 7,
+    ///     error: 0,
+    /// };
+    /// assert!(
+    ///     ready
+    ///         .result()
+    ///         .is_ok()
+    /// );
+    /// let failed = WriteReady {
+    ///     error: 2,
+    ///     ..ready
+    /// };
+    /// let error = failed
+    ///     .result()
+    ///     .unwrap_err();
+    /// assert_eq!(error.raw_os_error(), Some(2));
+    /// ```
     pub fn result(&self) -> io::Result<()> {
         file_result(self.error)
     }
 }
 
 /// `MSG_WRITE_CLOSE`: upstream `struct msg_write_close` identifying the stream to close.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::message::WriteClose;
+///
+/// let close = WriteClose {
+///     stream: 7,
+/// };
+/// let message = close.encode();
+/// assert_eq!(WriteClose::decode(message.payload()), Ok(close));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteClose {
     /// The `msg_write_close` stream number.
@@ -271,6 +690,20 @@ pub struct WriteClose {
 
 impl WriteClose {
     /// Encodes `MSG_WRITE_CLOSE` as one native-endian integer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::WriteClose;
+    ///
+    /// let close = WriteClose {
+    ///     stream: 7,
+    /// };
+    /// let message = close.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_WRITE_CLOSE);
+    /// assert_eq!(message.payload(), 7_i32.to_ne_bytes());
+    /// ```
     pub fn encode(&self) -> Outgoing {
         Outgoing::new(
             MessageType::MSG_WRITE_CLOSE,
@@ -281,6 +714,21 @@ impl WriteClose {
     }
 
     /// Decodes `MSG_WRITE_CLOSE`, requiring exactly four bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::WriteClose;
+    ///
+    /// assert_eq!(
+    ///     WriteClose::decode(&7_i32.to_ne_bytes()),
+    ///     Ok(WriteClose {
+    ///         stream: 7
+    ///     })
+    /// );
+    /// assert_eq!(WriteClose::decode(&[0; 5]), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         Ok(Self {
             stream: i32::from_ne_bytes(exact::<4>(payload)?),
@@ -289,6 +737,18 @@ impl WriteClose {
 }
 
 /// `MSG_READ_CANCEL`: upstream `struct msg_read_cancel` identifying the stream to cancel.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::message::ReadCancel;
+///
+/// let cancel = ReadCancel {
+///     stream: 7,
+/// };
+/// let message = cancel.encode();
+/// assert_eq!(ReadCancel::decode(message.payload()), Ok(cancel));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadCancel {
     /// The `msg_read_cancel` stream number.
@@ -297,6 +757,20 @@ pub struct ReadCancel {
 
 impl ReadCancel {
     /// Encodes `MSG_READ_CANCEL` as one native-endian integer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::ReadCancel;
+    ///
+    /// let cancel = ReadCancel {
+    ///     stream: 7,
+    /// };
+    /// let message = cancel.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_READ_CANCEL);
+    /// assert_eq!(message.payload(), 7_i32.to_ne_bytes());
+    /// ```
     pub fn encode(&self) -> Outgoing {
         Outgoing::new(
             MessageType::MSG_READ_CANCEL,
@@ -307,6 +781,21 @@ impl ReadCancel {
     }
 
     /// Decodes `MSG_READ_CANCEL`, requiring exactly four bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::ReadCancel;
+    ///
+    /// assert_eq!(
+    ///     ReadCancel::decode(&7_i32.to_ne_bytes()),
+    ///     Ok(ReadCancel {
+    ///         stream: 7
+    ///     })
+    /// );
+    /// assert_eq!(ReadCancel::decode(&[0; 5]), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         Ok(Self {
             stream: i32::from_ne_bytes(exact::<4>(payload)?),
@@ -315,6 +804,19 @@ impl ReadCancel {
 }
 
 /// `MSG_WRITE_DONE`: upstream `struct msg_write_done` carrying stream and errno.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::message::WriteDone;
+///
+/// let done = WriteDone {
+///     stream: 7,
+///     error: 0,
+/// };
+/// let message = done.encode();
+/// assert_eq!(WriteDone::decode(message.payload()), Ok(done));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteDone {
     /// The `msg_write_done` stream number.
@@ -325,6 +827,21 @@ pub struct WriteDone {
 
 impl WriteDone {
     /// Encodes `MSG_WRITE_DONE` as two native-endian integers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::WriteDone;
+    ///
+    /// let done = WriteDone {
+    ///     stream: 7,
+    ///     error: 2,
+    /// };
+    /// let message = done.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_WRITE_DONE);
+    /// assert_eq!(message.payload(), [7_i32.to_ne_bytes(), 2_i32.to_ne_bytes()].concat());
+    /// ```
     pub fn encode(&self) -> Outgoing {
         let mut payload = self
             .stream
@@ -339,6 +856,23 @@ impl WriteDone {
     }
 
     /// Decodes `MSG_WRITE_DONE`, requiring exactly eight bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::WriteDone;
+    ///
+    /// let payload = [7_i32.to_ne_bytes(), 2_i32.to_ne_bytes()].concat();
+    /// assert_eq!(
+    ///     WriteDone::decode(&payload),
+    ///     Ok(WriteDone {
+    ///         stream: 7,
+    ///         error: 2
+    ///     })
+    /// );
+    /// assert_eq!(WriteDone::decode(&[0; 9]), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         let bytes = exact::<8>(payload)?;
         let (fields, _) = bytes.as_chunks::<4>();
@@ -349,6 +883,29 @@ impl WriteDone {
     }
 
     /// The `MSG_WRITE_DONE` result, preserving a nonzero wire errno as an OS error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::message::WriteDone;
+    ///
+    /// let done = WriteDone {
+    ///     stream: 7,
+    ///     error: 0,
+    /// };
+    /// assert!(
+    ///     done.result()
+    ///         .is_ok()
+    /// );
+    /// let failed = WriteDone {
+    ///     error: 2,
+    ///     ..done
+    /// };
+    /// let error = failed
+    ///     .result()
+    ///     .unwrap_err();
+    /// assert_eq!(error.raw_os_error(), Some(2));
+    /// ```
     pub fn result(&self) -> io::Result<()> {
         file_result(self.error)
     }

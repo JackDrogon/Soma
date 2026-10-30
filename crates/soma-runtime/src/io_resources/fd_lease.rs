@@ -7,6 +7,33 @@ use crate::witness::{Lifetime, Tracked};
 /// Non-cloneable pin of a table-owned raw descriptor, used by a task, restore, or fused-core registration.
 /// It never duplicates or independently closes the fd; dropping the last root reference closes it.
 /// Core-polled borrowers omit task-lease accounting but still block retirement while retained.
+///
+/// # Examples
+///
+/// A pollable registration owns the lease; dropping the registration releases it before close:
+///
+/// ```
+/// use soma_runtime::{
+///     FdLease, IoResources, QuiesceIntent, QuiesceOutcome, ResourceOperationError, UnregisteredResource,
+/// };
+/// use std::os::fd::AsRawFd;
+///
+/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let _context = runtime.enter();
+/// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+/// # socket.set_nonblocking(true).unwrap();
+/// # let mut resources = IoResources::default();
+/// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+/// let original = resources.descriptor(resource).unwrap().as_raw_fd();
+/// let pollable = resources.try_lease_pollable(resource).unwrap();
+/// let lease: &FdLease = pollable.registration().get_ref();
+/// assert_eq!(lease.as_raw_fd(), original);
+/// assert!(matches!(resources.try_lease_pollable(resource), Err(ResourceOperationError::ResourceBusy)));
+/// drop(pollable);
+/// assert_eq!(resources.descriptor(resource).unwrap().as_raw_fd(), original);
+/// resources.begin_quiesce(resource, QuiesceIntent::Close).unwrap();
+/// assert!(matches!(resources.finish_quiesce(resource), Ok(QuiesceOutcome::Closed)));
+/// ```
 pub struct FdLease {
     root: Rc<Rooted<OwnedFd>>,
     /// Witnessed on the borrower for the same reason as a transport lease: the

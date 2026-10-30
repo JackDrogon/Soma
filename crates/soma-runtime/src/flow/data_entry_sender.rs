@@ -4,6 +4,19 @@ use super::DataFact;
 
 /// Cloneable producer handle for the role's bounded shared write-acknowledgement queue.
 /// Its capacity bounds facts, not bytes; dropping this handle does not join a producer task.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::flow::{TryDataEntry, data_entry};
+///
+/// let (sender, mut receiver) = data_entry();
+/// let producer_route = sender.clone();
+/// drop(sender);
+/// assert!(matches!(receiver.try_recv_entry(), TryDataEntry::Empty));
+/// drop(producer_route);
+/// assert!(matches!(receiver.try_recv_entry(), TryDataEntry::Closed));
+/// ```
 #[derive(Clone)]
 pub struct DataEntrySender {
     sender: mpsc::Sender<DataFact>,
@@ -27,6 +40,32 @@ impl DataEntrySender {
     /// `queued` comes from the receiver because the sender cannot tell a
     /// message already in the queue from a permit a producer still holds; the
     /// difference is what makes an unreleased reservation visible.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::ResourceCensus;
+    /// use soma_runtime::flow::{ResourceFlowProducer, data_entry};
+    /// # use soma_runtime::{IoResources, UnregisteredResource};
+    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # runtime.block_on(async {
+    /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    /// # let mut resources = IoResources::default();
+    /// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+    /// # let source = resources.source(resource).unwrap();
+    /// let (sender, receiver) = data_entry();
+    /// let mut producer = ResourceFlowProducer::new(source, sender.clone());
+    /// producer.report_write(3).await.unwrap();
+    /// let mut census = ResourceCensus::new(&[]);
+    /// sender.census(&mut census, receiver.queued());
+    /// let snapshot = census.finish();
+    /// assert_eq!(snapshot.msg_capacity, 64);
+    /// assert_eq!(snapshot.msg_available, 63);
+    /// assert_eq!(snapshot.msg_queued, 1);
+    /// assert_eq!(snapshot.msg_reserved, 0);
+    /// assert_eq!(snapshot.faults, 0);
+    /// # });
+    /// ```
     #[cfg(soma_internal_resource_probe)]
     pub fn census(&self, census: &mut crate::census::ResourceCensus, queued: usize) {
         census.add_message_slots(

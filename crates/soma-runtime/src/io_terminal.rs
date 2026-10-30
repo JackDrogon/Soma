@@ -19,10 +19,44 @@ use std::io;
 use crate::flow::IoFailure;
 
 /// Shared read bound for stream transports and fused native endpoints.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::READ_QUANTUM;
+/// use std::io::Read;
+///
+/// let bytes = vec![b'x'; READ_QUANTUM + 3];
+/// let mut input = bytes.as_slice();
+/// let mut buffer = [0; READ_QUANTUM];
+/// assert_eq!(buffer.len(), 16 * 1024);
+/// assert_eq!(
+///     input
+///         .read(&mut buffer)
+///         .unwrap(),
+///     READ_QUANTUM
+/// );
+/// assert_eq!(input, b"xxx");
+/// ```
 pub const READ_QUANTUM: usize = 16 * 1024;
 
 /// Why raw transport I/O stopped; distinct from a child's wait status and reaping state.
 /// Failures preserve both the I/O category and optional OS code for the synchronous owner.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::StreamTerminalCause;
+/// use soma_runtime::flow::IoFailure;
+/// use std::io;
+///
+/// let error = io::Error::new(io::ErrorKind::PermissionDenied, "read denied");
+/// assert_eq!(
+///     StreamTerminalCause::from_error(&error),
+///     StreamTerminalCause::Failed(IoFailure::from_parts(io::ErrorKind::PermissionDenied, None))
+/// );
+/// assert_ne!(StreamTerminalCause::Eof, StreamTerminalCause::Cancelled);
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StreamTerminalCause {
     /// Input reached EOF, including a PTY master's `EIO` after the slave's last close.

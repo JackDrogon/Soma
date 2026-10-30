@@ -33,29 +33,119 @@ use crate::witness;
 ///
 /// The gate treats the census's required table as a contract: every family in it
 /// must report, so adding a family without wiring it fails closed.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+///
+/// const READER: OwnerFamily = OwnerFamily::new("reader");
+/// let mut census = ResourceCensus::new(&[READER]);
+/// census.cover(READER);
+/// let snapshot = census.finish();
+/// assert_eq!(snapshot.reported, 1);
+/// assert_eq!(snapshot.faults, 0);
+/// let fields = snapshot.fields();
+/// assert!(fields.contains("coverage=complete "));
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OwnerFamily(&'static str);
 
 impl OwnerFamily {
     /// The tasks `IoResources` is still expecting to join. Its roots, leases,
     /// descriptors and registrations report through their own witnesses.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    ///
+    /// let snapshot = ResourceCensus::new(&[OwnerFamily::RESOURCES]).finish();
+    /// let fields = snapshot.fields();
+    /// assert!(fields.contains("coverage=resources "));
+    /// assert_eq!(snapshot.tracked_tasks, 0);
+    /// ```
     pub const RESOURCES: Self = Self::new("resources");
     /// The shared data-entry message slots and byte credits.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    ///
+    /// let snapshot = ResourceCensus::new(&[OwnerFamily::PUBLIC_FLOW]).finish();
+    /// let fields = snapshot.fields();
+    /// assert!(fields.contains("coverage=public-flow "));
+    /// assert_eq!(snapshot.msg_capacity, 0);
+    /// ```
     pub const PUBLIC_FLOW: Self = Self::new("public-flow");
     /// Control, pane and pipe endpoints reachable from their model owners.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    ///
+    /// let snapshot = ResourceCensus::new(&[OwnerFamily::ENDPOINT]).finish();
+    /// let fields = snapshot.fields();
+    /// assert!(fields.contains("coverage=endpoint "));
+    /// ```
     pub const ENDPOINT: Self = Self::new("endpoint");
     /// Payload that has left a task but has not reached its owner yet.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    ///
+    /// let snapshot = ResourceCensus::new(&[OwnerFamily::TRANSIT]).finish();
+    /// let fields = snapshot.fields();
+    /// assert!(fields.contains("coverage=transit "));
+    /// ```
     pub const TRANSIT: Self = Self::new("transit");
     /// Bytes a running I/O task holds in its own locals, such as a write it
     /// has not finished. A task is not a table, so each of these carries its
     /// own witness instead.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    ///
+    /// let snapshot = ResourceCensus::new(&[OwnerFamily::TRANSPORT_LOCALS]).finish();
+    /// let fields = snapshot.fields();
+    /// assert!(fields.contains("coverage=transport-locals "));
+    /// ```
     pub const TRANSPORT_LOCALS: Self = Self::new("transport-locals");
     /// The per-owner output and event channels, whose message slots and byte
     /// capacity are separate pools from the shared data entry. Only their
     /// payload is reported today, not their own slots.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    ///
+    /// let snapshot = ResourceCensus::new(&[OwnerFamily::OWNER_CHANNELS]).finish();
+    /// let fields = snapshot.fields();
+    /// assert!(fields.contains("coverage=owner-channels "));
+    /// ```
     pub const OWNER_CHANNELS: Self = Self::new("owner-channels");
 
     /// Names a family using its stable probe label.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    ///
+    /// const WRITER: OwnerFamily = OwnerFamily::new("writer");
+    /// assert_eq!(WRITER, OwnerFamily::new("writer"));
+    /// assert_ne!(WRITER, OwnerFamily::new("reader"));
+    /// let snapshot = ResourceCensus::new(&[WRITER]).finish();
+    /// let fields = snapshot.fields();
+    /// assert!(fields.contains("coverage=writer "));
+    /// ```
     pub const fn new(name: &'static str) -> Self {
         Self(name)
     }
@@ -71,6 +161,28 @@ impl OwnerFamily {
 /// Contributors only add what they genuinely own; the checked helpers turn a
 /// disagreement into a fault so that a broken observer fails the gate instead
 /// of reporting a comfortable zero. The required table is the gate's completeness contract.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+/// use soma_runtime::{IoResources, UnregisteredResource};
+///
+/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let _context = runtime.enter();
+/// let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
+/// let mut resources = IoResources::default();
+/// let _resource = resources
+///     .try_register(UnregisteredResource::stream(socket))
+///     .unwrap();
+/// let mut census = ResourceCensus::new(&[OwnerFamily::RESOURCES]);
+/// resources.census(&mut census);
+/// let snapshot = census.finish();
+/// assert_eq!((snapshot.roots, snapshot.owned_fds, snapshot.registrations), (1, 1, 1));
+/// assert_eq!(snapshot.faults, 0);
+/// let fields = snapshot.fields();
+/// assert!(fields.contains("coverage=complete "));
+/// ```
 pub struct ResourceCensus {
     snapshot: NativeResourceSnapshot,
 }
@@ -78,6 +190,18 @@ pub struct ResourceCensus {
 impl ResourceCensus {
     /// Starts an empty census with no covered families; zero counts alone do not imply completeness.
     /// Panics if the required table exceeds the 16-bit coverage mask.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    ///
+    /// let snapshot = ResourceCensus::new(&[OwnerFamily::RESOURCES, OwnerFamily::ENDPOINT]).finish();
+    /// assert_eq!(snapshot.reported, 0);
+    /// assert_eq!(snapshot.faults, 0);
+    /// let fields = snapshot.fields();
+    /// assert!(fields.contains("coverage=resources,endpoint "));
+    /// ```
     pub fn new(required: &'static [OwnerFamily]) -> Self {
         assert!(required.len() <= 16, "census required table exceeds the coverage mask");
         Self {
@@ -90,6 +214,26 @@ impl ResourceCensus {
 
     /// Record that `family` has reported. Contributors call this even when they
     /// own nothing, which is what distinguishes a true zero from a gap.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    ///
+    /// let mut census = ResourceCensus::new(&[OwnerFamily::RESOURCES, OwnerFamily::ENDPOINT]);
+    /// census.cover(OwnerFamily::RESOURCES);
+    /// let snapshot = census.finish();
+    /// assert_eq!(snapshot.reported, 1);
+    /// let fields = snapshot.fields();
+    /// assert!(fields.contains("coverage=endpoint "));
+    ///
+    /// let mut census = ResourceCensus::new(&[OwnerFamily::RESOURCES]);
+    /// census.cover(OwnerFamily::ENDPOINT);
+    /// let snapshot = census.finish();
+    /// assert_eq!(snapshot.reported, 0);
+    /// assert_eq!(snapshot.faults, 1);
+    /// assert_eq!(snapshot.first_fault, Some("census family outside the required table"));
+    /// ```
     pub fn cover(&mut self, family: OwnerFamily) {
         let Some(index) = self
             .snapshot
@@ -105,6 +249,19 @@ impl ResourceCensus {
     }
 
     /// Counts an accounting inconsistency while retaining the first reason for the final diagnostic.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::ResourceCensus;
+    ///
+    /// let mut census = ResourceCensus::new(&[]);
+    /// census.fault("buffer count mismatch");
+    /// census.fault("slot count mismatch");
+    /// let snapshot = census.finish();
+    /// assert_eq!(snapshot.faults, 2);
+    /// assert_eq!(snapshot.first_fault, Some("buffer count mismatch"));
+    /// ```
     pub fn fault(&mut self, reason: &'static str) {
         self.snapshot
             .faults += 1;
@@ -115,6 +272,19 @@ impl ResourceCensus {
 
     /// Subtract with the failure recorded rather than saturated: a negative
     /// difference means the two sides of an invariant disagree.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::ResourceCensus;
+    ///
+    /// let mut census = ResourceCensus::new(&[]);
+    /// assert_eq!(census.checked_difference(5, 2, "excess slots"), 3);
+    /// assert_eq!(census.checked_difference(1, 2, "excess slots"), 0);
+    /// let snapshot = census.finish();
+    /// assert_eq!(snapshot.faults, 1);
+    /// assert_eq!(snapshot.first_fault, Some("excess slots"));
+    /// ```
     pub fn checked_difference(&mut self, larger: usize, smaller: usize, reason: &'static str) -> usize {
         match larger.checked_sub(smaller) {
             Some(difference) => difference,
@@ -183,6 +353,26 @@ impl ResourceCensus {
     }
 
     /// Payload an owner currently holds, with the storage that backs it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::ResourceCensus;
+    ///
+    /// # let baseline = ResourceCensus::new(&[]).finish();
+    /// let mut census = ResourceCensus::new(&[]);
+    /// census.add_payload(4, 8);
+    /// let snapshot = census.finish();
+    /// assert_eq!(snapshot.payload_bytes, baseline.payload_bytes + 4);
+    /// assert_eq!(snapshot.payload_storage, baseline.payload_storage + 8);
+    /// assert_eq!(snapshot.faults, 0);
+    ///
+    /// let mut census = ResourceCensus::new(&[]);
+    /// census.add_payload(16, 8);
+    /// let snapshot = census.finish();
+    /// assert_eq!(snapshot.faults, 1);
+    /// assert_eq!(snapshot.first_fault, Some("payload exceeds the storage holding it"));
+    /// ```
     pub fn add_payload(&mut self, bytes: usize, storage: usize) {
         if storage < bytes {
             self.fault("payload exceeds the storage holding it");
@@ -197,6 +387,20 @@ impl ResourceCensus {
     /// such as bytes handed to a task and not yet acknowledged. Reporting the
     /// byte count as its own capacity would invent an allocation, so the
     /// storage side is left to whoever really holds the buffer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::ResourceCensus;
+    ///
+    /// # let baseline = ResourceCensus::new(&[]).finish();
+    /// let mut census = ResourceCensus::new(&[]);
+    /// census.add_unbacked_payload(48);
+    /// let snapshot = census.finish();
+    /// assert_eq!(snapshot.payload_bytes, baseline.payload_bytes + 48);
+    /// assert_eq!(snapshot.payload_storage, baseline.payload_storage);
+    /// assert_eq!(snapshot.faults, 0);
+    /// ```
     pub fn add_unbacked_payload(&mut self, bytes: usize) {
         self.snapshot
             .payload_bytes += bytes;
@@ -204,6 +408,33 @@ impl ResourceCensus {
 
     /// Consumes the census after owner contributions, adopts current witnesses and checks lease/task balance.
     /// Missing families remain visible rather than being filled with inferred zeroes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    /// use soma_runtime::{IoResources, UnregisteredResource};
+    ///
+    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let _context = runtime.enter();
+    /// # let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
+    /// # let mut resources = IoResources::default();
+    /// # let _resource = resources.try_register(UnregisteredResource::stream(socket)).unwrap();
+    /// let mut live = ResourceCensus::new(&[OwnerFamily::RESOURCES]);
+    /// resources.census(&mut live);
+    /// let live = live.finish();
+    /// assert_eq!(live.roots, 1);
+    ///
+    /// let mut census = ResourceCensus::new(&[OwnerFamily::RESOURCES]);
+    /// resources.census(&mut census);
+    /// drop(resources);
+    /// // Witnesses are sampled now, not when the owner contributed.
+    /// let released = census.finish();
+    /// assert_eq!((released.roots, released.owned_fds, released.registrations), (0, 0, 0));
+    /// assert_eq!(released.faults, 0);
+    /// let fields = released.fields();
+    /// assert!(fields.contains("coverage=complete "));
+    /// ```
     pub fn finish(mut self) -> NativeResourceSnapshot {
         self.adopt_witnessed_lifetimes();
         if self
@@ -228,6 +459,40 @@ impl ResourceCensus {
 /// dropping the driver is what made the table walk stop being able to say so.
 /// The families that need a live owner cannot report here, so this snapshot is
 /// deliberately incomplete and can never be mistaken for a passing census.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::census::{OwnerFamily, collect_after_owners};
+/// use soma_runtime::{IoResources, UnregisteredResource};
+///
+/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let _context = runtime.enter();
+/// # let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
+/// # let mut resources = IoResources::default();
+/// # let resource = resources.try_register(UnregisteredResource::stream(socket)).unwrap();
+/// const REQUIRED: &[OwnerFamily] = &[OwnerFamily::RESOURCES, OwnerFamily::OWNER_CHANNELS];
+/// let lease = resources
+///     .try_lease_transport(resource)
+///     .unwrap();
+/// drop(resources);
+/// let retained = collect_after_owners(REQUIRED);
+/// assert_eq!(
+///     (retained.roots, retained.owned_fds, retained.registrations, retained.leases),
+///     (1, 1, 1, 1)
+/// );
+/// assert_eq!(retained.first_fault, Some("a root lease outlived every tracked task"));
+/// let fields = retained.fields();
+/// assert!(fields.contains("coverage=resources "));
+///
+/// drop(lease);
+/// let released = collect_after_owners(REQUIRED);
+/// assert_eq!(
+///     (released.roots, released.owned_fds, released.registrations, released.leases),
+///     (0, 0, 0, 0)
+/// );
+/// assert_eq!(released.faults, 0);
+/// ```
 pub fn collect_after_owners(required: &'static [OwnerFamily]) -> NativeResourceSnapshot {
     let mut census = ResourceCensus::new(required);
     crate::channel::census(&mut census);

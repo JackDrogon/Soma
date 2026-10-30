@@ -48,6 +48,21 @@ use crate::flow::ResourceEpoch;
 /// Own and poll a transport future with USDT entry/result markers around every actual poll.
 /// Forwards the caller's context and the future's output unchanged; it neither spawns nor joins
 /// a task. Dropping this wrapper drops the owned future, and panic during polling has no done marker.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::trace::poll_transport;
+/// use soma_runtime::{IoResources, UnregisteredResource};
+///
+/// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+/// # let mut resources = IoResources::default();
+/// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
+/// let source = resources.source(resource).unwrap();
+/// let runtime = soma_runtime::build_current_thread().unwrap();
+/// let result = runtime.block_on(poll_transport(source, std::future::ready(Err::<(), _>("closed"))));
+/// assert_eq!(result, Err("closed"));
+/// ```
 pub async fn poll_transport<F: Future>(source: ResourceEpoch, future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
     std::future::poll_fn(|context| {
@@ -92,42 +107,144 @@ pub async fn poll_transport<F: Future>(source: ResourceEpoch, future: F) -> F::O
 // still runs only when a tracer has enabled the probe.
 
 /// Fires `runtime-start` with the caller's role tag.
+///
+/// # Examples
+///
+/// Without a tracer enabling the probe, the argument closure is not evaluated:
+///
+/// ```
+/// use soma_runtime::trace::runtime_start;
+/// use std::cell::Cell;
+///
+/// let evaluated = Cell::new(false);
+/// runtime_start(|| {
+///     evaluated.set(true);
+///     1
+/// });
+/// assert!(!evaluated.get());
+/// ```
 #[inline]
 pub fn runtime_start(role: impl FnOnce() -> u8) {
     probes::runtime__start!(|| role());
 }
 
 /// Fires `runtime-ready` with the caller's role tag.
+///
+/// # Examples
+///
+/// Without a tracer enabling the probe, the argument closure is not evaluated:
+///
+/// ```
+/// use soma_runtime::trace::runtime_ready;
+/// use std::cell::Cell;
+///
+/// let evaluated = Cell::new(false);
+/// runtime_ready(|| {
+///     evaluated.set(true);
+///     1
+/// });
+/// assert!(!evaluated.get());
+/// ```
 #[inline]
 pub fn runtime_ready(role: impl FnOnce() -> u8) {
     probes::runtime__ready!(|| role());
 }
 
 /// Fires `runtime-stop`.
+///
+/// # Examples
+///
+/// Mark shutdown entry; this marker does not perform shutdown work itself:
+///
+/// ```
+/// use soma_runtime::trace::runtime_stop;
+///
+/// runtime_stop();
+/// ```
 #[inline]
 pub fn runtime_stop() {
     probes::runtime__stop!(|| ());
 }
 
 /// Fires `runtime-stopped`.
+///
+/// # Examples
+///
+/// Mark completion only after the caller has finished its shutdown boundary:
+///
+/// ```
+/// use soma_runtime::trace::{runtime_stop, runtime_stopped};
+///
+/// runtime_stop();
+/// // The caller finishes shutdown before emitting the completion marker.
+/// runtime_stopped();
+/// ```
 #[inline]
 pub fn runtime_stopped() {
     probes::runtime__stopped!(|| ());
 }
 
 /// Fires `spawn-start` with the caller's spawn kind.
+///
+/// # Examples
+///
+/// Without a tracer enabling the probe, the argument closure is not evaluated:
+///
+/// ```
+/// use soma_runtime::trace::spawn_start;
+/// use std::cell::Cell;
+///
+/// let evaluated = Cell::new(false);
+/// spawn_start(|| {
+///     evaluated.set(true);
+///     2
+/// });
+/// assert!(!evaluated.get());
+/// ```
 #[inline]
 pub fn spawn_start(kind: impl FnOnce() -> u8) {
     probes::spawn__start!(|| kind());
 }
 
 /// Fires `spawn-parent` with (caller-defined spawn kind, child PID or -1, OS error or 0).
+///
+/// # Examples
+///
+/// Without a tracer enabling the probe, even a failed-spawn outcome stays lazy:
+///
+/// ```
+/// use soma_runtime::trace::spawn_parent;
+/// use std::cell::Cell;
+///
+/// let evaluated = Cell::new(false);
+/// spawn_parent(|| {
+///     evaluated.set(true);
+///     (2, -1, 5)
+/// });
+/// assert!(!evaluated.get());
+/// ```
 #[inline]
 pub fn spawn_parent(outcome: impl FnOnce() -> (u8, i32, i32)) {
     probes::spawn__parent!(|| outcome());
 }
 
 /// Fires `pane-output-consumed` with the endpoint's (slot, generation, epoch).
+///
+/// # Examples
+///
+/// Without a tracer enabling the probe, the identity closure is not evaluated:
+///
+/// ```
+/// use soma_runtime::trace::pane_output_consumed;
+/// use std::cell::Cell;
+///
+/// let evaluated = Cell::new(false);
+/// pane_output_consumed(|| {
+///     evaluated.set(true);
+///     (3, 5, 7)
+/// });
+/// assert!(!evaluated.get());
+/// ```
 #[inline]
 pub fn pane_output_consumed(source: impl FnOnce() -> (u32, u32, u64)) {
     probes::pane__output__consumed!(|| source());

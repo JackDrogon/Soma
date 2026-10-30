@@ -7,6 +7,22 @@ use super::Tracked;
 /// `imbalances` is nonzero only when a witness was released without a matching
 /// hold, or a count overflowed. Either way the remaining numbers can no longer
 /// be trusted, so the census turns it into a fault.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::test_support::{LiveCounts, live_counts};
+/// use soma_runtime::witness::Payload;
+///
+/// let before: LiveCounts = live_counts();
+/// let witness = Payload::hold(5, 8);
+/// let held = live_counts();
+/// assert_eq!(held.payload_bytes, before.payload_bytes + 5);
+/// assert_eq!(held.payload_storage, before.payload_storage + 8);
+/// assert_eq!(held.imbalances, 0);
+/// drop(witness);
+/// assert_eq!(live_counts(), before);
+/// ```
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LiveCounts {
     /// Task lifetime witnesses still held on this role thread, excluding completed futures already dropped.
@@ -132,6 +148,26 @@ impl Ledger {
 }
 
 /// Read this role thread's lifetime and payload counts without retaining any tracked resource.
+///
+/// # Examples
+///
+/// The counts are per thread: a witness held on another thread never shows here.
+///
+/// ```
+/// use soma_runtime::test_support::live_counts;
+/// use soma_runtime::witness::Payload;
+///
+/// let before = live_counts();
+/// let witness = Payload::hold(4, 4);
+/// std::thread::spawn(|| {
+///     assert_eq!(live_counts().payload_bytes, 0);
+/// })
+/// .join()
+/// .unwrap();
+/// assert_eq!(live_counts().payload_bytes, before.payload_bytes + 4);
+/// drop(witness);
+/// assert_eq!(live_counts(), before);
+/// ```
 pub fn live_counts() -> super::LiveCounts {
     LEDGER.with(|ledger| LiveCounts {
         tasks: ledger

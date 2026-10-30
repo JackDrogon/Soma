@@ -3,12 +3,50 @@ use std::collections::VecDeque;
 
 /// Submission identity for one output chunk in a transport progress ledger.
 /// Sequence order survives partial writes and lets discard fences exclude newer output.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::flow::TransportProgress;
+///
+/// let progress = TransportProgress::default();
+/// let first = progress
+///     .submit(4)
+///     .unwrap();
+/// assert!(progress.record_physical(first, 2));
+/// let second = progress
+///     .submit(3)
+///     .unwrap();
+/// assert!(first < second);
+/// assert_eq!(progress.write_cursor(first), Some(2));
+/// assert_eq!(progress.write_cursor(second), Some(0));
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ChunkSequence(u64);
 
 /// Result of discarding unwritten submitted output, not a physical write acknowledgement.
 /// `cutoff` is the last affected submission, or `None` when no chunk remains tracked;
 /// `bytes` counts only newly discarded bytes.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::flow::{ChunkDiscard, TransportProgress};
+///
+/// let progress = TransportProgress::default();
+/// let chunk = progress
+///     .submit(5)
+///     .unwrap();
+/// assert!(progress.record_physical(chunk, 2));
+/// assert_eq!(
+///     progress.discard_submitted(),
+///     ChunkDiscard {
+///         cutoff: Some(chunk),
+///         bytes: 3
+///     }
+/// );
+/// assert_eq!(progress.discard_submitted(), ChunkDiscard::default());
+/// ```
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ChunkDiscard {
     /// Last tracked submission covered by this discard; `None` means no chunk remained tracked.
@@ -20,6 +58,22 @@ pub struct ChunkDiscard {
 /// Authoritative chunk transport accounting shared by the resource entry and its
 /// current task. The single-thread role driver never holds a borrow across an
 /// await; the task records a successful syscall before publishing its ACK.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::flow::TransportProgress;
+///
+/// let progress = TransportProgress::default();
+/// let chunk = progress
+///     .submit(8)
+///     .unwrap();
+/// assert_eq!(progress.outstanding(), 8);
+/// assert!(progress.record_physical(chunk, 3));
+/// assert_eq!(progress.outstanding(), 5);
+/// progress.retire(chunk);
+/// assert_eq!(progress.outstanding(), 0);
+/// ```
 #[derive(Debug, Default)]
 pub struct TransportProgress {
     state: RefCell<TransportProgressState>,
@@ -65,6 +119,23 @@ impl TransportProgress {
     /// Account for an accepted output chunk and allocate its submission sequence.
     /// Returns `None` without changing the ledger if submitted bytes or the sequence would overflow.
     /// Buffer ownership remains with the caller until it hands the chunk to the task.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::TransportProgress;
+    ///
+    /// let progress = TransportProgress::default();
+    /// let first = progress
+    ///     .submit(4)
+    ///     .unwrap();
+    /// let second = progress
+    ///     .submit(6)
+    ///     .unwrap();
+    /// assert!(second > first);
+    /// assert_eq!(progress.write_cursor(first), Some(0));
+    /// assert_eq!(progress.outstanding(), 10);
+    /// ```
     pub fn submit(&self, length: usize) -> Option<ChunkSequence> {
         let mut state = self
             .state
@@ -91,6 +162,22 @@ impl TransportProgress {
 
     /// Locate the already settled prefix (written plus discarded) of a tracked chunk.
     /// `None` means the chunk is absent or has retired, not that its cursor is zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::TransportProgress;
+    ///
+    /// let progress = TransportProgress::default();
+    /// let chunk = progress
+    ///     .submit(5)
+    ///     .unwrap();
+    /// assert_eq!(progress.write_cursor(chunk), Some(0));
+    /// assert!(progress.record_physical(chunk, 2));
+    /// assert_eq!(progress.write_cursor(chunk), Some(2));
+    /// assert!(progress.record_physical(chunk, 3));
+    /// assert_eq!(progress.write_cursor(chunk), None);
+    /// ```
     pub fn write_cursor(&self, sequence: ChunkSequence) -> Option<usize> {
         self.state
             .borrow()
@@ -103,6 +190,23 @@ impl TransportProgress {
     /// Account for bytes a successful syscall actually wrote before publishing an acknowledgement.
     /// Returns false without changes for an unknown chunk or progress beyond its remaining tail;
     /// successful settlement also retires any fully settled prefix of the chunk queue.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::TransportProgress;
+    ///
+    /// let progress = TransportProgress::default();
+    /// let chunk = progress
+    ///     .submit(4)
+    ///     .unwrap();
+    /// assert!(progress.record_physical(chunk, 1));
+    /// assert!(!progress.record_physical(chunk, 4));
+    /// assert_eq!(progress.write_cursor(chunk), Some(1));
+    /// assert_eq!(progress.outstanding(), 3);
+    /// assert!(progress.record_physical(chunk, 3));
+    /// assert!(!progress.record_physical(chunk, 1));
+    /// ```
     pub fn record_physical(&self, sequence: ChunkSequence, bytes: usize) -> bool {
         let mut state = self
             .state
@@ -132,6 +236,27 @@ impl TransportProgress {
     /// has to stop being outstanding. Bytes already at the descriptor stay
     /// counted, and a chunk the owner has already dropped wholesale is gone
     /// from here, so retiring it again retires nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::TransportProgress;
+    ///
+    /// let progress = TransportProgress::default();
+    /// let first = progress
+    ///     .submit(6)
+    ///     .unwrap();
+    /// let second = progress
+    ///     .submit(4)
+    ///     .unwrap();
+    /// assert!(progress.record_physical(first, 2));
+    /// progress.retire(first);
+    /// assert_eq!(progress.write_cursor(first), None);
+    /// assert_eq!(progress.outstanding(), 4);
+    /// progress.retire(first);
+    /// assert_eq!(progress.outstanding(), 4);
+    /// assert_eq!(progress.write_cursor(second), Some(0));
+    /// ```
     pub fn retire(&self, sequence: ChunkSequence) {
         let mut state = self
             .state
@@ -153,6 +278,35 @@ impl TransportProgress {
     /// Settle every currently tracked unwritten tail as discarded and return the submission cutoff.
     /// Already written bytes stay physical; repeated discard counts no bytes twice, and later
     /// submissions are not covered by the returned cutoff. This does not itself drop buffers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::TransportProgress;
+    ///
+    /// let progress = TransportProgress::default();
+    /// let first = progress
+    ///     .submit(5)
+    ///     .unwrap();
+    /// let second = progress
+    ///     .submit(3)
+    ///     .unwrap();
+    /// assert!(progress.record_physical(first, 2));
+    /// let discarded = progress.discard_submitted();
+    /// assert_eq!(discarded.cutoff, Some(second));
+    /// assert_eq!(discarded.bytes, 6);
+    /// let later = progress
+    ///     .submit(4)
+    ///     .unwrap();
+    /// assert!(
+    ///     later
+    ///         > discarded
+    ///             .cutoff
+    ///             .unwrap()
+    /// );
+    /// assert_eq!(progress.write_cursor(later), Some(0));
+    /// assert_eq!(progress.outstanding(), 4);
+    /// ```
     pub fn discard_submitted(&self) -> super::ChunkDiscard {
         let mut state = self
             .state
@@ -179,6 +333,32 @@ impl TransportProgress {
 
     /// Count submitted bytes not yet settled by a physical write or explicit discard.
     /// This is payload accounting, not the allocation capacity of queued chunks.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::flow::TransportProgress;
+    ///
+    /// let progress = TransportProgress::default();
+    /// assert_eq!(progress.outstanding(), 0);
+    /// let first = progress
+    ///     .submit(5)
+    ///     .unwrap();
+    /// let second = progress
+    ///     .submit(3)
+    ///     .unwrap();
+    /// assert!(progress.record_physical(first, 2));
+    /// assert_eq!(progress.outstanding(), 6);
+    /// progress.retire(second);
+    /// assert_eq!(progress.outstanding(), 3);
+    /// assert_eq!(
+    ///     progress
+    ///         .discard_submitted()
+    ///         .bytes,
+    ///     3
+    /// );
+    /// assert_eq!(progress.outstanding(), 0);
+    /// ```
     pub fn outstanding(&self) -> usize {
         let state = self
             .state

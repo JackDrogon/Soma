@@ -19,6 +19,16 @@
 use std::{array, fmt};
 
 /// The payload does not match the message layout.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::PayloadError;
+/// use soma_tmux_ipc::message::{IdentifyLongFlags, IdentifyTerm};
+///
+/// assert_eq!(IdentifyLongFlags::decode(&[0; 7]), Err(PayloadError::Size));
+/// assert_eq!(IdentifyTerm::decode(b"xterm"), Err(PayloadError::String));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayloadError {
     /// The payload length is not one the layout allows.

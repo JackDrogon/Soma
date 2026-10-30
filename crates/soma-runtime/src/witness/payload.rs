@@ -6,6 +6,23 @@ use super::ledger::LEDGER;
 ///
 /// The two are separate because committing a short read shortens the payload
 /// without returning the allocation, and the gate has to see both.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::census::ResourceCensus;
+/// use soma_runtime::witness::Payload;
+///
+/// let witness = Payload::hold(3, 16);
+/// let held = ResourceCensus::new(&[]).finish();
+/// assert_eq!(held.payload_bytes, 3);
+/// assert_eq!(held.payload_storage, 16);
+/// drop(witness);
+/// let released = ResourceCensus::new(&[]).finish();
+/// assert_eq!(released.payload_bytes, 0);
+/// assert_eq!(released.payload_storage, 0);
+/// assert_eq!(released.faults, 0);
+/// ```
 #[cfg(soma_internal_resource_probe)]
 #[derive(Debug)]
 pub struct Payload {
@@ -14,6 +31,14 @@ pub struct Payload {
 }
 
 /// Zero-sized payload witness; ordinary builds retain no diagnostic byte/storage totals.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::witness::Payload;
+///
+/// assert_eq!(size_of::<Payload>(), 0);
+/// ```
 #[cfg(not(soma_internal_resource_probe))]
 #[derive(Debug)]
 pub struct Payload(());
@@ -21,6 +46,28 @@ pub struct Payload(());
 impl Payload {
     /// Count payload bytes and backing capacity independently without owning the allocation itself.
     /// The carrier must keep the witness with the buffer and reshape it when that buffer changes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::ResourceCensus;
+    /// use soma_runtime::witness::Payload;
+    ///
+    /// let mut bytes = Vec::with_capacity(16);
+    /// bytes.extend_from_slice(b"raw");
+    /// let witness = Payload::hold(bytes.len(), bytes.capacity());
+    /// let held = ResourceCensus::new(&[]).finish();
+    /// assert_eq!(held.payload_bytes, bytes.len());
+    /// assert_eq!(held.payload_storage, bytes.capacity());
+    /// drop(witness);
+    /// assert_eq!(bytes, b"raw");
+    /// assert_eq!(
+    ///     ResourceCensus::new(&[])
+    ///         .finish()
+    ///         .payload_bytes,
+    ///     0
+    /// );
+    /// ```
     #[cfg(soma_internal_resource_probe)]
     pub fn hold(bytes: usize, storage: usize) -> Self {
         LEDGER.with(|ledger| {
@@ -34,6 +81,17 @@ impl Payload {
     }
 
     /// Creates an empty marker; ordinary builds leave buffer ownership and byte accounting to the carrier.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::witness::Payload;
+    ///
+    /// let bytes = b"frame".to_vec();
+    /// let witness = Payload::hold(bytes.len(), bytes.capacity());
+    /// assert_eq!(std::mem::size_of_val(&witness), 0);
+    /// assert_eq!(bytes, b"frame");
+    /// ```
     #[cfg(not(soma_internal_resource_probe))]
     pub fn hold(_bytes: usize, _storage: usize) -> Self {
         Self(())
@@ -45,12 +103,44 @@ impl Payload {
     /// which buffer they sit in, so it reports them as unbacked payload. The
     /// task holding that buffer supplies the missing half. Counting the bytes
     /// here as well would report one chunk twice.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::witness::Payload;
+    ///
+    /// let bytes = b"frame".to_vec();
+    /// let allocation = bytes.as_ptr();
+    /// let witness = Payload::hold_storage(bytes.capacity());
+    /// drop(witness);
+    /// assert_eq!(bytes.as_ptr(), allocation);
+    /// assert_eq!(bytes, b"frame");
+    /// ```
     pub fn hold_storage(storage: usize) -> Self {
         Self::hold(0, storage)
     }
 
     /// Restate what the witness covers after the payload changed shape, such
     /// as a commit that truncates the bytes but keeps the allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::ResourceCensus;
+    /// use soma_runtime::witness::Payload;
+    ///
+    /// let mut witness = Payload::hold(16, 64);
+    /// witness.reshape(3, 64);
+    /// let held = ResourceCensus::new(&[]).finish();
+    /// assert_eq!(held.payload_bytes, 3);
+    /// assert_eq!(held.payload_storage, 64);
+    /// assert_eq!(held.faults, 0);
+    /// drop(witness);
+    /// let released = ResourceCensus::new(&[]).finish();
+    /// assert_eq!(released.payload_bytes, 0);
+    /// assert_eq!(released.payload_storage, 0);
+    /// assert_eq!(released.faults, 0);
+    /// ```
     #[cfg(soma_internal_resource_probe)]
     pub fn reshape(&mut self, bytes: usize, storage: usize) {
         LEDGER.with(|ledger| {
@@ -62,6 +152,21 @@ impl Payload {
     }
 
     /// Ordinary-build no-op after a buffer changes shape; neither retains nor releases its storage.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::witness::Payload;
+    ///
+    /// let mut bytes = b"frame".to_vec();
+    /// let capacity = bytes.capacity();
+    /// let mut witness = Payload::hold(bytes.len(), capacity);
+    /// bytes.truncate(2);
+    /// witness.reshape(bytes.len(), bytes.capacity());
+    /// assert_eq!(bytes, b"fr");
+    /// assert_eq!(bytes.capacity(), capacity);
+    /// assert_eq!(std::mem::size_of_val(&witness), 0);
+    /// ```
     #[cfg(not(soma_internal_resource_probe))]
     pub fn reshape(&mut self, _bytes: usize, _storage: usize) {}
 }

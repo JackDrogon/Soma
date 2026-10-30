@@ -10,6 +10,17 @@ const LINUX_FULL_MINOR: u32 = 7;
 
 /// Whether a borrowed descriptor uses reactor readiness or direct synchronous I/O.
 /// Classification neither owns the descriptor nor proves that an I/O call cannot block.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::fd::FdClass;
+/// use std::os::fd::AsFd;
+///
+/// let (reader, writer) = rustix::pipe::pipe().unwrap();
+/// assert_eq!(FdClass::of(reader.as_fd()).unwrap(), FdClass::Pollable);
+/// assert_eq!(FdClass::of(writer.as_fd()).unwrap(), FdClass::Pollable);
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FdClass {
     /// Use reactor readiness for this descriptor; classification does not guarantee registration succeeds.
@@ -20,6 +31,22 @@ pub enum FdClass {
 
 /// File and Linux memory-device classes served without an `AsyncFd` registration.
 /// These describe I/O behavior, not ownership; the caller still owns and closes the fd.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::fd::{FdClass, ImmediateKind};
+/// use std::io::Read;
+/// use std::os::fd::AsFd;
+///
+/// let mut null = std::fs::File::open("/dev/null").unwrap();
+/// assert_eq!(FdClass::of(null.as_fd()).unwrap(), FdClass::Immediate(ImmediateKind::Null));
+/// assert_eq!(
+///     null.read(&mut [0; 8])
+///         .unwrap(),
+///     0
+/// );
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ImmediateKind {
     /// A regular file identified by `fstat`, served synchronously rather than through reactor readiness.

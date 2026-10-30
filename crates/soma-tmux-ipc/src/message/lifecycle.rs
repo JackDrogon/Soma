@@ -20,16 +20,48 @@ use crate::payload::{c_string, empty, exact, push_c_string};
 use crate::{MAX_PAYLOAD_LEN, MessageType, Outgoing, PayloadError};
 
 /// `MSG_VERSION`: a protocol version mismatch, with no payload.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Version;
+///
+/// let message = Version.encode();
+/// assert_eq!(message.message_type(), MessageType::MSG_VERSION);
+/// assert_eq!(Version::decode(message.payload()), Ok(Version));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version;
 
 impl Version {
     /// Encodes the empty `MSG_VERSION` payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::Version;
+    ///
+    /// let message = Version.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_VERSION);
+    /// assert_eq!(message.payload(), b"");
+    /// ```
     pub fn encode(&self) -> Outgoing {
         Outgoing::new(MessageType::MSG_VERSION, Vec::new())
     }
 
     /// Decodes `MSG_VERSION`, requiring an empty payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::Version;
+    ///
+    /// assert_eq!(Version::decode(b""), Ok(Version));
+    /// assert_eq!(Version::decode(b"\0"), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         empty(payload)?;
         Ok(Self)
@@ -37,6 +69,21 @@ impl Version {
 }
 
 /// `MSG_DETACH` or `MSG_DETACHKILL`: detach from the named session.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Detach;
+///
+/// let detach = Detach {
+///     kill: false,
+///     session: b"work-\xff",
+/// };
+/// let message = detach.encode();
+/// assert_eq!(message.message_type(), MessageType::MSG_DETACH);
+/// assert_eq!(Detach::decode(message.message_type(), message.payload()), Ok(detach));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Detach<'a> {
     /// Whether to send `MSG_DETACHKILL` instead of `MSG_DETACH`.
@@ -47,6 +94,21 @@ pub struct Detach<'a> {
 
 impl<'a> Detach<'a> {
     /// Encodes `MSG_DETACH` or `MSG_DETACHKILL`, appending one NUL to the session name.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::Detach;
+    ///
+    /// let message = Detach {
+    ///     kill: true,
+    ///     session: b"work",
+    /// }
+    /// .encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_DETACHKILL);
+    /// assert_eq!(message.payload(), b"work\0");
+    /// ```
     pub fn encode(&self) -> Outgoing {
         let kind = if self.kill {
             MessageType::MSG_DETACHKILL
@@ -59,6 +121,20 @@ impl<'a> Detach<'a> {
     }
 
     /// Decodes `MSG_DETACH` or `MSG_DETACHKILL`; callers must pass one of these two types.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::message::Detach;
+    /// use soma_tmux_ipc::{MessageType, PayloadError};
+    ///
+    /// let expected = Detach {
+    ///     kill: true,
+    ///     session: b"work",
+    /// };
+    /// assert_eq!(Detach::decode(MessageType::MSG_DETACHKILL, b"work\0"), Ok(expected));
+    /// assert_eq!(Detach::decode(MessageType::MSG_DETACH, b"work"), Err(PayloadError::String));
+    /// ```
     pub fn decode(kind: MessageType, payload: &'a [u8]) -> Result<Self, PayloadError> {
         Ok(Self {
             kill: kind == MessageType::MSG_DETACHKILL,
@@ -68,6 +144,23 @@ impl<'a> Detach<'a> {
 }
 
 /// `MSG_EXIT`: an exit status and optional message.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Exit;
+///
+/// let exit = Exit {
+///     status: 7,
+///     message: Some(b"done"),
+/// };
+/// let message = exit.encode();
+/// assert_eq!(message.message_type(), MessageType::MSG_EXIT);
+/// let update = Exit::decode(message.payload()).unwrap();
+/// assert_eq!(update.status, Some(exit.status));
+/// assert_eq!(update.message, exit.message);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exit<'a> {
     /// The `MSG_EXIT` native-endian exit status.
@@ -78,6 +171,21 @@ pub struct Exit<'a> {
 
 impl<'a> Exit<'a> {
     /// Encodes `MSG_EXIT`, appending one NUL only when a message is present.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::Exit;
+    ///
+    /// let message = Exit {
+    ///     status: 7,
+    ///     message: Some(b"done"),
+    /// }
+    /// .encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_EXIT);
+    /// assert_eq!(message.payload(), [&7_i32.to_ne_bytes()[..], b"done\0"].concat());
+    /// ```
     pub fn encode(&self) -> Outgoing {
         let mut payload = self
             .status
@@ -90,6 +198,19 @@ impl<'a> Exit<'a> {
     }
 
     /// Decodes `MSG_EXIT` updates, preserving absent values and discarding the message's final byte.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::Exit;
+    ///
+    /// let payload = [&7_i32.to_ne_bytes()[..], b"done!"].concat();
+    /// let update = Exit::decode(&payload).unwrap();
+    /// assert_eq!(update.status, Some(7));
+    /// assert_eq!(update.message, Some(&b"done"[..]));
+    /// assert_eq!(Exit::decode(&[0; 3]), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &'a [u8]) -> Result<ExitUpdate<'a>, PayloadError> {
         if payload.is_empty() {
             return Ok(ExitUpdate {
@@ -120,6 +241,32 @@ impl<'a> Exit<'a> {
 }
 
 /// `MSG_EXIT`: decoded updates, where absent fields preserve the endpoint's existing values.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::message::{Exit, ExitUpdate};
+///
+/// assert_eq!(
+///     Exit::decode(b""),
+///     Ok(ExitUpdate {
+///         status: None,
+///         message: None
+///     })
+/// );
+/// let message = Exit {
+///     status: 7,
+///     message: None,
+/// }
+/// .encode();
+/// assert_eq!(
+///     Exit::decode(message.payload()),
+///     Ok(ExitUpdate {
+///         status: Some(7),
+///         message: None
+///     })
+/// );
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExitUpdate<'a> {
     /// The `MSG_EXIT` status update, absent for an empty payload.
@@ -129,16 +276,48 @@ pub struct ExitUpdate<'a> {
 }
 
 /// `MSG_EXITED`: the server acknowledges the client's exit, with no payload.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Exited;
+///
+/// let message = Exited.encode();
+/// assert_eq!(message.message_type(), MessageType::MSG_EXITED);
+/// assert_eq!(Exited::decode(message.payload()), Ok(Exited));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exited;
 
 impl Exited {
     /// Encodes the empty `MSG_EXITED` payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::Exited;
+    ///
+    /// let message = Exited.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_EXITED);
+    /// assert_eq!(message.payload(), b"");
+    /// ```
     pub fn encode(&self) -> Outgoing {
         Outgoing::new(MessageType::MSG_EXITED, Vec::new())
     }
 
     /// Decodes `MSG_EXITED`, requiring an empty payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::Exited;
+    ///
+    /// assert_eq!(Exited::decode(b""), Ok(Exited));
+    /// assert_eq!(Exited::decode(b"\0"), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         empty(payload)?;
         Ok(Self)
@@ -146,16 +325,48 @@ impl Exited {
 }
 
 /// `MSG_EXITING`: the client announces its exit, with no payload.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Exiting;
+///
+/// let message = Exiting.encode();
+/// assert_eq!(message.message_type(), MessageType::MSG_EXITING);
+/// assert_eq!(Exiting::decode(message.payload()), Ok(Exiting));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exiting;
 
 impl Exiting {
     /// Encodes the empty `MSG_EXITING` payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::Exiting;
+    ///
+    /// let message = Exiting.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_EXITING);
+    /// assert_eq!(message.payload(), b"");
+    /// ```
     pub fn encode(&self) -> Outgoing {
         Outgoing::new(MessageType::MSG_EXITING, Vec::new())
     }
 
     /// Decodes `MSG_EXITING`, requiring an empty payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::Exiting;
+    ///
+    /// assert_eq!(Exiting::decode(b""), Ok(Exiting));
+    /// assert_eq!(Exiting::decode(b"\0"), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         empty(payload)?;
         Ok(Self)
@@ -163,6 +374,20 @@ impl Exiting {
 }
 
 /// `MSG_LOCK`: the command the client should run to lock its terminal.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Lock;
+///
+/// let lock = Lock {
+///     command: b"vlock",
+/// };
+/// let message = lock.encode();
+/// assert_eq!(message.message_type(), MessageType::MSG_LOCK);
+/// assert_eq!(Lock::decode(message.payload()), Ok(lock));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lock<'a> {
     /// The `MSG_LOCK` command, without its trailing NUL.
@@ -171,6 +396,20 @@ pub struct Lock<'a> {
 
 impl<'a> Lock<'a> {
     /// Encodes `MSG_LOCK`, appending one NUL to the command.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::Lock;
+    ///
+    /// let message = Lock {
+    ///     command: b"vlock",
+    /// }
+    /// .encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_LOCK);
+    /// assert_eq!(message.payload(), b"vlock\0");
+    /// ```
     pub fn encode(&self) -> Outgoing {
         let mut payload = Vec::new();
         push_c_string(&mut payload, self.command);
@@ -178,6 +417,19 @@ impl<'a> Lock<'a> {
     }
 
     /// Decodes `MSG_LOCK`, requiring a non-empty, NUL-terminated payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::Lock;
+    ///
+    /// let expected = Lock {
+    ///     command: b"vlock",
+    /// };
+    /// assert_eq!(Lock::decode(b"vlock\0"), Ok(expected));
+    /// assert_eq!(Lock::decode(b"vlock"), Err(PayloadError::String));
+    /// ```
     pub fn decode(payload: &'a [u8]) -> Result<Self, PayloadError> {
         Ok(Self {
             command: c_string(payload)?,
@@ -185,6 +437,23 @@ impl<'a> Lock<'a> {
     }
 
     /// Whether `MSG_LOCK` fits one frame including its NUL, without allocating.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MAX_PAYLOAD_LEN;
+    /// use soma_tmux_ipc::message::Lock;
+    ///
+    /// let command = vec![b'x'; MAX_PAYLOAD_LEN];
+    /// let lock = Lock {
+    ///     command: &command[..MAX_PAYLOAD_LEN - 1],
+    /// };
+    /// assert!(lock.fits());
+    /// let too_long = Lock {
+    ///     command: &command,
+    /// };
+    /// assert!(!too_long.fits());
+    /// ```
     pub fn fits(&self) -> bool {
         let payload_len = self
             .command
@@ -195,16 +464,48 @@ impl<'a> Lock<'a> {
 }
 
 /// `MSG_READY`: the client is attached, with no payload.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Ready;
+///
+/// let message = Ready.encode();
+/// assert_eq!(message.message_type(), MessageType::MSG_READY);
+/// assert_eq!(Ready::decode(message.payload()), Ok(Ready));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ready;
 
 impl Ready {
     /// Encodes the empty `MSG_READY` payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::Ready;
+    ///
+    /// let message = Ready.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_READY);
+    /// assert_eq!(message.payload(), b"");
+    /// ```
     pub fn encode(&self) -> Outgoing {
         Outgoing::new(MessageType::MSG_READY, Vec::new())
     }
 
     /// Decodes `MSG_READY`, requiring an empty payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::Ready;
+    ///
+    /// assert_eq!(Ready::decode(b""), Ok(Ready));
+    /// assert_eq!(Ready::decode(b"\0"), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         empty(payload)?;
         Ok(Self)
@@ -212,16 +513,48 @@ impl Ready {
 }
 
 /// `MSG_RESIZE`: the client terminal changed size, with no payload.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Resize;
+///
+/// let message = Resize.encode();
+/// assert_eq!(message.message_type(), MessageType::MSG_RESIZE);
+/// assert_eq!(Resize::decode(message.payload()), Ok(Resize));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Resize;
 
 impl Resize {
     /// Encodes the empty `MSG_RESIZE` payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::Resize;
+    ///
+    /// let message = Resize.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_RESIZE);
+    /// assert_eq!(message.payload(), b"");
+    /// ```
     pub fn encode(&self) -> Outgoing {
         Outgoing::new(MessageType::MSG_RESIZE, Vec::new())
     }
 
     /// Decodes `MSG_RESIZE`, requiring an empty payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::Resize;
+    ///
+    /// assert_eq!(Resize::decode(b""), Ok(Resize));
+    /// assert_eq!(Resize::decode(b"\0"), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         empty(payload)?;
         Ok(Self)
@@ -229,16 +562,48 @@ impl Resize {
 }
 
 /// `MSG_SHUTDOWN`: the server is shutting down, with no payload.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Shutdown;
+///
+/// let message = Shutdown.encode();
+/// assert_eq!(message.message_type(), MessageType::MSG_SHUTDOWN);
+/// assert_eq!(Shutdown::decode(message.payload()), Ok(Shutdown));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shutdown;
 
 impl Shutdown {
     /// Encodes the empty `MSG_SHUTDOWN` payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::Shutdown;
+    ///
+    /// let message = Shutdown.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_SHUTDOWN);
+    /// assert_eq!(message.payload(), b"");
+    /// ```
     pub fn encode(&self) -> Outgoing {
         Outgoing::new(MessageType::MSG_SHUTDOWN, Vec::new())
     }
 
     /// Decodes `MSG_SHUTDOWN`, requiring an empty payload in the attached state.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::Shutdown;
+    ///
+    /// assert_eq!(Shutdown::decode(b""), Ok(Shutdown));
+    /// assert_eq!(Shutdown::decode(b"\0"), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         empty(payload)?;
         Ok(Self)
@@ -246,16 +611,48 @@ impl Shutdown {
 }
 
 /// `MSG_SUSPEND`: the client should suspend itself, with no payload.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Suspend;
+///
+/// let message = Suspend.encode();
+/// assert_eq!(message.message_type(), MessageType::MSG_SUSPEND);
+/// assert_eq!(Suspend::decode(message.payload()), Ok(Suspend));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Suspend;
 
 impl Suspend {
     /// Encodes the empty `MSG_SUSPEND` payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::Suspend;
+    ///
+    /// let message = Suspend.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_SUSPEND);
+    /// assert_eq!(message.payload(), b"");
+    /// ```
     pub fn encode(&self) -> Outgoing {
         Outgoing::new(MessageType::MSG_SUSPEND, Vec::new())
     }
 
     /// Decodes `MSG_SUSPEND`, requiring an empty payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::Suspend;
+    ///
+    /// assert_eq!(Suspend::decode(b""), Ok(Suspend));
+    /// assert_eq!(Suspend::decode(b"\0"), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         empty(payload)?;
         Ok(Self)
@@ -263,16 +660,48 @@ impl Suspend {
 }
 
 /// `MSG_UNLOCK`: the client finished its lock command, with no payload.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Unlock;
+///
+/// let message = Unlock.encode();
+/// assert_eq!(message.message_type(), MessageType::MSG_UNLOCK);
+/// assert_eq!(Unlock::decode(message.payload()), Ok(Unlock));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unlock;
 
 impl Unlock {
     /// Encodes the empty `MSG_UNLOCK` payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::Unlock;
+    ///
+    /// let message = Unlock.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_UNLOCK);
+    /// assert_eq!(message.payload(), b"");
+    /// ```
     pub fn encode(&self) -> Outgoing {
         Outgoing::new(MessageType::MSG_UNLOCK, Vec::new())
     }
 
     /// Decodes `MSG_UNLOCK`, requiring an empty payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::Unlock;
+    ///
+    /// assert_eq!(Unlock::decode(b""), Ok(Unlock));
+    /// assert_eq!(Unlock::decode(b"\0"), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         empty(payload)?;
         Ok(Self)
@@ -280,16 +709,48 @@ impl Unlock {
 }
 
 /// `MSG_WAKEUP`: the client resumed after suspension, with no payload.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Wakeup;
+///
+/// let message = Wakeup.encode();
+/// assert_eq!(message.message_type(), MessageType::MSG_WAKEUP);
+/// assert_eq!(Wakeup::decode(message.payload()), Ok(Wakeup));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wakeup;
 
 impl Wakeup {
     /// Encodes the empty `MSG_WAKEUP` payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::Wakeup;
+    ///
+    /// let message = Wakeup.encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_WAKEUP);
+    /// assert_eq!(message.payload(), b"");
+    /// ```
     pub fn encode(&self) -> Outgoing {
         Outgoing::new(MessageType::MSG_WAKEUP, Vec::new())
     }
 
     /// Decodes `MSG_WAKEUP`, requiring an empty payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::Wakeup;
+    ///
+    /// assert_eq!(Wakeup::decode(b""), Ok(Wakeup));
+    /// assert_eq!(Wakeup::decode(b"\0"), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         empty(payload)?;
         Ok(Self)
@@ -297,6 +758,21 @@ impl Wakeup {
 }
 
 /// `MSG_EXEC`: the command and shell that should replace the client process.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Exec;
+///
+/// let exec = Exec {
+///     command: b"echo ready",
+///     shell: b"/bin/sh",
+/// };
+/// let message = exec.encode();
+/// assert_eq!(message.message_type(), MessageType::MSG_EXEC);
+/// assert_eq!(Exec::decode(message.payload()), Ok(exec));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exec<'a> {
     /// The `MSG_EXEC` command, without its trailing NUL.
@@ -307,6 +783,21 @@ pub struct Exec<'a> {
 
 impl<'a> Exec<'a> {
     /// Encodes `MSG_EXEC` as two consecutive NUL-terminated strings.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::Exec;
+    ///
+    /// let message = Exec {
+    ///     command: b"echo ready",
+    ///     shell: b"/bin/sh",
+    /// }
+    /// .encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_EXEC);
+    /// assert_eq!(message.payload(), b"echo ready\0/bin/sh\0");
+    /// ```
     pub fn encode(&self) -> Outgoing {
         let mut payload = Vec::new();
         push_c_string(&mut payload, self.command);
@@ -315,6 +806,20 @@ impl<'a> Exec<'a> {
     }
 
     /// Decodes `MSG_EXEC`, requiring separate command and shell C strings and a final NUL.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::Exec;
+    ///
+    /// let expected = Exec {
+    ///     command: b"echo ready",
+    ///     shell: b"/bin/sh",
+    /// };
+    /// assert_eq!(Exec::decode(b"echo ready\0/bin/sh\0"), Ok(expected));
+    /// assert_eq!(Exec::decode(b"echo ready\0"), Err(PayloadError::String));
+    /// ```
     pub fn decode(payload: &'a [u8]) -> Result<Self, PayloadError> {
         let command = c_string(payload)?;
         let shell = c_string(&payload[command.len() + 1..])?;
@@ -326,6 +831,20 @@ impl<'a> Exec<'a> {
 }
 
 /// `MSG_FLAGS`: the client's updated flag bits.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Flags;
+///
+/// let flags = Flags {
+///     flags: 0x8102_0304_0506_0708,
+/// };
+/// let message = flags.encode();
+/// assert_eq!(message.message_type(), MessageType::MSG_FLAGS);
+/// assert_eq!(Flags::decode(message.payload()), Ok(flags));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Flags {
     /// The `MSG_FLAGS` native-endian 64-bit client flag bits.
@@ -334,6 +853,20 @@ pub struct Flags {
 
 impl Flags {
     /// Encodes `MSG_FLAGS` as eight native-endian bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::Flags;
+    ///
+    /// let message = Flags {
+    ///     flags: 0x8102_0304_0506_0708,
+    /// }
+    /// .encode();
+    /// assert_eq!(message.message_type(), MessageType::MSG_FLAGS);
+    /// assert_eq!(message.payload(), 0x8102_0304_0506_0708_u64.to_ne_bytes());
+    /// ```
     pub fn encode(&self) -> Outgoing {
         Outgoing::new(
             MessageType::MSG_FLAGS,
@@ -344,6 +877,22 @@ impl Flags {
     }
 
     /// Decodes `MSG_FLAGS`, requiring exactly eight native-endian bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::Flags;
+    ///
+    /// let payload = 0x8102_0304_0506_0708_u64.to_ne_bytes();
+    /// assert_eq!(
+    ///     Flags::decode(&payload),
+    ///     Ok(Flags {
+    ///         flags: 0x8102_0304_0506_0708
+    ///     })
+    /// );
+    /// assert_eq!(Flags::decode(&payload[..7]), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         Ok(Self {
             flags: u64::from_ne_bytes(exact::<8>(payload)?),

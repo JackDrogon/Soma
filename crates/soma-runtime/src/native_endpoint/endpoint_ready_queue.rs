@@ -38,6 +38,29 @@ impl Wake for EndpointWaker {
 /// Fused resources that asked to be serviced, oldest first. Each waker is queued
 /// at most once; the role polls the queue and services what it holds. Endpoints
 /// and IPC peers each have a queue of their own.
+///
+/// # Examples
+///
+/// Repeated notifications coalesce until the identity is popped:
+///
+/// ```
+/// use soma_runtime::{EndpointReadyQueue, IoResources, UnregisteredResource};
+/// use std::sync::Arc;
+///
+/// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+/// # let mut resources = IoResources::default();
+/// # let resource = resources.try_register(UnregisteredResource::fd(ours.into())).unwrap();
+/// # let source = resources.source(resource).unwrap();
+/// let ready = Arc::new(EndpointReadyQueue::default());
+/// let waker = ready.waker(source);
+/// waker.wake_by_ref();
+/// waker.wake_by_ref();
+/// assert_eq!(ready.len(), 1);
+/// assert_eq!(ready.pop(), Some(source));
+/// assert_eq!(ready.pop(), None);
+/// waker.wake_by_ref();
+/// assert_eq!(ready.pop(), Some(source));
+/// ```
 #[derive(Default)]
 pub struct EndpointReadyQueue {
     state: Mutex<ReadyState>,
@@ -53,6 +76,29 @@ struct ReadyState {
 
 impl EndpointReadyQueue {
     /// The waker the resource `source` polls its registration with.
+    ///
+    /// # Examples
+    ///
+    /// Clones of one waker share its queued flag:
+    ///
+    /// ```
+    /// use soma_runtime::{EndpointReadyQueue, IoResources, UnregisteredResource};
+    /// use std::sync::Arc;
+    ///
+    /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    /// # let mut resources = IoResources::default();
+    /// # let resource = resources.try_register(UnregisteredResource::fd(ours.into())).unwrap();
+    /// # let source = resources.source(resource).unwrap();
+    /// # let ready = Arc::new(EndpointReadyQueue::default());
+    /// let waker = ready.waker(source);
+    /// let cloned = waker.clone();
+    /// waker.wake_by_ref();
+    /// cloned.wake_by_ref();
+    /// assert_eq!(ready.len(), 1);
+    /// assert_eq!(ready.pop(), Some(source));
+    /// cloned.wake();
+    /// assert_eq!(ready.pop(), Some(source));
+    /// ```
     pub fn waker(self: &Arc<Self>, source: ResourceEpoch) -> Waker {
         Waker::from(Arc::new(EndpointWaker {
             source,
@@ -89,6 +135,30 @@ impl EndpointReadyQueue {
 
     /// Ready while any endpoint is queued; otherwise the role waits for the
     /// next endpoint to queue itself.
+    ///
+    /// # Examples
+    ///
+    /// Polling readiness does not consume the queued identity:
+    ///
+    /// ```
+    /// use soma_runtime::{EndpointReadyQueue, IoResources, UnregisteredResource};
+    /// use std::sync::Arc;
+    /// use std::task::{Context, Poll, Waker};
+    ///
+    /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    /// # let mut resources = IoResources::default();
+    /// # let resource = resources.try_register(UnregisteredResource::fd(ours.into())).unwrap();
+    /// # let source = resources.source(resource).unwrap();
+    /// # let ready = Arc::new(EndpointReadyQueue::default());
+    /// let mut context = Context::from_waker(Waker::noop());
+    /// assert_eq!(ready.poll_ready(&mut context), Poll::Pending);
+    /// ready
+    ///     .waker(source)
+    ///     .wake();
+    /// assert_eq!(ready.poll_ready(&mut context), Poll::Ready(()));
+    /// assert_eq!(ready.pop(), Some(source));
+    /// assert_eq!(ready.poll_ready(&mut context), Poll::Pending);
+    /// ```
     pub fn poll_ready(&self, context: &mut Context<'_>) -> Poll<()> {
         let mut state = self.lock();
         if !state
@@ -106,6 +176,27 @@ impl EndpointReadyQueue {
     }
 
     /// Number of queued readiness identities at this instant; counting does not consume or service them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::{EndpointReadyQueue, IoResources, UnregisteredResource};
+    /// use std::sync::Arc;
+    ///
+    /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    /// # let mut resources = IoResources::default();
+    /// # let resource = resources.try_register(UnregisteredResource::fd(ours.into())).unwrap();
+    /// # let source = resources.source(resource).unwrap();
+    /// # let ready = Arc::new(EndpointReadyQueue::default());
+    /// assert_eq!(ready.len(), 0);
+    /// let waker = ready.waker(source);
+    /// waker.wake_by_ref();
+    /// waker.wake_by_ref();
+    /// assert_eq!(ready.len(), 1);
+    /// assert_eq!(ready.len(), 1);
+    /// assert_eq!(ready.pop(), Some(source));
+    /// assert_eq!(ready.len(), 0);
+    /// ```
     pub fn len(&self) -> usize {
         self.lock()
             .ready
@@ -113,6 +204,32 @@ impl EndpointReadyQueue {
     }
 
     /// Take the oldest queued endpoint. From here on it may queue itself again.
+    ///
+    /// # Examples
+    ///
+    /// Requeued work goes behind the identities still waiting:
+    ///
+    /// ```
+    /// use soma_runtime::{EndpointReadyQueue, IoResources, UnregisteredResource};
+    /// use std::sync::Arc;
+    ///
+    /// # let (first, second) = std::os::unix::net::UnixStream::pair().unwrap();
+    /// # let mut resources = IoResources::default();
+    /// # let first = resources.try_register(UnregisteredResource::fd(first.into())).unwrap();
+    /// # let second = resources.try_register(UnregisteredResource::fd(second.into())).unwrap();
+    /// # let first = resources.source(first).unwrap();
+    /// # let second = resources.source(second).unwrap();
+    /// # let ready = Arc::new(EndpointReadyQueue::default());
+    /// let first_waker = ready.waker(first);
+    /// let second_waker = ready.waker(second);
+    /// first_waker.wake_by_ref();
+    /// second_waker.wake_by_ref();
+    /// assert_eq!(ready.pop(), Some(first));
+    /// first_waker.wake_by_ref();
+    /// assert_eq!(ready.pop(), Some(second));
+    /// assert_eq!(ready.pop(), Some(first));
+    /// assert_eq!(ready.pop(), None);
+    /// ```
     pub fn pop(&self) -> Option<ResourceEpoch> {
         let endpoint = self
             .lock()

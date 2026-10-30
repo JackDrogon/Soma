@@ -251,6 +251,22 @@ fn claim_signal(signum: i32, signals: &[i32]) -> io::Result<()> {
 /// The caller's unique installed signal receivers and undispatched facts.
 /// Counts survive bounded dispatch turns; SIGCHLD is a reaper wake rather than a counted callback.
 /// Dropping this owner releases handlers and wake-socket ownership, not permanent process claims.
+///
+/// # Examples
+///
+/// This example runs in a separate process because signal claims are process-wide:
+///
+/// ```standalone_crate
+/// use soma_runtime::SignalReceivers;
+/// use nix::sys::signal::Signal;
+///
+/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let _context = runtime.enter();
+/// let mut signals = SignalReceivers::install(&[Signal::SIGUSR1 as i32]).unwrap();
+/// let mut dispatched = Vec::new();
+/// assert_eq!(signals.dispatch_bounded(8, |signum| dispatched.push(signum)), 0);
+/// assert!(dispatched.is_empty());
+/// ```
 pub struct SignalReceivers {
     wake: SignalWake,
     sources: Vec<SignalSource>,
@@ -264,6 +280,26 @@ impl SignalReceivers {
     /// Source order is dispatch order; signal numbers must fit the process-wide 64-bit claim set.
     /// Socket setup, duplicate claims, and handler registration errors propagate; partial
     /// installation drops completed receivers but does not roll back consumed process claims.
+    ///
+    /// # Examples
+    ///
+    /// A signal cannot be installed again, even after its first owner is dropped:
+    ///
+    /// ```standalone_crate
+    /// use soma_runtime::SignalReceivers;
+    /// use nix::sys::signal::Signal;
+    /// use std::io::ErrorKind;
+    ///
+    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let _context = runtime.enter();
+    /// const SIGNALS: &[i32] = &[Signal::SIGUSR1 as i32];
+    /// let signals = SignalReceivers::install(SIGNALS).unwrap();
+    /// drop(signals);
+    /// assert!(matches!(
+    ///     SignalReceivers::install(SIGNALS),
+    ///     Err(error) if error.kind() == ErrorKind::AlreadyExists
+    /// ));
+    /// ```
     pub fn install(signals: &'static [i32]) -> io::Result<Self> {
         let wake = SignalWake::new()?;
         let mut sources = Vec::with_capacity(signals.len());
@@ -287,6 +323,29 @@ impl SignalReceivers {
     /// Collects completed handler deliveries without collapsing counted facts.
     /// Wake bytes drain before counts are taken; SIGCHLD alone coalesces to one reaper wake.
     /// Wake I/O errors and counter overflow propagate, while an already queued dispatch stays ready.
+    ///
+    /// # Examples
+    ///
+    /// Polling collects a delivery but leaves it ready until dispatch:
+    ///
+    /// ```standalone_crate
+    /// use soma_runtime::SignalReceivers;
+    /// use nix::sys::signal::{Signal, raise};
+    /// use std::task::{Context, Poll, Waker};
+    ///
+    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let _context = runtime.enter();
+    /// let mut signals = SignalReceivers::install(&[Signal::SIGUSR1 as i32]).unwrap();
+    /// let mut context = Context::from_waker(Waker::noop());
+    /// assert!(signals.poll_progress(&mut context).is_pending());
+    /// # let mut unblocked = nix::sys::signal::SigSet::empty();
+    /// # unblocked.add(Signal::SIGUSR1);
+    /// # unblocked.thread_unblock().unwrap();
+    /// raise(Signal::SIGUSR1).unwrap();
+    /// assert!(matches!(signals.poll_progress(&mut context), Poll::Ready(Ok(()))));
+    /// assert!(matches!(signals.poll_progress(&mut context), Poll::Ready(Ok(()))));
+    /// assert_eq!(signals.dispatch_bounded(1, |signum| assert_eq!(signum, Signal::SIGUSR1 as i32)), 1);
+    /// ```
     pub fn poll_progress(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self
             .wake
@@ -351,6 +410,35 @@ impl SignalReceivers {
     /// Dispatches at most `limit` facts, retaining the remainder in role order.
     /// Calls the synchronous callback once per counted fact; a partially served source moves
     /// to the queue tail. This dispatch does not itself reap children or poll new deliveries.
+    ///
+    /// # Examples
+    ///
+    /// Completed handler calls survive a turn's dispatch limit:
+    ///
+    /// ```standalone_crate
+    /// use soma_runtime::SignalReceivers;
+    /// use nix::sys::signal::{Signal, raise};
+    /// # use std::task::{Context, Poll, Waker};
+    ///
+    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let _context = runtime.enter();
+    /// let mut signals = SignalReceivers::install(&[Signal::SIGUSR1 as i32]).unwrap();
+    /// # let mut unblocked = nix::sys::signal::SigSet::empty();
+    /// # unblocked.add(Signal::SIGUSR1);
+    /// # unblocked.thread_unblock().unwrap();
+    /// for _ in 0..3 {
+    ///     raise(Signal::SIGUSR1).unwrap();
+    /// }
+    /// # let mut context = Context::from_waker(Waker::noop());
+    /// # assert!(matches!(signals.poll_progress(&mut context), Poll::Ready(Ok(()))));
+    /// let mut dispatched = Vec::new();
+    /// assert_eq!(signals.dispatch_bounded(0, |signum| dispatched.push(signum)), 0);
+    /// assert_eq!(signals.dispatch_bounded(2, |signum| dispatched.push(signum)), 2);
+    /// assert_eq!(dispatched, [Signal::SIGUSR1 as i32; 2]);
+    /// assert_eq!(signals.dispatch_bounded(2, |signum| dispatched.push(signum)), 1);
+    /// assert_eq!(dispatched, [Signal::SIGUSR1 as i32; 3]);
+    /// assert_eq!(signals.dispatch_bounded(2, |signum| dispatched.push(signum)), 0);
+    /// ```
     pub fn dispatch_bounded(&mut self, limit: usize, mut dispatch: impl FnMut(i32)) -> usize {
         let mut dispatched = 0;
         while dispatched < limit {

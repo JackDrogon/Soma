@@ -12,6 +12,22 @@ use nix::sys::signal::{SigSet, SigmaskHow};
 ///
 /// This copyable snapshot owns no runtime resource and does not restore the mask on drop;
 /// bootstrap and exec paths must explicitly apply the saved mask at their handoff boundary.
+///
+/// # Examples
+///
+/// ```
+/// use nix::sys::signal::SigSet;
+/// use soma_runtime::BootstrapSignals;
+///
+/// let before = SigSet::thread_get_mask().unwrap();
+/// let signals = BootstrapSignals::block().unwrap();
+/// let retained = signals;
+/// signals
+///     .restore()
+///     .unwrap();
+/// assert_eq!(retained.original(), before);
+/// assert_eq!(SigSet::thread_get_mask().unwrap(), before);
+/// ```
 #[derive(Clone, Copy)]
 pub struct BootstrapSignals {
     original: SigSet,
@@ -22,6 +38,22 @@ impl BootstrapSignals {
     ///
     /// Call before the bootstrap fork so descendants inherit the same saved mask.
     /// Failure to change the thread mask is returned as an OS I/O error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nix::sys::signal::{SigSet, Signal};
+    /// use soma_runtime::BootstrapSignals;
+    ///
+    /// let signals = BootstrapSignals::block().unwrap();
+    /// let blocked = SigSet::thread_get_mask().unwrap();
+    /// signals
+    ///     .restore()
+    ///     .unwrap();
+    /// assert!(blocked.contains(Signal::SIGTERM));
+    /// assert!(blocked.contains(Signal::SIGUSR1));
+    /// assert!(!blocked.contains(Signal::SIGKILL));
+    /// ```
     pub fn block() -> io::Result<Self> {
         let original = SigSet::all()
             .thread_swap_mask(SigmaskHow::SIG_BLOCK)
@@ -32,12 +64,51 @@ impl BootstrapSignals {
     }
 
     /// Copies the pre-bootstrap thread mask for descendant exec preparation, without applying it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nix::sys::signal::SigSet;
+    /// use soma_runtime::BootstrapSignals;
+    ///
+    /// let before = SigSet::thread_get_mask().unwrap();
+    /// let signals = BootstrapSignals::block().unwrap();
+    /// let blocked = SigSet::thread_get_mask().unwrap();
+    /// let original = signals.original();
+    /// let after_copy = SigSet::thread_get_mask().unwrap();
+    /// signals
+    ///     .restore()
+    ///     .unwrap();
+    /// assert_eq!(original, before);
+    /// assert_eq!(after_copy, blocked);
+    /// ```
     pub fn original(&self) -> SigSet {
         self.original
     }
 
     /// Restore this thread's pre-bootstrap mask, propagating an OS mask-setting error.
     /// Consuming this snapshot does not invalidate copies retained for a child exec path.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nix::sys::signal::SigSet;
+    /// use soma_runtime::BootstrapSignals;
+    ///
+    /// let before = SigSet::thread_get_mask().unwrap();
+    /// let outer = BootstrapSignals::block().unwrap();
+    /// let blocked = SigSet::thread_get_mask().unwrap();
+    /// let inner = BootstrapSignals::block().unwrap();
+    /// inner
+    ///     .restore()
+    ///     .unwrap();
+    /// let after_inner = SigSet::thread_get_mask().unwrap();
+    /// outer
+    ///     .restore()
+    ///     .unwrap();
+    /// assert_eq!(after_inner, blocked);
+    /// assert_eq!(SigSet::thread_get_mask().unwrap(), before);
+    /// ```
     pub fn restore(self) -> io::Result<()> {
         self.original
             .thread_set_mask()

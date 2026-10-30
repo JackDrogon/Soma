@@ -161,6 +161,41 @@ pub(super) fn live_ledgers() -> Vec<Arc<Ledger>> {
 }
 
 /// Report every owner channel this role thread still has.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+/// use soma_runtime::channel::{bounded, census};
+///
+/// let (sender, mut receiver) = bounded::<Vec<u8>>(3);
+/// let mut message = Vec::with_capacity(16);
+/// message.extend_from_slice(b"raw");
+/// let storage = message.capacity();
+/// sender
+///     .try_send(message)
+///     .unwrap();
+/// let _permit = sender
+///     .try_reserve()
+///     .unwrap();
+/// let mut report = ResourceCensus::new(&[OwnerFamily::OWNER_CHANNELS]);
+/// census(&mut report);
+/// let snapshot = report.finish();
+/// assert_eq!(snapshot.msg_capacity, 3);
+/// assert_eq!(snapshot.msg_available, 1);
+/// assert_eq!(snapshot.msg_queued, 1);
+/// assert_eq!(snapshot.msg_reserved, 1);
+/// assert_eq!(snapshot.payload_bytes, 3);
+/// assert_eq!(snapshot.payload_storage, storage);
+/// assert_eq!(snapshot.reported, 1);
+/// assert_eq!(snapshot.faults, 0);
+/// assert_eq!(
+///     receiver
+///         .try_recv()
+///         .unwrap(),
+///     b"raw"
+/// );
+/// ```
 #[cfg(soma_internal_resource_probe)]
 pub fn census(census: &mut ResourceCensus) {
     for ledger in live_ledgers() {

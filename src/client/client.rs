@@ -735,11 +735,13 @@ impl Client {
         self.input
             .set_pan_window_key(window);
     }
+    /// Borrows the client's terminal, in whatever state it is (unopened, started or suspended).
     pub fn tty(&self) -> &Tty {
         self.terminal
             .tty()
     }
 
+    /// Mutably borrows the client's terminal; the caller stays responsible for lifecycle ordering.
     pub fn tty_mut(&mut self) -> &mut Tty {
         self.terminal
             .tty_mut()
@@ -790,6 +792,7 @@ impl Client {
         });
     }
 
+    /// Whether terminal startup has committed the terminal's active modes, not merely identified it.
     pub fn terminal_started(&self) -> bool {
         self.terminal
             .started()
@@ -800,26 +803,31 @@ impl Client {
         &mut self.terminal
     }
 
+    /// Pixel size of one terminal cell; `None` until terminal startup, even if identify reported it earlier.
     pub fn terminal_cell_pixels(&self) -> Option<Size> {
         self.terminal
             .cell_pixels()
     }
 
+    /// Terminal height in rows; `None` until terminal startup.
     pub fn terminal_height(&self) -> Option<u32> {
         self.terminal
             .height()
     }
 
+    /// How many colours the terminal supports (RGB counts above 256); `None` without a started terminal.
     pub fn terminal_colours(&self) -> Option<u32> {
         self.terminal
             .colours()
     }
 
+    /// Whether identify installed a terminal description, even if terminal startup has not completed.
     pub fn has_terminal_description(&self) -> bool {
         self.terminal
             .has_term()
     }
 
+    /// Whether the installed terminal description has capability `name`; the client must already have one.
     pub fn terminal_has_capability(&self, name: &[u8]) -> bool {
         self.terminal
             .has_capability(name)
@@ -1000,16 +1008,19 @@ impl Client {
             .term_type()
     }
 
+    /// The raw `name=value` capability snapshot the client sent at identify, in receive order.
     pub fn term_caps(&self) -> &[BString] {
         self.terminal
             .term_caps()
     }
 
+    /// Output bytes accepted for this client, including bytes the transport has not written yet (`#{client_written}`).
     pub fn written(&self) -> usize {
         self.terminal
             .written()
     }
 
+    /// Output bytes discarded for this client by output and transport cleanup (`#{client_discarded}`).
     pub fn discarded(&self) -> usize {
         self.terminal
             .discarded()
@@ -1049,6 +1060,7 @@ impl Client {
             .fd()
     }
 
+    /// The terminal features in force: those added minus explicit exclusions.
     pub fn effective_features(&self) -> TerminalFeatures {
         self.terminal
             .effective_features()

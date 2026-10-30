@@ -301,6 +301,8 @@ impl CoreState {
         drop(registry);
     }
 
+    /// This root's process-unique identity, recorded by deadlines and clients so they can name their owner
+    /// without holding a reference to it.
     pub(crate) fn handle(&self) -> RootId {
         self.handle
     }
@@ -327,11 +329,14 @@ impl CoreState {
             .at(owner)
     }
 
+    /// Records when the server started, as `#{start_time}` reports it; set once by the server role at startup.
     pub(crate) fn set_start_time(&self, start_time: Timestamp) {
         self.start_time
             .set(start_time);
     }
 
+    /// Records the resolved server socket path (raw bytes) before the client role connects, for `#{socket_path}`
+    /// and the server it may start.
     pub(crate) fn set_socket_path(&self, socket_path: BString) {
         *self
             .socket_path
@@ -428,6 +433,8 @@ impl CoreState {
             .pop_due(now, cutoff)
     }
 
+    /// Borrows the role's deadline table mutably, for the driver to poll the next expiry; the borrow must end
+    /// before any deadline callback runs.
     pub(super) fn deadlines_mut(&self) -> RefMut<'_, Deadlines> {
         self.deadlines
             .records()

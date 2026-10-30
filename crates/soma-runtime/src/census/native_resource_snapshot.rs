@@ -8,6 +8,30 @@ use super::OwnerFamily;
 /// `registrations` come only from the lifetime witnesses; `payload_bytes` and
 /// `payload_storage` combine those witnesses with what each owner reports
 /// about its own buffers. The rest are read from the owners directly.
+///
+/// # Examples
+///
+/// ```
+/// use soma_runtime::census::{NativeResourceSnapshot, OwnerFamily, ResourceCensus};
+/// use soma_runtime::{IoResources, UnregisteredResource};
+///
+/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let _context = runtime.enter();
+/// # let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
+/// # let mut resources = IoResources::default();
+/// # let _resource = resources.try_register(UnregisteredResource::stream(socket)).unwrap();
+/// let mut census = ResourceCensus::new(&[OwnerFamily::RESOURCES]);
+/// resources.census(&mut census);
+/// let snapshot: NativeResourceSnapshot = census.finish();
+/// assert_eq!((snapshot.roots, snapshot.owned_fds, snapshot.registrations), (1, 1, 1));
+/// assert_eq!(snapshot.faults, 0);
+///
+/// drop(resources);
+/// // A snapshot retains the observation, not the resource.
+/// assert_eq!(snapshot.roots, 1);
+/// let released = ResourceCensus::new(&[]).finish();
+/// assert_eq!(released.roots, 0);
+/// ```
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct NativeResourceSnapshot {
     /// Spawned futures that still exist, including one never polled and one
@@ -89,6 +113,22 @@ impl NativeResourceSnapshot {
     }
 
     /// Formats stable probe fields, including coverage gaps and the first fault; reads no live owners.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    ///
+    /// let mut census = ResourceCensus::new(&[OwnerFamily::RESOURCES, OwnerFamily::ENDPOINT]);
+    /// census.cover(OwnerFamily::RESOURCES);
+    /// census.add_payload(4, 8);
+    /// census.fault("buffer count mismatch");
+    /// census.fault("slot count mismatch");
+    /// let snapshot = census.finish();
+    /// let fields = snapshot.fields();
+    /// assert!(fields.contains("payload_bytes=4 payload_storage=8 "));
+    /// assert!(fields.ends_with("coverage=endpoint faults=2 first_fault=buffer count mismatch"));
+    /// ```
     pub fn fields(self) -> String {
         format!(
             "tasks_live={} join_debt={} roots={} owned_fds={} registrations={} leases={} \
