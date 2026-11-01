@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
-use std::sync::LazyLock;
+use std::sync::Mutex;
 
 use bstr::BString;
 
@@ -252,27 +252,14 @@ static REGISTERED_COMMANDS: [RegisteredCommand; CMD_TABLE.len()] = {
     commands
 };
 
-/// Every full name and alias that resolves, with the entry [`scan_table`] finds for it.
+/// Full names and aliases already looked up, with the entry [`scan_table`] found for each.
 ///
-/// Configurations spell commands out or use an alias, so nearly every lookup is one probe here;
-/// only abbreviations and refusals walk the table.
-static SPELLINGS: LazyLock<
-    HashMap<&'static [u8], &'static RegisteredCommand, BuildHasherDefault<SpellingHasher>>,
-> = LazyLock::new(|| {
-    let mut spellings = HashMap::default();
-    for entry in CMD_TABLE {
-        for spelling in [Some(entry.name), entry.alias]
-            .into_iter()
-            .flatten()
-        {
-            let spelling = spelling.as_bytes();
-            if let Ok(found) = scan_table(spelling) {
-                spellings.insert(spelling, found);
-            }
-        }
-    }
-    spellings
-});
+/// Configurations spell commands out or use an alias, so after its first use nearly every lookup
+/// is one probe here; only abbreviations and refusals walk the table. Filling on demand instead of
+/// scanning for every spelling up front keeps that cost off short-lived clients, which resolve
+/// only the couple of commands in option defaults.
+static SPELLINGS: Mutex<HashMap<&'static [u8], &'static RegisteredCommand, BuildHasherDefault<SpellingHasher>>> =
+    Mutex::new(HashMap::with_hasher(BuildHasherDefault::new()));
 
 /// The registry entry `name` names: an alias, an exact name, or a prefix of
 /// only one name. Refusals retain the raw name and ordered candidates.
@@ -283,10 +270,25 @@ pub fn cmd_find(name: &[u8]) -> Result<&'static CommandSpec> {
 /// Resolves cached exact spellings first, then tmux's ordered alias/name/prefix table scan.
 /// Unknown or ambiguous names preserve the supplied bytes and ordered candidates in their errors.
 fn registered_command(name: &[u8]) -> Result<&'static RegisteredCommand> {
-    match SPELLINGS.get(name) {
-        Some(&found) => Ok(found),
-        None => scan_table(name),
+    let mut spellings = SPELLINGS
+        .lock()
+        .expect("spelling cache is never left mid-update");
+    if let Some(&found) = spellings.get(name) {
+        return Ok(found);
     }
+    let found = scan_table(name)?;
+
+    // A name that resolves is a registry spelling exactly when it equals the found entry's name or
+    // alias; only those are kept, so the cache holds what scanning every spelling would have built.
+    let entry = found.entry;
+    let spelling = [Some(entry.name), entry.alias]
+        .into_iter()
+        .flatten()
+        .find(|spelling| spelling.as_bytes() == name);
+    if let Some(spelling) = spelling {
+        spellings.insert(spelling.as_bytes(), found);
+    }
+    Ok(found)
 }
 
 /// Resolves a command-name word before the language layer validates its arguments.
@@ -364,8 +366,8 @@ pub(crate) fn scan_table(name: &[u8]) -> Result<&'static RegisteredCommand> {
 
 #[cfg(test)]
 mod tests {
-    /// Given registry spellings and byte variants, when looking them up,
-    /// then the spelling index answers exactly as the table-order scan.
+    /// Given registry spellings and byte variants, when looking them up twice (filling the cache, then
+    /// hitting it), then both answers match the table-order scan exactly.
     #[test]
     fn lookup_matches_scan() {
         use super::{CMD_TABLE, cmd_find, scan_table};
@@ -393,8 +395,11 @@ mod tests {
             }
         }
 
-        for name in inputs {
-            match (cmd_find(&name), scan_table(&name)) {
+        for name in inputs
+            .iter()
+            .chain(&inputs)
+        {
+            match (cmd_find(name), scan_table(name)) {
                 (Ok(actual), Ok(expected)) => {
                     assert!(std::ptr::eq(actual, expected.entry), "entry differs for {}", name.escape_ascii());
                 }
