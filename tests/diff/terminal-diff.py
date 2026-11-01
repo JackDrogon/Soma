@@ -37,9 +37,12 @@ from diff_common import DiffParser, prepare, run_cli, sandbox_command
 SCRIPT = Path(__file__).resolve()
 SANDBOX_WORK = "/tmp/work"
 
-# Measured with --jobs 16 on the 96-core dev host: ~0.3 s wall per seed.  The
-# budget stops starting new cases (they count as skipped, which fails the run);
-# minimisation then gets what is left of --deadline.
+# Measured on the idle 96-core dev host (2026-10-30, debug candidate against the
+# frozen debug baseline): --jobs 16 ~0.42 s wall per seed (169 s for 400), --jobs 32
+# ~0.31 s (123-131 s), --jobs 48 no faster (127 s). Each case spawns hundreds of
+# short tmux clients, so past 32 jobs process start-up, not idle workers, limits
+# throughput.  The budget stops starting new cases (they count as skipped, which
+# fails the run); minimisation then gets what is left of --deadline.
 PROFILES = {
     "default": {"seeds": 400, "budget": 180.0},
     "quick": {"seeds": 150, "budget": 60.0},
@@ -1161,7 +1164,7 @@ def main():
     parser = DiffParser("terminal-diff", description=__doc__.splitlines()[0])
     parser.add_argument("--seeds", type=int, help="number of seeds (default profile: 400, quick: 150)")
     parser.add_argument("--start-seed", type=int, default=0)
-    parser.add_argument("--jobs", type=int, default=16)
+    parser.add_argument("--jobs", type=int, default=32)
     parser.add_argument("--no-render", action="store_true", help="skip the attached client / rendered screen")
     parser.add_argument("--quick", action="store_true", help="quick profile (150 seeds, 60 s budget)")
     parser.add_argument("--budget", type=float, help="seconds after which no new case starts")

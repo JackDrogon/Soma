@@ -85,7 +85,7 @@ popup/menu/status 偏移等改写提供差分门禁。每个 seed 决定输入�
 | 额外参数 | 默认 | 说明 |
 | --- | --- | --- |
 | `--seeds N` / `--start-seed S` | 400 / 0 | 用例数与首个 seed；quick 默认 150 |
-| `--jobs J` | 16 | 每个用例占两个 worker |
+| `--jobs J` | 32 | 每个用例占两个 worker |
 | `--quick` | 关 | 150 seeds，60 秒启动预算 |
 | `--no-render` | 关 | 只比较 server 状态，不挂接 client |
 | `--budget S` | 180；quick 60 | 到期不再启动新用例；skipped 不算通过 |
