@@ -115,11 +115,11 @@ impl ClientRegistry {
     /// The stored client keeping `peer`'s sender: the peer's frames go to it. Loss drops a client's sender, so a
     /// lost client's former peer has no holder.
     pub fn client_with_peer(&self, peer: PeerId) -> Option<ClientKey> {
-        self.client_storage_keys()
-            .find(|&key| {
-                self.client(key)
-                    .is_some_and(|client| client.peer_id() == Some(peer))
-            })
+        // The driver asks this for every live peer on every turn; one pass over the stored clients avoids
+        // looking each key up again.
+        self.clients
+            .iter()
+            .find_map(|(key, client)| (client.peer_id() == Some(peer)).then_some(key))
     }
 
     /// Borrows only clients still in active accept-order traversal.

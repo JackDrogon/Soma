@@ -63,6 +63,13 @@ impl<K: Key, T> PinnedOwners<K, T> {
             .keys()
     }
 
+    /// Includes retained owners with their keys regardless of their pin count, in slot storage order.
+    pub fn iter(&self) -> impl Iterator<Item = (K, &T)> {
+        self.entries
+            .iter()
+            .map(|(key, entry)| (key, &entry.value))
+    }
+
     /// Includes retained owners regardless of their pin count, in slot storage order.
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.entries
@@ -178,6 +185,13 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>(),
             vec![3, 2]
+        );
+        assert_eq!(
+            pinned
+                .iter()
+                .map(|(key, value)| (key, *value))
+                .collect::<Vec<_>>(),
+            vec![(reused, 3), (second, 2)]
         );
         for (index, value) in pinned
             .values_mut()
