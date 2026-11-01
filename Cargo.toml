@@ -143,6 +143,18 @@ debug = 2
 strip = "none"
 rustflags = ["-C", "force-frame-pointers=yes", "-C", "force-unwind-tables=yes"]
 
+# An optimized build that keeps dev's checks (debug-assertions, overflow-checks, unwinding) and PIE, for runs where
+# the debug binary's speed matters; dev itself stays unoptimized so it builds fast. At opt-level 0 every layer of
+# borrow packs, closures and iterators is a real call (server cycles per request ~11x the release build). The two
+# link-time flags shrink what ld.so must relocate at every exec, which dominates a short-lived CLI client:
+# relaxing GOT loads turns cross-crate calls into direct calls, and RELR packs the relative relocations.
+# ThinLTO inlines across the context crates; incremental rebuilds stay at seconds, unlike release's fat LTO.
+[profile.fastdebug]
+inherits = "dev"
+opt-level = 3
+lto = "thin"
+rustflags = ["-Zrelax-elf-relocations=yes", "-Clink-arg=-Wl,-z,pack-relative-relocs"]
+
 [features]
 default = []
 # `dep:usdt` serves the parser bench, a single-crate build; the binary gets probes through soma-app.

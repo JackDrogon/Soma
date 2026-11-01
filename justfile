@@ -42,6 +42,11 @@ build:
 build-release:
     cargo build --release
 
+# Build the optimized binary that keeps dev's checks (Cargo.toml `fastdebug`): target/fastdebug/tmux
+[group('build')]
+build-fastdebug:
+    cargo build --locked --profile fastdebug --bin tmux
+
 # Build and run the application
 [group('build')]
 run:
