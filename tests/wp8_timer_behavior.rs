@@ -1,27 +1,32 @@
+//! Isolated delayed-command dispatch, shutdown cancellation and prompt control and monitor wakeups.
+
 #![cfg(unix)]
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::thread;
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{env, ffi, fs, process, thread};
 
 const CHILD_ENV: &str = "SOMA_WP8_TIMER_CHILD";
 const RUN_ROOT_ENV: &str = "SOMA_WP8_TIMER_RUN_ROOT";
 const DISPATCH_TEST: &str = "delayed_run_shell_dispatches_once_and_releases_owner";
 const CANCELLATION_TEST: &str = "server_shutdown_cancels_pending_run_shell";
+const FOREGROUND_TEST: &str = "delayed_foreground_run_shell_resumes_without_another_wakeup";
+const CONTROL_EOF_TEST: &str = "control_client_exits_after_stdin_eof_without_another_wakeup";
+const MONITOR_HOOK_TEST: &str = "monitor_hook_runs_on_the_sample_that_reports_the_change";
 
 fn run_isolated(test: &str) -> bool {
-    if std::env::var_os(CHILD_ENV).is_some() {
+    if env::var_os(CHILD_ENV).is_some() {
         assert_eq!(
-            std::env::var_os(RUN_ROOT_ENV).as_deref(),
-            Some(std::ffi::OsStr::new("/tmp/work")),
+            env::var_os(RUN_ROOT_ENV).as_deref(),
+            Some(ffi::OsStr::new("/tmp/work")),
             "isolated timer child has an unexpected run root",
         );
         return false;
     }
 
-    let executable = std::env::current_exe().expect("missing current integration-test executable");
+    let executable = env::current_exe().expect("missing current integration-test executable");
     let output = Command::new("/usr/bin/prlimit")
         .args([
             "--core=0",
@@ -65,12 +70,12 @@ exec "${SANDBOX_BWRAP[@]}" --setenv "$4" 1 --setenv "$5" /tmp/work \
 }
 
 fn run_root() -> PathBuf {
-    PathBuf::from(std::env::var_os(RUN_ROOT_ENV).expect("timer child is missing its run root"))
+    PathBuf::from(env::var_os(RUN_ROOT_ENV).expect("timer child is missing its run root"))
 }
 
 fn trace(event: &str) {
     let trace_path = run_root().join("evidence/trace.log");
-    let mut trace = std::fs::OpenOptions::new()
+    let mut trace = fs::OpenOptions::new()
         .append(true)
         .open(&trace_path)
         .unwrap_or_else(|error| panic!("failed to open {}: {error}", trace_path.display()));
@@ -90,8 +95,8 @@ impl TestServer {
             .duration_since(UNIX_EPOCH)
             .expect("system clock is before the Unix epoch")
             .as_nanos();
-        let root = run_root().join(format!("server-{label}-{}-{nonce}", std::process::id()));
-        std::fs::create_dir_all(&root).expect("failed to create timer test root");
+        let root = run_root().join(format!("server-{label}-{}-{nonce}", process::id()));
+        fs::create_dir_all(&root).expect("failed to create timer test root");
         let server = Self {
             socket: root.join("socket"),
             root,
@@ -102,9 +107,11 @@ impl TestServer {
         server
     }
 
-    fn tmux(&self, args: &[&str]) -> Output {
-        Command::new("/usr/bin/timeout")
-            .args(["--foreground", "--kill-after=1s", "5s"])
+    /// Builds one client command against this server that `timeout` kills after `limit` (a `timeout` duration).
+    fn command(&self, limit: &str, args: &[&str]) -> Command {
+        let mut command = Command::new("/usr/bin/timeout");
+        command
+            .args(["--foreground", "--kill-after=1s", limit])
             .arg(env!("CARGO_BIN_EXE_tmux"))
             .arg("-S")
             .arg(&self.socket)
@@ -112,7 +119,12 @@ impl TestServer {
             .arg("/dev/null")
             .args(args)
             .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
+            .env_remove("TMUX_PANE");
+        command
+    }
+
+    fn tmux(&self, args: &[&str]) -> Output {
+        self.command("5s", args)
             .output()
             .expect("failed to execute isolated tmux")
     }
@@ -140,7 +152,7 @@ impl TestServer {
 
     fn finish(mut self) {
         self.stop();
-        std::fs::remove_dir_all(&self.root).unwrap_or_else(|error| {
+        fs::remove_dir_all(&self.root).unwrap_or_else(|error| {
             panic!(
                 "failed to remove owned timer root {}: {error}",
                 self.root
@@ -155,7 +167,7 @@ fn wait_for_event(path: &Path, event: &str, timeout: Duration) {
     while Instant::now() < deadline {
         if path.exists() {
             let evidence =
-                std::fs::read(path).unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+                fs::read(path).unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
             if evidence
                 .split(|byte| *byte == b'\n')
                 .any(|line| line == event.as_bytes())
@@ -179,6 +191,7 @@ fn assert_file_remains_absent(path: &Path, duration: Duration) {
 
 #[test]
 fn delayed_run_shell_dispatches_once_and_releases_owner() {
+    use std::fs;
     if run_isolated(DISPATCH_TEST) {
         return;
     }
@@ -200,7 +213,7 @@ fn delayed_run_shell_dispatches_once_and_releases_owner() {
 
     wait_for_event(&marker, "window-closed", Duration::from_secs(2));
     server.assert_success(&["list-sessions"], "query server after run-shell completion");
-    let evidence = std::fs::read(&marker).expect("failed to read final run-shell evidence");
+    let evidence = fs::read(&marker).expect("failed to read final run-shell evidence");
     assert_eq!(
         String::from_utf8(evidence)
             .expect("run-shell evidence was not UTF-8")
@@ -233,4 +246,120 @@ fn server_shutdown_cancels_pending_run_shell() {
     trace("cancellation-window-closed");
     server.finish();
     trace("cancellation-test-complete");
+}
+
+/// Fails unless `elapsed` is below `limit`; work a turn leaves behind must not wait for an unrelated wakeup.
+fn assert_prompt(action: &str, elapsed: Duration, limit: Duration, output: &Output) {
+    assert!(
+        elapsed < limit,
+        "{action} took {elapsed:?} (limit {limit:?}): {}\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(
+        output
+            .status
+            .success(),
+        "{action} failed: {}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+#[test]
+fn delayed_foreground_run_shell_resumes_without_another_wakeup() {
+    if run_isolated(FOREGROUND_TEST) {
+        return;
+    }
+    trace("foreground-test-start");
+    let server = TestServer::start("foreground");
+
+    // The delay deadline continues the waiting item; nothing else wakes this server afterwards.
+    let started = Instant::now();
+    let output = server
+        .command("3s", &["run-shell", "-d", "0.2"])
+        .output()
+        .expect("failed to execute delayed run-shell");
+    let elapsed = started.elapsed();
+    trace("foreground-run-shell-returned");
+
+    assert!(elapsed >= Duration::from_millis(200), "run-shell returned before its delay: {elapsed:?}");
+    assert_prompt("delayed foreground run-shell", elapsed, Duration::from_secs(1), &output);
+    server.finish();
+    trace("foreground-test-complete");
+}
+
+#[test]
+fn control_client_exits_after_stdin_eof_without_another_wakeup() {
+    if run_isolated(CONTROL_EOF_TEST) {
+        return;
+    }
+    trace("control-eof-test-start");
+    let server = TestServer::start("control-eof");
+    // No status timer, so only the exit path itself can end the client promptly.
+    server.assert_success(&["set-option", "-g", "status", "off"], "disable the status line");
+
+    let started = Instant::now();
+    let mut client = server
+        .command("2s", &["-C", "attach-session"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to start control client");
+    // Dropping stdin at the end of the statement delivers EOF after both commands.
+    client
+        .stdin
+        .take()
+        .expect("control client stdin is piped")
+        .write_all(b"list-sessions\nlist-sessions\n")
+        .expect("failed to write control commands");
+    let output = client
+        .wait_with_output()
+        .expect("failed to wait for control client");
+    let elapsed = started.elapsed();
+    trace("control-eof-client-exited");
+
+    assert_prompt("control client exit after stdin EOF", elapsed, Duration::from_secs(1), &output);
+    assert!(
+        output
+            .stdout
+            .ends_with(b"%exit\n"),
+        "control client output does not end with %exit:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+    );
+    server.finish();
+    trace("control-eof-test-complete");
+}
+
+#[test]
+fn monitor_hook_runs_on_the_sample_that_reports_the_change() {
+    if run_isolated(MONITOR_HOOK_TEST) {
+        return;
+    }
+    trace("monitor-hook-test-start");
+    let server = TestServer::start("monitor-hook");
+    server.assert_success(&["set-option", "-g", "status", "off"], "disable the status line");
+    server.assert_success(&["set-option", "-g", "@wf_value", "0"], "set the monitored option");
+    server.assert_success(
+        &["set-hook", "-g", "-B", "@wf::#{@wf_value}", "wait-for -S hooked"],
+        "add the monitor hook",
+    );
+
+    // The monitor samples once a second from set-hook. A change half way between samples is reported 0.5 s
+    // later; the hook's command must run on that turn, not one sample (1 s) after it.
+    thread::sleep(Duration::from_millis(1500));
+    let started = Instant::now();
+    server.assert_success(&["set-option", "-g", "@wf_value", "1"], "change the monitored option");
+    let output = server
+        .command("2s", &["wait-for", "hooked"])
+        .output()
+        .expect("failed to wait for the hook");
+    let elapsed = started.elapsed();
+    trace("monitor-hook-observed");
+
+    assert_prompt("monitor hook after a change", elapsed, Duration::from_secs(1), &output);
+    server.finish();
+    trace("monitor-hook-test-complete");
 }

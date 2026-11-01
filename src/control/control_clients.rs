@@ -720,10 +720,13 @@ impl<'a> ControlClients<'a> {
     }
 
     /// Advances deferred control output and EOF work for active clients in registry order.
-    pub fn dispatch(&self) {
+    /// Returns whether any client's exit was requested here, so the caller can run its exit check promptly.
+    pub fn dispatch(&self) -> bool {
+        let mut exit_requested = false;
         for client in self.active_keys() {
-            ControlTransport::new(self.core, client).dispatch();
+            exit_requested |= ControlTransport::new(self.core, client).dispatch();
         }
+        exit_requested
     }
 
     /// Fans out one notification to the active control sinks in registry order.

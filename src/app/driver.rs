@@ -997,13 +997,14 @@ impl RoleDriver {
     }
 
     /// Routes the bounded deadline turn before client maintenance, releasing owner borrows before effects.
-    pub(crate) fn dispatch_client_deadlines(&mut self) {
+    /// Returns how many deadlines were dispatched.
+    pub(crate) fn dispatch_client_deadlines(&mut self) -> usize {
         // Step 1: retain the driver's frozen revision cutoff and dispatch quantum.
         let root = self
             .io
             .core
             .shared_state();
-        self.dispatch_deadline_turn(|io, due| Self::dispatch_owner_deadline(&root, io, due));
+        self.dispatch_deadline_turn(|io, due| Self::dispatch_owner_deadline(&root, io, due))
     }
 
     /// Routes one already-popped deadline; each leaf releases lookup borrows before effects.

@@ -389,8 +389,9 @@ impl<'a> ControlTransport<'a> {
     /// Commits pending transport work before encoding output or reporting EOF.
     /// Missing client/state is ignored. Immediate write failure requests exit before encoding;
     /// pending EOF requests exit afterwards, matching the deferred `control_error_callback()` path.
-    pub(crate) fn dispatch(&self) {
-        let (encode_requested, read_eof_pending) = {
+    /// Returns whether this dispatch requested the client's exit, which only a later client loop can complete.
+    pub(crate) fn dispatch(&self) -> bool {
+        let (was_exiting, encode_requested, read_eof_pending) = {
             let clients = self
                 .core
                 .clients()
@@ -399,15 +400,18 @@ impl<'a> ControlTransport<'a> {
                 .registry()
                 .borrow_mut();
             let Some(client) = clients.client_mut(self.client) else {
-                return;
+                return false;
             };
             let Some(mut state) = self
                 .core
                 .store()
                 .state_mut(self.client)
             else {
-                return;
+                return false;
             };
+            let was_exiting = client
+                .flags()
+                .contains(ClientFlags::EXIT);
             let immediate_failed = state
                 .output()
                 .has_failed();
@@ -418,7 +422,7 @@ impl<'a> ControlTransport<'a> {
             if immediate_failed {
                 client.request_exit();
             }
-            (encode_requested, read_eof_pending)
+            (was_exiting, encode_requested, read_eof_pending)
         };
         if encode_requested {
             ControlOutputQueue::new(
@@ -437,18 +441,24 @@ impl<'a> ControlTransport<'a> {
             )
             .encode_at_low_watermark();
         }
+        // Encoding may also request exit (output too far behind), so the new request is judged after it.
+        let clients = self
+            .core
+            .clients()
+            .clients();
+        let mut clients = clients
+            .registry()
+            .borrow_mut();
+        let Some(client) = clients.client_mut(self.client) else {
+            return false;
+        };
         if read_eof_pending {
-            let clients = self
-                .core
-                .clients()
-                .clients();
-            let mut clients = clients
-                .registry()
-                .borrow_mut();
-            if let Some(client) = clients.client_mut(self.client) {
-                client.request_exit();
-            }
+            client.request_exit();
         }
+        !was_exiting
+            && client
+                .flags()
+                .contains(ClientFlags::EXIT)
     }
 
     /// Reports failed endpoint admission and requests exit if the client is still registered.

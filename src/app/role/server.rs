@@ -532,28 +532,9 @@ async fn shutdown_server(core_state: &CoreState, driver: &mut RoleDriver) {
         crate::fatal!(fatal_io_error(error), "joining Tokio server tasks failed");
     }
 }
-/// Runs synchronous server work and decides whether the process role may leave its loop.
-/// Port of `server_loop()`: freezes pending-work counts, reclaims deferred owners, samples the clock,
-/// dispatches I/O owners, drains runnable command queues and performs client/control maintenance.
-/// Returns zero while exit policy, sessions, attached/active clients, jobs or pending cleanup require
-/// another turn; otherwise flushes wait channels and returns one. No async wait occurs here.
-fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
-    // Step 1: freeze all pending-work counts before reentrant reclamation and owner dispatch.
-    let mut format_remaining = driver.format_start_turn_cutoff();
-    let mut file_remaining = driver.file_done_turn_cutoff();
-    let mut job_remaining = driver.job_request_turn_cutoff();
-    driver.dispatch_deferred_frees();
-    let now = Timestamp::now().as_second();
-    core.turn_clock()
-        .sample(now);
-    driver.dispatch_tty_events();
-    driver.dispatch_job_requests(&mut job_remaining);
-    driver.dispatch_jobs();
-    driver.dispatch_endpoints();
-    crate::command::pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
-    driver.dispatch_format_starts(&mut format_remaining);
-    driver.dispatch_file_work(&mut file_remaining);
-    // Step 2: drain global then eligible client queues until neither makes progress.
+/// Runs the global queue, then each identified or dead client's queue, until a pass makes no progress.
+/// Port of `server_loop()`'s `cmdq_next()` loop; unidentified clients keep their items for a later turn.
+fn drain_command_queues(core: &CoreState, driver: &mut RoleDriver) {
     loop {
         let mut items = cmdq_next(core.command_borrow(), None, &mut driver.io_context());
         let clients = command_clients(core);
@@ -579,8 +560,37 @@ fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
             break;
         }
     }
-    // Step 3: deadline, client and control effects retain their established turn order.
-    driver.dispatch_client_deadlines();
+}
+
+/// Runs synchronous server work and decides whether the process role may leave its loop.
+/// Port of `server_loop()`: freezes pending-work counts, reclaims deferred owners, samples the clock,
+/// dispatches I/O owners, drains runnable command queues and performs client/control maintenance.
+/// Returns zero while exit policy, sessions, attached/active clients, jobs or pending cleanup require
+/// another turn; otherwise flushes wait channels and returns one. No async wait occurs here.
+fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
+    // Step 1: freeze all pending-work counts before reentrant reclamation and owner dispatch.
+    let mut format_remaining = driver.format_start_turn_cutoff();
+    let mut file_remaining = driver.file_done_turn_cutoff();
+    let mut job_remaining = driver.job_request_turn_cutoff();
+    driver.dispatch_deferred_frees();
+    let now = Timestamp::now().as_second();
+    core.turn_clock()
+        .sample(now);
+    driver.dispatch_tty_events();
+    driver.dispatch_job_requests(&mut job_remaining);
+    driver.dispatch_jobs();
+    driver.dispatch_endpoints();
+    crate::command::pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
+    driver.dispatch_format_starts(&mut format_remaining);
+    driver.dispatch_file_work(&mut file_remaining);
+    // Step 2: drain global then eligible client queues until neither makes progress.
+    drain_command_queues(core, driver);
+    // Step 3: deadline, client and control effects retain their established turn order. Upstream runs timer
+    // callbacks before `server_loop()` drains the queues; deadlines dispatch after the drain here, so the commands
+    // they queue or continue drain again before client maintenance instead of waiting for an unrelated wakeup.
+    if driver.dispatch_client_deadlines() != 0 {
+        drain_command_queues(core, driver);
+    }
     server_client_loop(core.server_borrow(), &mut driver.io_context());
     crate::command::pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
     crate::control::control_lifecycle_dispatch(
@@ -589,8 +599,14 @@ fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
             .io_context()
             .io(),
     );
-    ControlClients::new(core.control_borrow()).dispatch();
-    if driver.has_pending_file_done() || driver.has_pending_format_start() || driver.has_pending_job_request() {
+    let control_exit_requested = ControlClients::new(core.control_borrow()).dispatch();
+    // An exit requested by that dispatch (stdin EOF) completes only in the client loop's exit check, which upstream
+    // reaches through the next `server_loop()`; nothing else may wake this server, so ask for that turn.
+    if control_exit_requested
+        || driver.has_pending_file_done()
+        || driver.has_pending_format_start()
+        || driver.has_pending_job_request()
+    {
         driver
             .io_context()
             .io()
