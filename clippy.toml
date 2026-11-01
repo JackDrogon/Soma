@@ -1,2 +1,7 @@
 allow-dbg-in-tests = true
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
 too-large-for-stack = 128
+# Code names an item through at most `module::item`; longer paths belong in a `use` (docs/rust-coding-style.md §1.2).
+absolute-paths-max-segments = 2

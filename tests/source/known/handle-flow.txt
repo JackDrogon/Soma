@@ -1,2 +1,0 @@
-# Modules outside the endpoints where an expression's type holds a transport or protocol type
-# (docs/tmux-ipc-design.md §1 rule 3, §6). None is allowed: close the exit in the endpoint code, never list it here.

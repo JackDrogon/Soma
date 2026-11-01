@@ -1,7 +1,8 @@
 use std::ops::Deref;
 use std::rc::Rc;
 
-use crate::witness::{Descriptor, Lifetime, Tracked};
+use crate::witness::descriptor::Descriptor;
+use crate::witness::lifetime::{Lifetime, Tracked};
 
 /// A descriptor that is a resource root, carrying the census witness for the
 /// root itself.

@@ -6,8 +6,11 @@
 //! the ASCII ones: tmux runs with a UTF-8 `LC_CTYPE`, where no byte above 0x7f
 //! is graphic, so the old `<ctype.h>` lookups reduce to these ranges.
 
-use crate::c_string_bytes;
+use core::iter;
+
 use bitflags::bitflags;
+
+use crate::c_string::c_string_bytes;
 
 bitflags! {
     /// OpenBSD `vis(3)` encoding rules; flags combine without changing their fixed bit values.
@@ -25,15 +28,25 @@ bitflags! {
     /// ```
     #[derive(Clone, Copy)]
     pub struct VisFlags: i32 {
+        /// Uses octal notation when an encoded byte has no selected C-style escape.
         const OCTAL = 0x1;
+        /// Uses C-style escapes for supported control bytes, space, and NUL.
         const CSTYLE = 0x2;
+        /// Encodes spaces instead of leaving them literal.
         const SP = 0x4;
+        /// Encodes tabs instead of leaving them literal.
         const TAB = 0x8;
+        /// Encodes newlines instead of leaving them literal.
         const NL = 0x10;
+        /// Allows backspace, bell, and carriage return to pass through literally.
         const SAFE = 0x20;
+        /// Omits the backslash in meta/control notation and leaves literal backslashes undoubled.
         const NOSLASH = 0x40;
+        /// Encodes shell glob characters `*`, `?`, `[`, and `#` in octal notation.
         const GLOB = 0x100;
+        /// Prefixes a literal double quote with a backslash.
         const DQ = 0x200;
+        /// Encodes every byte except the separately handled backslash.
         const ALL = 0x400;
     }
 }
@@ -171,7 +184,7 @@ pub fn strvisx_into(out: &mut Vec<u8>, src: &[u8], flags: VisFlags) {
         .iter()
         .skip(1)
         .copied()
-        .chain(core::iter::once(0));
+        .chain(iter::once(0));
     for (&c, next) in src
         .iter()
         .zip(nexts)

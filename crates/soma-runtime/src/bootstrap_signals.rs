@@ -17,7 +17,7 @@ use nix::sys::signal::{SigSet, SigmaskHow};
 ///
 /// ```
 /// use nix::sys::signal::SigSet;
-/// use soma_runtime::BootstrapSignals;
+/// use soma_runtime::bootstrap_signals::BootstrapSignals;
 ///
 /// let before = SigSet::thread_get_mask().unwrap();
 /// let signals = BootstrapSignals::block().unwrap();
@@ -43,7 +43,7 @@ impl BootstrapSignals {
     ///
     /// ```
     /// use nix::sys::signal::{SigSet, Signal};
-    /// use soma_runtime::BootstrapSignals;
+    /// use soma_runtime::bootstrap_signals::BootstrapSignals;
     ///
     /// let signals = BootstrapSignals::block().unwrap();
     /// let blocked = SigSet::thread_get_mask().unwrap();
@@ -69,7 +69,7 @@ impl BootstrapSignals {
     ///
     /// ```
     /// use nix::sys::signal::SigSet;
-    /// use soma_runtime::BootstrapSignals;
+    /// use soma_runtime::bootstrap_signals::BootstrapSignals;
     ///
     /// let before = SigSet::thread_get_mask().unwrap();
     /// let signals = BootstrapSignals::block().unwrap();
@@ -93,7 +93,7 @@ impl BootstrapSignals {
     ///
     /// ```
     /// use nix::sys::signal::SigSet;
-    /// use soma_runtime::BootstrapSignals;
+    /// use soma_runtime::bootstrap_signals::BootstrapSignals;
     ///
     /// let before = SigSet::thread_get_mask().unwrap();
     /// let outer = BootstrapSignals::block().unwrap();
@@ -118,8 +118,9 @@ impl BootstrapSignals {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use nix::sys::signal::Signal;
+
+    use super::*;
 
     mod mask_handoff {
         use super::*;
@@ -135,7 +136,8 @@ mod tests {
         /// Given an inherited mask, when bootstrap blocks and restores, then every original bit survives.
         #[test]
         fn restores_the_inherited_mask() {
-            std::thread::spawn(|| {
+            use std::thread;
+            thread::spawn(|| {
                 for inherited in inherited_masks() {
                     // Given
                     inherited

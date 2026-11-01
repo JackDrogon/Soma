@@ -122,7 +122,7 @@ C 对 `MSG_UNLOCK` 和 `MSG_WAKEUP` 的处理完全相同（`server-client.c:262
 | 写数据 | `MSG_WRITE`，可多帧                         | 无                                                       | 写文件调用内的数据流       | `file.c:475–492, 666`            |
 | 关闭写 | `MSG_WRITE_CLOSE`                           | `MSG_WRITE_DONE`，client 写空缓冲后才回                  | 写文件调用的结束           | `file.c:504, 686, 533–549, 862`  |
 
-`ClientFiles`（`src/client/file/`）就是这一组调用的在途表，key 是 stream id。
+`ClientFiles`（`crates/soma-client/src/file/`）就是这一组调用的在途表，key 是 stream id。
 
 ### 2.7 不算调用的
 
@@ -154,7 +154,7 @@ Soma 保留 tmux 线上协议，借两点：**每个连接有一个负责它的�
 
 ```text
 协议层       ipc + process::protocol    帧、MessageType、各消息载荷的编解码；不含任何行为
-connection   src/connection/            处理每个 client 连接：收帧 → 分发 → 调用底层操作 → 回包；判定协议错误
+connection   crates/soma-connection/src/ 处理每个 client 连接：收帧 → 分发 → 调用底层操作 → 回包；判定协议错误
 底层         client、server、command、   只提供被调用的操作，入参是已解码的值，不知道消息类型
              tty、queue……
 ```
@@ -260,7 +260,7 @@ connection。
 - 错误码：`ClientError::FileMessageInvalid`（文件应答畸形改由 connection 判为
   `ClientError::ConnectionMessageInvalid`，与现在杀 peer 的结果一致；`IpcError` 已在 tmux-ipc 阶段 3
   删除）。
-- 未接入编译的草稿 `src/process/client_request.rs`（早期“全部消息枚举”方案，已放弃）。
+- 未接入编译的草稿 `crates/soma-process/src/client_request.rs`（早期“全部消息枚举”方案，已放弃）。
 - `server/client_dispatch.rs` 剩下的 `server_client_command_done`、`client_notification` 留在
   server（它们是命令完成和事件载荷，不是协议分发）：它们与 resize、exiting、wakeup 的 server
   用例一起放进 `server/client_requests.rs`（不含协议类型），`client_dispatch.rs` 删除。
@@ -373,7 +373,7 @@ sender、凭证、pid、终端 fd 别名、 identify 描述符和拆除标记，
 
 | 阶段 | 内容                                                                                                                                                                      | 退出条件                                                                     |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| 1    | 建 `src/connection/`（入口直接收 `CommandBorrow` 与 `&mut Peers`）；入站分发搬入 connection；client 的 identify/shell/command 去掉协议解析；删除第 5.4 节列出的函数和类型 | `MessageType` 在入站方向只出现在 `connection::dispatch_message` 一处；全量门 |
+| 1    | 建 `crates/soma-connection/src/`（入口直接收 `CommandBorrow` 与 `&mut Peers`）；入站分发搬入 connection；client 的 identify/shell/command 去掉协议解析；删除第 5.4 节列出的函数和类型 | `MessageType` 在入站方向只出现在 `connection::dispatch_message` 一处；全量门 |
 | 2    | `ExitReply`（出站编码已由 tmux-ipc 阶段 3 统一）                                                                                                                          | 待发的退出应答只有一个事实来源；全量门                                       |
 | 3    | 锁屏/挂起状态按第 7.3 节选定的方案收口；`client::Connection` 改名                                                                                                         | `SUSPENDED` 只有一个事实来源；全量门                                         |
 
@@ -383,7 +383,7 @@ client 角色（`app/role/client/client_role.rs`）也按 `MessageType` 分支�
 ## 10. 不在本文范围
 
 - server 内部服务接口：command/app/ui 直接调用 server 下 42 个模块的自由函数，`ServerActions`（1781
-  行、157 个调用点）、 `src/server/` 55 个文件平铺。另起设计。
+  行、157 个调用点）、 `crates/soma-server/src/` 55 个文件平铺。另起设计。
 - control mode（`-C`）：它也是一种连接，以后若要整理入站，自然放进 `connection`，但本文不动。
 - 不改线上协议，不引入握手、能力协商或每命令一个类型化请求（rmux 的做法）。
 
@@ -410,5 +410,5 @@ client 角色（`app/role/client/client_role.rs`）也按 `MessageType` 分支�
 - `src/ipc/file_message.rs`（文件消息载荷编解码）**没有入库**，而 HEAD 的 `src/ipc/mod.rs`
   已声明这个模块，干净检出编译不过，见 tmux-ipc 设计稿 §11； 它的内容将在 tmux-ipc 阶段 3 搬进
   `tmux-ipc`。
-- 未接入编译、将删除：`src/process/client_request.rs`（未入库）。
+- 未接入编译、将删除：`crates/soma-process/src/client_request.rs`（未入库）。
 - 早期草稿 `_ref/progress/server-api/design.md`、`plans/server-api.md` 已被本文取代。

@@ -1,16 +1,17 @@
-use std::io;
 use std::time::{Duration, Instant};
+use std::{io, thread};
 
-use nix::sys::signal::{SigSet, SigmaskHow, Signal, kill, sigprocmask};
-use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-use nix::unistd::Pid;
+use nix::libc;
+use nix::sys::signal::{SigSet, SigmaskHow, sigprocmask};
+use rustix::io as rustix_io;
+use rustix::process::{self, Pid, Signal, WaitOptions};
 
 /// Maximum time to wait for a forked child to exit, stop or be reaped during cleanup.
 pub const CHILD_DEADLINE: Duration = Duration::from_secs(2);
 
 /// Owns a forked child, killing and reaping it on drop unless already reaped.
 pub struct OwnedChild {
-    pid: i32,
+    pid: Pid,
     reaped: bool,
 }
 
@@ -24,7 +25,7 @@ impl OwnedChild {
     /// Takes ownership of an unreaped child with the given process ID.
     pub fn new(pid: i32) -> Self {
         Self {
-            pid,
+            pid: Pid::from_raw(pid).expect("an owned child has a positive pid"),
             reaped: false,
         }
     }
@@ -32,13 +33,14 @@ impl OwnedChild {
     /// Returns the owned child's process ID.
     pub fn pid(&self) -> i32 {
         self.pid
+            .as_raw_pid()
     }
 
     /// Fails if the child has exited instead of remaining alive for its parent's release.
     pub fn assert_running(&mut self) {
-        match waitpid(Pid::from_raw(self.pid), Some(WaitPidFlag::WNOHANG)) {
-            Ok(WaitStatus::StillAlive) => {}
-            Ok(status) => {
+        match process::waitpid(Some(self.pid), WaitOptions::NOHANG) {
+            Ok(None) => {}
+            Ok(Some((_, status))) => {
                 self.reaped = true;
                 panic!("child {} exited before parent release: {status:?}", self.pid);
             }
@@ -58,21 +60,21 @@ impl OwnedChild {
 
     fn wait_for(&mut self, target: WaitTarget) -> i32 {
         let deadline = Instant::now() + CHILD_DEADLINE;
-        let options = WaitPidFlag::WNOHANG
+        let options = WaitOptions::NOHANG
             | match target {
-                WaitTarget::Exited => WaitPidFlag::empty(),
-                WaitTarget::Stopped => WaitPidFlag::WUNTRACED,
+                WaitTarget::Exited => WaitOptions::empty(),
+                WaitTarget::Stopped => WaitOptions::UNTRACED,
             };
 
         loop {
-            let status = waitpid(Pid::from_raw(self.pid), Some(options)).expect("child waitpid failed");
-            if status == WaitStatus::StillAlive {
+            let Some((_, status)) = process::waitpid(Some(self.pid), options).expect("child waitpid failed")
+            else {
                 assert!(Instant::now() < deadline, "child {} exceeded {CHILD_DEADLINE:?}", self.pid);
-                std::thread::sleep(Duration::from_millis(5));
+                thread::sleep(Duration::from_millis(5));
                 continue;
-            }
-            if let (WaitTarget::Stopped, WaitStatus::Stopped(_, signal)) = (target, status) {
-                return ((signal as i32) << 8) | 0x7f;
+            };
+            if matches!(target, WaitTarget::Stopped) && status.stopped() {
+                return status.as_raw();
             }
             self.reaped = true;
             assert!(
@@ -80,11 +82,8 @@ impl OwnedChild {
                 "child {} exited before stopping: {status:?}",
                 self.pid
             );
-            return match status {
-                WaitStatus::Exited(_, code) => code << 8,
-                WaitStatus::Signaled(_, signal, core_dumped) => (signal as i32) | (i32::from(core_dumped) << 7),
-                status => panic!("unexpected child status: {status:?}"),
-            };
+            assert!(status.exited() || status.signaled(), "unexpected child status: {status:?}");
+            return status.as_raw();
         }
     }
 }
@@ -96,15 +95,15 @@ impl Drop for OwnedChild {
         }
 
         let deadline = Instant::now() + CHILD_DEADLINE;
-        let pid = Pid::from_raw(self.pid);
+        let pid = self.pid;
         let mut kill_sent = false;
         loop {
-            match waitpid(pid, Some(WaitPidFlag::WNOHANG)).map_err(io::Error::from) {
-                Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) => {
+            match process::waitpid(Some(pid), WaitOptions::NOHANG).map_err(io::Error::from) {
+                Ok(Some((_, status))) if status.exited() || status.signaled() => {
                     self.reaped = true;
                     return;
                 }
-                Err(error) if error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error()) => {
+                Err(error) if error.raw_os_error() == Some(rustix_io::Errno::CHILD.raw_os_error()) => {
                     self.reaped = true;
                     return;
                 }
@@ -112,16 +111,16 @@ impl Drop for OwnedChild {
                     eprintln!("[wp3 pipe] cleanup waitpid({pid}) failed: {error}");
                     return;
                 }
-                Ok(WaitStatus::StillAlive) if Instant::now() < deadline => {
+                Ok(None) if Instant::now() < deadline => {
                     if !kill_sent {
-                        if let Err(error) = kill(pid, Signal::SIGKILL) {
+                        if let Err(error) = process::kill_process(pid, Signal::KILL) {
                             eprintln!("[wp3 pipe] cleanup kill({pid}) failed: {error}");
                         }
                         kill_sent = true;
                     }
-                    std::thread::sleep(Duration::from_millis(5));
+                    thread::sleep(Duration::from_millis(5));
                 }
-                Ok(WaitStatus::StillAlive) => {
+                Ok(None) => {
                     eprintln!("[wp3 pipe] cleanup could not reap child {pid} within {CHILD_DEADLINE:?}");
                     return;
                 }
@@ -178,9 +177,9 @@ impl Drop for SignalMaskGuard {
 }
 
 /// Ends a forked child at once: no atexit handlers, stdio flush or Rust destructors.
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "audited OS boundary; every unsafe block carries `// SAFETY:`")]
 pub fn _exit(status: i32) -> ! {
     // SAFETY: `_exit` has no preconditions and is async-signal-safe, so it is sound
     // in any process state, including a child between fork and exec.
-    unsafe { nix::libc::_exit(status) }
+    unsafe { libc::_exit(status) }
 }

@@ -1,11 +1,11 @@
-use super::decode_codepoint;
+use super::utf8_char::decode_codepoint;
 
 /// Each component of a stored combining sequence, stopping at malformed or truncated bytes.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::Codepoints;
+/// use soma_text::utf8::codepoints::Codepoints;
 ///
 /// let components: Vec<_> = Codepoints::new("e\u{301}".as_bytes()).collect();
 /// assert_eq!(components, [(b"e".as_slice(), 0x65), ("\u{301}".as_bytes(), 0x301)]);
@@ -20,7 +20,7 @@ impl<'a> Codepoints<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Codepoints;
+    /// use soma_text::utf8::codepoints::Codepoints;
     ///
     /// let mut points = Codepoints::new(b"\0A\xe4");
     /// assert_eq!(points.next(), Some((b"\0".as_slice(), 0)));
@@ -76,7 +76,7 @@ impl<'a> Iterator for Codepoints<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::is_whitespace;
+/// use soma_text::utf8::codepoints::is_whitespace;
 ///
 /// assert!(is_whitespace(0x3000));
 /// assert!(is_whitespace(0x85));

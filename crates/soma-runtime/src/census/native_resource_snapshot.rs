@@ -1,4 +1,4 @@
-use super::OwnerFamily;
+use super::resource_census::OwnerFamily;
 
 /// One complete accounting of everything a role owns natively.
 ///
@@ -12,10 +12,11 @@ use super::OwnerFamily;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::census::{NativeResourceSnapshot, OwnerFamily, ResourceCensus};
-/// use soma_runtime::{IoResources, UnregisteredResource};
+/// use soma_runtime::census::native_resource_snapshot::NativeResourceSnapshot;
+/// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
+/// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
 ///
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # let _context = runtime.enter();
 /// # let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -117,7 +118,7 @@ impl NativeResourceSnapshot {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
     ///
     /// let mut census = ResourceCensus::new(&[OwnerFamily::RESOURCES, OwnerFamily::ENDPOINT]);
     /// census.cover(OwnerFamily::RESOURCES);

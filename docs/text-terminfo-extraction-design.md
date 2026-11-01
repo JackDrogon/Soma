@@ -12,11 +12,11 @@
 
 | 候选 | 规模 | 生产代码剩余的上下文依赖 | 使用方 | 公开项（≈ 要补的示例） | 结论 |
 |---|---|---|---|---|---|
-| `src/tty/terminfo/` | 3 个文件、约 2.2k 行、28 个测试 | kernel：`TtyError` 的 3 个 terminfo 变体与 `Result`；platform：`base64::b64_pton`（解码 `TERMINFO=b64:`） | 只有 tty（7 个文件） | 约 10 | **目标**：本身就是一个库（ncurses 语义的 terminfo 读取与 `tparm`），今天只是 tty 里的模块，没有任何编译期边界 |
+| `crates/soma-tty/src/terminfo/` | 3 个文件、约 2.2k 行、28 个测试 | kernel：`TtyError` 的 3 个 terminfo 变体与 `Result`；platform：`base64::b64_pton`（解码 `TERMINFO=b64:`） | 只有 tty（7 个文件） | 约 10 | **目标**：本身就是一个库（ncurses 语义的 terminfo 读取与 `tparm`），今天只是 tty 里的模块，没有任何编译期边界 |
 | `src/text/` | 17 个文件、约 2k 行、38 个测试 | 无（已是独立 package，0 个 `soma-*` 依赖） | 全部上下文 | 64 | **前置**：terminfo 要的 base64 依赖 text（见 §3.1），text 不先独立，terminfo 就独立不了 |
-| `src/platform/` | 约 8.8k 行 | kernel 的错误、`Environment`、颜色、几何、命名等领域值 | 大多数上下文 | — | 不拆：先要按概念拆分 platform（日志、compat、信号名…），是另一项设计 |
-| `src/language/` + `src/parser/` | 约 15k 行 | kernel 的错误与目标、platform 日志、config 选项 | 9 个上下文 | 191 | 不拆：错误类型与日志的归属要先设计，示例量也大 |
-| `src/kernel/` | 约 16k 行 | 只依赖 text（另有独立的 `soma-slots`） | 全部上下文 | — | 不拆：kernel 装的就是领域值，与“独立 crate 不含领域词”相反 |
+| `crates/soma-platform/src/` | 约 8.8k 行 | kernel 的错误、`Environment`、颜色、几何、命名等领域值 | 大多数上下文 | — | 不拆：先要按概念拆分 platform（日志、compat、信号名…），是另一项设计 |
+| `crates/soma-language/src/` + `crates/soma-parser/src/` | 约 15k 行 | kernel 的错误与目标、platform 日志、config 选项 | 9 个上下文 | 191 | 不拆：错误类型与日志的归属要先设计，示例量也大 |
+| `crates/soma-kernel/src/` | 约 16k 行 | 只依赖 text（另有独立的 `soma-slots`） | 全部上下文 | — | 不拆：kernel 装的就是领域值，与“独立 crate 不含领域词”相反 |
 
 其余上下文（deadline、resource_probe、process、buffer、config、queue……）本身就是领域概念或依赖更多上下文，不列入。
 
@@ -25,7 +25,7 @@
 
 ## 2. 目标与边界
 
-- 终态：`crates/soma-text/`（原 `src/text/`）与 `crates/soma-terminfo/`（原 `src/tty/terminfo/`）是普通独立 crate，与现有四个并列。
+- 终态：`crates/soma-text/`（原 `src/text/`）与 `crates/soma-terminfo/`（原 `crates/soma-tty/src/terminfo/`）是普通独立 crate，与现有四个并列。
   `soma-text` 只依赖 `bitflags`、`unicode-width`；`soma-terminfo` 只依赖 `soma-text`、`terminfokit`、`bstr`、`rustix`。测试在各自 crate 里跑。
   （2026-10-24 T4 实施时订正：数据库候选文件以 `O_NONBLOCK` 打开（`rustix::fs::OFlags::NONBLOCK`），防止 FIFO 等特殊文件让 client
   卡在 `open` 上；初版设计漏列 `rustix`。不改用硬编码常量或去掉该标志：前者不可移植，后者改变行为。）
@@ -36,7 +36,7 @@
 
 ### 3.1 base64 并入 text
 
-`src/platform/base64.rs`（tmux `compat/base64.c` 的移植，`b64_ntop`/`b64_pton`）搬到 `src/text/base64.rs`，经 `text::base64` 公开；
+`crates/soma-platform/src/base64.rs`（tmux `compat/base64.c` 的移植，`b64_ntop`/`b64_pton`）搬到 `src/text/base64.rs`，经 `text::base64` 公开；
 platform 删除该模块。使用方 4 处改路径：tty `keys/tty_keys.rs`、`client_tty/tty.rs`，emulator `input/parser/clipboard_requests.rs`，
 terminfo `database.rs`。
 
@@ -65,7 +65,7 @@ tmux 报给用户的错误；tty 在唯一的调用点 `term.rs`（`load(name)?`
 
 ### 3.4 terminfo 外提
 
-- `src/tty/terminfo/` → `crates/soma-terminfo/src/`；`lib.rs` 即原 `mod.rs`，`database`、`tparm` 保持模块划分。
+- `crates/soma-tty/src/terminfo/` → `crates/soma-terminfo/src/`；`lib.rs` 即原 `mod.rs`，`database`、`tparm` 保持模块划分。
 - 今天的 `pub(crate)` 公开面原样改为 `pub`：`Database`（`flag`/`number`/`string`）、`load`、`LoadError`、`tparm::{Variables, Param,
   expand, expand_into}`。没有别的项需要公开。
 - tty 的 crate 根写 `use soma_terminfo as terminfo;`，tty 内 `crate::tty::terminfo::…` 改成 `crate::terminfo::…`（7 个文件）；
@@ -95,7 +95,7 @@ tmux 报给用户的错误；tty 在唯一的调用点 `term.rs`（`load(name)?`
 - `justfile`：`test-lib`、`doc-check` 加 `-p soma-text -p soma-terminfo`。
 - `doc-examples`：两个新 crate 的公开项（约 66 + 10）全部补可运行示例，名单不加条目。这是工作量最大的一部分。
 - 文档：根 `AGENTS.md` 的定位表（text、terminfo 两行）、`README.md` 工程布局、`tests/README.md` 中 terminfo 与 text 测试的入口行、
-  `src/tty/AGENTS.md` 的 terminfo 行；`src/platform/AGENTS.md` 的 base64 行移到 text 的 `AGENTS.md`（T1）。
+  `crates/soma-tty/AGENTS.md` 的 terminfo 行；`crates/soma-platform/AGENTS.md` 的 base64 行移到 text 的 `AGENTS.md`（T1）。
 
 ## 4. 阶段
 
@@ -103,7 +103,7 @@ tmux 报给用户的错误；tty 在唯一的调用点 `term.rs`（`load(name)?`
 |---|---|---|
 | T1 base64 并入 text | §3.1 | `rg 'platform::base64'` 无匹配；quick verify PASS |
 | T2 text 外提 | §3.2、§3.5 text 部分、§3.6 中 text 的数据与示例 | `cargo tree -p soma-text` 无 `soma-*`；doc-examples 无新条目；`just verify --full` PASS，测试总数不变 |
-| T3 terminfo 原地解耦 | §3.3，代码仍在 `src/tty/terminfo/`；含 T1 之后的 base64 路径 | terminfo 源码不再出现 `crate::kernel`、`crate::platform`；quick verify PASS |
+| T3 terminfo 原地解耦 | §3.3，代码仍在 `crates/soma-tty/src/terminfo/`；含 T1 之后的 base64 路径 | terminfo 源码不再出现 `crate::kernel`、`crate::platform`；quick verify PASS |
 | T4 terminfo 外提 | §3.4、§3.5 terminfo 部分、§3.6 中 terminfo 的数据与示例 | `cargo tree -p soma-terminfo` 只有 `soma-text`；`just verify --full` PASS，probe 等于基线，测试总数不变 |
 
 顺序：T1 → T2、T1 → T3（T3 改的 `database.rs` 与 T1 重叠一行），T2 与 T3 可并行，T4 等 T2、T3 都完成。每阶段收口由 lead 跑一次门禁。

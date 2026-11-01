@@ -1,5 +1,3 @@
-mod endpoint_ready_queue;
-mod native_endpoint;
-
-pub use endpoint_ready_queue::EndpointReadyQueue;
-pub use native_endpoint::{EndpointCloseError, EndpointEvent, NativeEndpoint};
+/// The queue of endpoint identities whose registrations woke.
+pub mod endpoint_ready_queue;
+pub mod native_endpoint;

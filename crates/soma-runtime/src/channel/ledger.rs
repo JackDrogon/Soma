@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 #[cfg(soma_internal_resource_probe)]
-use crate::census::{OwnerFamily, ResourceCensus};
+use crate::census::resource_census::OwnerFamily;
+#[cfg(soma_internal_resource_probe)]
+use crate::census::resource_census::ResourceCensus;
 
 /// Shared ledger ownership held by channel halves, queued messages, and reservations.
 #[cfg(soma_internal_resource_probe)]
@@ -165,8 +167,9 @@ pub(super) fn live_ledgers() -> Vec<Arc<Ledger>> {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::census::{OwnerFamily, ResourceCensus};
-/// use soma_runtime::channel::{bounded, census};
+/// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
+/// use soma_runtime::channel::ledger::census;
+/// use soma_runtime::channel::sender::bounded;
 ///
 /// let (sender, mut receiver) = bounded::<Vec<u8>>(3);
 /// let mut message = Vec::with_capacity(16);

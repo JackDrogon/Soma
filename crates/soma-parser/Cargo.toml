@@ -1,0 +1,26 @@
+[package]
+name = "soma-parser"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Unit tests run in this crate's own lib target (docs/test-placement-design.md).
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+soma-text.workspace = true
+soma-kernel.workspace = true
+soma-platform.workspace = true
+soma-language.workspace = true
+bstr.workspace = true
+rustix.workspace = true
+smallvec.workspace = true
+
+[dev-dependencies]
+soma-test-harness.workspace = true
+
+[lints]
+workspace = true

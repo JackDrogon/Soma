@@ -88,11 +88,13 @@ const _: () = assert!(size_of::<Lifetime>() == 0);
 #[cfg(test)]
 #[cfg(soma_internal_resource_probe)]
 mod tests {
-    use super::watch;
-    use crate::build_current_thread;
-    use crate::witness::live_counts;
     use std::future::pending;
+
     use tokio::task::{JoinSet, LocalSet};
+
+    use super::watch;
+    use crate::runtime_startup::build_current_thread;
+    use crate::witness::ledger::live_counts;
 
     #[test]
     fn a_completed_task_stops_being_live_before_it_is_reaped() {

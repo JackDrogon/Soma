@@ -14,7 +14,7 @@
 //! nothing else: it never holds a descriptor, a sender or a payload, so
 //! observing can never extend a lifetime.
 //!
-//! [`super::JoinDebt`] is the one exception, and for the same reason: an exit is owed
+//! The crate-private join-debt witness is the one exception, and for the same reason: an exit is owed
 //! to whoever observes it, not to whoever happened to be holding the
 //! bookkeeping, so its destructor releases nothing and only an observation
 //! settles it.
@@ -32,8 +32,10 @@
 //! that ships: no thread-local, no counter update, no field inside a shipped
 //! value.
 
-use super::descriptor_witness::DescriptorWitness;
+use std::fmt;
 use std::ops::Deref;
+
+use super::descriptor_witness::DescriptorWitness;
 
 /// A descriptor-owning value that carries its own census witnesses.
 ///
@@ -46,9 +48,10 @@ use std::ops::Deref;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::witness::Descriptor;
 /// use std::os::fd::AsRawFd;
 /// use std::rc::Rc;
+///
+/// use soma_runtime::witness::descriptor::Descriptor;
 ///
 /// let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// let original = socket.as_raw_fd();
@@ -73,8 +76,9 @@ impl<T> Descriptor<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::witness::Descriptor;
     /// use std::os::fd::AsRawFd;
+    ///
+    /// use soma_runtime::witness::descriptor::Descriptor;
     ///
     /// let file = std::fs::File::open("/dev/null").unwrap();
     /// let original = file.as_raw_fd();
@@ -93,10 +97,11 @@ impl<T> Descriptor<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::witness::Descriptor;
     /// use std::os::fd::AsRawFd;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::witness::descriptor::Descriptor;
+    ///
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
     /// let original = socket.as_raw_fd();
@@ -131,8 +136,9 @@ impl<T> Descriptor<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::witness::Descriptor;
     /// use std::io::{Read, Write};
+    ///
+    /// use soma_runtime::witness::descriptor::Descriptor;
     ///
     /// # let (socket, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # peer.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
@@ -159,8 +165,8 @@ impl<T> Deref for Descriptor<T> {
     }
 }
 
-impl<T: std::fmt::Debug> std::fmt::Debug for Descriptor<T> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<T: fmt::Debug> fmt::Debug for Descriptor<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.value
             .fmt(formatter)
     }
@@ -169,7 +175,10 @@ impl<T: std::fmt::Debug> std::fmt::Debug for Descriptor<T> {
 /// No test can run in this configuration, so the compiler checks the claim
 /// instead of prose: a carrier is laid out exactly like the value it carries.
 #[cfg(not(soma_internal_resource_probe))]
-const _: () = assert!(size_of::<Descriptor<std::os::fd::OwnedFd>>() == size_of::<std::os::fd::OwnedFd>());
+const _: () = {
+    use std::os::fd::OwnedFd;
+    assert!(size_of::<Descriptor<OwnedFd>>() == size_of::<OwnedFd>());
+};
 
 // Every test here reads the ledger back, and only the probe build counts.
 #[cfg(test)]
@@ -182,7 +191,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::witness::{LiveCounts, live_counts};
+    use crate::witness::ledger::{LiveCounts, live_counts};
 
     /// Counts relative to whatever this thread already holds, so a test never
     /// depends on being the first thing to run on it.

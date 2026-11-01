@@ -1,8 +1,9 @@
-use crate::flow::ResourceEpoch;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Wake, Waker};
+
+use crate::flow::write_protocol::ResourceEpoch;
 
 /// The waker an endpoint polls its registration with. It never touches the
 /// core: waking queues the endpoint's identity once and wakes the role.
@@ -44,8 +45,10 @@ impl Wake for EndpointWaker {
 /// Repeated notifications coalesce until the identity is popped:
 ///
 /// ```
-/// use soma_runtime::{EndpointReadyQueue, IoResources, UnregisteredResource};
 /// use std::sync::Arc;
+///
+/// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+/// use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
 ///
 /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -82,8 +85,10 @@ impl EndpointReadyQueue {
     /// Clones of one waker share its queued flag:
     ///
     /// ```
-    /// use soma_runtime::{EndpointReadyQueue, IoResources, UnregisteredResource};
     /// use std::sync::Arc;
+    ///
+    /// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+    /// use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
     ///
     /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -141,9 +146,11 @@ impl EndpointReadyQueue {
     /// Polling readiness does not consume the queued identity:
     ///
     /// ```
-    /// use soma_runtime::{EndpointReadyQueue, IoResources, UnregisteredResource};
     /// use std::sync::Arc;
     /// use std::task::{Context, Poll, Waker};
+    ///
+    /// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+    /// use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
     ///
     /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -180,8 +187,10 @@ impl EndpointReadyQueue {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{EndpointReadyQueue, IoResources, UnregisteredResource};
     /// use std::sync::Arc;
+    ///
+    /// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+    /// use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
     ///
     /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -203,6 +212,13 @@ impl EndpointReadyQueue {
             .len()
     }
 
+    /// Whether no endpoint is queued.
+    pub fn is_empty(&self) -> bool {
+        self.lock()
+            .ready
+            .is_empty()
+    }
+
     /// Take the oldest queued endpoint. From here on it may queue itself again.
     ///
     /// # Examples
@@ -210,8 +226,10 @@ impl EndpointReadyQueue {
     /// Requeued work goes behind the identities still waiting:
     ///
     /// ```
-    /// use soma_runtime::{EndpointReadyQueue, IoResources, UnregisteredResource};
     /// use std::sync::Arc;
+    ///
+    /// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+    /// use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
     ///
     /// # let (first, second) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();

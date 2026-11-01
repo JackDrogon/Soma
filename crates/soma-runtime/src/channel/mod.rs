@@ -1,16 +1,11 @@
-mod ledger;
-mod owned_permit;
-mod queued;
-mod receiver;
+/// Shared accounting of a channel's slots and queued payload, counted only in the diagnostic probe build.
+pub mod ledger;
+/// A slot reserved ahead of the message that will fill it.
+pub mod owned_permit;
+/// What a queued message adds to the payload census while it waits.
+pub mod queued;
+/// The exclusive consumer half.
+pub mod receiver;
 mod reservation;
-mod sender;
+pub mod sender;
 mod slot;
-
-#[cfg(soma_internal_resource_probe)]
-pub use ledger::census;
-pub use owned_permit::OwnedPermit;
-pub use queued::Queued;
-pub use receiver::Receiver;
-#[cfg(all(soma_internal_resource_probe, any(test, feature = "test-support")))]
-pub(crate) use sender::fixture;
-pub use sender::{Sender, bounded};

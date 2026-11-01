@@ -68,7 +68,9 @@ pub type Variables = Cell<[i32; VARIABLE_COUNT]>;
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub enum Param<'a> {
+    /// A C-width integer for arithmetic, character, or numeric-format operations.
     Number(i32),
+    /// Borrowed raw bytes for string operations; no UTF-8 conversion is performed.
     String(&'a [u8]),
 }
 
@@ -787,6 +789,7 @@ mod tests {
 
         #[test]
         fn matches_recorded_snprintf_matrix() {
+            use std::str;
             let indices: String = INDICES
                 .split_whitespace()
                 .collect();
@@ -803,7 +806,7 @@ mod tests {
                 )
                 .enumerate()
             {
-                let index = usize::from_str_radix(std::str::from_utf8(index).unwrap(), 16).unwrap();
+                let index = usize::from_str_radix(str::from_utf8(index).unwrap(), 16).unwrap();
                 assert_eq!(*actual, super::decode_hex(OUTPUTS[index]), "matrix case {case}");
             }
         }
@@ -1197,10 +1200,11 @@ mod tests {
 
     #[test]
     fn malformed_operator_bytes_do_not_panic() {
+        use std::array;
         for operator in 1_u8..=u8::MAX {
             let format = [b'%', operator];
             let analysis = analyze(&format);
-            let strings = std::array::from_fn::<_, 9, _>(|_| Vec::<u8>::new());
+            let strings = array::from_fn::<_, 9, _>(|_| Vec::<u8>::new());
             let params: Vec<_> = (0..analysis.actual_count)
                 .map(|index| {
                     if analysis.string_mask & (1 << index) == 0 {

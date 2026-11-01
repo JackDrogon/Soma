@@ -70,7 +70,7 @@ SETTLED_BY_JOIN_KEYS = (
 # the baseline comparison rather than to this predicate.
 SETTLED_KEYS = ("msg_reserved", "msg_queued", "byte_held")
 
-# `src/app/driver.rs::OWNER_FAMILIES` (the required census table), in the order
+# `crates/soma-app/src/driver.rs::OWNER_FAMILIES` (the required census table), in the order
 # the coverage string lists missing families.
 OWNER_FAMILIES = (
     "resources",

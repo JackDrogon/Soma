@@ -1,5 +1,6 @@
-use crate::runtime::witness::Descriptor;
 use std::os::fd::OwnedFd;
+
+use soma_runtime::witness::descriptor::Descriptor;
 
 /// The one descriptor retained from a `recvmsg` batch, available to the first complete marked header.
 /// An unclaimed descriptor is closed when this batch is dropped, even if the codec holds a split header.

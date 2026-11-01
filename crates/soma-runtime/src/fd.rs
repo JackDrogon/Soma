@@ -14,8 +14,9 @@ const LINUX_FULL_MINOR: u32 = 7;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::fd::FdClass;
 /// use std::os::fd::AsFd;
+///
+/// use soma_runtime::fd::FdClass;
 ///
 /// let (reader, writer) = rustix::pipe::pipe().unwrap();
 /// assert_eq!(FdClass::of(reader.as_fd()).unwrap(), FdClass::Pollable);
@@ -35,9 +36,10 @@ pub enum FdClass {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::fd::{FdClass, ImmediateKind};
 /// use std::io::Read;
 /// use std::os::fd::AsFd;
+///
+/// use soma_runtime::fd::{FdClass, ImmediateKind};
 ///
 /// let mut null = std::fs::File::open("/dev/null").unwrap();
 /// assert_eq!(FdClass::of(null.as_fd()).unwrap(), FdClass::Immediate(ImmediateKind::Null));
@@ -69,8 +71,9 @@ impl FdClass {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::fd::{FdClass, ImmediateKind};
     /// use std::os::fd::AsFd;
+    ///
+    /// use soma_runtime::fd::{FdClass, ImmediateKind};
     ///
     /// let null = std::fs::File::open("/dev/null").unwrap();
     /// assert_eq!(FdClass::of(null.as_fd()).unwrap(), FdClass::Immediate(ImmediateKind::Null));
@@ -105,14 +108,17 @@ impl FdClass {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::fs::OpenOptions;
     use std::io::{self, Read, Write};
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
     use std::os::unix::net::UnixStream;
     use std::process::{Command, Stdio};
+    use std::{env, fs, process};
 
     use rustix::fs::fcntl_getfl;
+
+    use super::*;
+    use crate::test_fixtures;
 
     fn assert_class_preserves_status_flags(descriptor: BorrowedFd<'_>, expected: FdClass) {
         let before = fcntl_getfl(descriptor).expect("F_GETFL before classify failed");
@@ -125,7 +131,7 @@ mod tests {
     }
 
     fn regular_file_is_immediate_and_remains_owned_by_the_caller() -> io::Result<()> {
-        let path = std::env::temp_dir().join(format!("soma-fd-regular-{}", std::process::id()));
+        let path = env::temp_dir().join(format!("soma-fd-regular-{}", process::id()));
         let mut file = OpenOptions::new()
             .create_new(true)
             .read(true)
@@ -140,7 +146,7 @@ mod tests {
             5
         );
         drop(file);
-        std::fs::remove_file(path)
+        fs::remove_file(path)
     }
 
     fn pipe_and_socketpair_remain_pollable_and_usable() -> io::Result<()> {
@@ -173,7 +179,7 @@ mod tests {
     }
 
     fn owned_pty_remains_pollable() -> io::Result<()> {
-        let (master, _slave) = crate::test_support::open_pty()?;
+        let (master, _slave) = test_fixtures::open_pty()?;
         assert_class_preserves_status_flags(master.as_fd(), FdClass::Pollable);
         assert_class_preserves_status_flags(master.as_fd(), FdClass::Pollable);
         Ok(())
@@ -224,7 +230,10 @@ mod tests {
 
     #[test]
     fn descriptor_contracts_run_in_private_sandboxes() {
-        let executable = std::env::current_exe().expect("missing test executable");
+        use std::env;
+
+        use soma_test_harness::child_test;
+        let executable = env::current_exe().expect("missing test executable");
         let child_name = concat!(module_path!(), "::descriptor_contract_child")
             .split_once("::")
             .expect("test module has no crate prefix")
@@ -251,7 +260,7 @@ exec "${SANDBOX_BWRAP[@]}" --setenv SOMA_FD_CLASS_CASE "$3" \
 "#,
                     "fd-contract",
                 ])
-                .arg(soma_test_harness::repo_root())
+                .arg(child_test::repo_root())
                 .arg(&executable)
                 .arg(case)
                 .arg(child_name)
@@ -259,7 +268,7 @@ exec "${SANDBOX_BWRAP[@]}" --setenv SOMA_FD_CLASS_CASE "$3" \
                 .expect("failed to start private descriptor test");
             eprintln!("{}", String::from_utf8_lossy(&output.stdout));
             eprintln!("{}", String::from_utf8_lossy(&output.stderr));
-            soma_test_harness::assert_one_test_ran(child_name, &output.stdout, &output.stderr);
+            child_test::assert_one_test_ran(child_name, &output.stdout, &output.stderr);
             assert!(
                 output
                     .status
@@ -272,7 +281,8 @@ exec "${SANDBOX_BWRAP[@]}" --setenv SOMA_FD_CLASS_CASE "$3" \
 
     #[test]
     fn descriptor_contract_child() -> io::Result<()> {
-        let Some(case) = std::env::var_os("SOMA_FD_CLASS_CASE") else {
+        use std::env;
+        let Some(case) = env::var_os("SOMA_FD_CLASS_CASE") else {
             return Ok(());
         };
         match case

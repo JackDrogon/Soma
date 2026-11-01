@@ -17,15 +17,17 @@
 //! Connection setup: the identify messages a client sends before its first command (upstream
 //! `client_send_identify`, `server_client_dispatch_identify`).
 
-use crate::payload::{c_string, empty, exact, push_c_string};
-use crate::{MAX_PAYLOAD_LEN, MessageType, Outgoing, PayloadError};
+use crate::frame::MAX_PAYLOAD_LEN;
+use crate::message_type::MessageType;
+use crate::outgoing::Outgoing;
+use crate::payload::{PayloadError, c_string, empty, exact, push_c_string};
 
 /// `MSG_IDENTIFY_FLAGS`: legacy 32-bit client flags, received but never sent.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::message::IdentifyFlags;
+/// use soma_tmux_ipc::message::identify::IdentifyFlags;
 ///
 /// let payload = 0x0102_0304_i32.to_ne_bytes();
 /// let flags = IdentifyFlags::decode(&payload).unwrap();
@@ -43,8 +45,8 @@ impl IdentifyFlags {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::IdentifyFlags;
+    /// use soma_tmux_ipc::message::identify::IdentifyFlags;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let flags = IdentifyFlags::decode(&(-7_i32).to_ne_bytes()).unwrap();
     /// assert_eq!(flags.flags, -7);
@@ -62,8 +64,8 @@ impl IdentifyFlags {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::IdentifyTerm;
+/// use soma_tmux_ipc::message::identify::IdentifyTerm;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let term = IdentifyTerm {
 ///     term: b"xterm-256color",
@@ -84,8 +86,8 @@ impl<'a> IdentifyTerm<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::IdentifyTerm;
+    /// use soma_tmux_ipc::message::identify::IdentifyTerm;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = IdentifyTerm {
     ///     term: b"xterm-256color",
@@ -105,8 +107,8 @@ impl<'a> IdentifyTerm<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::IdentifyTerm;
+    /// use soma_tmux_ipc::message::identify::IdentifyTerm;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let term = IdentifyTerm::decode(b"term-\xff\0tail\0").unwrap();
     /// assert_eq!(term.term, b"term-\xff");
@@ -124,8 +126,8 @@ impl<'a> IdentifyTerm<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::IdentifyTtyName;
+/// use soma_tmux_ipc::message::identify::IdentifyTtyName;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let tty_name = IdentifyTtyName {
 ///     name: b"/dev/pts/7",
@@ -146,8 +148,8 @@ impl<'a> IdentifyTtyName<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::IdentifyTtyName;
+    /// use soma_tmux_ipc::message::identify::IdentifyTtyName;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = IdentifyTtyName {
     ///     name: b"/dev/pts/7",
@@ -167,8 +169,8 @@ impl<'a> IdentifyTtyName<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::IdentifyTtyName;
+    /// use soma_tmux_ipc::message::identify::IdentifyTtyName;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let tty_name = IdentifyTtyName::decode(b"/dev/pts/7\0").unwrap();
     /// assert_eq!(tty_name.name, b"/dev/pts/7");
@@ -186,8 +188,8 @@ impl<'a> IdentifyTtyName<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::IdentifyStdin;
+/// use soma_tmux_ipc::message::identify::IdentifyStdin;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let message = IdentifyStdin.encode();
 /// assert_eq!(message.message_type(), MessageType::MSG_IDENTIFY_STDIN);
@@ -202,8 +204,8 @@ impl IdentifyStdin {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::IdentifyStdin;
+    /// use soma_tmux_ipc::message::identify::IdentifyStdin;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = IdentifyStdin.encode();
     /// assert_eq!(message.message_type(), MessageType::MSG_IDENTIFY_STDIN);
@@ -218,8 +220,8 @@ impl IdentifyStdin {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::IdentifyStdin;
+    /// use soma_tmux_ipc::message::identify::IdentifyStdin;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// assert_eq!(IdentifyStdin::decode(b""), Ok(IdentifyStdin));
     /// assert_eq!(IdentifyStdin::decode(b"\0"), Err(PayloadError::Size));
@@ -235,8 +237,8 @@ impl IdentifyStdin {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::IdentifyEnviron;
+/// use soma_tmux_ipc::message::identify::IdentifyEnviron;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let entry = IdentifyEnviron {
 ///     entry: b"NAME=value-\xff",
@@ -257,8 +259,8 @@ impl<'a> IdentifyEnviron<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::IdentifyEnviron;
+    /// use soma_tmux_ipc::message::identify::IdentifyEnviron;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = IdentifyEnviron {
     ///     entry: b"NAME=value-\xff",
@@ -278,8 +280,8 @@ impl<'a> IdentifyEnviron<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::IdentifyEnviron;
+    /// use soma_tmux_ipc::message::identify::IdentifyEnviron;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let entry = IdentifyEnviron::decode(b"NAME=value-\xff\0").unwrap();
     /// assert_eq!(entry.entry, b"NAME=value-\xff");
@@ -296,8 +298,8 @@ impl<'a> IdentifyEnviron<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MAX_PAYLOAD_LEN;
-    /// use soma_tmux_ipc::message::IdentifyEnviron;
+    /// use soma_tmux_ipc::frame::MAX_PAYLOAD_LEN;
+    /// use soma_tmux_ipc::message::identify::IdentifyEnviron;
     ///
     /// // The final NUL counts toward the frame limit.
     /// let bytes = vec![b'x'; MAX_PAYLOAD_LEN - 1];
@@ -325,8 +327,8 @@ impl<'a> IdentifyEnviron<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::IdentifyDone;
+/// use soma_tmux_ipc::message::identify::IdentifyDone;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let message = IdentifyDone.encode();
 /// assert_eq!(message.message_type(), MessageType::MSG_IDENTIFY_DONE);
@@ -341,8 +343,8 @@ impl IdentifyDone {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::IdentifyDone;
+    /// use soma_tmux_ipc::message::identify::IdentifyDone;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = IdentifyDone.encode();
     /// assert_eq!(message.message_type(), MessageType::MSG_IDENTIFY_DONE);
@@ -358,8 +360,8 @@ impl IdentifyDone {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::IdentifyClientPid;
+/// use soma_tmux_ipc::message::identify::IdentifyClientPid;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let pid = IdentifyClientPid {
 ///     pid: 42,
@@ -380,8 +382,8 @@ impl IdentifyClientPid {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::IdentifyClientPid;
+    /// use soma_tmux_ipc::message::identify::IdentifyClientPid;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = IdentifyClientPid {
     ///     pid: 0x0102_0304,
@@ -404,8 +406,8 @@ impl IdentifyClientPid {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::IdentifyClientPid;
+    /// use soma_tmux_ipc::message::identify::IdentifyClientPid;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let pid = IdentifyClientPid::decode(&42_i32.to_ne_bytes()).unwrap();
     /// assert_eq!(pid.pid, 42);
@@ -423,8 +425,8 @@ impl IdentifyClientPid {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::IdentifyCwd;
+/// use soma_tmux_ipc::message::identify::IdentifyCwd;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let cwd = IdentifyCwd {
 ///     cwd: b"/tmp/dir-\xff",
@@ -445,8 +447,8 @@ impl<'a> IdentifyCwd<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::IdentifyCwd;
+    /// use soma_tmux_ipc::message::identify::IdentifyCwd;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = IdentifyCwd {
     ///     cwd: b"/tmp/dir-\xff",
@@ -466,8 +468,8 @@ impl<'a> IdentifyCwd<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::IdentifyCwd;
+    /// use soma_tmux_ipc::message::identify::IdentifyCwd;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let cwd = IdentifyCwd::decode(b"/tmp/dir-\xff\0").unwrap();
     /// assert_eq!(cwd.cwd, b"/tmp/dir-\xff");
@@ -485,8 +487,8 @@ impl<'a> IdentifyCwd<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::IdentifyFeatures;
+/// use soma_tmux_ipc::message::identify::IdentifyFeatures;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let features = IdentifyFeatures {
 ///     features: 7,
@@ -507,8 +509,8 @@ impl IdentifyFeatures {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::IdentifyFeatures;
+    /// use soma_tmux_ipc::message::identify::IdentifyFeatures;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = IdentifyFeatures {
     ///     features: -7,
@@ -531,8 +533,8 @@ impl IdentifyFeatures {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::IdentifyFeatures;
+    /// use soma_tmux_ipc::message::identify::IdentifyFeatures;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let features = IdentifyFeatures::decode(&(-7_i32).to_ne_bytes()).unwrap();
     /// assert_eq!(features.features, -7);
@@ -550,8 +552,8 @@ impl IdentifyFeatures {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::IdentifyStdout;
+/// use soma_tmux_ipc::message::identify::IdentifyStdout;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let message = IdentifyStdout.encode();
 /// assert_eq!(message.message_type(), MessageType::MSG_IDENTIFY_STDOUT);
@@ -566,8 +568,8 @@ impl IdentifyStdout {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::IdentifyStdout;
+    /// use soma_tmux_ipc::message::identify::IdentifyStdout;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = IdentifyStdout.encode();
     /// assert_eq!(message.message_type(), MessageType::MSG_IDENTIFY_STDOUT);
@@ -582,8 +584,8 @@ impl IdentifyStdout {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::IdentifyStdout;
+    /// use soma_tmux_ipc::message::identify::IdentifyStdout;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// assert_eq!(IdentifyStdout::decode(b""), Ok(IdentifyStdout));
     /// assert_eq!(IdentifyStdout::decode(b"\0"), Err(PayloadError::Size));
@@ -599,8 +601,8 @@ impl IdentifyStdout {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::IdentifyLongFlags;
+/// use soma_tmux_ipc::message::identify::IdentifyLongFlags;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let flags = IdentifyLongFlags {
 ///     flags: 0x8102_0304_0506_0708,
@@ -621,8 +623,8 @@ impl IdentifyLongFlags {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::IdentifyLongFlags;
+    /// use soma_tmux_ipc::message::identify::IdentifyLongFlags;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = IdentifyLongFlags {
     ///     flags: 0x8102_0304_0506_0708,
@@ -645,8 +647,8 @@ impl IdentifyLongFlags {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::IdentifyLongFlags;
+    /// use soma_tmux_ipc::message::identify::IdentifyLongFlags;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let flags = IdentifyLongFlags::decode(&0x8102_0304_0506_0708_u64.to_ne_bytes()).unwrap();
     /// assert_eq!(flags.flags, 0x8102_0304_0506_0708);
@@ -664,8 +666,8 @@ impl IdentifyLongFlags {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::IdentifyTermInfo;
+/// use soma_tmux_ipc::message::identify::IdentifyTermInfo;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let capability = IdentifyTermInfo {
 ///     capability: b"clear=\x1b[H\x1b[2J",
@@ -686,8 +688,8 @@ impl<'a> IdentifyTermInfo<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::IdentifyTermInfo;
+    /// use soma_tmux_ipc::message::identify::IdentifyTermInfo;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = IdentifyTermInfo {
     ///     capability: b"clear=\x1b[H\x1b[2J",
@@ -707,8 +709,8 @@ impl<'a> IdentifyTermInfo<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::IdentifyTermInfo;
+    /// use soma_tmux_ipc::message::identify::IdentifyTermInfo;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let capability = IdentifyTermInfo::decode(b"clear=\x1b[H\x1b[2J\0").unwrap();
     /// assert_eq!(capability.capability, b"clear=\x1b[H\x1b[2J");

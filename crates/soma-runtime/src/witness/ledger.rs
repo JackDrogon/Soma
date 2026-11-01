@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use super::Tracked;
+use super::lifetime::Tracked;
 
 /// What the ledger currently holds.
 ///
@@ -11,8 +11,8 @@ use super::Tracked;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::test_support::{LiveCounts, live_counts};
-/// use soma_runtime::witness::Payload;
+/// use soma_runtime::witness::ledger::{LiveCounts, live_counts};
+/// use soma_runtime::witness::payload::Payload;
 ///
 /// let before: LiveCounts = live_counts();
 /// let witness = Payload::hold(5, 8);
@@ -154,8 +154,8 @@ impl Ledger {
 /// The counts are per thread: a witness held on another thread never shows here.
 ///
 /// ```
-/// use soma_runtime::test_support::live_counts;
-/// use soma_runtime::witness::Payload;
+/// use soma_runtime::witness::ledger::live_counts;
+/// use soma_runtime::witness::payload::Payload;
 ///
 /// let before = live_counts();
 /// let witness = Payload::hold(4, 4);
@@ -168,7 +168,7 @@ impl Ledger {
 /// drop(witness);
 /// assert_eq!(live_counts(), before);
 /// ```
-pub fn live_counts() -> super::LiveCounts {
+pub fn live_counts() -> LiveCounts {
     LEDGER.with(|ledger| LiveCounts {
         tasks: ledger
             .tasks

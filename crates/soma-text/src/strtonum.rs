@@ -5,14 +5,14 @@
 //! whitespace, an optional sign) but rejects trailing bytes and out-of-range
 //! values instead of truncating or clamping.
 
-use crate::is_c_space;
+use crate::utf8::bytes::is_c_space;
 
 /// Why a string is not a number within the requested range.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_text::{StrtonumError, strtonum};
+/// use soma_text::strtonum::{StrtonumError, strtonum};
 ///
 /// assert_eq!(strtonum(b"1x", 0, 10), Err(StrtonumError::Invalid));
 /// assert_eq!(strtonum(b"-1", 0, 10), Err(StrtonumError::TooSmall));
@@ -22,7 +22,9 @@ use crate::is_c_space;
 pub enum StrtonumError {
     /// No digits, trailing bytes, or `min > max`.
     Invalid,
+    /// The value is below the lower bound or underflows `i64`; displayed as `too small`.
     TooSmall,
+    /// The value exceeds the upper bound or overflows `i64`; displayed as `too large`.
     TooLarge,
 }
 
@@ -32,7 +34,7 @@ impl StrtonumError {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::StrtonumError;
+    /// use soma_text::strtonum::StrtonumError;
     ///
     /// assert_eq!(StrtonumError::Invalid.as_bytes(), b"invalid");
     /// assert_eq!(StrtonumError::TooSmall.as_bytes(), b"too small");
@@ -52,7 +54,7 @@ impl StrtonumError {
 /// # Examples
 ///
 /// ```
-/// use soma_text::{StrtonumError, strtonum};
+/// use soma_text::strtonum::{StrtonumError, strtonum};
 ///
 /// assert_eq!(strtonum(b" \t-5", -5, 5), Ok(-5));
 /// assert_eq!(strtonum(b"+5", -5, 5), Ok(5));
@@ -60,7 +62,7 @@ impl StrtonumError {
 /// assert_eq!(strtonum(b"1 ", -5, 5), Err(StrtonumError::Invalid));
 /// assert_eq!(strtonum(b"1", 5, -5), Err(StrtonumError::Invalid));
 /// ```
-pub fn strtonum(src: &[u8], min: i64, max: i64) -> std::result::Result<i64, StrtonumError> {
+pub fn strtonum(src: &[u8], min: i64, max: i64) -> Result<i64, StrtonumError> {
     if min > max {
         return Err(StrtonumError::Invalid);
     }
@@ -123,8 +125,9 @@ pub fn strtonum(src: &[u8], min: i64, max: i64) -> std::result::Result<i64, Strt
 // These cases pin each rule.
 #[cfg(test)]
 mod tests {
-    use super::*;
     use StrtonumError::{Invalid, TooLarge, TooSmall};
+
+    use super::*;
 
     #[test]
     fn accepts_leading_c_space_and_a_sign() {

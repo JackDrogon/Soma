@@ -3,7 +3,7 @@ use std::collections::BinaryHeap;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 
-use crate::{Key, KeyData};
+use crate::key::{Key, KeyData};
 
 /// One storage cell: the generation its current or next key carries, and the value while occupied.
 struct Slot<V> {
@@ -14,7 +14,7 @@ struct Slot<V> {
 impl<V> Slot<V> {
     fn data(&self, index: usize) -> KeyData {
         let number = u32::try_from(index + 1).expect("slot count exceeds u32 numbering space");
-        KeyData::new(NonZeroU32::new(number).unwrap(), self.generation)
+        KeyData::new(NonZeroU32::new(number).expect("index + 1 is non-zero"), self.generation)
     }
 }
 
@@ -27,7 +27,8 @@ impl<V> Slot<V> {
 /// # Examples
 ///
 /// ```
-/// use soma_slots::{SlotMap, key_type};
+/// use soma_slots::key_type;
+/// use soma_slots::slot_map::SlotMap;
 /// key_type! { struct ItemKey; }
 /// let mut items = SlotMap::<ItemKey, _>::new();
 /// let old = items.insert("first");
@@ -50,7 +51,8 @@ impl<K: Key, V> Default for SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{SlotMap, key_type};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let items = SlotMap::<ItemKey, String>::default();
     /// assert!(items.is_empty());
@@ -66,7 +68,8 @@ impl<K: Key, V> SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{SlotMap, key_type};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let items = SlotMap::<ItemKey, String>::new();
     /// assert_eq!(items.len(), 0);
@@ -92,7 +95,9 @@ impl<K: Key, V> SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{Key, SlotMap, key_type};
+    /// use soma_slots::key::Key;
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// let old = items.insert("old");
@@ -124,7 +129,7 @@ impl<K: Key, V> SlotMap<K, V> {
                     .get()
                     + 1,
             )
-            .unwrap();
+            .expect("free slots have an advanceable generation");
             slot.value = Some(value);
             self.len += 1;
             return K::from(slot.data(index as usize));
@@ -151,7 +156,8 @@ impl<K: Key, V> SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{SlotMap, key_type};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// let key = items.insert(10);
@@ -170,7 +176,8 @@ impl<K: Key, V> SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{SlotMap, key_type};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// let key = items.insert(10);
@@ -193,7 +200,8 @@ impl<K: Key, V> SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{SlotMap, key_type};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// let key = items.insert("owned");
@@ -225,7 +233,8 @@ impl<K: Key, V> SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{SlotMap, key_type};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// let key = items.insert(());
@@ -246,7 +255,8 @@ impl<K: Key, V> SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{SlotMap, key_type};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// let old = items.insert(());
@@ -284,7 +294,8 @@ impl<K: Key, V> SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{SlotMap, key_type};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// let key = items.insert(());
@@ -301,7 +312,8 @@ impl<K: Key, V> SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{SlotMap, key_type};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// assert!(items.is_empty());
@@ -319,7 +331,8 @@ impl<K: Key, V> SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{SlotMap, key_type};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// let first = items.insert(10);
@@ -348,7 +361,8 @@ impl<K: Key, V> SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{SlotMap, key_type};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// let key = items.insert(10);
@@ -376,7 +390,8 @@ impl<K: Key, V> SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{SlotMap, key_type};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// let first = items.insert(());
@@ -400,7 +415,8 @@ impl<K: Key, V> SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{SlotMap, key_type};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// let removed = items.insert(10);
@@ -428,7 +444,8 @@ impl<K: Key, V> SlotMap<K, V> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{SlotMap, key_type};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// let key = items.insert(10);
@@ -471,6 +488,8 @@ impl<K: Key, V> SlotMap<K, V> {
 
 #[cfg(test)]
 mod tests {
+    use std::{cell, rc};
+
     use super::*;
 
     crate::key_type! { struct FixtureKey; }
@@ -599,8 +618,8 @@ mod tests {
     fn is_removed_distinguishes_live_removed_reused_and_never_issued() {
         let mut slots = SlotMap::<FixtureKey, _>::new();
         let old = slots.insert(());
-        let future = FixtureKey::from_parts(1, 3).unwrap();
-        let missing = FixtureKey::from_parts(2, 1).unwrap();
+        let future = FixtureKey::from(KeyData::from_parts(1, 3).unwrap());
+        let missing = FixtureKey::from(KeyData::from_parts(2, 1).unwrap());
         assert!(!slots.is_removed(old));
         assert!(!slots.is_removed(future));
         assert!(!slots.is_removed(missing));
@@ -695,7 +714,7 @@ mod tests {
     }
 
     /// Counts its own drops, so ownership transfer and table teardown are observable.
-    struct DropCounter(std::rc::Rc<std::cell::Cell<usize>>);
+    struct DropCounter(rc::Rc<cell::Cell<usize>>);
 
     impl Drop for DropCounter {
         fn drop(&mut self) {
@@ -710,7 +729,8 @@ mod tests {
 
     #[test]
     fn values_drop_once_on_removal_or_with_the_table() {
-        let drops = std::rc::Rc::new(std::cell::Cell::new(0));
+        use std::{cell, rc};
+        let drops = rc::Rc::new(cell::Cell::new(0));
         let mut slots = SlotMap::<FixtureKey, _>::new();
         let keys: Vec<_> = (0..129)
             .map(|_| slots.insert(DropCounter(drops.clone())))

@@ -15,9 +15,6 @@ bench = false
 
 [features]
 usdt-probes = ["dep:usdt"]
-# Fixtures for other crates' unit tests; they enable it in `[dev-dependencies]` only, so ordinary builds never
-# compile them.
-test-support = ["soma-slots/test-support"]
 
 [dependencies]
 soma-slots.workspace = true
@@ -30,7 +27,6 @@ usdt = { workspace = true, optional = true }
 [dev-dependencies]
 soma-test-harness.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
-soma-slots = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

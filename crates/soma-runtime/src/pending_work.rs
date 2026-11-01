@@ -27,12 +27,11 @@ impl PendingWork {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::pending_work::PendingWork;
-    /// use std::sync::{
-    ///     Arc,
-    ///     atomic::{AtomicUsize, Ordering},
-    /// };
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicUsize, Ordering};
     /// use std::task::{Context, Wake, Waker};
+    ///
+    /// use soma_runtime::pending_work::PendingWork;
     ///
     /// # #[derive(Default)]
     /// # struct WakeCount(AtomicUsize);
@@ -83,12 +82,11 @@ impl PendingWork {
     /// A new waiter replaces the previous one:
     ///
     /// ```
-    /// use soma_runtime::pending_work::PendingWork;
-    /// use std::sync::{
-    ///     Arc,
-    ///     atomic::{AtomicUsize, Ordering},
-    /// };
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicUsize, Ordering};
     /// use std::task::{Context, Wake, Waker};
+    ///
+    /// use soma_runtime::pending_work::PendingWork;
     ///
     /// # #[derive(Default)]
     /// # struct WakeCount(AtomicUsize);
@@ -136,12 +134,11 @@ impl PendingWork {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::pending_work::PendingWork;
-    /// use std::sync::{
-    ///     Arc,
-    ///     atomic::{AtomicUsize, Ordering},
-    /// };
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicUsize, Ordering};
     /// use std::task::{Context, Wake, Waker};
+    ///
+    /// use soma_runtime::pending_work::PendingWork;
     ///
     /// # #[derive(Default)]
     /// # struct WakeCount(AtomicUsize);

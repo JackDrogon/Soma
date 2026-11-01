@@ -1,0 +1,46 @@
+[package]
+name = "soma-command"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+soma-text.workspace = true
+soma-kernel.workspace = true
+soma-slots.workspace = true
+soma-platform.workspace = true
+soma-runtime.workspace = true
+soma-deadline.workspace = true
+soma-process.workspace = true
+soma-buffer.workspace = true
+soma-language.workspace = true
+soma-parser.workspace = true
+soma-queue.workspace = true
+soma-config.workspace = true
+soma-emulator.workspace = true
+soma-mux.workspace = true
+soma-tty.workspace = true
+soma-client.workspace = true
+soma-format.workspace = true
+soma-events.workspace = true
+soma-control.workspace = true
+soma-ui.workspace = true
+soma-server.workspace = true
+bstr.workspace = true
+jiff.workspace = true
+rustix.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+soma-test-harness.workspace = true
+soma-time.workspace = true
+soma-tmux-transport.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

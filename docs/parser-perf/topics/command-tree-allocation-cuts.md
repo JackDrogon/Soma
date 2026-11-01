@@ -26,7 +26,7 @@
 
 源码与语义边界是实测（代码比对）证据；分配调用净数没有在本主题独立计数，不由耗时倒推。模板测试保留 `%2` 链式引入与 `%%`，文件名测试经真实 parse_config 输入边界；不为旧测试新增产品后门。
 
-重测复用[正式生命周期基准](../../../benches/README.md)与[维护清单](../maintenance.md)。本主题独有的只读数据核对：
+重测复用[正式生命周期基准](../../parser-bench.md)与[维护清单](../maintenance.md)。本主题独有的只读数据核对：
 
 ```sh
 python3 scripts/perf/parser-pipeline/recursive-descent-rewrite/summarize.py

@@ -1,5 +1,4 @@
-mod native_resource_snapshot;
-mod resource_census;
-
-pub use native_resource_snapshot::NativeResourceSnapshot;
-pub use resource_census::{OwnerFamily, ResourceCensus, collect_after_owners};
+/// One sample of the native resources a role holds.
+pub mod native_resource_snapshot;
+/// The census that collects native resource samples by owner family.
+pub mod resource_census;

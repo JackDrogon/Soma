@@ -16,10 +16,12 @@
 
 //! `MSG_COMMAND` and both directions of `MSG_SHELL`.
 
-use std::fmt;
+use std::{error, fmt};
 
-use crate::payload::{c_string, empty, push_c_string};
-use crate::{MAX_IMSGSIZE, MessageType, Outgoing, PayloadError};
+use crate::frame::MAX_IMSGSIZE;
+use crate::message_type::MessageType;
+use crate::outgoing::Outgoing;
+use crate::payload::{PayloadError, c_string, empty, push_c_string};
 
 const COMMAND_HEADER_LEN: usize = size_of::<i32>();
 
@@ -30,8 +32,8 @@ const COMMAND_HEADER_LEN: usize = size_of::<i32>();
 /// The client packs its argv and the server borrows the same words back:
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Command;
+/// use soma_tmux_ipc::message::command::Command;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let message = Command::encode(&[b"new-session", b"-d"]).unwrap();
 /// assert_eq!(message.message_type(), MessageType::MSG_COMMAND);
@@ -56,8 +58,8 @@ impl<'a> Command<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MAX_IMSGSIZE;
-    /// use soma_tmux_ipc::message::{Command, CommandTooLong};
+    /// use soma_tmux_ipc::frame::MAX_IMSGSIZE;
+    /// use soma_tmux_ipc::message::command::{Command, CommandTooLong};
     ///
     /// let payload = Command::encode(&[b"ls"])
     ///     .unwrap()
@@ -92,7 +94,7 @@ impl<'a> Command<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::message::{Command, CommandDecodeError};
+    /// use soma_tmux_ipc::message::command::{Command, CommandDecodeError};
     ///
     /// let payload = [&2_i32.to_ne_bytes()[..], b"kill-server\0"].concat();
     /// assert_eq!(Command::decode(&payload), Err(CommandDecodeError::Arguments));
@@ -140,8 +142,8 @@ impl<'a> Command<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MAX_IMSGSIZE;
-/// use soma_tmux_ipc::message::Command;
+/// use soma_tmux_ipc::frame::MAX_IMSGSIZE;
+/// use soma_tmux_ipc::message::command::Command;
 ///
 /// let word = vec![b'x'; MAX_IMSGSIZE as usize];
 /// let error = Command::encode(&[&word]).unwrap_err();
@@ -156,14 +158,14 @@ impl fmt::Display for CommandTooLong {
     }
 }
 
-impl std::error::Error for CommandTooLong {}
+impl error::Error for CommandTooLong {}
 
 /// Why a `MSG_COMMAND` payload was rejected.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::message::{Command, CommandDecodeError};
+/// use soma_tmux_ipc::message::command::{Command, CommandDecodeError};
 ///
 /// // Shorter than the native argument count.
 /// assert_eq!(Command::decode(&[0, 0]), Err(CommandDecodeError::Payload));
@@ -188,14 +190,14 @@ impl fmt::Display for CommandDecodeError {
     }
 }
 
-impl std::error::Error for CommandDecodeError {}
+impl error::Error for CommandDecodeError {}
 
 /// `MSG_SHELL` from the client: an empty request for the default shell.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::message::ShellRequest;
+/// use soma_tmux_ipc::message::command::ShellRequest;
 ///
 /// let request = ShellRequest.encode();
 /// assert_eq!(ShellRequest::decode(request.payload()), Ok(ShellRequest));
@@ -209,8 +211,8 @@ impl ShellRequest {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::ShellRequest;
+    /// use soma_tmux_ipc::message::command::ShellRequest;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let request = ShellRequest.encode();
     /// assert_eq!(request.message_type(), MessageType::MSG_SHELL);
@@ -229,8 +231,8 @@ impl ShellRequest {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::ShellRequest;
+    /// use soma_tmux_ipc::message::command::ShellRequest;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// assert_eq!(ShellRequest::decode(&[]), Ok(ShellRequest));
     /// assert_eq!(ShellRequest::decode(b"x"), Err(PayloadError::Size));
@@ -246,7 +248,7 @@ impl ShellRequest {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::message::Shell;
+/// use soma_tmux_ipc::message::command::Shell;
 ///
 /// let reply = Shell {
 ///     shell: b"/bin/sh",
@@ -271,7 +273,7 @@ impl<'a> Shell<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::message::Shell;
+    /// use soma_tmux_ipc::message::command::Shell;
     ///
     /// assert_eq!(
     ///     Shell {
@@ -293,7 +295,7 @@ impl<'a> Shell<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::message::Shell;
+    /// use soma_tmux_ipc::message::command::Shell;
     ///
     /// assert_eq!(
     ///     Shell::decode(b"/bin/zsh\0")

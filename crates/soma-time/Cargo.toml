@@ -1,0 +1,23 @@
+[package]
+name = "soma-time"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "C-compatible calendar conversion and locale-aware strftime formatting"
+readme = "README.md"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+soma-text.workspace = true
+jiff.workspace = true
+pure-rust-locales.workspace = true
+
+[dev-dependencies]
+soma-test-harness.workspace = true
+
+[lints]
+workspace = true

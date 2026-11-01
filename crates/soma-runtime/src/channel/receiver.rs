@@ -1,8 +1,10 @@
+use std::task;
+
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
 
-use super::Queued;
 use super::ledger::Handle;
+use super::queued::Queued;
 use super::slot::Carried;
 
 /// Exclusive consumer half, normally owned by the resource task.
@@ -12,7 +14,8 @@ use super::slot::Carried;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::channel::{Receiver, bounded};
+/// use soma_runtime::channel::receiver::Receiver;
+/// use soma_runtime::channel::sender::bounded;
 /// use tokio::sync::mpsc::error::TrySendError;
 ///
 /// let (sender, mut receiver): (_, Receiver<Vec<u8>>) = bounded(1);
@@ -46,9 +49,9 @@ impl<T: Queued> Receiver<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::channel::bounded;
+    /// use soma_runtime::channel::sender::bounded;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
     /// let (sender, mut receiver) = bounded::<Vec<u8>>(2);
     /// sender
@@ -90,7 +93,7 @@ impl<T: Queued> Receiver<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::channel::bounded;
+    /// use soma_runtime::channel::sender::bounded;
     /// use tokio::sync::mpsc::error::TryRecvError;
     ///
     /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
@@ -107,7 +110,7 @@ impl<T: Queued> Receiver<T> {
     /// drop(sender);
     /// assert_eq!(receiver.try_recv(), Err(TryRecvError::Disconnected));
     /// ```
-    pub fn try_recv(&mut self) -> std::result::Result<T, TryRecvError> {
+    pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
         self.inner
             .try_recv()
             .map(Carried::take)
@@ -119,8 +122,9 @@ impl<T: Queued> Receiver<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::channel::bounded;
     /// use std::task::{Context, Poll, Waker};
+    ///
+    /// use soma_runtime::channel::sender::bounded;
     ///
     /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
     /// let mut context = Context::from_waker(Waker::noop());
@@ -132,7 +136,7 @@ impl<T: Queued> Receiver<T> {
     /// drop(sender);
     /// assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(None));
     /// ```
-    pub fn poll_recv(&mut self, context: &mut std::task::Context<'_>) -> std::task::Poll<Option<T>> {
+    pub fn poll_recv(&mut self, context: &mut task::Context<'_>) -> task::Poll<Option<T>> {
         self.inner
             .poll_recv(context)
             .map(|got| got.map(Carried::take))
@@ -143,7 +147,7 @@ impl<T: Queued> Receiver<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::channel::bounded;
+    /// use soma_runtime::channel::sender::bounded;
     /// use tokio::sync::mpsc::error::TryRecvError;
     ///
     /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);

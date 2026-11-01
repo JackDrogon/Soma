@@ -10,7 +10,8 @@
 /// A generic producer accepts any `Queued` message, including byte vectors:
 ///
 /// ```
-/// use soma_runtime::channel::{Queued, Sender, bounded};
+/// use soma_runtime::channel::queued::Queued;
+/// use soma_runtime::channel::sender::{Sender, bounded};
 ///
 /// fn enqueue<T: Queued>(sender: &Sender<T>, message: T) {
 ///     assert!(
@@ -36,7 +37,7 @@ pub trait Queued {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::channel::Queued;
+    /// use soma_runtime::channel::queued::Queued;
     ///
     /// let mut message = Vec::with_capacity(16);
     /// message.extend_from_slice(b"raw");

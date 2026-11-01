@@ -1,0 +1,26 @@
+//! The composition root: process entry, client and server roles, their drivers and the role root `CoreState`.
+
+// The fork tests' allocation trap and the allocation counters need the fork-aware allocator as this binary's allocator.
+#[cfg(test)]
+mod test_allocator {
+    use soma_test_harness::allocator;
+    #[global_allocator]
+    static ALLOCATOR: allocator::ForkAwareTestAllocator = allocator::ForkAwareTestAllocator;
+}
+
+pub(crate) mod connection;
+pub(crate) mod role;
+
+pub(crate) mod core;
+pub(crate) mod core_owner;
+pub(crate) mod driver;
+pub(crate) mod endpoint_owner;
+pub(crate) mod resource_census;
+
+pub mod entry;
+mod pane_ui;
+
+mod driver_turns;
+
+#[cfg(test)]
+mod test_fixtures;

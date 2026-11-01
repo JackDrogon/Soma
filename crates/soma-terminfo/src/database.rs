@@ -14,9 +14,11 @@ use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::{env, str};
 
 use bstr::BString;
-
+use rustix::fs as rustix_fs;
+use soma_text::base64;
 use terminfokit::{
     BooleanState, CapabilityKind, CapabilityState, CapabilityValueRef, Entry, ExtendedKind, ExtendedValue,
     NameNamespace, binary, caps,
@@ -35,7 +37,7 @@ const MAX_ENTRY_SIZE: usize = 32768;
 /// # Examples
 ///
 /// ```
-/// use soma_terminfo::{Database, load};
+/// use soma_terminfo::database::{Database, load};
 ///
 /// let database: Database = load(b"xterm").expect("xterm database");
 /// assert_eq!(database.flag("am"), Some(true));
@@ -48,7 +50,7 @@ pub struct Database(Entry);
 /// # Examples
 ///
 /// ```
-/// use soma_terminfo::{LoadError, load};
+/// use soma_terminfo::database::{LoadError, load};
 ///
 /// let Err(LoadError::Missing {
 ///     name,
@@ -62,10 +64,12 @@ pub struct Database(Entry);
 pub enum LoadError {
     /// A hardcopy entry, or a "generic" one that can position the cursor and clear the screen.
     Hardcopy {
+        /// Raw requested terminal name, retained for the caller's diagnostic.
         name: BString,
     },
     /// An invalid name, or a database exists but holds no usable entry for the name.
     Missing {
+        /// Raw requested terminal name, even when it was rejected before lookup.
         name: BString,
     },
     /// No database could supply the name at all.
@@ -122,7 +126,7 @@ impl Database {
     /// # Examples
     ///
     /// ```
-    /// use soma_terminfo::load;
+    /// use soma_terminfo::database::load;
     ///
     /// let database = load(b"xterm").expect("xterm database");
     /// assert_eq!(database.flag("am"), Some(true));
@@ -140,7 +144,7 @@ impl Database {
     /// # Examples
     ///
     /// ```
-    /// use soma_terminfo::load;
+    /// use soma_terminfo::database::load;
     ///
     /// let database = load(b"xterm").expect("xterm database");
     /// assert!(
@@ -162,7 +166,7 @@ impl Database {
     /// # Examples
     ///
     /// ```
-    /// use soma_terminfo::load;
+    /// use soma_terminfo::database::load;
     ///
     /// let database = load(b"xterm").expect("xterm database");
     /// assert_eq!(database.string("cup"), Some(b"\x1b[%i%p1%d;%p2%dH".as_slice()));
@@ -177,7 +181,7 @@ impl Database {
 
     /// Applies fixed ncurses `setupterm()` generic/hardcopy rejection rules to the decoded entry.
     /// Returns the owned entry unchanged when usable, otherwise the name-bearing hardcopy or missing error.
-    fn usable(self, name: &[u8]) -> std::result::Result<Self, LoadError> {
+    fn usable(self, name: &[u8]) -> Result<Self, LoadError> {
         let hardcopy = if self.flag("gn") == Some(true) {
             // setupterm uses its hardcopy error code for this historical "not really generic" case.
             let has_cursor = self
@@ -218,20 +222,17 @@ impl Database {
 /// # Examples
 ///
 /// ```
-/// use soma_terminfo::{LoadError, load};
+/// use soma_terminfo::database::{LoadError, load};
 ///
 /// for name in [b"".as_slice(), b"bad/name"] {
 ///     assert!(matches!(load(name), Err(LoadError::Missing { .. })));
 /// }
 /// assert!(matches!(load(&[b'x'; 513]), Err(LoadError::NoDatabase)));
 /// ```
-pub fn load(name: &[u8]) -> std::result::Result<Database, LoadError> {
+pub fn load(name: &[u8]) -> Result<Database, LoadError> {
     // The fixed ncurses build enables ROOT_ENVIRON and SETUID_ENVIRON:
     // use_terminfo_vars() is unconditional, not an AT_SECURE policy decision.
-    load_paths(
-        name,
-        &search_paths(std::env::var_os("TERMINFO"), std::env::var_os("HOME"), std::env::var_os("TERMINFO_DIRS")),
-    )
+    load_paths(name, &search_paths(env::var_os("TERMINFO"), env::var_os("HOME"), env::var_os("TERMINFO_DIRS")))
 }
 
 /// Builds the fixed ncurses search order from supplied environment values, preserving raw OS bytes.
@@ -301,7 +302,7 @@ fn decode_inline(bytes: &[u8]) -> Option<Vec<u8>> {
         }
         pairs
             .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+            .map(|pair| u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok())
             .collect()
     } else {
         if payload.len() > MAX_ENTRY_SIZE.div_ceil(3) * 4
@@ -325,7 +326,7 @@ fn decode_inline(bytes: &[u8]) -> Option<Vec<u8>> {
             return None;
         }
         let mut output = vec![0; MAX_ENTRY_SIZE];
-        let length = crate::text::base64::b64_pton(&standard, &mut output)?;
+        let length = base64::b64_pton(&standard, &mut output)?;
         output.truncate(length);
         Some(output)
     }
@@ -447,7 +448,7 @@ fn normalize_extended_names(bytes: &mut [u8]) -> Option<()> {
 ///
 /// # Errors
 /// Returns no-database, missing-entry or hardcopy errors under the fixed ncurses lookup policy.
-fn load_paths(name: &[u8], paths: &[OsString]) -> std::result::Result<Database, LoadError> {
+fn load_paths(name: &[u8], paths: &[OsString]) -> Result<Database, LoadError> {
     // Step 1: reject invalid terminal names before probing any inline or filesystem database.
     if name.len() > 512 {
         return Err(LoadError::NoDatabase);
@@ -532,7 +533,7 @@ fn read_file_candidate(root: &OsStr, name: &[u8]) -> Option<Vec<u8>> {
         .join(OsStr::from_bytes(name));
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .custom_flags(rustix_fs::OFlags::NONBLOCK.bits() as i32)
         .open(path)
         .ok()?;
     if !file
@@ -550,12 +551,16 @@ fn read_file_candidate(root: &OsStr, name: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
+    use std::process;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    use soma_test_harness::child_test;
     use terminfokit::{CapabilityId, Lookup};
+
+    use super::*;
 
     macro_rules! cap {
         ($kind:ident, $name:literal) => {
@@ -577,9 +582,9 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let root = soma_test_harness::repo_root()
+            let root = child_test::repo_root()
                 .join("_ref/tmp")
-                .join(format!("soma-terminfo-loader-{}-{timestamp}-{id}", std::process::id()));
+                .join(format!("soma-terminfo-loader-{}-{timestamp}-{id}", process::id()));
             fs::create_dir_all(&root).unwrap();
             Self(root)
         }
@@ -800,11 +805,12 @@ mod tests {
 
     #[test]
     fn malformed_entries_are_errors_not_panics_and_hex_only_tree_is_not_linux_lookup() {
+        use std::slice;
         let directory = Directory::new();
         let invalid_offset = [26, 1, 2, 0, 0, 0, 0, 0, 1, 0, 1, 0, b'x', 0, 100, 0, 0];
         let path = directory.write("db", "soma-test", &invalid_offset);
         assert!(
-            load_paths(b"soma-test", std::slice::from_ref(&path))
+            load_paths(b"soma-test", slice::from_ref(&path))
                 .is_err_and(|error| matches!(error, LoadError::Missing { .. }))
         );
         fs::remove_dir_all(Path::new(&path).join("s")).unwrap();
@@ -829,6 +835,7 @@ mod tests {
 
     #[test]
     fn inline_base64_and_32_bit_numbers_remain_supported() {
+        use soma_text::base64;
         // decode_quickdump permits exactly MAX_ENTRY_SIZE hex bytes, but not one more.
         let maximum = format!("hex:{}", "00".repeat(MAX_ENTRY_SIZE));
         assert_eq!(
@@ -853,7 +860,7 @@ mod tests {
                 * 4
                 + 1
         ];
-        let length = crate::text::base64::b64_ntop(&bytes, &mut encoded).unwrap();
+        let length = base64::b64_ntop(&bytes, &mut encoded).unwrap();
         assert!(length > 0);
         encoded.truncate(length);
         let mut transport = b"b64:".to_vec();

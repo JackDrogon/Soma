@@ -1,2 +1,0 @@
-# C-string types and literals outside the OS boundary files (check.py C_STRING_BOUNDARY_FILES), and unrestricted `pub`
-# lines naming them inside those files. No exceptions (plans/cstr-removal.md).

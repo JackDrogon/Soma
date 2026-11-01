@@ -1,8 +1,8 @@
 #[cfg(soma_internal_resource_probe)]
 use std::sync::Arc;
 
-use super::Queued;
 use super::ledger::Handle;
+use super::queued::Queued;
 
 /// A message together with the channel slot it occupies.
 pub(super) struct Carried<T> {
@@ -30,8 +30,9 @@ impl<T> Carried<T> {
 /// instead of prose.
 #[cfg(not(soma_internal_resource_probe))]
 const _: () = {
-    use super::Sender;
     use tokio::sync::mpsc;
+
+    use super::sender::Sender;
     assert!(size_of::<Carried<Vec<u8>>>() == size_of::<Vec<u8>>());
     assert!(size_of::<Sender<Vec<u8>>>() == size_of::<mpsc::Sender<Vec<u8>>>());
 };

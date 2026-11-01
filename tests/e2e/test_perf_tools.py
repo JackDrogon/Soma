@@ -14,8 +14,8 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[2]
 USDT_PATH = ROOT / "scripts/perf/collect-soma-usdt-bcc.py"
 PTY_PATH = ROOT / "scripts/perf/trace-pty-syscalls-bcc.py"
-CLIENT_PATH = ROOT / "src/app/client.rs"
-TMUX_PATH = ROOT / "src/app/tmux.rs"
+CLIENT_PATH = ROOT / "crates/soma-app/src/client.rs"
+TMUX_PATH = ROOT / "crates/soma-app/src/tmux.rs"
 PTY_COMPAT_PATH = (
     ROOT / "_ref/progress/tokio-migration/script/trace-pty-syscalls-bcc.py"
 )

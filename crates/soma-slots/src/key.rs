@@ -4,14 +4,16 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 /// Opaque slot identity with a nonzero, one-based slot and a nonzero generation.
 ///
-/// Obtain this data from a key issued by [`SlotMap`](crate::SlotMap). Ordering compares the generation first,
+/// Obtain this data from a key issued by [`SlotMap`](crate::slot_map::SlotMap). Ordering compares the generation first,
 /// then the slot, matching the packed `(generation << 32) | slot` representation. Data does not identify its
 /// issuing map: callers must keep keys associated with the map that issued them.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_slots::{Key, SlotMap, key_type};
+/// use soma_slots::key::Key;
+/// use soma_slots::key_type;
+/// use soma_slots::slot_map::SlotMap;
 /// key_type! { struct ItemKey; }
 /// let mut items = SlotMap::<ItemKey, _>::new();
 /// let data = items
@@ -31,7 +33,9 @@ impl KeyData {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{Key, SlotMap, key_type};
+    /// use soma_slots::key::Key;
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// assert_eq!(
@@ -59,7 +63,9 @@ impl KeyData {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{Key, SlotMap, key_type};
+    /// use soma_slots::key::Key;
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// let old = items.insert(());
@@ -85,20 +91,8 @@ impl KeyData {
 
     /// Fabricates identity data for a test fixture; returns `None` if either part is zero.
     ///
-    /// Available only in this crate's tests or with the `test-support` feature. Fabricated data does not
-    /// establish that a map issued the identity; production code must obtain keys from a map instead.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # #[cfg(feature = "test-support")] {
-    /// use soma_slots::KeyData;
-    /// let data = KeyData::from_parts(3, 2).unwrap();
-    /// assert_eq!((data.slot(), data.generation()), (3, 2));
-    /// assert_eq!(KeyData::from_parts(0, 1), None);
-    /// # }
-    /// ```
-    #[cfg(any(test, feature = "test-support"))]
+    /// Available only in this crate's own tests: fabricated data does not establish that a map issued the identity.
+    #[cfg(test)]
     pub const fn from_parts(slot: u32, generation: u32) -> Option<Self> {
         let Some(slot) = NonZeroU32::new(slot) else {
             return None;
@@ -112,7 +106,7 @@ impl KeyData {
     /// Packs generation above slot, so the derived order sorts by generation first, as keys always have.
     pub(crate) const fn new(slot: NonZeroU32, generation: NonZeroU32) -> Self {
         let packed = ((generation.get() as u64) << 32) | slot.get() as u64;
-        Self(NonZeroU64::new(packed).unwrap())
+        Self(NonZeroU64::new(packed).expect("a non-zero slot keeps the packed value non-zero"))
     }
 
     /// The storage index of this key: slot numbers start at 1 so that `KeyData` can be `NonZero`.
@@ -135,7 +129,9 @@ impl fmt::Debug for KeyData {
 /// # Examples
 ///
 /// ```
-/// use soma_slots::{Key, SlotMap, key_type};
+/// use soma_slots::key::Key;
+/// use soma_slots::key_type;
+/// use soma_slots::slot_map::SlotMap;
 /// key_type! { struct ItemKey; }
 /// let mut items = SlotMap::<ItemKey, _>::new();
 /// let old = items.insert(());
@@ -150,7 +146,7 @@ impl fmt::LowerHex for KeyData {
     }
 }
 
-/// Copyable, non-owning identity issued by a [`SlotMap`](crate::SlotMap).
+/// Copyable, non-owning identity issued by a [`SlotMap`](crate::slot_map::SlotMap).
 ///
 /// Prefer [`key_type!`](crate::key_type) to implementing this trait manually. Implementations must preserve
 /// `KeyData` when converting with `From` and returning it with [`data`](Self::data); equality, ordering and
@@ -160,7 +156,9 @@ impl fmt::LowerHex for KeyData {
 /// # Examples
 ///
 /// ```
-/// use soma_slots::{Key, KeyData, SlotMap, key_type};
+/// use soma_slots::key::{Key, KeyData};
+/// use soma_slots::key_type;
+/// use soma_slots::slot_map::SlotMap;
 /// key_type! { struct ItemKey; }
 /// fn identity<K: Key>(key: K) -> KeyData {
 ///     key.data()
@@ -175,7 +173,9 @@ pub trait Key: Copy + Eq + Ord + Hash + fmt::Debug + From<KeyData> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{Key, SlotMap, key_type};
+    /// use soma_slots::key::Key;
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut items = SlotMap::<ItemKey, _>::new();
     /// let key = items.insert(());
@@ -187,11 +187,8 @@ pub trait Key: Copy + Eq + Ord + Hash + fmt::Debug + From<KeyData> {
 /// Declares one or more opaque, typed keys implementing [`Key`].
 ///
 /// Each declaration generates a transparent wrapper around [`KeyData`] with `Clone`, `Copy`, `Eq`, `Ord`, `Hash`,
-/// `Debug` and `LowerHex` (the [`KeyData`] packed value). The field stays private. Under the declaring crate's
-/// `cfg(test)` or its own `test-support` feature (so other crates' test fixtures can name its keys), an inherent
-/// `from_parts(slot, generation)` constructor is also generated. The declaring crate must therefore declare a
-/// `test-support` feature (or expect the value through check-cfg), and building `from_parts` needs this crate's
-/// `test-support` feature, which that crate's `test-support` and test builds enable.
+/// `Debug` and `LowerHex` (the [`KeyData`] packed value). The field stays private, and there is no constructor from
+/// numbers: keys come only from a map's `insert`, in tests too (insert then remove for a stale key).
 ///
 /// Attributes written inside the macro (docs, lints) apply to the struct only, not to the generated impls. To
 /// declare a key conditionally, put `#[cfg(..)]` on the macro invocation, which removes the struct and its impls
@@ -200,13 +197,14 @@ pub trait Key: Copy + Eq + Ord + Hash + fmt::Debug + From<KeyData> {
 /// # Examples
 ///
 /// ```
-/// use soma_slots::{SlotMap, key_type};
+/// use soma_slots::key_type;
+/// use soma_slots::slot_map::SlotMap;
 /// key_type! {
 ///     /// Identity of an item.
 ///     pub struct ItemKey;
 ///     struct OtherKey;
 /// }
-/// #[cfg(any())]
+/// #[cfg(target_os = "none")]
 /// key_type! { struct DisabledKey; }
 /// let mut items = SlotMap::<ItemKey, _>::new();
 /// let key = items.insert("item");
@@ -221,16 +219,16 @@ macro_rules! key_type {
         $(#[$meta])*
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
         #[repr(transparent)]
-        $vis struct $name($crate::KeyData);
+        $vis struct $name($crate::key::KeyData);
 
-        impl ::core::convert::From<$crate::KeyData> for $name {
-            fn from(data: $crate::KeyData) -> Self {
+        impl ::core::convert::From<$crate::key::KeyData> for $name {
+            fn from(data: $crate::key::KeyData) -> Self {
                 Self(data)
             }
         }
 
-        impl $crate::Key for $name {
-            fn data(self) -> $crate::KeyData {
+        impl $crate::key::Key for $name {
+            fn data(self) -> $crate::key::KeyData {
                 self.0
             }
         }
@@ -238,24 +236,6 @@ macro_rules! key_type {
         impl ::core::fmt::LowerHex for $name {
             fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 ::core::fmt::LowerHex::fmt(&self.0, f)
-            }
-        }
-
-        #[cfg(any(test, feature = "test-support"))]
-        impl $name {
-            /// Fabricates a key from its parts for a test fixture; `None` if either part is zero.
-            ///
-            /// # Examples
-            ///
-            /// Exists only under the declaring crate's `cfg(test)` or `test-support`, which its doctests never
-            /// enable, so rustdoc never compiles this:
-            ///
-            /// ```ignore
-            /// let pane = PaneKey::from_parts(4, 1).unwrap();
-            /// assert_eq!(PaneKey::from_parts(0, 1), None);
-            /// ```
-            pub fn from_parts(slot: u32, generation: u32) -> ::core::option::Option<Self> {
-                $crate::KeyData::from_parts(slot, generation).map(Self)
             }
         }
     )+ };
@@ -272,8 +252,8 @@ mod tests {
         assert_eq!(KeyData::from_parts(0, 0), None);
         assert_eq!(KeyData::from_parts(0, 1), None);
         assert_eq!(KeyData::from_parts(1, 0), None);
-        assert_eq!(FixtureKey::from_parts(0, 1), None);
-        assert_eq!(FixtureKey::from_parts(1, 0), None);
+        assert_eq!(KeyData::from_parts(0, 1).map(FixtureKey::from), None);
+        assert_eq!(KeyData::from_parts(1, 0).map(FixtureKey::from), None);
     }
 
     #[test]

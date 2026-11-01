@@ -6,7 +6,7 @@
 
 - 测量方法、构建 profile、perf/BCC 用法见 [性能工程指南](perf.md)，本文不重复。
 - 根因的架构分析见 [Tokio 架构分析](tokio-architecture-performance.md)。
-- 压测脚本、场景参数与运行方式见 [`tests/perf/README.md`](../tests/perf/README.md)。
+- 场景参数与计时边界见 [perf-workloads.md](perf-workloads.md)，压测脚本与运行方式见 [`tests/perf/README.md`](../tests/perf/README.md)。
 - 逐日行动、原始数字和证据路径在 `_ref/progress/tokio-native-architecture/exploration.md`
   （不入库），本文只保留结论与可复用的教训。
 

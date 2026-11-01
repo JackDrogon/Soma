@@ -1,5 +1,7 @@
 #[cfg(soma_internal_resource_probe)]
-use super::{Lifetime, Tracked};
+use super::lifetime::Lifetime;
+#[cfg(soma_internal_resource_probe)]
+use super::lifetime::Tracked;
 
 /// The witnesses a descriptor carrier holds.
 #[cfg(soma_internal_resource_probe)]

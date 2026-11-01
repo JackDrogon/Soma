@@ -5,7 +5,8 @@
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::{IoResources, QuiesceIntent, ResourceLifecycle, UnregisteredResource};
+/// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+/// use soma_runtime::io_resources::lifecycle::{QuiesceIntent, ResourceLifecycle};
 ///
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// let mut resources = IoResources::default();
@@ -57,7 +58,10 @@ pub enum ResourceLifecycle {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::{IoResources, QuiesceIntent, ResourceLifecycle, UnregisteredResource};
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+/// use soma_runtime::io_resources::lifecycle::ResourceLifecycle;
+/// use soma_runtime::io_resources::io_resources::UnregisteredResource;
 ///
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -87,7 +91,11 @@ pub enum QuiesceIntent {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::{IoResources, QuiesceIntent, QuiesceOutcome, ResourceOperationError, UnregisteredResource};
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+/// use soma_runtime::io_resources::lifecycle::QuiesceOutcome;
+/// use soma_runtime::io_resources::io_resources::ResourceOperationError;
+/// use soma_runtime::io_resources::io_resources::UnregisteredResource;
 ///
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -114,10 +122,12 @@ pub enum QuiesceOutcome {
 /// Retiring a still-borrowed root faults the resource instead of closing the descriptor:
 ///
 /// ```
-/// use soma_runtime::{
-///     IoResources, QuiesceIntent, ResourceFault, ResourceLifecycle, ResourceOperationError,
-///     UnregisteredResource,
-/// };
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+/// use soma_runtime::io_resources::lifecycle::ResourceFault;
+/// use soma_runtime::io_resources::lifecycle::ResourceLifecycle;
+/// use soma_runtime::io_resources::io_resources::ResourceOperationError;
+/// use soma_runtime::io_resources::io_resources::UnregisteredResource;
 ///
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -152,13 +162,17 @@ pub enum ResourceFault {
 /// A cancelled task's observed join records its failure on the retained resource:
 ///
 /// ```
-/// use soma_runtime::flow::IoTaskExit;
-/// use soma_runtime::{
-///     IoContext, IoResources, IoTaskKind, ResourceFault, ResourceLifecycle, TaskFailure,
-///     TaskMetadata, UnregisteredResource,
-/// };
+/// use soma_runtime::flow::core_flow_state::IoTaskExit;
+/// use soma_runtime::io_context::IoContext;
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::io_resources::io_resources::IoTaskKind;
+/// use soma_runtime::io_resources::lifecycle::ResourceFault;
+/// use soma_runtime::io_resources::lifecycle::ResourceLifecycle;
+/// use soma_runtime::io_resources::lifecycle::TaskFailure;
+/// use soma_runtime::io_resources::io_resources::TaskMetadata;
+/// use soma_runtime::io_resources::io_resources::UnregisteredResource;
 /// # use tokio::task::{JoinSet, LocalSet};
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(LocalSet::new().run_until(async {
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();

@@ -14,8 +14,10 @@
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
-use crate::runtime::witness::{Descriptor, Payload};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+
+use soma_runtime::witness::descriptor::Descriptor;
+use soma_runtime::witness::payload::Payload;
 
 /// One message serialized for the wire, owned by its peer's write queue alone.
 ///
@@ -66,7 +68,7 @@ impl EncodedPeerFrame {
     /// Accounts for a completed write, closing the descriptor on the first nonzero progress.
     /// Port of the frame accounting in `msgbuf_write()` and `msgbuf_drain()`.
     /// Excess progress is rejected before mutation; valid progress shortens witnessed bytes, not storage.
-    pub(crate) fn advance(&mut self, written: usize) -> std::result::Result<(), FrameProgressError> {
+    pub(crate) fn advance(&mut self, written: usize) -> Result<(), FrameProgressError> {
         if written
             > self
                 .remaining_bytes()

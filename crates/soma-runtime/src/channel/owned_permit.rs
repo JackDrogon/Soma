@@ -1,6 +1,6 @@
 use tokio::sync::mpsc;
 
-use super::Queued;
+use super::queued::Queued;
 use super::reservation::Reservation;
 use super::slot::{Carried, Slot};
 
@@ -9,10 +9,11 @@ use super::slot::{Carried, Slot};
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::channel::{OwnedPermit, bounded};
+/// use soma_runtime::channel::owned_permit::OwnedPermit;
+/// use soma_runtime::channel::sender::bounded;
 /// use tokio::sync::mpsc::error::TryRecvError;
 ///
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(async {
 /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
 /// let permit: OwnedPermit<Vec<u8>> = sender
@@ -46,9 +47,9 @@ impl<T: Queued> OwnedPermit<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::channel::bounded;
+    /// use soma_runtime::channel::sender::bounded;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
     /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
     /// let permit = sender

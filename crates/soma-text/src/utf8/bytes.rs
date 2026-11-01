@@ -10,7 +10,7 @@ pub(crate) const fn is_printable_ascii(byte: u8) -> bool {
 /// # Examples
 ///
 /// ```
-/// use soma_text::is_c_space;
+/// use soma_text::utf8::bytes::is_c_space;
 ///
 /// assert!(is_c_space(0x0b));
 /// assert!(is_c_space(b'\n'));

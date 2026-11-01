@@ -8,8 +8,8 @@
 | # | 问题 | 证据 |
 |---|---|---|
 | 1 | key 可被任意伪造：`GenerationalKey::from_parts` 是每个 key 类型上的公开 trait 方法 | 生产代码 0 处需要；测试 103 处伪造 key，56 处只为此导入 trait |
-| 2 | trait 暴露表示，编码各写一份：`model_key!` 打包成 `NonZeroU64`，`ResourceId` 存两个 `NonZeroU32`；`from_parts` 返回 `Option`，`insert` 里因此有三处 `.expect` | `src/kernel/model_key.rs`、`crates/soma-runtime/src/identity.rs` |
-| 3 | 第二事实源：`kernel::CompanionSlots` 自己再写一遍 `slot_index`，并 `(index + 1) as u32` | `src/kernel/companion_slots.rs:95,117` |
+| 2 | trait 暴露表示，编码各写一份：`model_key!` 打包成 `NonZeroU64`，`ResourceId` 存两个 `NonZeroU32`；`from_parts` 返回 `Option`，`insert` 里因此有三处 `.expect` | `crates/soma-kernel/src/model_key.rs`、`crates/soma-runtime/src/identity.rs` |
+| 3 | 第二事实源：`kernel::CompanionSlots` 自己再写一遍 `slot_index`，并 `(index + 1) as u32` | `crates/soma-kernel/src/companion_slots.rs:95,117` |
 | 4 | `insert` 每次线性扫描找可复用 slot，O(n) | `reusable_slot_index` |
 | 5 | 缺基本 API：没有 `len`、`is_empty`、`contains_key`、按 `(K, &V)` 遍历 | owner 用 `keys().count()`、先取 key 再 `get` |
 | 6 | 组合子链（`then_some(..).flatten()`、`and_then(..).is_some_and(..)`）违反仓库写法约定；测试只有 2 个 | `generational_slots.rs` |
@@ -78,7 +78,7 @@
 
 ## 4. 阶段
 
-lead 先改 manifest 与 feature；一个 flip 波三张卡（文件不相交）：S1 `crates/soma-slots/**`；S2 `src/kernel/**`、`crates/soma-runtime/**`；
+lead 先改 manifest 与 feature；一个 flip 波三张卡（文件不相交）：S1 `crates/soma-slots/**`；S2 `crates/soma-kernel/src/**`、`crates/soma-runtime/**`；
 S3 其余 `src/**`。收口：全量门禁、probe 基线对比、新审查者。
 
 ## 5. 消费方重写（第二波）
@@ -127,7 +127,7 @@ C 翻译留下的形状。lead 取证（同日）：
 不变：用户可见行为、对象析构顺序（按值时值在原来释放 `Box` 的同一位置析构；显式 `drop(file)` 等顺序语句保留）、slot 复用与遍历顺序、
 probe 报告、每个测试的断言与数值。
 
-执行：一个 flip 波三张卡，按文件不相交切分：T1 `src/kernel/owners/**` 与 `crates/soma-runtime/src/io_resources/**`；T2 `src/mux/**`；
+执行：一个 flip 波三张卡，按文件不相交切分：T1 `crates/soma-kernel/src/owners/**` 与 `crates/soma-runtime/src/io_resources/**`；T2 `crates/soma-mux/src/**`；
 T3 其余 `src/**` 与 `benches/**`。收口同第一波。
 
 ## 6. 对象身份只有 key（复审第 1 轮，2026-10-22）

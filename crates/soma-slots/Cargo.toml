@@ -11,10 +11,5 @@ publish = false
 path = "src/lib.rs"
 bench = false
 
-[features]
-# `KeyData::from_parts` for other crates' test fixtures; only dev-dependencies enable it, so production code cannot
-# forge a key.
-test-support = []
-
 [lints]
 workspace = true

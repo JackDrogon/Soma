@@ -11,23 +11,25 @@
 //!
 //! Model owners retain endpoints through close completion. Creation
 //! records the descriptor; owner lifecycle pumps open it with the role's resources and ready queue.
-#![allow(unsafe_code)]
+#![allow(unsafe_code, reason = "audited OS boundary; every unsafe block carries `// SAFETY:`")]
 
 use std::fmt::{self, Debug, Formatter};
-use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker, ready};
+use std::{io, mem};
 
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::io as rustix_io;
 
-use crate::flow::{IoFailure, ResourceEpoch};
-use crate::witness::Descriptor;
-use crate::{
-    EndpointReadyQueue, IoResources, PollableTaskResource, QuiesceIntent, QuiesceOutcome, ResourceLifecycle,
-    ResourceOperationError, UnregisteredResource,
+use crate::flow::write_protocol::{IoFailure, ResourceEpoch};
+use crate::io_resources::io_resources::{
+    IoResources, PollableTaskResource, ResourceOperationError, UnregisteredResource,
 };
-use crate::{READ_QUANTUM, StreamTerminalCause};
+use crate::io_resources::lifecycle::{QuiesceIntent, QuiesceOutcome, ResourceLifecycle};
+use crate::io_terminal::{READ_QUANTUM, StreamTerminalCause};
+use crate::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
+use crate::witness::descriptor::Descriptor;
 
 /// What servicing an endpoint reports to its owner.
 ///
@@ -36,11 +38,14 @@ use crate::{READ_QUANTUM, StreamTerminalCause};
 /// A readable peer reports raw input without interpreting it:
 ///
 /// ```
-/// use soma_runtime::{EndpointEvent, EndpointReadyQueue, IoResources, NativeEndpoint};
 /// use std::io::Write;
 /// use std::sync::Arc;
 ///
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
+/// use soma_runtime::native_endpoint::native_endpoint::{EndpointEvent, NativeEndpoint};
+///
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(async {
 /// # let mut resources = IoResources::default();
 /// # let ready = Arc::new(EndpointReadyQueue::default());
@@ -90,7 +95,8 @@ pub enum EndpointEvent {
 /// Finishing a close before it has begun returns a protocol error without taking the descriptor:
 ///
 /// ```
-/// use soma_runtime::{EndpointCloseError, IoResources, NativeEndpoint};
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::native_endpoint::native_endpoint::{EndpointCloseError, NativeEndpoint};
 ///
 /// # let mut resources = IoResources::default();
 /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -179,10 +185,13 @@ struct OpenEndpoint {
 /// Output may be queued before admission; closing without service does not flush it:
 ///
 /// ```
-/// use soma_runtime::{EndpointReadyQueue, IoResources, NativeEndpoint};
 /// use std::sync::Arc;
 ///
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
+/// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+///
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # let _context = runtime.enter();
 /// let mut resources = IoResources::default();
 /// let ready = Arc::new(EndpointReadyQueue::default());
@@ -267,7 +276,7 @@ impl NativeEndpoint {
     /// Buffered input remains raw bytes, including NUL and invalid UTF-8:
     ///
     /// ```
-    /// use soma_runtime::NativeEndpoint;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     ///
     /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut endpoint = NativeEndpoint::create(ours.into(), true, true);
@@ -288,7 +297,7 @@ impl NativeEndpoint {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::NativeEndpoint;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     ///
     /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut endpoint = NativeEndpoint::create(ours.into(), true, true);
@@ -309,7 +318,7 @@ impl NativeEndpoint {
     /// assert_eq!(endpoint.ingress(), b"line\ntail");
     /// ```
     pub fn take_ingress(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.ingress)
+        mem::take(&mut self.ingress)
     }
 
     /// Return the unconsumed parser buffer after `take_ingress`, retaining its allocation.
@@ -318,7 +327,7 @@ impl NativeEndpoint {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::NativeEndpoint;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     ///
     /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut endpoint = NativeEndpoint::create(ours.into(), true, true);
@@ -348,7 +357,7 @@ impl NativeEndpoint {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::NativeEndpoint;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     ///
     /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut endpoint = NativeEndpoint::create(ours.into(), true, true);
@@ -376,7 +385,7 @@ impl NativeEndpoint {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::NativeEndpoint;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     ///
     /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut endpoint = NativeEndpoint::create(ours.into(), true, true);
@@ -414,12 +423,14 @@ impl NativeEndpoint {
     /// EOF stops service but leaves unread input and the resource root for the owner to close:
     ///
     /// ```
-    /// use soma_runtime::{
-    ///     EndpointEvent, EndpointReadyQueue, IoResources, NativeEndpoint, StreamTerminalCause,
-    /// };
     /// use std::sync::Arc;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_terminal::StreamTerminalCause;
+    /// use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
+    /// use soma_runtime::native_endpoint::native_endpoint::{EndpointEvent, NativeEndpoint};
+    ///
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
     /// # let mut resources = IoResources::default();
     /// # let ready = Arc::new(EndpointReadyQueue::default());
@@ -464,8 +475,10 @@ impl NativeEndpoint {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, NativeEndpoint};
     /// use std::os::fd::AsRawFd;
+    ///
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     ///
     /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// let original = ours.as_raw_fd();
@@ -511,7 +524,7 @@ impl NativeEndpoint {
     ///
     /// ```
     /// use rustix::fs::{OFlags, fcntl_getfl};
-    /// use soma_runtime::NativeEndpoint;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     ///
     /// let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// let flags = fcntl_getfl(&ours).unwrap();
@@ -559,10 +572,13 @@ impl NativeEndpoint {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{EndpointReadyQueue, IoResources, NativeEndpoint};
     /// use std::sync::Arc;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+    ///
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// # let mut resources = IoResources::default();
     /// # let ready = Arc::new(EndpointReadyQueue::default());
@@ -585,7 +601,7 @@ impl NativeEndpoint {
         }
         let EndpointState::Pending {
             fd,
-        } = std::mem::replace(
+        } = mem::replace(
             &mut self.state,
             EndpointState::Failed {
                 retained: None,
@@ -640,9 +656,10 @@ impl NativeEndpoint {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, NativeEndpoint};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// # let mut resources = IoResources::default();
     /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -676,9 +693,10 @@ impl NativeEndpoint {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, NativeEndpoint};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// # let mut resources = IoResources::default();
     /// # let ready = std::sync::Arc::default();
@@ -706,7 +724,8 @@ impl NativeEndpoint {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, NativeEndpoint};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     ///
     /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut endpoint = NativeEndpoint::create(ours.into(), true, false);
@@ -745,10 +764,13 @@ impl NativeEndpoint {
     /// Requesting writability without output earns one zero-byte progress event:
     ///
     /// ```
-    /// use soma_runtime::{EndpointEvent, EndpointReadyQueue, IoResources, NativeEndpoint};
     /// use std::sync::Arc;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
+    /// use soma_runtime::native_endpoint::native_endpoint::{EndpointEvent, NativeEndpoint};
+    ///
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
     /// # let mut resources = IoResources::default();
     /// # let ready = Arc::new(EndpointReadyQueue::default());
@@ -808,7 +830,7 @@ impl NativeEndpoint {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::NativeEndpoint;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     ///
     /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut endpoint = NativeEndpoint::create(ours.into(), true, true);
@@ -833,8 +855,8 @@ impl NativeEndpoint {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::NativeEndpoint;
-    /// use soma_runtime::census::ResourceCensus;
+    /// use soma_runtime::census::resource_census::ResourceCensus;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     ///
     /// # let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// let mut endpoint = NativeEndpoint::create(ours.into(), true, true);
@@ -850,7 +872,7 @@ impl NativeEndpoint {
     /// assert_eq!(snapshot.faults, 0);
     /// ```
     #[cfg(soma_internal_resource_probe)]
-    pub fn census(&self, census: &mut crate::census::ResourceCensus) {
+    pub fn census(&self, census: &mut crate::census::resource_census::ResourceCensus) {
         census.add_payload(
             self.outgoing
                 .pending()
@@ -876,10 +898,13 @@ impl NativeEndpoint {
     /// Re-enabling an idle endpoint queues work without a new reactor edge:
     ///
     /// ```
-    /// use soma_runtime::{EndpointReadyQueue, IoResources, NativeEndpoint};
     /// use std::sync::Arc;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+    ///
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// # let mut resources = IoResources::default();
     /// # let ready = Arc::new(EndpointReadyQueue::default());
@@ -898,7 +923,7 @@ impl NativeEndpoint {
     /// # NativeEndpoint::begin_close_set(&mut resources, &mut [&mut endpoint]).unwrap();
     /// ```
     pub fn set_read_enabled(&mut self, enabled: bool) {
-        let was_enabled = std::mem::replace(&mut self.read_enabled, enabled);
+        let was_enabled = mem::replace(&mut self.read_enabled, enabled);
         // Readiness that is already set raises no new edge, so the read this
         // permits must be asked for here or it could wait forever.
         if enabled
@@ -936,11 +961,14 @@ impl NativeEndpoint {
     /// The owner waits for queued readiness, then services one turn and observes physical write progress:
     ///
     /// ```
-    /// use soma_runtime::{EndpointEvent, EndpointReadyQueue, IoResources, NativeEndpoint};
     /// use std::io::Read;
     /// use std::sync::Arc;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
+    /// use soma_runtime::native_endpoint::native_endpoint::{EndpointEvent, NativeEndpoint};
+    ///
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
     /// # let mut resources = IoResources::default();
     /// # let ready = Arc::new(EndpointReadyQueue::default());
@@ -1063,7 +1091,7 @@ impl NativeEndpoint {
             }
             // A PTY master reports its slave's last close as EIO once the tail
             // has been read.
-            Poll::Ready(Err(error)) if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => {
+            Poll::Ready(Err(error)) if error.raw_os_error() == Some(rustix_io::Errno::IO.raw_os_error()) => {
                 Some(self.stop(StreamTerminalCause::Eof))
             }
             Poll::Ready(Err(error)) => Some(self.stop(StreamTerminalCause::from_error(&error))),
@@ -1089,10 +1117,7 @@ impl NativeEndpoint {
 
     /// Retire any root retained by failed admission, then mark the endpoint closed.
     /// Cleanup errors leave the failed state intact for retry; other states are unchanged.
-    fn try_close_open_failure(
-        &mut self,
-        resources: &mut IoResources,
-    ) -> std::result::Result<(), EndpointCloseError> {
+    fn try_close_open_failure(&mut self, resources: &mut IoResources) -> Result<(), EndpointCloseError> {
         let EndpointState::Failed {
             retained,
         } = self.state
@@ -1119,10 +1144,12 @@ impl NativeEndpoint {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, NativeEndpoint};
     /// use std::io::Read;
     ///
-    /// let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+    ///
+    /// let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// let _context = runtime.enter();
     /// let mut resources = IoResources::default();
     /// let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -1147,7 +1174,7 @@ impl NativeEndpoint {
     pub fn begin_close_set(
         resources: &mut IoResources,
         endpoints: &mut [&mut Self],
-    ) -> std::result::Result<(), EndpointCloseError> {
+    ) -> Result<(), EndpointCloseError> {
         for (index, owner) in endpoints
             .iter()
             .enumerate()
@@ -1172,7 +1199,7 @@ impl NativeEndpoint {
 
         for endpoint in endpoints.iter_mut() {
             let state = &mut endpoint.state;
-            *state = match std::mem::replace(state, EndpointState::Closed) {
+            *state = match mem::replace(state, EndpointState::Closed) {
                 EndpointState::Pending {
                     ..
                 } => EndpointState::Closed,
@@ -1195,9 +1222,10 @@ impl NativeEndpoint {
     /// Only a close that `begin_close_set` started can be finished here; finishing a closed one again is a no-op:
     ///
     /// ```
-    /// use soma_runtime::{EndpointCloseError, IoResources, NativeEndpoint};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::native_endpoint::native_endpoint::{EndpointCloseError, NativeEndpoint};
     ///
-    /// let runtime = soma_runtime::build_current_thread().unwrap();
+    /// let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// let _context = runtime.enter();
     /// let mut resources = IoResources::default();
     /// let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -1214,7 +1242,7 @@ impl NativeEndpoint {
     pub fn poll_close_set(
         resources: &mut IoResources,
         endpoints: &mut [&mut Self],
-    ) -> std::result::Result<(), EndpointCloseError> {
+    ) -> Result<(), EndpointCloseError> {
         for endpoint in endpoints.iter_mut() {
             endpoint.try_close_open_failure(resources)?;
             match endpoint.state {
@@ -1251,7 +1279,7 @@ impl OpenEndpoint {
         loop {
             let mut ready = ready!(registration.poll_write_ready(context))?;
             let attempt = ready.try_io(|descriptor| {
-                let written = rustix::io::write(descriptor.get_ref(), bytes)?;
+                let written = rustix_io::write(descriptor.get_ref(), bytes)?;
                 if written == 0 {
                     return Err(io::Error::new(io::ErrorKind::WriteZero, "endpoint write made no progress"));
                 }
@@ -1285,7 +1313,7 @@ impl OpenEndpoint {
             ingress.reserve(READ_QUANTUM);
             let attempt = ready.try_io(|descriptor| {
                 let spare = &mut ingress.spare_capacity_mut()[..READ_QUANTUM];
-                let (filled, _) = rustix::io::read(descriptor.get_ref(), spare)?;
+                let (filled, _) = rustix_io::read(descriptor.get_ref(), spare)?;
                 let read = filled.len();
                 // SAFETY: the kernel initialised the first `read` bytes of the
                 // spare capacity, which is exactly the range the length now covers.
@@ -1307,10 +1335,7 @@ impl OpenEndpoint {
 /// Retire the root `source` names, which this endpoint no longer holds a registration on.
 /// Already closed roots succeed; a different epoch, incompatible lifecycle, pending barrier,
 /// or outstanding borrower fails. Faulted roots use explicit failed-resource cleanup.
-fn retire_root(
-    resources: &mut IoResources,
-    source: ResourceEpoch,
-) -> std::result::Result<(), EndpointCloseError> {
+fn retire_root(resources: &mut IoResources, source: ResourceEpoch) -> Result<(), EndpointCloseError> {
     let resource = source.resource();
     let lifecycle = resources.lifecycle(resource)?;
     if lifecycle == ResourceLifecycle::Closed {
@@ -1335,21 +1360,26 @@ fn retire_root(
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support;
-    use crate::test_support::EndpointHarness;
-    use soma_test_harness::run_isolated_child;
     use std::fs::File;
     use std::io::{self, Read, Write};
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
+    use rustix::io as rustix_io;
+    use rustix::net::sockopt;
+    use soma_test_harness::child_test::run_isolated_child;
+    use soma_test_harness::local_runtime;
     use tokio::time::timeout;
 
     use super::*;
     use crate::identity::ResourceId;
+    use crate::test_fixtures;
+    use crate::test_fixtures::EndpointHarness;
     #[cfg(soma_internal_resource_probe)]
-    use crate::witness::{LiveCounts, live_counts};
+    use crate::witness::ledger::LiveCounts;
+    #[cfg(soma_internal_resource_probe)]
+    use crate::witness::ledger::live_counts;
 
     const CLOSE_PROTOCOL_CHILD_ENV: &str = "SOMA_WP7_ENDPOINT_CLOSE_CHILD";
     const CLOSE_PROTOCOL_CHILD_TEST: &str =
@@ -1501,11 +1531,12 @@ mod tests {
 
     #[test]
     fn close_protocol_pending_barriers_and_failures_child() -> io::Result<()> {
-        if std::env::var_os(CLOSE_PROTOCOL_CHILD_ENV).is_none() {
+        use std::env;
+        if env::var_os(CLOSE_PROTOCOL_CHILD_ENV).is_none() {
             return Ok(());
         }
 
-        test_support::run_local(|| async {
+        local_runtime::run_local(|| async {
             let mut driver = EndpointHarness::start()?;
             #[cfg(soma_internal_resource_probe)]
             let baseline = descriptor_counts(live_counts());
@@ -1713,13 +1744,14 @@ mod tests {
 
     #[test]
     fn open_admission_rollback_and_retry_child() -> io::Result<()> {
-        if std::env::var_os(OPEN_ADMISSION_CHILD_ENV).is_none() {
+        use std::env;
+        if env::var_os(OPEN_ADMISSION_CHILD_ENV).is_none() {
             return Ok(());
         }
 
         const RETRY_PROBE: &[u8] = b"native endpoint retry";
 
-        test_support::run_local(|| async {
+        local_runtime::run_local(|| async {
             let mut driver = EndpointHarness::start()?;
             #[cfg(soma_internal_resource_probe)]
             let baseline = descriptor_counts(live_counts());
@@ -1776,11 +1808,12 @@ mod tests {
 
     #[test]
     fn fused_io_child() -> io::Result<()> {
-        if std::env::var_os(FUSED_IO_CHILD_ENV).is_none() {
+        use std::env;
+        if env::var_os(FUSED_IO_CHILD_ENV).is_none() {
             return Ok(());
         }
 
-        test_support::run_local(|| async {
+        local_runtime::run_local(|| async {
             let mut driver = EndpointHarness::start()?;
             #[cfg(soma_internal_resource_probe)]
             let baseline = descriptor_counts(live_counts());
@@ -1815,9 +1848,9 @@ mod tests {
     async fn a_read_waits_for_its_owner_and_eof_follows_the_tail(
         driver: &mut EndpointHarness,
     ) -> io::Result<()> {
-        let (master, slave) = test_support::open_pty()?;
+        let (master, slave) = test_fixtures::open_pty()?;
         let mut slave = File::from(slave);
-        let mut endpoint = test_support::pending_endpoint(master, true, true);
+        let mut endpoint = test_fixtures::pending_endpoint(master, true, true);
         let mut io = driver.io_context();
         let (resources, ready) = io
             .io()
@@ -1952,7 +1985,7 @@ mod tests {
     /// draining its side is what resumes the output, byte for byte.
     async fn writes_report_progress_and_wait_for_readiness(driver: &mut EndpointHarness) -> io::Result<()> {
         let (stream, mut peer) = UnixStream::pair()?;
-        rustix::net::sockopt::set_socket_send_buffer_size(&stream, 4096)?;
+        sockopt::set_socket_send_buffer_size(&stream, 4096)?;
         let mut endpoint = open_endpoint(driver, stream);
         let payload: Vec<u8> = (0..64 * 1024)
             .map(|index| (index * 31 % 251) as u8)
@@ -2030,10 +2063,10 @@ mod tests {
         let (reader, writer) = pipe_with(PipeFlags::NONBLOCK)?;
         fcntl_setpipe_size(&writer, 4096)?;
         let mut filled = 0;
-        while let Ok(written) = rustix::io::write(&writer, &[b'f'; 512]) {
+        while let Ok(written) = rustix_io::write(&writer, &[b'f'; 512]) {
             filled += written;
         }
-        let mut endpoint = test_support::pending_endpoint(writer, false, true);
+        let mut endpoint = test_fixtures::pending_endpoint(writer, false, true);
         let mut io = driver.io_context();
         let (resources, ready) = io
             .io()
@@ -2048,7 +2081,7 @@ mod tests {
         }
 
         let mut drained = vec![0; filled];
-        assert_eq!(rustix::io::read(&reader, &mut drained)?, filled);
+        assert_eq!(rustix_io::read(&reader, &mut drained)?, filled);
         assert_eq!(
             next_events(driver, &mut endpoint).await?,
             [EndpointEvent::WriteProgress {
@@ -2079,7 +2112,7 @@ mod tests {
 
         let (reader, writer) = pipe_with(PipeFlags::NONBLOCK)?;
         fcntl_setpipe_size(&writer, 4096)?;
-        let mut endpoint = test_support::pending_endpoint(writer, false, true);
+        let mut endpoint = test_fixtures::pending_endpoint(writer, false, true);
         let mut io = driver.io_context();
         let (resources, ready) = io
             .io()
@@ -2095,7 +2128,7 @@ mod tests {
         assert!(stays_idle(driver).await, "a short write queued the endpoint again instead of waiting");
 
         let mut drained = vec![0; 4096];
-        assert_eq!(rustix::io::read(&reader, &mut drained)?, 4096);
+        assert_eq!(rustix_io::read(&reader, &mut drained)?, 4096);
         assert_eq!(
             next_events(driver, &mut endpoint).await?,
             [EndpointEvent::WriteProgress {
@@ -2123,10 +2156,11 @@ mod tests {
         /// Given a blocking descriptor, when made an endpoint, then only NONBLOCK changes and fd flags survive.
         #[test]
         fn creation_preserves_status_and_descriptor_flags() {
+            use rustix::io;
             // Given
             let (stream, _peer) = UnixStream::pair().expect("endpoint socket");
-            let status = rustix::fs::fcntl_getfl(&stream).expect("initial status flags");
-            let descriptor_flags = rustix::io::fcntl_getfd(&stream).expect("initial descriptor flags");
+            let status = fcntl_getfl(&stream).expect("initial status flags");
+            let descriptor_flags = io::fcntl_getfd(&stream).expect("initial descriptor flags");
             // When
             let endpoint = NativeEndpoint::create(stream.into(), true, true);
             let descriptor = endpoint
@@ -2134,12 +2168,12 @@ mod tests {
                 .expect("pending endpoint descriptor");
             // Then
             assert_eq!(
-                rustix::fs::fcntl_getfl(descriptor).expect("endpoint status flags"),
-                status | rustix::fs::OFlags::NONBLOCK,
+                fcntl_getfl(descriptor).expect("endpoint status flags"),
+                status | OFlags::NONBLOCK,
                 "endpoint changed unrelated status flags"
             );
             assert_eq!(
-                rustix::io::fcntl_getfd(descriptor).expect("endpoint descriptor flags"),
+                io::fcntl_getfd(descriptor).expect("endpoint descriptor flags"),
                 descriptor_flags,
                 "endpoint changed close-on-exec"
             );
@@ -2175,7 +2209,7 @@ mod tests {
         /// Given binary input with a consumed prefix, when its peer closes, then EOF preserves the unread tail.
         #[test]
         fn eof_keeps_the_unread_binary_tail_and_rejects_new_writes() -> io::Result<()> {
-            test_support::run_local(|| async {
+            local_runtime::run_local(|| async {
                 // Given
                 let mut driver = EndpointHarness::start()?;
                 let (stream, mut peer) = UnixStream::pair()?;

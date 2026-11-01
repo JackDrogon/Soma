@@ -5,18 +5,22 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker, ready};
 
-use crate::runtime::CoreStream;
-use crate::runtime::EndpointReadyQueue;
-use crate::runtime::flow::ResourceEpoch;
-use crate::runtime::witness::{Descriptor, Payload};
+use rustix::io as rustix_io;
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer,
     SendAncillaryMessage, SendFlags, Shutdown, recvmsg, sendmsg, shutdown,
 };
+use soma_runtime::flow::write_protocol::ResourceEpoch;
+use soma_runtime::io_resources::io_resources::CoreStream;
+use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
+use soma_runtime::witness::descriptor::Descriptor;
+use soma_runtime::witness::payload::Payload;
 use tokio::io::Interest;
 
-use super::PeerMessage;
-use super::{EncodeError, EncodedPeerFrame, PeerMessageCodec, ReceivedDescriptors};
+use super::codec::{EncodeError, PeerMessageCodec};
+use super::encoded_peer_frame::EncodedPeerFrame;
+use super::peer_message::PeerMessage;
+use super::received_descriptors::ReceivedDescriptors;
 
 /// What one read attempt on a peer socket found.
 ///
@@ -25,10 +29,11 @@ use super::{EncodeError, EncodedPeerFrame, PeerMessageCodec, ReceivedDescriptors
 /// An idle socket is not EOF; closing the other end eventually is:
 ///
 /// ```
-/// use soma_tmux_transport::{PeerRead, Peers};
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// use soma_tmux_transport::peer_link::PeerRead;
+/// use soma_tmux_transport::peers::Peers;
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(async {
-/// # let mut resources = soma_runtime::IoResources::default();
+/// # let mut resources = soma_runtime::io_resources::io_resources::IoResources::default();
 /// # let mut peers = Peers::new(std::sync::Arc::default());
 /// # let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let sender = peers.add_peer_fd(ours.into(), &mut resources).unwrap();
@@ -161,7 +166,7 @@ impl PeerLink {
     /// Encode `message` onto the write queue (upstream `imsg_compose`) and ask
     /// for the write.
     /// Encoding failure returns the original message, including its descriptor, without queuing it.
-    pub(crate) fn queue(&mut self, message: PeerMessage) -> std::result::Result<(), EncodeError> {
+    pub(crate) fn queue(&mut self, message: PeerMessage) -> Result<(), EncodeError> {
         self.outgoing
             .push(
                 self.codec
@@ -478,8 +483,8 @@ impl PeerSocket {
     }
 
     /// ENOBUFS becomes `WouldBlock` so readiness is retried; every other error keeps its raw code.
-    fn retryable_error(error: rustix::io::Errno) -> io::Error {
-        if error == rustix::io::Errno::NOBUFS {
+    fn retryable_error(error: rustix_io::Errno) -> io::Error {
+        if error == rustix_io::Errno::NOBUFS {
             io::ErrorKind::WouldBlock.into()
         } else {
             error.into()
@@ -589,16 +594,16 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream as StdUnixStream;
 
+    use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+    use soma_runtime::runtime_startup::build_current_thread;
+    #[cfg(soma_internal_resource_probe)]
+    use soma_runtime::witness::ledger::live_counts;
+    use soma_tmux_ipc::frame::{FrameHeader, IMSG_FD_MARK, WIRE_HEADER_LEN};
     use tokio::net::UnixStream;
     use tokio::task::LocalSet;
     use tokio::time::{Duration, timeout};
 
     use super::*;
-    use crate::runtime::build_current_thread;
-    #[cfg(soma_internal_resource_probe)]
-    use crate::runtime::test_support::live_counts;
-    use crate::runtime::{IoResources, UnregisteredResource};
-    use soma_tmux_ipc::{FrameHeader, IMSG_FD_MARK, WIRE_HEADER_LEN};
 
     const RESET_CHILD_ENV: &str = "SOMA_WP8_PEER_RESET_CHILD";
     const RESET_CHILD_TEST: &str = "peer_link::tests::real_socketpair_tail_precedes_reset_child";
@@ -609,23 +614,24 @@ mod tests {
         /// Given a socket boundary error, when converted, then only ENOBUFS loses its raw code to request a retry.
         #[test]
         fn buffer_exhaustion_retries_and_other_errors_keep_their_codes() {
+            use rustix::io as rustix_io;
             // Given
             let cases = [
-                (rustix::io::Errno::NOBUFS, io::ErrorKind::WouldBlock, None),
+                (rustix_io::Errno::NOBUFS, io::ErrorKind::WouldBlock, None),
                 (
-                    rustix::io::Errno::AGAIN,
+                    rustix_io::Errno::AGAIN,
                     io::ErrorKind::WouldBlock,
-                    Some(rustix::io::Errno::AGAIN.raw_os_error()),
+                    Some(rustix_io::Errno::AGAIN.raw_os_error()),
                 ),
                 (
-                    rustix::io::Errno::INTR,
+                    rustix_io::Errno::INTR,
                     io::ErrorKind::Interrupted,
-                    Some(rustix::io::Errno::INTR.raw_os_error()),
+                    Some(rustix_io::Errno::INTR.raw_os_error()),
                 ),
                 (
-                    rustix::io::Errno::CONNRESET,
+                    rustix_io::Errno::CONNRESET,
                     io::ErrorKind::ConnectionReset,
-                    Some(rustix::io::Errno::CONNRESET.raw_os_error()),
+                    Some(rustix_io::Errno::CONNRESET.raw_os_error()),
                 ),
             ];
             for (boundary_error, kind, raw) in cases {
@@ -976,10 +982,12 @@ mod tests {
 
     #[test]
     fn real_socketpair_gathered_writes_keep_bytes_order_and_descriptors() {
+        use rustix::net::sockopt;
+        use tokio::task;
         run_local(|| async {
             let (stream, peer) = StdUnixStream::pair().expect("failed to create socketpair");
             // A small send buffer forces writes to stop inside frames.
-            rustix::net::sockopt::set_socket_send_buffer_size(&stream, 4096).unwrap();
+            sockopt::set_socket_send_buffer_size(&stream, 4096).unwrap();
             let mut fused = fuse(stream);
 
             // Queue every frame before the first write, so writes gather them.
@@ -1018,7 +1026,7 @@ mod tests {
                             .expect("peer write failed");
                     }
                     let Some((bytes, descriptors)) = plain_recv(&peer) else {
-                        tokio::task::yield_now().await;
+                        task::yield_now().await;
                         continue;
                     };
                     let range = received.len()..received.len() + bytes.len();
@@ -1218,9 +1226,10 @@ mod tests {
     /// turns for every chunk it drains.
     #[test]
     fn a_short_write_waits_for_the_reader() {
+        use rustix::net::sockopt;
         run_local(|| async {
             let (stream, mut peer) = StdUnixStream::pair().expect("failed to create socketpair");
-            rustix::net::sockopt::set_socket_send_buffer_size(&stream, 4096).unwrap();
+            sockopt::set_socket_send_buffer_size(&stream, 4096).unwrap();
             let mut fused = fuse(stream);
             let payload = vec![b's'; 8 * 1024];
             for message_type in 61..65 {
@@ -1265,12 +1274,16 @@ mod tests {
 
     #[test]
     fn real_socketpair_tail_precedes_reset_runs_in_bwrap() {
-        soma_test_harness::run_isolated_child(RESET_CHILD_ENV, RESET_CHILD_TEST);
+        use soma_test_harness::child_test;
+        child_test::run_isolated_child(RESET_CHILD_ENV, RESET_CHILD_TEST);
     }
 
     #[test]
     fn real_socketpair_tail_precedes_reset_child() {
-        if std::env::var_os(RESET_CHILD_ENV).is_none() {
+        use std::env;
+
+        use rustix::io as rustix_io;
+        if env::var_os(RESET_CHILD_ENV).is_none() {
             return;
         }
 
@@ -1322,7 +1335,7 @@ mod tests {
                 }
             };
             assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
-            assert_eq!(error.raw_os_error(), Some(rustix::io::Errno::CONNRESET.raw_os_error()));
+            assert_eq!(error.raw_os_error(), Some(rustix_io::Errno::CONNRESET.raw_os_error()));
         });
     }
 
@@ -1557,6 +1570,7 @@ mod tests {
     /// the frames still arrive whole and in order.
     #[test]
     fn a_full_read_grows_the_receive_buffer_for_the_next_read() {
+        use std::iter;
         run_local(|| async {
             let (stream, mut peer) = StdUnixStream::pair().expect("failed to create socketpair");
             let mut fused = fuse(stream);
@@ -1610,7 +1624,7 @@ mod tests {
                 RECV_BUFFER_LEN
             );
 
-            let expected: Vec<u32> = std::iter::once(1)
+            let expected: Vec<u32> = iter::once(1)
                 .chain(frames)
                 .collect();
             assert_eq!(received, expected, "frames were lost or reordered");

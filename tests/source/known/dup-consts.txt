@@ -1,8 +1,0 @@
-# Seeded 2026-10-03 at b12-final-green, before batch B15 of plans/rust-idiom-migration.md: C2Rust copied each C
-# `#define` into every file that used it. B15 kept one typed definition per concept (bitflags/enum/const at the owning
-# module) and emptied this list; a homonym naming a different concept may stay only under a `#` reason.
-# docs/runtime-extraction-design.md §3.5: the role's required census table lives in app; runtime cannot see app, so its own
-# census and proof tests keep a test mirror with the same names and order (proof coverage text unchanged), like
-# tests/e2e/resource_contract.py does on the Python side.
-src/app/driver.rs	OWNER_FAMILIES
-crates/soma-runtime/src/test_support.rs	OWNER_FAMILIES

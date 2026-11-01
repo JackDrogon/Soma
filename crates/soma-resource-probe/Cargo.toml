@@ -1,0 +1,21 @@
+[package]
+name = "soma-resource-probe"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Unit tests run in this crate's own lib target (docs/test-placement-design.md).
+[lib]
+path = "src/lib.rs"
+bench = false
+
+# Only the recording build reads the runtime census; ordinary builds compile the empty twin and link nothing.
+[target.'cfg(soma_internal_resource_probe)'.dependencies]
+soma-runtime.workspace = true
+
+[target.'cfg(soma_internal_resource_probe)'.dev-dependencies]
+soma-test-harness.workspace = true
+
+[lints]
+workspace = true

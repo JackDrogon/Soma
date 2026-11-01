@@ -7,13 +7,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-mod frame;
+pub mod frame;
 pub mod message;
-mod message_type;
-mod outgoing;
-mod payload;
-
-pub use frame::{FrameHeader, IMSG_FD_MARK, MAX_IMSGSIZE, MAX_PAYLOAD_LEN, MalformedLength, WIRE_HEADER_LEN};
-pub use message_type::{MessageType, PROTOCOL_VERSION};
-pub use outgoing::Outgoing;
-pub use payload::PayloadError;
+pub mod message_type;
+pub mod outgoing;
+pub mod payload;

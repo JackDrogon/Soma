@@ -1,6 +1,7 @@
 //! Encoded messages whose type and payload can only be paired by this protocol crate.
 
-use crate::{MAX_PAYLOAD_LEN, MessageType};
+use crate::frame::MAX_PAYLOAD_LEN;
+use crate::message_type::MessageType;
 
 /// One message ready for transport; only this crate's message encoders can construct it.
 ///
@@ -9,8 +10,9 @@ use crate::{MAX_PAYLOAD_LEN, MessageType};
 /// A transport frames an `Outgoing` by encoding a header for its type and payload length:
 ///
 /// ```
-/// use soma_tmux_ipc::message::Command;
-/// use soma_tmux_ipc::{FrameHeader, MessageType};
+/// use soma_tmux_ipc::frame::FrameHeader;
+/// use soma_tmux_ipc::message::command::Command;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let message = Command::encode(&[b"list-sessions"]).unwrap();
 /// assert!(message.fits());
@@ -46,8 +48,8 @@ impl Outgoing {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Resize;
+    /// use soma_tmux_ipc::message::lifecycle::Resize;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(
     ///     Resize
@@ -65,7 +67,8 @@ impl Outgoing {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::message::{Command, Resize};
+    /// use soma_tmux_ipc::message::command::Command;
+    /// use soma_tmux_ipc::message::lifecycle::Resize;
     ///
     /// assert!(
     ///     Resize
@@ -92,8 +95,8 @@ impl Outgoing {
     /// A command can encode beyond one frame; the sender checks `fits` before sending it:
     ///
     /// ```
-    /// use soma_tmux_ipc::MAX_PAYLOAD_LEN;
-    /// use soma_tmux_ipc::message::Command;
+    /// use soma_tmux_ipc::frame::MAX_PAYLOAD_LEN;
+    /// use soma_tmux_ipc::message::command::Command;
     ///
     /// let word = vec![b'x'; MAX_PAYLOAD_LEN];
     /// let message = Command::encode(&[&word]).unwrap();

@@ -27,21 +27,38 @@
 //! - `usdt-probes` — compiles the USDT provider in `trace`; ordinary builds have no probes.
 //! - `--cfg soma_internal_resource_probe` — compiles the lifetime witness ledger and the resource `census`
 //!   (diagnostics only); ordinary builds get zero-sized twins with the same signatures.
-//! - `test-support` — compiles `test_support`, the fixtures other crates' unit tests use. Only dev-dependencies
-//!   enable it, so it never reaches the product binary.
+//!
+//! [`IoResources`]: io_resources::io_resources::IoResources
+//! [`ResourceLifecycle`]: io_resources::lifecycle::ResourceLifecycle
+//! [`TaskMetadata`]: io_resources::io_resources::TaskMetadata
+//! [`FdLease`]: io_resources::fd_lease::FdLease
+//! [`QuiescingLease`]: io_resources::io_resources::QuiescingLease
+//! [`IoContext`]: io_context::IoContext
+//! [`IoContext::try_spawn_io_task`]: io_context::IoContext::try_spawn_io_task
+//! [`NativeEndpoint`]: native_endpoint::native_endpoint::NativeEndpoint
+//! [`NativeEndpoint::begin_close_set`]: native_endpoint::native_endpoint::NativeEndpoint::begin_close_set
+//! [`NativeEndpoint::poll_close_set`]: native_endpoint::native_endpoint::NativeEndpoint::poll_close_set
+//! [`EndpointReadyQueue`]: native_endpoint::endpoint_ready_queue::EndpointReadyQueue
+//! [`Deadlines`]: deadlines::Deadlines
+//! [`TimerKind`]: deadlines::TimerKind
+//! [`SignalReceivers`]: signal::SignalReceivers
+//! [`BootstrapSignals`]: bootstrap_signals::BootstrapSignals
+//! [`TurnClock`]: turn_clock::TurnClock
 
 #![warn(missing_docs)]
 
-mod native_endpoint;
+/// Native bidirectional endpoints fused into the role's turn, and their ready queue.
+pub mod native_endpoint;
 
-mod bootstrap_signals;
+pub mod bootstrap_signals;
 pub mod buffer;
 /// Native resource accounting for the internal diagnostic probe.
 #[cfg(soma_internal_resource_probe)]
 pub mod census;
 /// Bounded owner channels that report their own slots and queued payload.
 pub mod channel;
-mod deadlines;
+/// Deadline records keyed by owner and timer kind, popped in due order with owner-assigned ranks.
+pub mod deadlines;
 /// Safe-point reclamation queue: values freed only at a turn boundary, never inside a callback.
 pub mod deferred_frees;
 /// Descriptor classification: pollable descriptors go through the reactor, immediate ones (regular files, memory
@@ -51,35 +68,26 @@ pub mod flow;
 /// Resource identities: [`identity::ResourceId`] (slot and generation in the resource table), [`identity::IoEpoch`]
 /// (one I/O incarnation of a resource) and physical write offsets.
 pub mod identity;
-mod io_context;
-mod io_resources;
-mod io_terminal;
+/// The runtime facilities one synchronous operation borrows, and task admission.
+pub mod io_context;
+/// The resource table and its descriptor leases and lifecycle.
+pub mod io_resources;
+/// The read bound and terminal causes shared by stream transports and fused endpoints.
+pub mod io_terminal;
 /// The role's single pending-work fence and waker, shared by every queue that asks for another turn.
 pub mod pending_work;
-mod runtime_startup;
-mod signal;
+/// The role's current-thread runtime builder.
+pub mod runtime_startup;
+pub mod signal;
 #[cfg(feature = "usdt-probes")]
 pub mod trace;
-mod turn_clock;
+/// Unix seconds sampled once at the start of a server turn.
+pub mod turn_clock;
 /// A FIFO drained in turn-bounded batches: items pushed during a turn wait for the next one.
 pub mod turn_queue;
 pub mod witness;
 
-pub use bootstrap_signals::BootstrapSignals;
-pub use buffer::BufferLineEnding;
-pub use deadlines::{DeadlineDispatchOrder, DeadlineRevision, Deadlines, DueDeadline, TimerKind};
-pub use io_context::IoContext;
-pub use io_resources::{
-    CoreStream, IoResources, IoTaskKind, PollableTaskResource, QuiesceIntent, QuiesceOutcome, QuiescingLease,
-    ResourceLifecycle, TaskFailure, TaskMetadata, TrackTaskError, TransportTaskResource, UnregisteredResource,
-};
-pub use io_resources::{FdLease, ObserveTaskError, ObservedTaskExit, ResourceFault, ResourceOperationError};
-pub use io_terminal::{READ_QUANTUM, StreamTerminalCause};
-pub use native_endpoint::{EndpointCloseError, EndpointEvent, EndpointReadyQueue, NativeEndpoint};
-pub use runtime_startup::build_current_thread;
-pub use signal::SignalReceivers;
-pub use turn_clock::TurnClock;
-
-/// Fixtures for this crate's tests and other crates' unit tests through `test-support`; absent from ordinary builds.
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
+/// Fixtures for this crate's own tests.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test fixture: a failed setup step fails the test that called it")]
+mod test_fixtures;

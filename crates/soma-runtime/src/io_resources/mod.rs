@@ -1,13 +1,7 @@
-mod fd_lease;
-mod io_resources;
-mod lifecycle;
+/// Non-cloneable pins of table-owned descriptors.
+pub mod fd_lease;
+/// The resource table: rooted descriptors, task admission and join debts.
+pub mod io_resources;
+/// Resource admission and retirement states.
+pub mod lifecycle;
 mod rooted;
-
-pub use fd_lease::FdLease;
-pub use io_resources::{
-    CoreStream, IoResources, IoTaskKind, PollableTaskResource, QuiescingLease, TaskMetadata, TrackTaskError,
-    TransportTaskResource, UnregisteredResource,
-};
-pub use io_resources::{ObserveTaskError, ObservedTaskExit, ResourceOperationError};
-pub use lifecycle::ResourceFault;
-pub use lifecycle::{QuiesceIntent, QuiesceOutcome, ResourceLifecycle, TaskFailure};

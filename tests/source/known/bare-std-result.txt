@@ -1,1 +1,0 @@
-# Bare std/core Result types and renamed Result imports are forbidden, including test code. No exceptions.

@@ -1,11 +1,11 @@
-use super::{Utf8Char, Utf8DecodeStatus, decode_codepoint};
+use super::utf8_char::{Utf8Char, Utf8DecodeStatus, decode_codepoint};
 
 /// A complete multibyte character or one fallback byte, with the next raw byte for vis lookahead.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::{TextPiece, TextPieces};
+/// use soma_text::utf8::text_pieces::{TextPiece, TextPieces};
 ///
 /// let mut pieces = TextPieces::new(b"\xff\xc3\xa9");
 /// assert!(matches!(pieces.next(), Some(TextPiece::Byte(0xff, 0xc3))));
@@ -16,7 +16,9 @@ use super::{Utf8Char, Utf8DecodeStatus, decode_codepoint};
 /// assert_eq!(codepoint, 0xe9);
 /// ```
 pub enum TextPiece {
+    /// A complete multibyte character with its original bytes and decoded code point.
     Character(Utf8Char, u32),
+    /// An ASCII or undecodable byte followed by the next raw byte, or zero at end of input.
     Byte(u8, u8),
 }
 
@@ -25,7 +27,7 @@ pub enum TextPiece {
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::{TextPiece, TextPieces};
+/// use soma_text::utf8::text_pieces::{TextPiece, TextPieces};
 ///
 /// let mut pieces = TextPieces::new(b"\xe4A");
 /// assert!(matches!(pieces.next(), Some(TextPiece::Byte(0xe4, b'A'))));
@@ -46,7 +48,7 @@ impl<'a> TextPieces<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::{TextPiece, TextPieces};
+    /// use soma_text::utf8::text_pieces::{TextPiece, TextPieces};
     ///
     /// let mut pieces = TextPieces::new(b"A\0B");
     /// assert!(matches!(pieces.next(), Some(TextPiece::Byte(b'A', 0))));

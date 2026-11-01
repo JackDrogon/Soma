@@ -1,3 +1,5 @@
+//! Isolated CLI bootstrap contracts for self-exec, signal state and server startup failure handling.
+
 #![cfg(target_os = "linux")]
 
 use std::path::Path;
@@ -6,14 +8,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn current_bootstrap_satisfies_the_fixed_behavior_contracts() {
+    use std::{fs, process};
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output_root = root.join("_ref/tmp");
-    std::fs::create_dir_all(&output_root).expect("failed to create _ref/tmp");
+    fs::create_dir_all(&output_root).expect("failed to create _ref/tmp");
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock is before the Unix epoch")
         .as_nanos();
-    let run_root = output_root.join(format!("wp3-bootstrap-selfcontained-{}-{nonce}", std::process::id()));
+    let run_root = output_root.join(format!("wp3-bootstrap-selfcontained-{}-{nonce}", process::id()));
 
     let output = Command::new("/usr/bin/timeout")
         .args([
@@ -51,7 +54,7 @@ fn current_bootstrap_satisfies_the_fixed_behavior_contracts() {
         String::from_utf8_lossy(&output.stderr),
     );
 
-    let report = std::fs::read_to_string(run_root.join("evidence/result.json"))
+    let report = fs::read_to_string(run_root.join("evidence/result.json"))
         .expect("failed to read focused bootstrap result");
     assert!(
         report.contains("\"order\": [\n    \"current\"\n  ]"),

@@ -39,7 +39,7 @@ SOMA_CRITERION_OUT="$PWD/_ref/tmp/parser-perf/lifecycle-new" \
   just bench-parser -- '^(build|print|copy|drop)-current/' --noplot
 ```
 
-按[正式基准说明](../../../benches/README.md)拆分阶段可保持有界；当前树含后续优化，重跑不是复现历史 AFTER。整理未执行基准或产品测试。
+按[正式基准说明](../../parser-bench.md)拆分阶段可保持有界；当前树含后续优化，重跑不是复现历史 AFTER。整理未执行基准或产品测试。
 
 ## 数据
 

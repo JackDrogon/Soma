@@ -13,11 +13,6 @@ publish = false
 path = "src/lib.rs"
 bench = false
 
-[features]
-# Fixtures for other crates' unit tests; they enable it in `[dev-dependencies]` only, so ordinary builds never
-# compile them.
-test-support = ["soma-runtime/test-support"]
-
 [dependencies]
 soma-runtime.workspace = true
 soma-tmux-ipc.workspace = true
@@ -27,7 +22,6 @@ tokio.workspace = true
 
 [dev-dependencies]
 soma-test-harness.workspace = true
-soma-runtime = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

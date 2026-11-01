@@ -1,2 +1,0 @@
-# Code outside the endpoints that names the private protocol or its transport (docs/tmux-ipc-design.md §1, §6).
-# None is allowed: route the need through a client/server semantic operation or an endpoint test fixture instead.

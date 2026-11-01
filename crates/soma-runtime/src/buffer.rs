@@ -40,8 +40,7 @@
 /// The same input splits differently under each style:
 ///
 /// ```
-/// use soma_runtime::BufferLineEnding;
-/// use soma_runtime::buffer::Buffer;
+/// use soma_runtime::buffer::{Buffer, BufferLineEnding};
 ///
 /// let first_line = |style| {
 ///     let mut buffer = Buffer::new();
@@ -62,8 +61,7 @@ impl BufferLineEnding {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::BufferLineEnding;
-    /// use soma_runtime::buffer::Buffer;
+    /// use soma_runtime::buffer::{Buffer, BufferLineEnding};
     ///
     /// let mut buffer = Buffer::new();
     /// buffer.append(b"one\r\n\r\ntwo");
@@ -82,8 +80,7 @@ impl BufferLineEnding {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::BufferLineEnding;
-    /// use soma_runtime::buffer::Buffer;
+    /// use soma_runtime::buffer::{Buffer, BufferLineEnding};
     ///
     /// let mut buffer = Buffer::new();
     /// buffer.append(b"one\r\ntwo\n");
@@ -106,8 +103,7 @@ impl BufferLineEnding {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::BufferLineEnding;
-    /// use soma_runtime::buffer::Buffer;
+    /// use soma_runtime::buffer::{Buffer, BufferLineEnding};
     ///
     /// let mut buffer = Buffer::new();
     /// buffer.append(b"a\nb\r\n");
@@ -125,8 +121,7 @@ impl BufferLineEnding {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::BufferLineEnding;
-    /// use soma_runtime::buffer::Buffer;
+    /// use soma_runtime::buffer::{Buffer, BufferLineEnding};
     ///
     /// let mut buffer = Buffer::new();
     /// buffer.append(b"line\r\n");
@@ -143,8 +138,7 @@ impl BufferLineEnding {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::BufferLineEnding;
-    /// use soma_runtime::buffer::Buffer;
+    /// use soma_runtime::buffer::{Buffer, BufferLineEnding};
     ///
     /// let mut buffer = Buffer::new();
     /// buffer.append(b"x\ny\0z");
@@ -223,8 +217,7 @@ impl BufferLineEnding {
 /// Input arrives in arbitrary chunks; complete lines come out once their terminator has arrived:
 ///
 /// ```
-/// use soma_runtime::BufferLineEnding;
-/// use soma_runtime::buffer::Buffer;
+/// use soma_runtime::buffer::{Buffer, BufferLineEnding};
 ///
 /// let mut ingress = Buffer::new();
 /// ingress.append(b"first ");
@@ -384,8 +377,7 @@ impl Buffer {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::BufferLineEnding;
-    /// use soma_runtime::buffer::Buffer;
+    /// use soma_runtime::buffer::{Buffer, BufferLineEnding};
     ///
     /// let mut buffer = Buffer::new();
     /// buffer.append(b"\nnext");
@@ -612,6 +604,7 @@ mod tests {
 
     #[test]
     fn append_compacts_when_reclaimed_prefix_covers_live_suffix() {
+        use std::iter;
         let mut buffer = Buffer::new();
         buffer.append(&[b'a'; 64]);
         let capacity = buffer
@@ -637,7 +630,7 @@ mod tests {
         assert_eq!(buffer.front, front, "empty append compacted storage");
 
         buffer.append(&vec![b'c'; consumed]);
-        expected.extend(std::iter::repeat_n(b'c', consumed));
+        expected.extend(iter::repeat_n(b'c', consumed));
         assert_eq!(buffer.front, 0, "worthwhile compaction did not run");
         assert_eq!(
             buffer

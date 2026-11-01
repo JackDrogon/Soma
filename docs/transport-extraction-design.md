@@ -70,7 +70,7 @@ transport 的 4 处改用 `log::debug!`（`log` 0.4 已在 lockfile 里，作为
 ### 3.5 测试归属
 
 - `fused_peer_tests`（真实 driver 服务 fused peer：分派顺序、peer 结束、分派中删除自身、kill、shutdown、accept 时取凭证）测的是
-  driver 编排，搬到 `src/app/driver.rs` 的 `mod tests`。
+  driver 编排，搬到 `crates/soma-app/src/driver.rs` 的 `mod tests`。
 - `peer_contracts`、`outbox` 测的是 transport 自己的步骤，留在 transport，改用 `runtime::test_support::run_local` 与自持的
   `Peers` + `IoResources`；不再起 driver，因此也不需要隔离子进程（隔离原因是 driver 安装信号处理）。
 - listener 测试的产物目录在测试模块内用 `runtime::test_support::repo_root()` 拼 `_ref/tmp/<case>-<pid>`（同 app 版）。

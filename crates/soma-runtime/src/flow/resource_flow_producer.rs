@@ -1,4 +1,5 @@
-use super::{DataEntrySender, DataFact, ResourceEpoch, TerminalCause, WriteSequence, WriteTerminalFence};
+use super::data_entry_sender::DataEntrySender;
+use super::write_protocol::{DataFact, ResourceEpoch, TerminalCause, WriteSequence, WriteTerminalFence};
 use crate::identity::PhysicalOffset;
 
 /// Task-local write publication cursor for one resource epoch.
@@ -8,9 +9,12 @@ use crate::identity::PhysicalOffset;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::flow::{ResourceFlowProducer, TryDataEntry, data_entry};
-/// # use soma_runtime::{IoResources, UnregisteredResource};
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+/// use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+/// use soma_runtime::flow::data_entry_receiver::data_entry;
+/// # use soma_runtime::io_resources::io_resources::IoResources;
+/// # use soma_runtime::io_resources::io_resources::UnregisteredResource;
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(async {
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -42,9 +46,12 @@ pub struct ResourceFlowProducer {
 /// Handle rejections through the report result without naming the error type:
 ///
 /// ```
-/// use soma_runtime::flow::{ResourceFlowProducer, TerminalCause, data_entry};
-/// # use soma_runtime::{IoResources, UnregisteredResource};
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+/// use soma_runtime::flow::write_protocol::TerminalCause;
+/// use soma_runtime::flow::data_entry_receiver::data_entry;
+/// # use soma_runtime::io_resources::io_resources::IoResources;
+/// # use soma_runtime::io_resources::io_resources::UnregisteredResource;
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(async {
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -63,9 +70,13 @@ pub struct ResourceFlowProducer {
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DataAdmissionError {
+    /// The shared acknowledgement queue's receiver is gone.
     DataEntryClosed,
+    /// The epoch's write sequence cannot advance further.
     SequenceExhausted,
+    /// The physical write offset would overflow.
     PhysicalOffsetOverflow,
+    /// A zero-byte write was reported; only progress is published.
     NoWriteProgress,
 }
 
@@ -76,8 +87,12 @@ impl ResourceFlowProducer {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::{ResourceFlowProducer, TerminalCause, TryDataEntry, data_entry};
-    /// # use soma_runtime::{IoResources, UnregisteredResource};
+    /// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+    /// use soma_runtime::flow::write_protocol::TerminalCause;
+    /// use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+    /// use soma_runtime::flow::data_entry_receiver::data_entry;
+    /// # use soma_runtime::io_resources::io_resources::IoResources;
+    /// # use soma_runtime::io_resources::io_resources::UnregisteredResource;
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
     /// # let resource = resources.try_register(UnregisteredResource::fd(socket.into())).unwrap();
@@ -110,9 +125,13 @@ impl ResourceFlowProducer {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::{ResourceFlowProducer, TerminalCause, TryDataEntry, data_entry};
-    /// # use soma_runtime::{IoResources, UnregisteredResource};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+    /// use soma_runtime::flow::write_protocol::TerminalCause;
+    /// use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+    /// use soma_runtime::flow::data_entry_receiver::data_entry;
+    /// # use soma_runtime::io_resources::io_resources::IoResources;
+    /// # use soma_runtime::io_resources::io_resources::UnregisteredResource;
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -129,7 +148,7 @@ impl ResourceFlowProducer {
     /// assert!(matches!(receiver.try_recv_entry(), TryDataEntry::Empty));
     /// # });
     /// ```
-    pub async fn report_write(&mut self, written: usize) -> std::result::Result<(), DataAdmissionError> {
+    pub async fn report_write(&mut self, written: usize) -> Result<(), DataAdmissionError> {
         if written == 0 {
             return Err(DataAdmissionError::NoWriteProgress);
         }
@@ -160,9 +179,13 @@ impl ResourceFlowProducer {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::{ResourceFlowProducer, TerminalCause, TryDataEntry, data_entry};
-    /// # use soma_runtime::{IoResources, UnregisteredResource};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+    /// use soma_runtime::flow::write_protocol::TerminalCause;
+    /// use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+    /// use soma_runtime::flow::data_entry_receiver::data_entry;
+    /// # use soma_runtime::io_resources::io_resources::IoResources;
+    /// # use soma_runtime::io_resources::io_resources::UnregisteredResource;
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -188,8 +211,9 @@ impl ResourceFlowProducer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flow::{CoreFlowState, ExitObservation, IoTaskExit, TryDataEntry, data_entry};
-    use crate::test_support::source;
+    use crate::flow::core_flow_state::{CoreFlowState, ExitObservation, IoTaskExit};
+    use crate::flow::data_entry_receiver::{TryDataEntry, data_entry};
+    use crate::test_fixtures::source;
 
     mod write_fences {
         use super::*;

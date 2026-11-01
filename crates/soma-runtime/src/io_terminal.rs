@@ -16,15 +16,16 @@
 
 use std::io;
 
-use crate::flow::IoFailure;
+use crate::flow::write_protocol::IoFailure;
 
 /// Shared read bound for stream transports and fused native endpoints.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::READ_QUANTUM;
 /// use std::io::Read;
+///
+/// use soma_runtime::io_terminal::READ_QUANTUM;
 ///
 /// let bytes = vec![b'x'; READ_QUANTUM + 3];
 /// let mut input = bytes.as_slice();
@@ -46,9 +47,10 @@ pub const READ_QUANTUM: usize = 16 * 1024;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::StreamTerminalCause;
-/// use soma_runtime::flow::IoFailure;
 /// use std::io;
+///
+/// use soma_runtime::flow::write_protocol::IoFailure;
+/// use soma_runtime::io_terminal::StreamTerminalCause;
 ///
 /// let error = io::Error::new(io::ErrorKind::PermissionDenied, "read denied");
 /// assert_eq!(
@@ -73,9 +75,10 @@ impl StreamTerminalCause {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::StreamTerminalCause;
-    /// use soma_runtime::flow::IoFailure;
     /// use std::io;
+    ///
+    /// use soma_runtime::flow::write_protocol::IoFailure;
+    /// use soma_runtime::io_terminal::StreamTerminalCause;
     ///
     /// let broken_pipe = io::Error::from_raw_os_error(32);
     /// assert_eq!(

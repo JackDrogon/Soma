@@ -130,7 +130,7 @@ dev-dependency 回环只在下层测试依赖 app 时出现；夹具分层以后
   测试名不变（crate 根的 `pub mod X` 保留路径前缀），只有 nextest 的 binary id 从 `soma-unit` 变成 `soma-X`。
   `src/reach.rs` 不动：死代码检查始终编整棵树。
 - **顺序约束**：一个上下文改成外部 crate 前，它依赖的上下文必须已经是外部 crate，否则 `soma-unit` 里出现两份类型。这是
-  `src/<ctx>/Cargo.toml` 依赖图上的拓扑序，不是一条线：kernel 之上，deadline 与 resource_probe 不依赖 platform，所以和 kernel
+  `crates/soma-<ctx>/Cargo.toml` 依赖图上的拓扑序，不是一条线：kernel 之上，deadline 与 resource_probe 不依赖 platform，所以和 kernel
   一起在 T0 迁出；其余大致为 platform → language、queue、parser、config、buffer、process → emulator → mux → tty → client → format
   → events → ui → control → server → command → connection → app。
 - **接缝分两个方向统计**：本层测试够到上层（`just check-crate-tests soma-X`，翻转前就能数），和上层测试够到本层的 `pub(crate)` 项
@@ -171,7 +171,7 @@ dev-dependency 回环只在下层测试依赖 app 时出现；夹具分层以后
 - `just test-lib`：从 `-p soma-unit` 改为各上下文 crate 的 `--lib`（逐步加入已迁移的 crate）；`just test` 与 verify 的
   `--workspace` 不变。新增 `just test-list`（nextest 列出测试名）供每步名单对照。
 - `tests/source/check.py`：`src/unit.rs` 的归属、`WHOLE_TREE_PACKAGES`、按整树假设写的规则路径；`known/cfg-test-on-mod-only.txt`。
-- `tests/source/ipc_boundary.py`（§6）、`src/AGENTS.md` 的“单元测试在 soma-unit”一段、根 `AGENTS.md` 代码定位表、`tests/README.md`、
+- `tests/source/ipc_boundary.py`（§6）、`crates/AGENTS.md` 的“单元测试在 soma-unit”一段、根 `AGENTS.md` 代码定位表、`tests/README.md`、
   `README.md` 工程布局、各上下文 `Cargo.toml` 的 `test = false` 注释。
 
 ## 9 阶段

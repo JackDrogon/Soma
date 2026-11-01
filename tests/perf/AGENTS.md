@@ -1,31 +1,23 @@
-# 性能工具局部约束
+# tests/perf
 
-## 概览
+独立的性能测量与诊断工具，不是功能验收入口，也不属于 `verify`。用法见 [README.md](README.md)，
+测量契约见[性能压测场景与测量契约](../../docs/perf-workloads.md)，方法论见[性能工程指南](../../docs/perf.md)。
 
-`tests/perf/` 是独立的性能测量与诊断工具，不是功能验收入口，也不属于 `verify` 门禁。
-用法、测量条件、输出结构与退出码只以 [README.md](README.md) 为准；全局方法论见
-[性能工程指南](../../docs/perf.md)。bwrap 与通用隔离规则由上级 `tests/AGENTS.md` 负责。
+## 文件布局
 
-## 定位
+| 位置 | 内容 |
+| ---- | ---- |
+| `run-ab.py`、`ab_run.py` | A/B 调度与 `run.json`；`run.json` 的完整性检查与记录读取 |
+| `workload.py`、`pane_workload.py` | 场景、参数与计时边界；pane 内的确定性负载 |
+| `summarize-latency.py`、`summarize-throughput.py` | A/B 对比输出 |
+| `profile-cli-roundtrip.sh`、`summarize-stat.py`、`bpf/` | CLI 往返剖析、计数换算与 bpftrace 程序 |
+| `test_run_ab.py`、`test_summarize.py` | 确定性单测，不做实际测量 |
 
-| 关注点                          | 入口                                              |
-| ------------------------------- | ------------------------------------------------- |
-| A/B 调度与 `run.json`           | `run-ab.py`                                       |
-| `run.json` 完整性检查与记录读取 | `ab_run.py`                                       |
-| 场景、参数与计时边界            | `workload.py`                                     |
-| pane 内确定性负载               | `pane_workload.py`                                |
-| A/B 对比输出                    | `summarize-latency.py`、`summarize-throughput.py` |
-| CLI 往返剖析与计数换算          | `profile-cli-roundtrip.sh`、`summarize-stat.py`   |
-| bpftrace 程序                   | `bpf/*.bt`                                        |
-| 确定性单元测试                  | `test_run_ab.py`、`test_summarize.py`             |
+## 约束
 
-## 局部约束
-
-- README 中的场景参数与计时边界是既有数字的测量契约；改动前先读 README，不得悄悄改口径。
-- 普通 release 的 A/B 结果与 `profiling` 构建的诊断数字分开报告，后者不能冒充前者。
-- A/B `--output` 必须是尚不存在的新目录，父目录须已存在。
-- 失败结果不续写、不覆盖；重跑一律换新目录。
-- 不同 CPU governor 下的结果不可比较。临时切换 governor 需用户授权，结束后恢复原设置。
-- `perf`/bpftrace 经 `sudo -n` 运行，只属于可选剖析路径，不是 A/B runner 的前提。
-- 确定性测试从仓库根运行，不做实际测量： `python3 tests/perf/test_run_ab.py` 与
-  `python3 tests/perf/test_summarize.py`。
+- 场景参数、计时边界与采集/汇总口径以 `docs/perf-workloads.md` 为准；改动前先读，不悄悄改变既有数字的测量契约。
+- 工具只依赖本仓库的 `tests/perf/`、`tests/e2e/check-pty.py` 与 `tests/lib/sandbox.sh`，不读取、导入或哈希 git-ignored 目录中的文件。
+- 普通 release 的 A/B 结果与 profiling 构建的诊断数字分开报告。
+- `--output` 必须是尚不存在的新目录；失败结果不续写、不覆盖，重跑换新目录。
+- 不同 CPU governor 下的结果不可比较；临时切换 governor 要用户授权，结束后恢复。
+- `perf`/bpftrace 经 `sudo -n` 运行，只属于可选的剖析路径。

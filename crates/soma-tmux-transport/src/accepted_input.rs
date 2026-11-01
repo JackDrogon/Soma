@@ -1,10 +1,15 @@
-use super::AcceptedConnection;
-use crate::runtime::TransportTaskResource;
-use crate::runtime::channel::{self, Queued};
-use crate::runtime::flow::{IoTaskExit, ResourceEpoch, ResourceFlowProducer, TerminalCause};
 use std::io;
+
+use soma_runtime::channel;
+use soma_runtime::channel::queued::Queued;
+use soma_runtime::flow::core_flow_state::IoTaskExit;
+use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+use soma_runtime::flow::write_protocol::{ResourceEpoch, TerminalCause};
+use soma_runtime::io_resources::io_resources::TransportTaskResource;
 use tokio::sync::watch;
 use tokio::time::{Duration, sleep};
+
+use super::accepted_connection::AcceptedConnection;
 
 pub(crate) const ACCEPTED_CONNECTION_CAPACITY: usize = 1;
 
@@ -14,13 +19,19 @@ pub(crate) const ACCEPTED_CONNECTION_CAPACITY: usize = 1;
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_transport::{AcceptedConnection, AcceptedInput, accepted_input_channel};
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// use soma_tmux_transport::accepted_connection::AcceptedConnection;
+/// use soma_tmux_transport::accepted_input::{AcceptedInput, accepted_input_channel};
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # let _entered = runtime.enter();
 /// # let (stream, _other) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # stream.set_nonblocking(true).unwrap();
 /// # let stream = tokio::net::UnixStream::from_std(stream).unwrap();
-/// # let source = soma_runtime::test_support::source(1, 1);
+/// # let (registered, _peer) = tokio::net::UnixStream::pair().unwrap();
+/// # let mut resources = soma_runtime::io_resources::io_resources::IoResources::default();
+/// # let resource = resources
+/// #     .try_register(soma_runtime::io_resources::io_resources::UnregisteredResource::stream(registered))
+/// #     .unwrap();
+/// # let source = resources.source(resource).unwrap();
 /// let input = AcceptedInput {
 ///     source,
 ///     connection: AcceptedConnection::new(stream),
@@ -40,7 +51,9 @@ pub(crate) const ACCEPTED_CONNECTION_CAPACITY: usize = 1;
 /// );
 /// ```
 pub struct AcceptedInput {
+    /// Listener resource and I/O epoch used to reject handoffs from retired listeners.
     pub source: ResourceEpoch,
+    /// Accepted socket owner transferred from the listener to the role.
     pub connection: AcceptedConnection,
 }
 
@@ -58,7 +71,7 @@ impl Queued for AcceptedInput {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_transport::{AcceptedInputSender, accepted_input_channel};
+/// use soma_tmux_transport::accepted_input::{AcceptedInputSender, accepted_input_channel};
 ///
 /// let (sender, _receiver) = accepted_input_channel();
 /// let another: AcceptedInputSender = sender.clone();
@@ -77,13 +90,13 @@ impl Queued for AcceptedInput {
 ///         .is_ok()
 /// );
 /// ```
-pub type AcceptedInputSender = channel::Sender<AcceptedInput>;
+pub type AcceptedInputSender = channel::sender::Sender<AcceptedInput>;
 /// Role-owned receiver of accepted connections; queued connections own their socket descriptors.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_transport::{AcceptedInputReceiver, accepted_input_channel};
+/// use soma_tmux_transport::accepted_input::{AcceptedInputReceiver, accepted_input_channel};
 /// use tokio::sync::mpsc::error::TryRecvError;
 ///
 /// let (sender, receiver) = accepted_input_channel();
@@ -92,14 +105,14 @@ pub type AcceptedInputSender = channel::Sender<AcceptedInput>;
 /// drop(sender);
 /// assert!(matches!(receiver.try_recv(), Err(TryRecvError::Disconnected)));
 /// ```
-pub type AcceptedInputReceiver = channel::Receiver<AcceptedInput>;
+pub type AcceptedInputReceiver = channel::receiver::Receiver<AcceptedInput>;
 
 /// Creates the one-slot listener handoff; a pending accept waits for capacity rather than being dropped.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_transport::accepted_input_channel;
+/// use soma_tmux_transport::accepted_input::accepted_input_channel;
 /// use tokio::sync::mpsc::error::TrySendError;
 ///
 /// let (sender, receiver) = accepted_input_channel();
@@ -117,7 +130,7 @@ pub type AcceptedInputReceiver = channel::Receiver<AcceptedInput>;
 /// assert!(matches!(sender.try_reserve(), Err(TrySendError::Closed(()))));
 /// ```
 pub fn accepted_input_channel() -> (AcceptedInputSender, AcceptedInputReceiver) {
-    channel::bounded(ACCEPTED_CONNECTION_CAPACITY)
+    channel::sender::bounded(ACCEPTED_CONNECTION_CAPACITY)
 }
 
 /// Accepts from a leased listener and hands sockets to the role through a bounded channel.
@@ -134,15 +147,16 @@ pub fn accepted_input_channel() -> (AcceptedInputSender, AcceptedInputReceiver) 
 /// Accept one connection, then cancel and join the listener task:
 ///
 /// ```
-/// use soma_runtime::flow::{ResourceFlowProducer, data_entry};
-/// use soma_runtime::{IoResources, UnregisteredResource};
-/// use soma_tmux_transport::{
-///     SocketAccess, accepted_input_channel, create_listener, run_listener,
-/// };
 /// use std::os::unix::ffi::OsStrExt;
+///
+/// use soma_runtime::flow::data_entry_receiver::data_entry;
+/// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+/// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+/// use soma_tmux_transport::accepted_input::{accepted_input_channel, run_listener};
+/// use soma_tmux_transport::listener::{SocketAccess, create_listener};
 /// use tokio::time::{Duration, timeout};
 ///
-/// soma_runtime::test_support::run_local(|| async {
+/// soma_test_harness::local_runtime::run_local(|| async {
 ///     let path =
 ///         std::env::temp_dir().join(format!("soma-listener-task-{}.sock", std::process::id()));
 ///     let listener = create_listener(
@@ -252,33 +266,40 @@ pub async fn run_listener(
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, ResourceFlowProducer, accepted_input_channel, run_listener, watch};
-    use crate::runtime::build_current_thread;
-    use crate::runtime::flow::data_entry;
-    use crate::runtime::{IoResources, UnregisteredResource};
     use std::os::unix::net::UnixStream as StdUnixStream;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use soma_runtime::flow::data_entry_receiver::data_entry;
+    use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+    use soma_runtime::runtime_startup::build_current_thread;
     use tokio::sync::mpsc::error::TrySendError;
     use tokio::task::LocalSet;
     use tokio::time::timeout;
+
+    use super::{Duration, ResourceFlowProducer, accepted_input_channel, run_listener, watch};
 
     static LISTENER_TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
     fn listener_handoff_holds_one_pending_connection_and_cancels() {
+        use std::os::unix::net;
+        use std::{fs, process};
+
+        use soma_test_harness::child_test;
+        use tokio::{net as tokio_net, task};
         let runtime = build_current_thread().expect("failed to build runtime");
         let local = LocalSet::new();
         runtime.block_on(local.run_until(async {
             let id = LISTENER_TEST_ID.fetch_add(1, Ordering::Relaxed);
-            let path = soma_test_harness::repo_root()
+            let path = child_test::repo_root()
                 .join("_ref/tmp")
-                .join(format!("wp4-listener-{}-{id}.sock", std::process::id()));
-            let _ = std::fs::remove_file(&path);
-            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+                .join(format!("wp4-listener-{}-{id}.sock", process::id()));
+            let _ = fs::remove_file(&path);
+            let listener = net::UnixListener::bind(&path).unwrap();
             listener
                 .set_nonblocking(true)
                 .unwrap();
-            let listener = tokio::net::UnixListener::from_std(listener).unwrap();
+            let listener = tokio_net::UnixListener::from_std(listener).unwrap();
             let mut resources = IoResources::default();
             let resource = resources
                 .try_register(UnregisteredResource::listener(listener))
@@ -293,7 +314,7 @@ mod tests {
             let handoff = accepted.clone();
             let (cancel, cancel_receiver) = watch::channel(false);
             let (data, _data_receiver) = data_entry();
-            let task = tokio::task::spawn_local(run_listener(
+            let task = task::spawn_local(run_listener(
                 source,
                 lease,
                 accepted,
@@ -308,12 +329,12 @@ mod tests {
                     .try_reserve()
                     .is_ok()
                 {
-                    tokio::task::yield_now().await;
+                    task::yield_now().await;
                 }
             })
             .await
             .expect("listener did not fill its single handoff slot");
-            tokio::task::yield_now().await;
+            task::yield_now().await;
             assert!(matches!(handoff.try_reserve(), Err(TrySendError::Full(()))));
 
             let first_accepted = accepted_receiver
@@ -333,7 +354,7 @@ mod tests {
                 .await
                 .expect("listener cancellation timed out")
                 .expect("listener task panicked");
-            std::fs::remove_file(path).unwrap();
+            fs::remove_file(path).unwrap();
         }));
     }
 }

@@ -3,15 +3,17 @@
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
+use std::{fs, process};
 
-use crate::ChildTest;
+use crate::child_test;
+use crate::child_test::ChildTest;
 
 /// A private artifact directory; relative paths also fit the Unix socket pathname limit in pin trees.
 pub fn new_run_root(case: &str) -> PathBuf {
-    let root = crate::repo_root()
+    let root = child_test::repo_root()
         .join("_ref/tmp")
-        .join(format!("{case}-{}", std::process::id()));
-    std::fs::create_dir_all(&root).expect("failed to create test artifact directory");
+        .join(format!("{case}-{}", process::id()));
+    fs::create_dir_all(&root).expect("failed to create test artifact directory");
     root
 }
 
@@ -27,7 +29,7 @@ pub fn run_child(root: &Path, child_env: &str, child_test: &str) -> Output {
 
 /// Reads the child logger's output, if it opened a log.
 pub fn child_log(root: &Path, prefix: &str) -> String {
-    let entries = std::fs::read_dir(root).expect("failed to inspect test artifact directory");
+    let entries = fs::read_dir(root).expect("failed to inspect test artifact directory");
     let log = entries
         .map(|entry| {
             entry
@@ -39,7 +41,7 @@ pub fn child_log(root: &Path, prefix: &str) -> String {
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with(prefix))
         });
-    log.map(|path| std::fs::read_to_string(path).expect("failed to read child log"))
+    log.map(|path| fs::read_to_string(path).expect("failed to read child log"))
         .unwrap_or_default()
 }
 

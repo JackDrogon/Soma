@@ -16,16 +16,18 @@
 
 //! The remaining calls: version, ready, resize, exit, detach, lock, suspend, exec and flags.
 
-use crate::payload::{c_string, empty, exact, push_c_string};
-use crate::{MAX_PAYLOAD_LEN, MessageType, Outgoing, PayloadError};
+use crate::frame::MAX_PAYLOAD_LEN;
+use crate::message_type::MessageType;
+use crate::outgoing::Outgoing;
+use crate::payload::{PayloadError, c_string, empty, exact, push_c_string};
 
 /// `MSG_VERSION`: a protocol version mismatch, with no payload.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Version;
+/// use soma_tmux_ipc::message::lifecycle::Version;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let message = Version.encode();
 /// assert_eq!(message.message_type(), MessageType::MSG_VERSION);
@@ -40,8 +42,8 @@ impl Version {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Version;
+    /// use soma_tmux_ipc::message::lifecycle::Version;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = Version.encode();
     /// assert_eq!(message.message_type(), MessageType::MSG_VERSION);
@@ -56,8 +58,8 @@ impl Version {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::Version;
+    /// use soma_tmux_ipc::message::lifecycle::Version;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// assert_eq!(Version::decode(b""), Ok(Version));
     /// assert_eq!(Version::decode(b"\0"), Err(PayloadError::Size));
@@ -73,8 +75,8 @@ impl Version {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Detach;
+/// use soma_tmux_ipc::message::lifecycle::Detach;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let detach = Detach {
 ///     kill: false,
@@ -98,8 +100,8 @@ impl<'a> Detach<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Detach;
+    /// use soma_tmux_ipc::message::lifecycle::Detach;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = Detach {
     ///     kill: true,
@@ -125,8 +127,9 @@ impl<'a> Detach<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::message::Detach;
-    /// use soma_tmux_ipc::{MessageType, PayloadError};
+    /// use soma_tmux_ipc::message::lifecycle::Detach;
+    /// use soma_tmux_ipc::message_type::MessageType;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let expected = Detach {
     ///     kill: true,
@@ -148,8 +151,8 @@ impl<'a> Detach<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Exit;
+/// use soma_tmux_ipc::message::lifecycle::Exit;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let exit = Exit {
 ///     status: 7,
@@ -175,8 +178,8 @@ impl<'a> Exit<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Exit;
+    /// use soma_tmux_ipc::message::lifecycle::Exit;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = Exit {
     ///     status: 7,
@@ -202,8 +205,8 @@ impl<'a> Exit<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::Exit;
+    /// use soma_tmux_ipc::message::lifecycle::Exit;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let payload = [&7_i32.to_ne_bytes()[..], b"done!"].concat();
     /// let update = Exit::decode(&payload).unwrap();
@@ -245,7 +248,7 @@ impl<'a> Exit<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::message::{Exit, ExitUpdate};
+/// use soma_tmux_ipc::message::lifecycle::{Exit, ExitUpdate};
 ///
 /// assert_eq!(
 ///     Exit::decode(b""),
@@ -280,8 +283,8 @@ pub struct ExitUpdate<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Exited;
+/// use soma_tmux_ipc::message::lifecycle::Exited;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let message = Exited.encode();
 /// assert_eq!(message.message_type(), MessageType::MSG_EXITED);
@@ -296,8 +299,8 @@ impl Exited {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Exited;
+    /// use soma_tmux_ipc::message::lifecycle::Exited;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = Exited.encode();
     /// assert_eq!(message.message_type(), MessageType::MSG_EXITED);
@@ -312,8 +315,8 @@ impl Exited {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::Exited;
+    /// use soma_tmux_ipc::message::lifecycle::Exited;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// assert_eq!(Exited::decode(b""), Ok(Exited));
     /// assert_eq!(Exited::decode(b"\0"), Err(PayloadError::Size));
@@ -329,8 +332,8 @@ impl Exited {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Exiting;
+/// use soma_tmux_ipc::message::lifecycle::Exiting;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let message = Exiting.encode();
 /// assert_eq!(message.message_type(), MessageType::MSG_EXITING);
@@ -345,8 +348,8 @@ impl Exiting {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Exiting;
+    /// use soma_tmux_ipc::message::lifecycle::Exiting;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = Exiting.encode();
     /// assert_eq!(message.message_type(), MessageType::MSG_EXITING);
@@ -361,8 +364,8 @@ impl Exiting {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::Exiting;
+    /// use soma_tmux_ipc::message::lifecycle::Exiting;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// assert_eq!(Exiting::decode(b""), Ok(Exiting));
     /// assert_eq!(Exiting::decode(b"\0"), Err(PayloadError::Size));
@@ -378,8 +381,8 @@ impl Exiting {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Lock;
+/// use soma_tmux_ipc::message::lifecycle::Lock;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let lock = Lock {
 ///     command: b"vlock",
@@ -400,8 +403,8 @@ impl<'a> Lock<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Lock;
+    /// use soma_tmux_ipc::message::lifecycle::Lock;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = Lock {
     ///     command: b"vlock",
@@ -421,8 +424,8 @@ impl<'a> Lock<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::Lock;
+    /// use soma_tmux_ipc::message::lifecycle::Lock;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let expected = Lock {
     ///     command: b"vlock",
@@ -441,8 +444,8 @@ impl<'a> Lock<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MAX_PAYLOAD_LEN;
-    /// use soma_tmux_ipc::message::Lock;
+    /// use soma_tmux_ipc::frame::MAX_PAYLOAD_LEN;
+    /// use soma_tmux_ipc::message::lifecycle::Lock;
     ///
     /// let command = vec![b'x'; MAX_PAYLOAD_LEN];
     /// let lock = Lock {
@@ -468,8 +471,8 @@ impl<'a> Lock<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Ready;
+/// use soma_tmux_ipc::message::lifecycle::Ready;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let message = Ready.encode();
 /// assert_eq!(message.message_type(), MessageType::MSG_READY);
@@ -484,8 +487,8 @@ impl Ready {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Ready;
+    /// use soma_tmux_ipc::message::lifecycle::Ready;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = Ready.encode();
     /// assert_eq!(message.message_type(), MessageType::MSG_READY);
@@ -500,8 +503,8 @@ impl Ready {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::Ready;
+    /// use soma_tmux_ipc::message::lifecycle::Ready;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// assert_eq!(Ready::decode(b""), Ok(Ready));
     /// assert_eq!(Ready::decode(b"\0"), Err(PayloadError::Size));
@@ -517,8 +520,8 @@ impl Ready {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Resize;
+/// use soma_tmux_ipc::message::lifecycle::Resize;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let message = Resize.encode();
 /// assert_eq!(message.message_type(), MessageType::MSG_RESIZE);
@@ -533,8 +536,8 @@ impl Resize {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Resize;
+    /// use soma_tmux_ipc::message::lifecycle::Resize;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = Resize.encode();
     /// assert_eq!(message.message_type(), MessageType::MSG_RESIZE);
@@ -549,8 +552,8 @@ impl Resize {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::Resize;
+    /// use soma_tmux_ipc::message::lifecycle::Resize;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// assert_eq!(Resize::decode(b""), Ok(Resize));
     /// assert_eq!(Resize::decode(b"\0"), Err(PayloadError::Size));
@@ -566,8 +569,8 @@ impl Resize {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Shutdown;
+/// use soma_tmux_ipc::message::lifecycle::Shutdown;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let message = Shutdown.encode();
 /// assert_eq!(message.message_type(), MessageType::MSG_SHUTDOWN);
@@ -582,8 +585,8 @@ impl Shutdown {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Shutdown;
+    /// use soma_tmux_ipc::message::lifecycle::Shutdown;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = Shutdown.encode();
     /// assert_eq!(message.message_type(), MessageType::MSG_SHUTDOWN);
@@ -598,8 +601,8 @@ impl Shutdown {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::Shutdown;
+    /// use soma_tmux_ipc::message::lifecycle::Shutdown;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// assert_eq!(Shutdown::decode(b""), Ok(Shutdown));
     /// assert_eq!(Shutdown::decode(b"\0"), Err(PayloadError::Size));
@@ -615,8 +618,8 @@ impl Shutdown {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Suspend;
+/// use soma_tmux_ipc::message::lifecycle::Suspend;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let message = Suspend.encode();
 /// assert_eq!(message.message_type(), MessageType::MSG_SUSPEND);
@@ -631,8 +634,8 @@ impl Suspend {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Suspend;
+    /// use soma_tmux_ipc::message::lifecycle::Suspend;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = Suspend.encode();
     /// assert_eq!(message.message_type(), MessageType::MSG_SUSPEND);
@@ -647,8 +650,8 @@ impl Suspend {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::Suspend;
+    /// use soma_tmux_ipc::message::lifecycle::Suspend;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// assert_eq!(Suspend::decode(b""), Ok(Suspend));
     /// assert_eq!(Suspend::decode(b"\0"), Err(PayloadError::Size));
@@ -664,8 +667,8 @@ impl Suspend {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Unlock;
+/// use soma_tmux_ipc::message::lifecycle::Unlock;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let message = Unlock.encode();
 /// assert_eq!(message.message_type(), MessageType::MSG_UNLOCK);
@@ -680,8 +683,8 @@ impl Unlock {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Unlock;
+    /// use soma_tmux_ipc::message::lifecycle::Unlock;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = Unlock.encode();
     /// assert_eq!(message.message_type(), MessageType::MSG_UNLOCK);
@@ -696,8 +699,8 @@ impl Unlock {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::Unlock;
+    /// use soma_tmux_ipc::message::lifecycle::Unlock;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// assert_eq!(Unlock::decode(b""), Ok(Unlock));
     /// assert_eq!(Unlock::decode(b"\0"), Err(PayloadError::Size));
@@ -713,8 +716,8 @@ impl Unlock {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Wakeup;
+/// use soma_tmux_ipc::message::lifecycle::Wakeup;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let message = Wakeup.encode();
 /// assert_eq!(message.message_type(), MessageType::MSG_WAKEUP);
@@ -729,8 +732,8 @@ impl Wakeup {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Wakeup;
+    /// use soma_tmux_ipc::message::lifecycle::Wakeup;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = Wakeup.encode();
     /// assert_eq!(message.message_type(), MessageType::MSG_WAKEUP);
@@ -745,8 +748,8 @@ impl Wakeup {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::Wakeup;
+    /// use soma_tmux_ipc::message::lifecycle::Wakeup;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// assert_eq!(Wakeup::decode(b""), Ok(Wakeup));
     /// assert_eq!(Wakeup::decode(b"\0"), Err(PayloadError::Size));
@@ -762,8 +765,8 @@ impl Wakeup {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Exec;
+/// use soma_tmux_ipc::message::lifecycle::Exec;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let exec = Exec {
 ///     command: b"echo ready",
@@ -787,8 +790,8 @@ impl<'a> Exec<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Exec;
+    /// use soma_tmux_ipc::message::lifecycle::Exec;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = Exec {
     ///     command: b"echo ready",
@@ -810,8 +813,8 @@ impl<'a> Exec<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::Exec;
+    /// use soma_tmux_ipc::message::lifecycle::Exec;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let expected = Exec {
     ///     command: b"echo ready",
@@ -835,8 +838,8 @@ impl<'a> Exec<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
-/// use soma_tmux_ipc::message::Flags;
+/// use soma_tmux_ipc::message::lifecycle::Flags;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let flags = Flags {
 ///     flags: 0x8102_0304_0506_0708,
@@ -857,8 +860,8 @@ impl Flags {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::Flags;
+    /// use soma_tmux_ipc::message::lifecycle::Flags;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let message = Flags {
     ///     flags: 0x8102_0304_0506_0708,
@@ -881,8 +884,8 @@ impl Flags {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::Flags;
+    /// use soma_tmux_ipc::message::lifecycle::Flags;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let payload = 0x8102_0304_0506_0708_u64.to_ne_bytes();
     /// assert_eq!(

@@ -1,0 +1,39 @@
+[package]
+name = "soma-client"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Unit tests run in this crate's own lib target (docs/test-placement-design.md).
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+soma-text.workspace = true
+soma-kernel.workspace = true
+soma-slots.workspace = true
+soma-platform.workspace = true
+soma-runtime.workspace = true
+soma-deadline.workspace = true
+soma-tmux-transport.workspace = true
+soma-process.workspace = true
+soma-queue.workspace = true
+soma-config.workspace = true
+soma-emulator.workspace = true
+soma-mux.workspace = true
+soma-tty.workspace = true
+soma-tmux-ipc.workspace = true
+bstr.workspace = true
+jiff.workspace = true
+nix.workspace = true
+rustix.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+soma-language.workspace = true
+soma-test-harness.workspace = true
+
+[lints]
+workspace = true

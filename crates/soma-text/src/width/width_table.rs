@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthChar;
 /// # Examples
 ///
 /// ```
-/// use soma_text::width::WidthTable;
+/// use soma_text::width::width_table::WidthTable;
 ///
 /// let table = WidthTable::default();
 /// assert_eq!(table.lookup(u32::from('界')), (2, false));
@@ -27,8 +27,9 @@ impl WidthTable {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::width::WidthTable;
     /// use std::collections::BTreeMap;
+    ///
+    /// use soma_text::width::width_table::WidthTable;
     ///
     /// let table = WidthTable::default();
     /// let borrowed = &table;
@@ -58,8 +59,9 @@ impl WidthTable {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::width::WidthTable;
     /// use std::collections::BTreeMap;
+    ///
+    /// use soma_text::width::width_table::WidthTable;
     ///
     /// let table = WidthTable::default();
     /// table.replace_overrides(BTreeMap::from([(0x301, 1)]));
@@ -81,10 +83,11 @@ impl WidthTable {
 
 #[cfg(test)]
 mod tests {
-    use super::WidthTable;
-    use crate::test_support::pieces;
-    use crate::width::width;
     use std::collections::BTreeMap;
+
+    use super::WidthTable;
+    use crate::test_fixtures::pieces;
+    use crate::width::measured_text::width;
 
     #[test]
     fn replacing_overrides_preserves_table_identity_and_independent_tables() {

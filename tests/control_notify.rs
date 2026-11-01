@@ -1,18 +1,21 @@
+//! Regression coverage for notifying eligible control clients after skipping an unrelated client's session.
+
 #![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{fs, process};
 
 fn new_run_root() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output_root = root.join("_ref/tmp");
-    std::fs::create_dir_all(&output_root).expect("failed to create _ref/tmp");
+    fs::create_dir_all(&output_root).expect("failed to create _ref/tmp");
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock is before the Unix epoch")
         .as_nanos();
-    output_root.join(format!("control-notify-skip-cargo-{}-{nonce}", std::process::id()))
+    output_root.join(format!("control-notify-skip-cargo-{}-{nonce}", process::id()))
 }
 
 #[test]

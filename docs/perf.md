@@ -3,7 +3,7 @@
 本文是 Soma 性能分析与优化的**唯一方法论来源**。
 源码阅读只用于提出假设，不能单独作为热点归因或提升证据。
 仓库采集器的完整 CLI、ACK 与 JSON contract 见
-[`scripts/perf/README.md`](../scripts/perf/README.md)，此处不复制。
+[观测契约](perf-observability.md)，工具与调用入口见 [`scripts/perf/README.md`](../scripts/perf/README.md)，此处不复制。
 按日期冻结的 Tokio 架构快照见 [tokio-architecture-performance.md](tokio-architecture-performance.md)，
 它不描述当前代码，也不替代本文。
 
@@ -129,6 +129,7 @@ task `.await` 也不等于线程阻塞。frame sample 给出的是采样瞬间�
 | 功能与性能验收 | `release` | 默认；不以栈完整度为目标 | 这是验收构建 |
 | on-CPU / off-CPU 诊断 | `profiling`：`inherits = "release"`，`debug = 2`，`strip = "none"`，`force-frame-pointers=yes`，`force-unwind-tables=yes` | 同时具备 FP 与 DWARF 的条件，仍须检查 ELF | 否 |
 | USDT 阶段边界 | 上者或 release，加 `--features usdt-probes` | 有 STAPSDT notes | 否；附着时更不是 |
+| 要速度的 debug 运行（保留 debug-assertions、overflow-checks、unwind 与 PIE；dev 保持不优化以求编译快） | `fastdebug`：`inherits = "dev"`，`opt-level = 3`，thin LTO，`-Zrelax-elf-relocations=yes` 与 `-z pack-relative-relocs`（减少每次 exec 时 ld.so 要重定位的页）；`just build-fastdebug`，产物 `target/fastdebug/tmux` | 同 dev（`debug = 1`） | 否 |
 
 ```bash
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
@@ -138,6 +139,8 @@ rustup run nightly-2026-09-24 cargo build --locked --release
 rustup run nightly-2026-09-24 cargo build --locked --profile profiling
 # 可选 USDT
 rustup run nightly-2026-09-24 cargo build --locked --profile profiling --features usdt-probes
+# 优化但保留 debug 检查；产物 target/fastdebug/tmux
+rustup run nightly-2026-09-24 cargo build --locked --profile fastdebug --bin tmux
 ```
 
 继承的 `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` 会干扰 profile 内 `rustflags`，必须显式清空。Cargo.toml 里的选项**不是**完整栈的证明：用 `cargo build -vv` 核对实际 rustc 是否带上 `-C force-frame-pointers=yes` 与 `-C force-unwind-tables=yes`，再用 ELF 核实段。
@@ -221,15 +224,15 @@ perf record --no-buildid-cache --no-inherit --delay=-1 --control=fifo:<ctl>,<ack
   -e cycles:u -F 997 -g --call-graph dwarf,65528 -p <owned-host-pid>
 ```
 
-此前 `dwarf,16384` 曾严重截断 Tokio 根栈；65528 改善覆盖而非完美。出处：[profile-20260915T133842Z/report.md](../_ref/progress/tokio-migration/evidence/profile-20260915T133842Z/report.md)，不要把该报告的数字表抄进本文当现状。[`scripts/perf/README.md`](../scripts/perf/README.md) 的 `-F 99` 是低开销起步示例，与那次 997Hz 实测不是同一档开销，也不能把 99Hz fp 和 997Hz dwarf 当成对照。
+此前 `dwarf,16384` 曾严重截断 Tokio 根栈；65528 改善覆盖而非完美。出处：[profile-20260915T133842Z/report.md](../_ref/progress/tokio-migration/evidence/profile-20260915T133842Z/report.md)，不要把该报告的数字表抄进本文当现状。[观测契约](perf-observability.md#on-cpuoff-cpu-与-flamegraph-workflow) 的 `-F 99` 是低开销起步示例，与那次 997Hz 实测不是同一档开销，也不能把 99Hz fp 和 997Hz dwarf 当成对照。
 
-变量经 `command -v` 解析。调用者必须自己导出已核对的 owned host PID。本文不给 `SOMA_PID` 赋示例数字；未设置就失败，禁止带着占位 PID 执行。[`scripts/perf/README.md`](../scripts/perf/README.md) 里的 `12345` 只是协议说明，不能执行。
+变量经 `command -v` 解析。调用者必须自己导出已核对的 owned host PID。本文不给 `SOMA_PID` 赋示例数字；未设置就失败，禁止带着占位 PID 执行。[PTY 协议示例](perf-observability.md#pty-syscallscheduler-map-only-tracer) 里的 `12345` 只是协议说明，不能执行。
 
 这是两条 lane，不要粘成一个脚本。`perf record --delay=-1` 在收到 `stop` 之前不会自己退出；controller 若写在 collector 后面，就永远跑不到，最后只会被 timeout 杀掉。
 
 每次只选一种 collector。比较 fp 与 dwarf 时，两次都用 `-e cycles:u -F 997`、同一 workload 和同一 gate，只改 `--call-graph`。`-F 99` 的 fp 与 `-F 997` 的 dwarf 不是对照。两条 record 都带 `--no-buildid-cache`。下一次采集换新的 `PROFILE_ROOT`，不要复用仍打开的 FIFO。
 
-`perf` 的 ack 是一行字面量 `ack`。仓库 BCC 工具的 ack 是一行 JSON；有界读之后要检查 JSON 内容。协议全文见 [`scripts/perf/README.md`](../scripts/perf/README.md)，此处不复制，也不沿用其中的无界 `read`/`wait`。
+`perf` 的 ack 是一行字面量 `ack`。仓库 BCC 工具的 ack 是一行 JSON；有界读之后要检查 JSON 内容。协议全文见 [观测契约](perf-observability.md)，此处不复制，也不沿用其中的无界 `read`/`wait`。
 
 共享准备只做一次，在 Soma 检出根目录、启动 collector 之前：
 
@@ -333,7 +336,7 @@ IFS= read -r -t 30 -u 8 DISABLE_ACK || exit 1
 exec 8<&- 9>&-
 ```
 
-record 的退出看 lane A 前台返回。stat 的 `--control` 只文档化 enable/disable；其 `--timeout` 是从 collector 启动起算的毫秒上限，正常到期输出计数并退出。controller 必须在该上限内完成 enable、workload 和 disable ACK；过期导致 ACK 失败时本次无效。不要靠外层 `timeout 240` 强杀结束正常采集。BCC 的有界读若得到 JSON 而不是 `ack`，按 README 的 JSON 字段判定，不要把无界 `read` 当成补救。
+record 的退出看 lane A 前台返回。stat 的 `--control` 只文档化 enable/disable；其 `--timeout` 是从 collector 启动起算的毫秒上限，正常到期输出计数并退出。controller 必须在该上限内完成 enable、workload 和 disable ACK；过期导致 ACK 失败时本次无效。不要靠外层 `timeout 240` 强杀结束正常采集。BCC 的有界读若得到 JSON 而不是 `ack`，按[观测契约](perf-observability.md)的 JSON 字段判定，不要把无界 `read` 当成补救。
 
 不要 `-a`。不要运行默认全机的 `perf sched`。`perf -p` 的 sched 跟踪按**当前** pid 过滤，会漏掉 `prev_pid` / `next_pid` / wakee 在目标之外的唤醒，不能当完整调度归因。调度过滤必须使用事件字段里的那些 TID，而不是“当前采样 pid 碰巧等于目标”。
 
@@ -505,7 +508,7 @@ timeout 240 "$BCC_PYTHON" "$OFFCPU" -p "$SOMA_PID" -s -f "$DURATION" \
 
 `OFFCPU` 经 `PATH` 解析。`offcputime-bpfcc` 是 Python 包装，用 `"$BCC_PYTHON" "$OFFCPU"`；另一实现不要套这层解释器，按其 `--help` 调用。`-s` 是地址偏移，**不是** folded；`-f` 才是 folded。`-K` 只有内核栈，不能标成完整 userspace。若本机 flags 不接受 `-p PID -s -f DURATION`，记录版本与等价的 **PID 过滤 + folded** 命令，禁止退回 system-wide。若输出不是 folded，先用已记录的 stackcollapse 转换，不要把原始文本直接喂给 FlameGraph。bpftrace / BPF CPU profiler 仅作可选模板：先读本机 `-h`，同样只打 owned PID。
 
-仓库入口（完整协议只查 README，此处只列调用面）：
+仓库入口（完整协议只查[观测契约](perf-observability.md)，此处只列调用面）：
 
 | 脚本 | 调用 | 要点 |
 | --- | --- | --- |
@@ -521,11 +524,11 @@ OUTPUT="$PWD/_ref/tmp/soma-usdt-${SOMA_PID}-30s"
 timeout 240 "$BCC_PYTHON" scripts/perf/collect-soma-usdt-bcc.py \
   --pid "$SOMA_PID" --duration 30 --group runtime --group spawn \
   --output "$OUTPUT"
-# stdout 出现 {"event":"ready",...} 后再启动 workload；完整字段见 README
+# stdout 出现 {"event":"ready",...} 后再启动 workload；完整字段见 docs/perf-observability.md
 # --group 可只开 spawn，避免 runtime uprobe；禁止 wait/dispatch/fd/buffer
 
 # PTY tracer：PID/TID/fd 必须事先确认属于本次隔离 server
-# ACK 协议示例见 scripts/perf/README.md，此处不复制 FIFO 全文
+# ACK 协议示例见 docs/perf-observability.md，此处不复制 FIFO 全文
 ```
 
 ## C / Rust 优化决策
@@ -636,7 +639,7 @@ PGO（[rustc PGO](https://doc.rust-lang.org/rustc/profile-guided-optimization.ht
 | --- | --- |
 | `dwarf,65528` 是 Tokio/ulimit 栈或帧数 | 每样本**用户栈字节**上限 |
 | `--stack-storage-size 16384` 是深度或字节 | BPF **唯一栈 map 槽位** |
-| README 的 `-F 99` 等于历史 997Hz | 99 是低开销起步；997 是那次实测 |
+| 观测契约的 `-F 99` 等于历史 997Hz | 99 是低开销起步；997 是那次实测 |
 | `main` 有 `push rbp` 所以全栈完整 | 只说明该函数；覆盖靠 unknown/root-incomplete |
 | `.eh_frame` 没有就绝对不能 DWARF unwind | 这条说的是 CFI 缺失，不是 `.debug_*` 缺失。缺 `.eh_frame` 时 `perf --call-graph dwarf` 质量下降；若另有 `.debug_frame`，不能说成绝对不能 unwind。无 `.debug_*` 但 `.eh_frame` 仍在时，用户态 DWARF unwind 仍可能成功。FP walk 不依赖 `.eh_frame` |
 | flame 越宽、越靠左越热、越像时间线 | 宽度 inclusive；横轴不是时间；Self ≠ Children |

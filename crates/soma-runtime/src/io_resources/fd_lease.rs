@@ -2,7 +2,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::rc::Rc;
 
 use super::rooted::Rooted;
-use crate::witness::{Lifetime, Tracked};
+use crate::witness::lifetime::{Lifetime, Tracked};
 
 /// Non-cloneable pin of a table-owned raw descriptor, used by a task, restore, or fused-core registration.
 /// It never duplicates or independently closes the fd; dropping the last root reference closes it.
@@ -13,12 +13,15 @@ use crate::witness::{Lifetime, Tracked};
 /// A pollable registration owns the lease; dropping the registration releases it before close:
 ///
 /// ```
-/// use soma_runtime::{
-///     FdLease, IoResources, QuiesceIntent, QuiesceOutcome, ResourceOperationError, UnregisteredResource,
-/// };
+/// use soma_runtime::io_resources::fd_lease::FdLease;
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+/// use soma_runtime::io_resources::lifecycle::QuiesceOutcome;
+/// use soma_runtime::io_resources::io_resources::ResourceOperationError;
+/// use soma_runtime::io_resources::io_resources::UnregisteredResource;
 /// use std::os::fd::AsRawFd;
 ///
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # let _context = runtime.enter();
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # socket.set_nonblocking(true).unwrap();

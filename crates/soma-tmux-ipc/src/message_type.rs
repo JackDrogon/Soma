@@ -22,7 +22,7 @@
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// assert_eq!(u32::from(MessageType::MSG_COMMAND), 200);
 /// assert_eq!(MessageType::try_from(207), Ok(MessageType::MSG_READY));
@@ -39,7 +39,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_VERSION), 12);
     /// assert_eq!(MessageType::try_from(12), Ok(MessageType::MSG_VERSION));
@@ -50,7 +50,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_IDENTIFY_FLAGS), 100);
     /// assert_eq!(MessageType::try_from(100), Ok(MessageType::MSG_IDENTIFY_FLAGS));
@@ -61,7 +61,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_IDENTIFY_TERM), 101);
     /// assert_eq!(MessageType::try_from(101), Ok(MessageType::MSG_IDENTIFY_TERM));
@@ -72,7 +72,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_IDENTIFY_TTYNAME), 102);
     /// assert_eq!(MessageType::try_from(102), Ok(MessageType::MSG_IDENTIFY_TTYNAME));
@@ -83,7 +83,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_IDENTIFY_STDIN), 104);
     /// assert_eq!(MessageType::try_from(104), Ok(MessageType::MSG_IDENTIFY_STDIN));
@@ -94,7 +94,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_IDENTIFY_ENVIRON), 105);
     /// assert_eq!(MessageType::try_from(105), Ok(MessageType::MSG_IDENTIFY_ENVIRON));
@@ -105,7 +105,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_IDENTIFY_DONE), 106);
     /// assert_eq!(MessageType::try_from(106), Ok(MessageType::MSG_IDENTIFY_DONE));
@@ -116,7 +116,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_IDENTIFY_CLIENTPID), 107);
     /// assert_eq!(MessageType::try_from(107), Ok(MessageType::MSG_IDENTIFY_CLIENTPID));
@@ -127,7 +127,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_IDENTIFY_CWD), 108);
     /// assert_eq!(MessageType::try_from(108), Ok(MessageType::MSG_IDENTIFY_CWD));
@@ -138,7 +138,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_IDENTIFY_FEATURES), 109);
     /// assert_eq!(MessageType::try_from(109), Ok(MessageType::MSG_IDENTIFY_FEATURES));
@@ -149,7 +149,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_IDENTIFY_STDOUT), 110);
     /// assert_eq!(MessageType::try_from(110), Ok(MessageType::MSG_IDENTIFY_STDOUT));
@@ -160,7 +160,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_IDENTIFY_LONGFLAGS), 111);
     /// assert_eq!(MessageType::try_from(111), Ok(MessageType::MSG_IDENTIFY_LONGFLAGS));
@@ -171,7 +171,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_IDENTIFY_TERMINFO), 112);
     /// assert_eq!(MessageType::try_from(112), Ok(MessageType::MSG_IDENTIFY_TERMINFO));
@@ -182,7 +182,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_COMMAND), 200);
     /// assert_eq!(MessageType::try_from(200), Ok(MessageType::MSG_COMMAND));
@@ -193,7 +193,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_DETACH), 201);
     /// assert_eq!(MessageType::try_from(201), Ok(MessageType::MSG_DETACH));
@@ -204,7 +204,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_DETACHKILL), 202);
     /// assert_eq!(MessageType::try_from(202), Ok(MessageType::MSG_DETACHKILL));
@@ -215,7 +215,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_EXIT), 203);
     /// assert_eq!(MessageType::try_from(203), Ok(MessageType::MSG_EXIT));
@@ -226,7 +226,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_EXITED), 204);
     /// assert_eq!(MessageType::try_from(204), Ok(MessageType::MSG_EXITED));
@@ -237,7 +237,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_EXITING), 205);
     /// assert_eq!(MessageType::try_from(205), Ok(MessageType::MSG_EXITING));
@@ -248,7 +248,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_LOCK), 206);
     /// assert_eq!(MessageType::try_from(206), Ok(MessageType::MSG_LOCK));
@@ -259,7 +259,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_READY), 207);
     /// assert_eq!(MessageType::try_from(207), Ok(MessageType::MSG_READY));
@@ -270,7 +270,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_RESIZE), 208);
     /// assert_eq!(MessageType::try_from(208), Ok(MessageType::MSG_RESIZE));
@@ -281,7 +281,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_SHELL), 209);
     /// assert_eq!(MessageType::try_from(209), Ok(MessageType::MSG_SHELL));
@@ -292,7 +292,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_SHUTDOWN), 210);
     /// assert_eq!(MessageType::try_from(210), Ok(MessageType::MSG_SHUTDOWN));
@@ -303,7 +303,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_OLDSTDERR), 211);
     /// assert_eq!(MessageType::try_from(211), Ok(MessageType::MSG_OLDSTDERR));
@@ -314,7 +314,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_OLDSTDIN), 212);
     /// assert_eq!(MessageType::try_from(212), Ok(MessageType::MSG_OLDSTDIN));
@@ -325,7 +325,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_OLDSTDOUT), 213);
     /// assert_eq!(MessageType::try_from(213), Ok(MessageType::MSG_OLDSTDOUT));
@@ -336,7 +336,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_SUSPEND), 214);
     /// assert_eq!(MessageType::try_from(214), Ok(MessageType::MSG_SUSPEND));
@@ -347,7 +347,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_UNLOCK), 215);
     /// assert_eq!(MessageType::try_from(215), Ok(MessageType::MSG_UNLOCK));
@@ -358,7 +358,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_WAKEUP), 216);
     /// assert_eq!(MessageType::try_from(216), Ok(MessageType::MSG_WAKEUP));
@@ -369,7 +369,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_EXEC), 217);
     /// assert_eq!(MessageType::try_from(217), Ok(MessageType::MSG_EXEC));
@@ -380,7 +380,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_FLAGS), 218);
     /// assert_eq!(MessageType::try_from(218), Ok(MessageType::MSG_FLAGS));
@@ -391,7 +391,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_READ_OPEN), 300);
     /// assert_eq!(MessageType::try_from(300), Ok(MessageType::MSG_READ_OPEN));
@@ -402,7 +402,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_READ), 301);
     /// assert_eq!(MessageType::try_from(301), Ok(MessageType::MSG_READ));
@@ -413,7 +413,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_READ_DONE), 302);
     /// assert_eq!(MessageType::try_from(302), Ok(MessageType::MSG_READ_DONE));
@@ -424,7 +424,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_WRITE_OPEN), 303);
     /// assert_eq!(MessageType::try_from(303), Ok(MessageType::MSG_WRITE_OPEN));
@@ -435,7 +435,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_WRITE), 304);
     /// assert_eq!(MessageType::try_from(304), Ok(MessageType::MSG_WRITE));
@@ -446,7 +446,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_WRITE_READY), 305);
     /// assert_eq!(MessageType::try_from(305), Ok(MessageType::MSG_WRITE_READY));
@@ -457,7 +457,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_WRITE_CLOSE), 306);
     /// assert_eq!(MessageType::try_from(306), Ok(MessageType::MSG_WRITE_CLOSE));
@@ -468,7 +468,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_READ_CANCEL), 307);
     /// assert_eq!(MessageType::try_from(307), Ok(MessageType::MSG_READ_CANCEL));
@@ -479,7 +479,7 @@ impl MessageType {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// assert_eq!(u32::from(MessageType::MSG_WRITE_DONE), 308);
     /// assert_eq!(MessageType::try_from(308), Ok(MessageType::MSG_WRITE_DONE));
@@ -511,7 +511,8 @@ impl TryFrom<u32> for MessageType {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::{FrameHeader, MessageType, PROTOCOL_VERSION};
+/// use soma_tmux_ipc::frame::FrameHeader;
+/// use soma_tmux_ipc::message_type::{MessageType, PROTOCOL_VERSION};
 ///
 /// assert_eq!(PROTOCOL_VERSION, 8);
 /// assert_eq!(FrameHeader::outgoing(MessageType::MSG_READY, 0).peer_id, PROTOCOL_VERSION);

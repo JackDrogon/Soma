@@ -11,7 +11,7 @@
 // Copyright (c) 1996 by Internet Software Consortium.
 // Portions Copyright (c) 1995 by International Business Machines, Inc.
 
-use crate::is_c_space;
+use crate::utf8::bytes::is_c_space;
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const PAD: u8 = b'=';

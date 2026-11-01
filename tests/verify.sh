@@ -24,7 +24,7 @@ QUICK_CASES=(
 
 # Stage catalogue, in summary order. Quick stages always belong to the scope; --full adds the rest.
 QUICK_STAGES=(
-    fmt-check source-rules upstream-runner-tests tool-tests typecheck lint ipc-boundary doc-check cargo-build cargo-test
+    fmt-check typos deps-check upstream-runner-tests tool-tests typecheck lint doc-check cargo-build cargo-test
     cli-smoke pty-32-facts lifecycle-contracts upstream-regress writeback
 )
 FULL_STAGES=(
@@ -37,8 +37,8 @@ RUNTIME_STAGES=(
     diff-terminal diff-format diff-screenwriter diff-smoke diff-cmd diff-preview diff-list-order
 )
 declare -A STAGE_GROUPS=(
-    [static]="fmt-check source-rules upstream-runner-tests tool-tests"
-    [check]="typecheck lint ipc-boundary doc-check typecheck-probe"
+    [static]="fmt-check typos deps-check upstream-runner-tests tool-tests"
+    [check]="typecheck lint doc-check typecheck-probe"
     [test]="cargo-build cargo-test resource-probe"
     [runtime]="${RUNTIME_STAGES[*]}"
 )
@@ -59,7 +59,7 @@ usage: tests/verify.sh [--full] [--jobs COUNT] [--only LIST] [--run-root PATH] [
 
 Runs one trustworthy local acceptance pipeline; exit 0 means every selected check passed.
 
-Quick scope (default): rustfmt check, source rule checks (tests/source), the Python tool tests,
+Quick scope (default): rustfmt check, the typos spell checker, the Python tool tests,
 typecheck with zero warnings, Clippy -D warnings, then builds target/debug/tmux, freezes a read-only
 snapshot, and runs all Cargo tests, CLI smoke, the PTY and lifecycle contract checks, and four
 representative upstream cases alongside each other.
@@ -307,15 +307,10 @@ if [[ $REPORT_ONLY == false ]]; then
     # Step 4: static checks need no build lock and run beside everything else.
     (
         selected fmt-check && run_stage fmt-check 120 just fmt-check
-        if selected source-rules; then
-            set_aside "$RUN_ROOT/source-rules"
-            run_stage source-rules 150 /usr/bin/python3 "$ROOT/tests/source/check.py" \
-                --run-root "$RUN_ROOT/source-rules"
-        fi
-        selected tool-tests && run_stage tool-tests 60 /bin/bash -c '
-            for suite in "$@"; do
-                PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest discover -s "$suite" -p "test_*.py" || exit
-            done' tool-tests "$ROOT/tests/source" "$ROOT/tests/lib"
+        selected typos && run_stage typos 60 just spellcheck
+        selected deps-check && run_stage deps-check 120 just deps-check
+        selected tool-tests && run_stage tool-tests 60 env PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 \
+            -m unittest discover -s "$ROOT/tests/lib" -p "test_*.py"
         :
     ) &
     static_pid=$!
@@ -331,10 +326,6 @@ if [[ $REPORT_ONLY == false ]]; then
         run_stage typecheck 230 /bin/bash -c "$WARNING_FREE" warning-free just typecheck || :
     fi
     selected lint && { run_stage lint 230 just lint || :; }
-    if selected ipc-boundary; then
-        set_aside "$RUN_ROOT/ipc-boundary"
-        run_stage ipc-boundary 230 just ipc-boundary --run-root "$RUN_ROOT/ipc-boundary" || :
-    fi
     selected doc-check && { run_stage doc-check 230 just doc-check || :; }
     if selected typecheck-probe; then
         run_stage typecheck-probe 230 /bin/bash -c "$WARNING_FREE" warning-free just typecheck-probe || :

@@ -1,7 +1,9 @@
 //! C-locale floating constants used by tmux format arithmetic and run-shell delays.
 //! Replaces their `strtod` calls in `format.c` and `cmd-run-shell.c`, including hexadecimal rounding.
 
-use super::is_c_space;
+use std::str;
+
+use super::utf8::bytes::is_c_space;
 
 /// Reads all of `bytes` as one C floating constant, the numbers tmux accepts in `#{e|…}` expressions and as
 /// `run-shell -d` delays: leading white space, a sign, then a decimal or hexadecimal float, `inf`/`infinity` or
@@ -11,7 +13,7 @@ use super::is_c_space;
 /// # Examples
 ///
 /// ```
-/// use soma_text::parse_c_float;
+/// use soma_text::float::parse_c_float;
 ///
 /// assert_eq!(parse_c_float(b" \t-0x1.8p+2"), Some(-6.0));
 /// assert_eq!(parse_c_float(b""), Some(0.0));
@@ -67,7 +69,7 @@ fn unsigned_float(bytes: &[u8]) -> Option<(f64, usize)> {
     }
     let length = float_length(bytes, false)?;
     // The scanned digits, point and exponent are ASCII and also form a Rust float literal.
-    let value = std::str::from_utf8(&bytes[..length])
+    let value = str::from_utf8(&bytes[..length])
         .ok()?
         .parse()
         .ok()?;
@@ -145,7 +147,7 @@ fn float_length(bytes: &[u8], hexadecimal: bool) -> Option<usize> {
 /// # Examples
 ///
 /// ```
-/// use soma_text::hex_float_magnitude;
+/// use soma_text::float::hex_float_magnitude;
 ///
 /// assert_eq!(hex_float_magnitude(b"1.8p+2"), 6.0);
 /// assert_eq!(hex_float_magnitude(b"1.00000000000008"), 1.0); // Halfway rounds to even.

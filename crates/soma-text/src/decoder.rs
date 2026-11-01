@@ -135,7 +135,7 @@ struct SyntaxError;
 
 /// Decodes `src` into `out`, stopping at the first malformed escape. On error `out`
 /// keeps the characters decoded before it, which the C adapter still writes.
-fn decode_into(out: &mut Vec<u8>, src: &[u8]) -> std::result::Result<(), SyntaxError> {
+fn decode_into(out: &mut Vec<u8>, src: &[u8]) -> Result<(), SyntaxError> {
     let mut decoder = Decoder::new();
     for &c in src {
         // A `Push` completes the previous character without consuming `c`.
@@ -163,7 +163,7 @@ fn decode_into(out: &mut Vec<u8>, src: &[u8]) -> std::result::Result<(), SyntaxE
 /// # Examples
 ///
 /// ```
-/// use soma_text::strunvis;
+/// use soma_text::decoder::strunvis;
 ///
 /// assert_eq!(strunvis(b"line\\n\\000\\M-a").unwrap(), b"line\n\0\xe1");
 /// assert_eq!(strunvis(b"\\q"), None);

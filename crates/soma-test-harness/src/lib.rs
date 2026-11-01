@@ -1,7 +1,9 @@
 //! Test-process tools shared by the unit tests of every Soma crate.
 //!
-//! They depend on std, nix and rustix only, so any crate's tests can use them without depending on a context or on
-//! the event runtime:
+//! They depend on std, nix, rustix and tokio only, so any crate's tests can use them without depending on a context or
+//! on the event runtime:
+//!
+//! - running a test's async body on a current-thread runtime inside a `LocalSet` (`run_local`);
 //!
 //! - re-running one test of the current test binary alone in a child process or a private bwrap sandbox, bounded by a
 //!   time limit and required to select exactly one test (`ChildTest`, `run_isolated_child`, `assert_one_test_ran`),
@@ -15,18 +17,13 @@
 //!   binary that uses the trap or the counter declares it as its `#[global_allocator]`; both fail loudly when it is
 //!   not installed.
 //!
-//! Only dev-dependencies (or a package's own `test-support` feature) reach this crate; ordinary builds never compile
-//! it.
+//! Only dev-dependencies reach this crate; ordinary builds never compile it.
 
-mod allocator;
-mod child_run;
-mod child_test;
-mod fork;
-
-pub use allocator::{
-    ALLOCATOR_FAILURE, ForkAllocatorTrapGuard, ForkAwareTestAllocator, allocation_count,
-    forbid_child_allocations, fork_allocator_trap_state,
-};
-pub use child_run::{assert_timestamped_fatal, child_log, new_run_root, run_child};
-pub use child_test::{ChildTest, assert_one_test_ran, repo_root, run_deep_stack, run_isolated_child};
-pub use fork::{_exit, CHILD_DEADLINE, OwnedChild, SignalMaskGuard};
+/// Allocation counting and traps for allocations in forked test children.
+pub mod allocator;
+pub mod child_run;
+/// Exact single-test reruns in child processes or isolated sandboxes and repository-root lookup.
+pub mod child_test;
+/// Ownership and reaping of forked children with signal-mask guards.
+pub mod fork;
+pub mod local_runtime;

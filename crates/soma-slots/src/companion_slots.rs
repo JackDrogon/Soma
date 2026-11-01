@@ -2,14 +2,16 @@
 
 use std::marker::PhantomData;
 
-use crate::{Key, KeyData};
+use crate::key::{Key, KeyData};
 
 /// A registration conflict that leaves the previously attached value untouched.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_slots::{CompanionError, CompanionSlots, SlotMap, key_type};
+/// use soma_slots::companion_slots::{CompanionError, CompanionSlots};
+/// use soma_slots::key_type;
+/// use soma_slots::slot_map::SlotMap;
 /// key_type! { struct ItemKey; }
 /// let mut issuer = SlotMap::<ItemKey, _>::new();
 /// let key = issuer.insert(());
@@ -27,7 +29,9 @@ pub enum CompanionError {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{CompanionError, CompanionSlots, SlotMap, key_type};
+    /// use soma_slots::companion_slots::{CompanionError, CompanionSlots};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut issuer = SlotMap::<ItemKey, _>::new();
     /// let key = issuer.insert(());
@@ -43,7 +47,9 @@ pub enum CompanionError {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{CompanionError, CompanionSlots, SlotMap, key_type};
+    /// use soma_slots::companion_slots::{CompanionError, CompanionSlots};
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut issuer = SlotMap::<ItemKey, _>::new();
     /// let old = issuer.insert(());
@@ -71,7 +77,9 @@ pub enum CompanionError {
 /// # Examples
 ///
 /// ```
-/// use soma_slots::{CompanionSlots, SlotMap, key_type};
+/// use soma_slots::companion_slots::CompanionSlots;
+/// use soma_slots::key_type;
+/// use soma_slots::slot_map::SlotMap;
 /// key_type! { struct ItemKey; }
 /// let mut issuer = SlotMap::<ItemKey, _>::new();
 /// let key = issuer.insert("item");
@@ -94,7 +102,9 @@ impl<K: Key, T> Default for CompanionSlots<K, T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{CompanionSlots, SlotMap, key_type};
+    /// use soma_slots::companion_slots::CompanionSlots;
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut issuer = SlotMap::<ItemKey, _>::new();
     /// let key = issuer.insert(());
@@ -121,7 +131,9 @@ impl<K: Key, T> CompanionSlots<K, T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{CompanionSlots, SlotMap, key_type};
+    /// use soma_slots::companion_slots::CompanionSlots;
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut issuer = SlotMap::<ItemKey, _>::new();
     /// let key = issuer.insert(());
@@ -157,7 +169,9 @@ impl<K: Key, T> CompanionSlots<K, T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{CompanionSlots, SlotMap, key_type};
+    /// use soma_slots::companion_slots::CompanionSlots;
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut issuer = SlotMap::<ItemKey, _>::new();
     /// let key = issuer.insert(());
@@ -185,7 +199,9 @@ impl<K: Key, T> CompanionSlots<K, T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{CompanionSlots, SlotMap, key_type};
+    /// use soma_slots::companion_slots::CompanionSlots;
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut issuer = SlotMap::<ItemKey, _>::new();
     /// let key = issuer.insert(());
@@ -218,7 +234,9 @@ impl<K: Key, T> CompanionSlots<K, T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{CompanionSlots, SlotMap, key_type};
+    /// use soma_slots::companion_slots::CompanionSlots;
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut issuer = SlotMap::<ItemKey, _>::new();
     /// let first = issuer.insert(());
@@ -254,7 +272,9 @@ impl<K: Key, T> CompanionSlots<K, T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_slots::{CompanionSlots, SlotMap, key_type};
+    /// use soma_slots::companion_slots::CompanionSlots;
+    /// use soma_slots::key_type;
+    /// use soma_slots::slot_map::SlotMap;
     /// key_type! { struct ItemKey; }
     /// let mut issuer = SlotMap::<ItemKey, _>::new();
     /// let key = issuer.insert(());
@@ -285,7 +305,8 @@ impl<K: Key, T> CompanionSlots<K, T> {
 #[cfg(test)]
 mod tests {
     use super::{CompanionError, CompanionSlots};
-    use crate::{Key, SlotMap};
+    use crate::key::Key;
+    use crate::slot_map::SlotMap;
 
     crate::key_type! { struct WindowKey; }
 
@@ -320,7 +341,8 @@ mod tests {
     /// Registration, mutation and taking preserve the key and allow registering it again.
     #[test]
     fn register_get_mut_take_round_trip() {
-        let key = WindowKey::from_parts(1, 1).unwrap();
+        let mut issuer = SlotMap::<WindowKey, ()>::new();
+        let key = issuer.insert(());
         let mut companions = CompanionSlots::default();
         assert_eq!(companions.get(key), None);
         assert_eq!(companions.get_mut(key), None);
@@ -344,8 +366,10 @@ mod tests {
     /// Mismatching generations cannot access, remove or replace an attached value in either direction.
     #[test]
     fn stale_generation_leaves_occupant_untouched() {
-        let first = WindowKey::from_parts(1, 1).unwrap();
-        let second = WindowKey::from_parts(1, 2).unwrap();
+        let mut issuer = SlotMap::<WindowKey, ()>::new();
+        let first = issuer.insert(());
+        issuer.remove(first);
+        let second = issuer.insert(());
         let mut companions = CompanionSlots::default();
         assert_eq!(companions.register(first, 10), Ok(()));
 
@@ -367,7 +391,8 @@ mod tests {
     /// Registering an occupied key again reports the conflict without replacing the original value.
     #[test]
     fn duplicate_registration_preserves_original_value() {
-        let key = WindowKey::from_parts(1, 1).unwrap();
+        let mut issuer = SlotMap::<WindowKey, ()>::new();
+        let key = issuer.insert(());
         let mut companions = CompanionSlots::default();
         assert_eq!(companions.register(key, 10), Ok(()));
 
@@ -423,9 +448,10 @@ mod tests {
     /// Growing to a later slot preserves earlier values and leaves skipped slots empty and usable.
     #[test]
     fn registering_later_slot_preserves_unrelated_slots() {
-        let first = WindowKey::from_parts(1, 1).unwrap();
-        let second = WindowKey::from_parts(2, 1).unwrap();
-        let third = WindowKey::from_parts(3, 1).unwrap();
+        let mut issuer = SlotMap::<WindowKey, ()>::new();
+        let first = issuer.insert(());
+        let second = issuer.insert(());
+        let third = issuer.insert(());
         let mut companions = CompanionSlots::default();
         assert_eq!(companions.register(first, 10), Ok(()));
         assert_eq!(companions.get(first), Some(&10));

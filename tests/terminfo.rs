@@ -1,3 +1,5 @@
+//! Isolated terminfo regressions for per-client capability snapshots, overrides and actual terminal output.
+
 #![cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 
 use std::path::Path;

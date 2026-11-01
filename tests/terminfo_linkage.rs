@@ -1,3 +1,5 @@
+//! ELF linkage checks that the product contains no native ncurses dependencies or terminfo capability symbols.
+
 #![cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 
 use std::process::Command;

@@ -52,7 +52,7 @@
   见[递归下降重写](topics/recursive-descent-rewrite.md)。
 - 触发条件：临时写的计时 harness；不同工具计同一个“阶段”。
 - 识别信号：同名阶段的数字在两种工具之间对不上。
-- 防线：每张表写清计时边界（含不含构建、析构、预检）；正式数字只用 Criterion 组，组定义在 [benches/README.md](../../benches/README.md)。
+- 防线：每张表写清计时边界（含不含构建、析构、预检）；正式数字只用 Criterion 组，组定义在 [parser-bench.md](../parser-bench.md)。
 
 ## 跨会话数字相减或连乘
 

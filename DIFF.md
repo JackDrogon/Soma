@@ -5,7 +5,7 @@
 当前验收平台为 Linux x86_64 GNU。2026-10 从原基线 `e880cf63` 同步到此时，各条目已对新基线逐条复核：
 原“`codepoint-widths` 区间终点为 `U+7FFFFFFF`”一节因上游 `d4dc0325` 自行修复、两边行为一致而删除（原文见 git 历史）。
 原“`close_range` 失败时没有 `closefrom` 回退”一节于 2026-10-16 经用户批准改回 glibc `closefrom` 语义
-（`src/platform/close_from.rs`：先 `close_range`，失败则枚举 `/proc/self/fd`，回退失败则终止），两边一致后删除；
+（`crates/soma-platform/src/close_from.rs`：先 `close_range`，失败则枚举 `/proc/self/fd`，回退失败则终止），两边一致后删除；
 原文与核对证据见 `_ref/progress/ddd-architecture/evidence/diff-md-audit/verification.md` 的 #19 与
 `_ref/progress/ddd-architecture/evidence/p3/slices/CLOSE-FROM-report.md`。
 
@@ -36,7 +36,7 @@ run 不跨越 us 变化。后续默认 cell 在输出前通过 `SGR 59` 或已�
 
 ### 验证
 
-`src/tty/client_tty/tty.rs` 的 `drawing_output` 字节回归覆盖 palette 分批/同批、RGB 分批、fg 改变不重复 us、bold 控制、
+`crates/soma-tty/src/client_tty/tty.rs` 的 `drawing_output` 字节回归覆盖 palette 分批/同批、RGB 分批、fg 改变不重复 us、bold 控制、
 palette/RGB 整行合批与空白 erase run，以及 black 哨兵。真实 PTY raw probe 对照固定 C、旧冻结 Soma 与修复构建，
 确认漏 reset 和重复发射仅在修复构建消失。原始证据与验收结果见
 `_ref/progress/upstream-sync/evidence/sgr58/README.md` 的“修复（2026-10-15）”。
@@ -73,7 +73,7 @@ palette/RGB 整行合批与空白 erase run，以及 black 哨兵。真实 PTY r
 
 ### 验证
 
-`src/tty/client_tty/tty.rs` 的 `drawing_output` 字节回归：链接格子后紧接无上下文的边框格子必须先关闭链接；无上下文绘制的
+`crates/soma-tty/src/client_tty/tty.rs` 的 `drawing_output` 字节回归：链接格子后紧接无上下文的边框格子必须先关闭链接；无上下文绘制的
 链接格子不被记为已打开，之后有上下文时重新打开。两条用例在修复前均红，修复的两处各自变异会使对应用例变红。
 seed 361 原始用例对新基线回放 5/5 一致。真实 PTY 复现（窗口 20x5、client 41x10，pane 第 1 行末列为链接格，
 attach 与 `refresh-client` 两次完整重绘，每个二进制 3 次）：固定 C 与上一版基线每次都在链接未关闭时画出填充与边框，
@@ -147,11 +147,11 @@ Soma 不再逐处处理分配失败：内存耗尽时走 Rust 标准库的默认
 
 ### 验证
 
-- `src/tty/keys/key_trie.rs` 的 `an_empty_key_sequence_is_not_stored`：空序列不产生节点，后续非空序列正常加入。
-- `src/tty/term.rs` 的 `entries_without_equals_are_ignored`：能力项 `colors`（无 `=`）不设置 `colors`、同批的
+- `crates/soma-tty/src/keys/key_trie.rs` 的 `an_empty_key_sequence_is_not_stored`：空序列不产生节点，后续非空序列正常加入。
+- `crates/soma-tty/src/term.rs` 的 `entries_without_equals_are_ignored`：能力项 `colors`（无 `=`）不设置 `colors`、同批的
   `clear=x` 正常设置。历史合并测试名为 `entries_without_equals_and_a_cleared_colorterm_are_ignored`；已清除
   `COLORTERM` 与未设置得到相同 client 特性的分支现位于同文件 `tty_term_create`，当前测试不再构造这个不可达状态。
-- `src/command/queue/queues.rs` 的 `queue_names_are_independent_values`：两次调用各自得到 `<first>`、`<second>`，
+- `crates/soma-command/src/queue/queues.rs` 的 `queue_names_are_independent_values`：两次调用各自得到 `<first>`、`<second>`，
   空 client 为 `<global>`。
 - 2026-09-28 运行结果：三项定向测试 3/3 通过（`just test -E` 按名字过滤）；同日 `just verify --full`
   （含全部单元测试与固定上游 151 项）PASS。
@@ -166,7 +166,7 @@ Soma 不再逐处处理分配失败：内存耗尽时走 Rust 标准库的默认
 
 ## `-v` 调试日志写信号名
 
-**授权日期：2026-10-04（用户："这一类src/platform/libc_str.rs的c str的转换也应该清理了啊"；"之后你要将这个文件内化掉，
+**授权日期：2026-10-04（用户："这一类crates/soma-platform/src/libc_str.rs的c str的转换也应该清理了啊"；"之后你要将这个文件内化掉，
 不要使用这些函数了，rust native化"）。状态：已实现（2026-10-04）。**
 
 固定基线的 `server_signal`、`client_signal` 用 `strsignal` 写信号描述（`server_signal: User defined signal 1`）。Soma 写
@@ -203,7 +203,7 @@ backtrace（仅在 `RUST_BACKTRACE`/`RUST_LIB_BACKTRACE` 打开时），经日�
 | 转义 | `\d+` 搜 `d1`；`\xff` 搜字节 FF | 0..1；不匹配 | 1..2；匹配 |
 | 内联标志 | `(?i)a` | 编译失败 | 接受 |
 
-验证：`src/platform/posix_regex.rs` 的 `pattern_subject_matrix_preserves_declared_results` 冻结两列结果；上游
+验证：`crates/soma-platform/src/posix_regex.rs` 的 `pattern_subject_matrix_preserves_declared_results` 冻结两列结果；上游
 `format-modifiers`、`copy-mode-commands`、`copy-mode-test-vi`、`copy-mode-test-emacs` 通过。
 
 ## `source-file` 通配结果按字节排序
@@ -212,8 +212,8 @@ backtrace（仅在 `RUST_BACKTRACE`/`RUST_LIB_BACKTRACE` 打开时），经日�
 
 固定基线用 glibc `glob(3)`（flags 0），结果按 `strcoll` 的 locale 顺序排序。Soma 逐段 `read_dir` 加 `fnmatch` 展开，
 前导 `.` 需显式匹配、不做 `~`/花括号展开、无匹配走 NOMATCH，最终结果按原始路径字节排序。C/POSIX locale 下两者顺序
-相同；非 C locale 中名字含非 ASCII 或大小写混排时，配置文件的执行顺序可能不同。验证：`src/command/flow/source_file.rs`、
-`src/platform/glob.rs` 的 glob 测试，以及隔离 server 中 `source-file '<dir>/*.conf'` 依次执行 `a.conf`、`b.conf`、跳过
+相同；非 C locale 中名字含非 ASCII 或大小写混排时，配置文件的执行顺序可能不同。验证：`crates/soma-command/src/flow/source_file.rs`、
+`crates/soma-platform/src/glob.rs` 的 glob 测试，以及隔离 server 中 `source-file '<dir>/*.conf'` 依次执行 `a.conf`、`b.conf`、跳过
 `.hidden.conf`。
 
 ## 字符宽度改用 Unicode 数据，不再依赖 `LC_CTYPE`
@@ -249,10 +249,10 @@ backtrace（仅在 `RUST_BACKTRACE`/`RUST_LIB_BACKTRACE` 打开时），经日�
 
 ### 验证
 
-`src/text/utf8/utf8_char.rs`、`src/platform/text_diagnostics.rs` 与 `src/config/widths.rs` 的编解码与宽度测试
+`src/text/utf8/utf8_char.rs`、`crates/soma-platform/src/text_diagnostics.rs` 与 `crates/soma-config/src/widths.rs` 的编解码与宽度测试
 （含 5/6 字节形式、U+110000 宽度 1、`codepoint-widths` 覆盖）；
-解析器/按键快照与名字测试（现位于 `src/command/parser/command_parse_input.rs`、
-`src/emulator/input/parser/input_parser.rs`、`src/tty/keys/tty_keys.rs`、`src/emulator/keys.rs`、`src/kernel/name.rs`）
+解析器/按键快照与名字测试（现位于 `crates/soma-command/src/parser/command_parse_input.rs`、
+`crates/soma-emulator/src/input/parser/input_parser.rs`、`crates/soma-tty/src/keys/tty_keys.rs`、`crates/soma-emulator/src/keys.rs`、`crates/soma-kernel/src/name.rs`）
 改为 UTF-8 下的结果——
 旧实现在测试进程中未调用 `setlocale`，记录的是 C locale 的结果；在基点树上让旧实现先选 UTF-8 `LC_CTYPE`
 （与 `main` 相同的顺序）后重跑，6 项结果与新实现逐字节一致。宽度差异清单由 `_ref/script/width-diff.py` 复现。
@@ -269,9 +269,9 @@ backtrace（仅在 `RUST_BACKTRACE`/`RUST_LIB_BACKTRACE` 打开时），经日�
 
 ### 新行为
 
-- NUL 不截断日志（2026-09-26）：`src/emulator/input/parser/input_state.rs` 与 `input_parser.rs` 借用当前单字节，
-  交给 `src/platform/log/` 转义，实际写出完整的 `input_c0_dispatch: '\0'`。
-- 空标题栈也记日志（2026-09-26）：`src/emulator/screen/screen.rs::pop_title` 无条件记下 pop 前的栈长度；
+- NUL 不截断日志（2026-09-26）：`crates/soma-emulator/src/input/parser/input_state.rs` 与 `input_parser.rs` 借用当前单字节，
+  交给 `crates/soma-platform/src/log/` 转义，实际写出完整的 `input_c0_dispatch: '\0'`。
+- 空标题栈也记日志（2026-09-26）：`crates/soma-emulator/src/screen/screen.rs::pop_title` 无条件记下 pop 前的栈长度；
   新屏幕接收 `CSI 23;0 t` 时写出 `screen_pop_title: 0`，标题保持不变。
 
 ### 范围与限制
@@ -299,8 +299,8 @@ backtrace（仅在 `RUST_BACKTRACE`/`RUST_LIB_BACKTRACE` 打开时），经日�
 ### 新行为
 
 - 重复消息仍以后到者为准，但关闭被替换的 FD，包括后到者不带 FD 的情形（2026-09-21）。实现位于
-  `src/client/client_messages.rs` 与 `client.rs::IdentifiedDescriptors`；传递 socketpair 后，旧 FD 的对端可观察 EOF。
-- 未交付 FD 的方向没有 control endpoint（2026-09-21）。`src/control/transport/control_transport.rs::start` 在缺 stdin
+  `crates/soma-client/src/client_messages.rs` 与 `client.rs::IdentifiedDescriptors`；传递 socketpair 后，旧 FD 的对端可观察 EOF。
+- 未交付 FD 的方向没有 control endpoint（2026-09-21）。`crates/soma-control/src/transport/control_transport.rs::start` 在缺 stdin
   时不安装读取端；普通 `-C` 缺 stdout 时输出为 `Unavailable`，`control_output.rs::queue_bytes` 直接丢弃交给它的字节，
   不向无效 FD 排队写入。`-CC` 共用 stdin，缺 stdin 时两方向都不可用，启动 DCS 前缀也不会输出。
 
@@ -330,9 +330,9 @@ Soma 旧端均 EOF，固定 C 在 500 ms 窗口均不 EOF；带 FD 的新端两�
 
 ### 新行为
 
-`src/platform/time_locale.rs` 在启动时按首个非空的 `LC_ALL`、`LC_TIME`、`LANG` 选择名字，去掉 `.编码`、保留 `@modifier`，
+`crates/soma-time/src/time_locale.rs` 在启动时按首个非空的 `LC_ALL`、`LC_TIME`、`LANG` 选择名字，去掉 `.编码`、保留 `@modifier`，
 再解析为 `pure-rust-locales` 中的静态 locale；无匹配时用 POSIX。不依赖宿主是否安装该 locale；
-`src/platform/formatter.rs` 的星期、月份、era、替代数字与模板使用静态 UTF-8 文本，不按编码后缀转码。
+`crates/soma-time/src/formatter.rs` 的星期、月份、era、替代数字与模板使用静态 UTF-8 文本，不按编码后缀转码。
 
 ### 范围与限制
 
@@ -358,7 +358,7 @@ Soma 旧端均 EOF，固定 C 在 500 ms 窗口均不 EOF；带 FD 的新端两�
 
 ### 新行为
 
-`src/kernel/colour/colour_palette.rs::get` 对 `Colour::Unset` 返回 `None`，只为 basic、bright、palette 颜色查询表项
+`crates/soma-kernel/src/colour/colour_palette.rs::get` 对 `Colour::Unset` 返回 `None`，只为 basic、bright、palette 颜色查询表项
 （2026-09-26）。正常索引、覆盖优先级与未设置颜色的其他语义不变。
 
 ### 范围与限制
@@ -384,7 +384,7 @@ Soma 旧端均 EOF，固定 C 在 500 ms 窗口均不 EOF；带 FD 的新端两�
 
 ### 新行为
 
-`src/command/target/find_state.rs::resolve` 同时填入活动 client 的 session（2026-10-12），不是队列先前保存的 session。
+`crates/soma-command/src/target/find_state.rs::resolve` 同时填入活动 client 的 session（2026-10-12），不是队列先前保存的 session。
 除了消除 Soma 原先的不完整 target 状态，也产生以下已实测的固定 C 差异（在已 attach 的 control client 中发命令）：
 
 | 操作 | 固定 C | Soma |
@@ -433,14 +433,14 @@ Soma 旧端均 EOF，固定 C 在 500 ms 窗口均不 EOF；带 FD 的新端两�
 ### 新行为
 
 - CLI 参数值由局部 `Vec<ArgValue>` 持有；解析错误报告后返回时，数组及参数字节的 owner 正常析构
-  （`src/command/queue/queues.rs:69–85`；入口 `src/client/client_messages.rs:359–374`）。
+  （`crates/soma-command/src/queue/queues.rs:69–85`；入口 `crates/soma-client/src/client_messages.rs:359–374`）。
 - customize 当前值保存在拥有型快照中，绘制只借用它；window/global 的临时值分别由独立局部变量持有，
   正常退出或预览写入提前结束都会释放各自的值，不因重赋值丢失旧值
-  （`src/ui/mode/customize/option_snapshot.rs:16–21`、`customize_mode_state.rs:601–603,771–816`）。
+  （`crates/soma-ui/src/mode/customize/option_snapshot.rs:16–21`、`customize_mode_state.rs:601–603,771–816`）。
 - 动态解析的 hook list 以拥有型 `CommandValueRef` 交给队列；入队只保留队列所需的引用，不遗留 parser 的初始引用，
-  最后一个持有者释放后 list 随之销毁（`src/events/hooks/hooks.rs:381–423`、
-  `src/app/hook_commands_ports.rs:64–77`、`src/command/table/cmd_list.rs:229–232`、
-  `src/command/queue/queue_item_batch.rs:38–85`）。
+  最后一个持有者释放后 list 随之销毁（`crates/soma-events/src/hooks/hooks.rs:381–423`、
+  `crates/soma-app/src/hook_commands_ports.rs:64–77`、`crates/soma-command/src/table/cmd_list.rs:229–232`、
+  `crates/soma-command/src/queue/queue_item_batch.rs:38–85`）。
 
 ### 范围与限制
 
@@ -474,10 +474,10 @@ hook 项限定已证明可达的 `@` hook 成功解析路径；普通已存命�
 
 ### 新行为
 
-- `src/command/args/args.rs:338–350` 经 `src/kernel/number.rs:23–41` 用有界切片判断 `%` 后缀，空串不会读取最后一个字节，
+- `crates/soma-command/src/args/args.rs:338–350` 经 `crates/soma-kernel/src/number.rs:23–41` 用有界切片判断 `%` 后缀，空串不会读取最后一个字节，
   而是正常进入数字解析并得到 `invalid`；上述浮动位置参数通过原有错误路径报告 `position invalid`。
 - `crates/soma-tmux-ipc/src/message/command.rs` 的 `Command::decode`（`:58–90`）在取一个参数之前先检查剩余切片是否为空；缺少参数
-  就以 `CommandDecodeError::Arguments` 拒绝，不改写接收缓冲区。`src/connection/dispatch.rs:205–208` 仍把它映射为 `command too long`。
+  就以 `CommandDecodeError::Arguments` 拒绝，不改写接收缓冲区。`crates/soma-app/src/connection/dispatch.rs`（`command`） 仍把它映射为 `command too long`。
 
 ### 范围与限制
 
@@ -489,7 +489,7 @@ hook 项限定已证明可达的 `@` hook 成功解析路径；普通已存命�
 
 ### 验证
 
-2026-10-15 对照上述双边源码与公开调用点、私有消息入口。当前 `src/kernel/number.rs::tests::refusals::number_boundaries`
+2026-10-15 对照上述双边源码与公开调用点、私有消息入口。当前 `crates/soma-kernel/src/number.rs::tests::refusals::number_boundaries`
 含展开型空串返回 `invalid`、普通百分比空串返回 `empty` 的断言；本轮未重跑该单测。
 **未运行 C 空串越界读或零长度 argv 越界写**，未发送畸形 `MSG_COMMAND`，也未用 sanitizer 或内存布局注入诱发崩溃；
 不将源码核验写成双边运行复现。完整定位与未运行边界见
@@ -509,8 +509,8 @@ capture 的拼接缓冲区只分配额外一个字节、并不保证终止 NUL�
 
 ### 新行为
 
-`src/command/pane/capture.rs:504–524` 仍去掉一个尾随换行，再按 `Vec` 的真实长度把字节交给 control writer，不转换为 `int` 精度。
-`src/control/control_replies.rs:61–66,111–125` 先有界组装 reply，再保留原 C string 语义、截到首个 NUL；
+`crates/soma-command/src/pane/capture.rs:504–524` 仍去掉一个尾随换行，再按 `Vec` 的真实长度把字节交给 control writer，不转换为 `int` 精度。
+`crates/soma-control/src/control_replies.rs:61–66,111–125` 先有界组装 reply，再保留原 C string 语义、截到首个 NUL；
 不会因为长度窄化而截到错误位置或继续读取 capture 缓冲区之外的字节。
 
 ### 范围与限制
@@ -518,7 +518,7 @@ capture 的拼接缓冲区只分配额外一个字节、并不保证终止 NUL�
 - 仅指 `capture-pane -p` 的 control-client 输出分支；正常短 capture、首 NUL 截断、协议补一个换行、命令 guard 与通知顺序不因此改变。
   不表示 control 回复改成支持任意嵌入 NUL 的二进制协议，也不包含旧 Soma 自己曾有的 debug-log 精度问题。
 - **不承诺多 GiB capture 能成功输出。** reply 组装仍可能内存耗尽；组装后还受 64 MiB 的 control reply budget 限制
-  （`src/control/mod.rs:22`、`control_state.rs:376–390`），超限走既有 `too far behind` 处理。
+  （`crates/soma-control/src/mod.rs:22`、`control_state.rs:376–390`），超限走既有 `too far behind` 处理。
 - 该极端长度路径有公开入口，但本轮没有构造达到窄化区间的历史或输出；具体超大输入的错误、退出与资源效果未作双边运行证明。
 
 ### 验证
@@ -543,7 +543,7 @@ bwrap 私有 server 中另运行普通 `-C capture-pane -p -t a:0 -S 0 -E 2`，�
 
 ### 新行为
 
-`src/command/interaction/mode/tree.rs::window_tree_mode_key` 在共享输入处理返回后检查该 mode 是否仍存活；已在本次按键中关闭时立即
+`crates/soma-command/src/interaction/mode/tree.rs::window_tree_mode_key` 在共享输入处理返回后检查该 mode 是否仍存活；已在本次按键中关闭时立即
 返回，不再读取树行、绘制或 reset pane。window 照常被删除，server 存活，session 的其他 window 与 client 不受影响。
 
 ### 范围与限制

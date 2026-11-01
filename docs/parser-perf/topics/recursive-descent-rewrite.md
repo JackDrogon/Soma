@@ -34,7 +34,7 @@
 
 更正：“两种输入源封闭，所以不引入 trait”只描述重写时点；当前已有 `CharacterSource`，后续性能理由见[输入源单态化](source-monomorphization.md)。原递归 AST 也已被[扁平解析树](flat-parse-tree-arena.md)替代，不能把历史代码形状当当前结构。
 
-正式重测使用[基准计时契约](../../../benches/README.md)和[通用维护步骤](../maintenance.md)。本主题的过滤命令如下，整理本身未运行基准：
+正式重测使用[基准计时契约](../../parser-bench.md)和[通用维护步骤](../maintenance.md)。本主题的过滤命令如下，整理本身未运行基准：
 
 ```sh
 SOMA_CRITERION_OUT="$PWD/_ref/tmp/parser-perf/recursive-descent-new" \

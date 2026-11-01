@@ -31,7 +31,6 @@ class VerifySnapshotTest(unittest.TestCase):
         for directory in (
             project / "tests/e2e",
             project / "tests/upstream",
-            project / "tests/source",
             project / "tests/lib",
             project / "fake-bin",
             source / "regress",
@@ -49,10 +48,8 @@ class VerifySnapshotTest(unittest.TestCase):
             "        pass\n"
         )
         (project / "tests/upstream/test_noop.py").write_text(noop_test)
-        (project / "tests/source/test_noop.py").write_text(noop_test)
         (project / "tests/lib/test_noop.py").write_text(noop_test)
-        # The static stages (rustfmt, typecheck, Clippy, source rules) are not under test here.
-        (project / "tests/source/check.py").write_text("print('RESULT PASS rules=0 failed=0')\n")
+        # The static stages (rustfmt, typos, typecheck, Clippy) run through the fake `just` and are not under test.
         just = project / "fake-bin/just"
         just.write_text("#!/usr/bin/env bash\nexit 0\n")
         just.chmod(0o755)

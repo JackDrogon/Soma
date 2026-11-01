@@ -1,6 +1,5 @@
+use soma_runtime::witness::descriptor::Descriptor;
 use tokio::net::UnixStream;
-
-use crate::runtime::witness::Descriptor;
 
 /// A connection the listener has accepted and the role now owns.
 ///
@@ -11,13 +10,14 @@ use crate::runtime::witness::Descriptor;
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_transport::{AcceptedConnection, Peers};
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// use soma_tmux_transport::accepted_connection::AcceptedConnection;
+/// use soma_tmux_transport::peers::Peers;
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # let _entered = runtime.enter();
 /// # let (stream, _other) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # stream.set_nonblocking(true).unwrap();
 /// # let stream = tokio::net::UnixStream::from_std(stream).unwrap();
-/// # let mut resources = soma_runtime::IoResources::default();
+/// # let mut resources = soma_runtime::io_resources::io_resources::IoResources::default();
 /// # let mut peers = Peers::new(std::sync::Arc::default());
 /// let connection = AcceptedConnection::new(stream);
 /// let sender = peers.add_peer(connection, &mut resources);
@@ -65,9 +65,10 @@ impl AcceptedConnection {
     /// Dropping an unhanded connection closes its socket:
     ///
     /// ```
-    /// use soma_tmux_transport::AcceptedConnection;
     /// use std::io::Read;
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    ///
+    /// use soma_tmux_transport::accepted_connection::AcceptedConnection;
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _entered = runtime.enter();
     /// # let (stream, mut other) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # stream.set_nonblocking(true).unwrap();
@@ -100,8 +101,9 @@ impl AcceptedConnection {
 mod tests {
     use std::os::unix::net::UnixStream as StdUnixStream;
 
+    use soma_runtime::runtime_startup::build_current_thread;
+
     use super::{AcceptedConnection, PeerCredentials, UnixStream};
-    use crate::runtime::build_current_thread;
 
     #[test]
     fn resource_ownership_accepted_connection_keeps_peer_credentials() {

@@ -1,3 +1,4 @@
+use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -6,8 +7,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
+use rustix::process::{self, Pid, Signal};
 
 /// Finds the workspace lockfile above this package so fixtures resolve from the repository root.
 pub fn repo_root() -> &'static Path {
@@ -39,8 +39,8 @@ pub fn run_isolated_child(environment: &str, test: &str) {
 /// the iterative tree walks were written to avoid would overflow there instead of passing on the runner's large stack.
 pub fn run_deep_stack(test: &'static str, case: fn()) {
     const CHILD_ENV: &str = "SOMA_DEEP_STACK_CASE";
-    if std::env::var_os(CHILD_ENV).as_deref() == Some(std::ffi::OsStr::new(test)) {
-        std::thread::Builder::new()
+    if env::var_os(CHILD_ENV).as_deref() == Some(OsStr::new(test)) {
+        thread::Builder::new()
             .name("deep-stack-worker".to_owned())
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
@@ -249,7 +249,7 @@ impl ChildTest {
 
     /// Builds the launcher chain: resource limits, then the sandbox, then the test binary itself.
     fn command(self) -> Command {
-        let executable = std::env::current_exe().expect("missing test executable");
+        let executable = env::current_exe().expect("missing test executable");
         let wrapped = self.sandboxed
             || !self.core_dumps
             || self
@@ -399,9 +399,9 @@ fn wait_bounded(mut child: Child, limit: Duration, test: &str) -> Output {
         }
         if !timed_out && Instant::now() >= deadline {
             timed_out = true;
-            let group = Pid::from_raw(i32::try_from(child.id()).expect("child pid fits pid_t"));
+            let group = Pid::from_child(&child);
             // The group may already be gone between the poll and the signal; the next poll reaps the leader.
-            let _ = killpg(group, Signal::SIGKILL);
+            let _ = process::kill_process_group(group, Signal::KILL);
         }
         thread::sleep(Duration::from_millis(5));
     };
@@ -435,6 +435,7 @@ fn drain(mut pipe: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::env;
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::process::Stdio;
@@ -448,23 +449,24 @@ mod tests {
     const ROLE: &str = "SOMA_CHILD_TEST_ROLE";
 
     fn is_child(test: &str) -> bool {
-        std::env::var_os(ROLE).is_some_and(|role| role == test)
+        env::var_os(ROLE).is_some_and(|role| role == test)
     }
 
     /// Given byte-valued variables, a directory and a program name, when the child runs, then it sees all three.
     #[test]
     fn a_direct_child_sees_its_environment_directory_and_name() {
+        use std::env;
         const TEST: &str = "child_test::tests::a_direct_child_sees_its_environment_directory_and_name";
         if is_child(TEST) {
-            assert_eq!(std::env::var_os("SOMA_CHILD_TEST_RAW").unwrap(), OsStr::from_bytes(b"value-\xff"));
-            assert_eq!(std::env::current_dir().unwrap(), repo_root().join("crates"));
+            assert_eq!(env::var_os("SOMA_CHILD_TEST_RAW").unwrap(), OsStr::from_bytes(b"value-\xff"));
+            assert_eq!(env::current_dir().unwrap(), repo_root().join("crates"));
             assert_eq!(
-                std::env::args_os()
+                env::args_os()
                     .next()
                     .unwrap(),
                 "soma-child-name"
             );
-            assert!(std::env::var_os("PATH").is_none(), "a cleared environment keeps nothing");
+            assert!(env::var_os("PATH").is_none(), "a cleared environment keeps nothing");
             return;
         }
         ChildTest::new(TEST)
@@ -480,37 +482,38 @@ mod tests {
     /// variables.
     #[test]
     fn a_sandboxed_child_gets_only_path_and_its_variables() {
+        use std::{env, fs, path, process};
         const TEST: &str = "child_test::tests::a_sandboxed_child_gets_only_path_and_its_variables";
         if is_child(TEST) {
-            let mut names: Vec<_> = std::env::vars_os()
+            let mut names: Vec<_> = env::vars_os()
                 .map(|(name, _)| name)
                 .collect();
             names.sort();
             // bwrap's `--chdir` exports `PWD`.
             assert_eq!(names, ["PATH", "PWD", ROLE, "SOMA_CHILD_TEST_WRITABLE"]);
-            assert_eq!(std::env::current_dir().unwrap(), repo_root());
+            assert_eq!(env::current_dir().unwrap(), repo_root());
             assert_eq!(
-                std::fs::read_dir("/tmp")
+                fs::read_dir("/tmp")
                     .unwrap()
                     .count(),
                 0,
                 "private /tmp starts empty"
             );
-            assert!(std::fs::write(repo_root().join("probe"), b"").is_err(), "the root is read-only");
-            let writable = std::env::var_os("SOMA_CHILD_TEST_WRITABLE").unwrap();
-            std::fs::write(std::path::Path::new(&writable).join("written"), b"child").unwrap();
+            assert!(fs::write(repo_root().join("probe"), b"").is_err(), "the root is read-only");
+            let writable = env::var_os("SOMA_CHILD_TEST_WRITABLE").unwrap();
+            fs::write(path::Path::new(&writable).join("written"), b"child").unwrap();
             return;
         }
-        let writable = repo_root().join(format!("_ref/tmp/child-test-writable-{}", std::process::id()));
-        std::fs::create_dir_all(&writable).unwrap();
+        let writable = repo_root().join(format!("_ref/tmp/child-test-writable-{}", process::id()));
+        fs::create_dir_all(&writable).unwrap();
         ChildTest::new(TEST)
             .sandboxed()
             .writable(&writable)
             .env(ROLE, TEST)
             .env("SOMA_CHILD_TEST_WRITABLE", &writable)
             .run();
-        assert_eq!(std::fs::read(writable.join("written")).unwrap(), b"child");
-        std::fs::remove_dir_all(&writable).unwrap();
+        assert_eq!(fs::read(writable.join("written")).unwrap(), b"child");
+        fs::remove_dir_all(&writable).unwrap();
     }
 
     /// Given limits on core dumps and CPU time, when the child runs, then both limits are in force.
@@ -558,21 +561,22 @@ mod tests {
     /// group is killed and the run fails promptly.
     #[test]
     fn a_child_past_its_limit_is_killed_with_its_group() {
+        use std::{panic, process, thread};
         const TEST: &str = "child_test::tests::a_child_past_its_limit_is_killed_with_its_group";
         if is_child(TEST) {
             // The shell leaves a background `sleep` that inherits stdout, so the parent's reader ends only if the
             // group dies.
-            let started = std::process::Command::new("/bin/sh")
+            let started = process::Command::new("/bin/sh")
                 .args(["-c", "/bin/sleep 30 &"])
                 .stdin(Stdio::null())
                 .status()
                 .unwrap();
             assert!(started.success());
-            std::thread::sleep(Duration::from_secs(30));
+            thread::sleep(Duration::from_secs(30));
             return;
         }
         let started = Instant::now();
-        let outcome = std::panic::catch_unwind(|| {
+        let outcome = panic::catch_unwind(|| {
             ChildTest::new(TEST)
                 .env(ROLE, TEST)
                 .timeout(Duration::from_millis(500))

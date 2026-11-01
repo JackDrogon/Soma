@@ -1,23 +1,27 @@
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::rc::Rc;
 
-use soma_slots::SlotMap;
+use soma_slots::slot_map::SlotMap;
 use tokio::io::unix::AsyncFd;
 use tokio::net::{UnixListener, UnixStream};
+use tokio::task;
 
+use super::fd_lease::FdLease;
+use super::lifecycle::{QuiesceIntent, QuiesceOutcome, ResourceLifecycle, TaskFailure};
 use super::rooted::Rooted;
-use super::{FdLease, QuiesceIntent, QuiesceOutcome, ResourceLifecycle, TaskFailure};
-use crate::ResourceFault;
 use crate::fd::FdClass;
-use crate::flow::{
-    CoreFlowState, DataFact, ExitObservation, FlowProtocolError, IoTaskExit, ResourceEpoch, TransportProgress,
-};
+use crate::flow::core_flow_state::{CoreFlowState, ExitObservation, FlowProtocolError, IoTaskExit};
+use crate::flow::transport_progress::TransportProgress;
+use crate::flow::write_protocol::{DataFact, ResourceEpoch};
 use crate::identity::{IoEpoch, ResourceId};
-use crate::witness::{Descriptor, JoinDebt, Lifetime, Tracked};
+use crate::io_resources::lifecycle::ResourceFault;
+use crate::witness::descriptor::Descriptor;
+use crate::witness::join_debt::JoinDebt;
+use crate::witness::lifetime::{Lifetime, Tracked};
 
 /// Tokio task identity used to match a driver's join result to resource metadata.
 /// Copying the identity neither owns the task nor fulfils its join obligation.
-pub(crate) type TaskId = tokio::task::Id;
+pub(crate) type TaskId = task::Id;
 
 /// Supervised task role, used to validate resource kind and lifecycle before spawning.
 /// Quiesce tasks run while quiescing and are accounted separately from active transport progress.
@@ -25,7 +29,9 @@ pub(crate) type TaskId = tokio::task::Id;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::{IoResources, IoTaskKind, TaskMetadata, UnregisteredResource};
+/// use soma_runtime::io_resources::io_resources::{
+///     IoResources, IoTaskKind, TaskMetadata, UnregisteredResource,
+/// };
 ///
 /// let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// let mut resources = IoResources::default();
@@ -60,9 +66,10 @@ pub enum IoTaskKind {
 /// An incompatible role is rejected before the future can be spawned:
 ///
 /// ```
-/// use soma_runtime::flow::IoTaskExit;
-/// use soma_runtime::{
-///     IoContext, IoResources, IoTaskKind, TaskMetadata, TrackTaskError, UnregisteredResource,
+/// use soma_runtime::flow::core_flow_state::IoTaskExit;
+/// use soma_runtime::io_context::IoContext;
+/// use soma_runtime::io_resources::io_resources::{
+///     IoResources, IoTaskKind, TaskMetadata, TrackTaskError, UnregisteredResource,
 /// };
 /// use tokio::task::JoinSet;
 ///
@@ -101,10 +108,11 @@ pub enum TrackTaskError {
 /// Joining a task that was never admitted does not create a resource-table obligation:
 ///
 /// ```
-/// use soma_runtime::{IoResources, ObserveTaskError, TaskFailure};
+/// use soma_runtime::io_resources::io_resources::{IoResources, ObserveTaskError};
+/// use soma_runtime::io_resources::lifecycle::TaskFailure;
 /// use tokio::task::JoinSet;
 ///
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(async {
 /// let mut tasks = JoinSet::new();
 /// let task = tasks
@@ -138,13 +146,17 @@ pub enum ObserveTaskError {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::flow::{IoTaskExit, ResourceFlowProducer, TerminalCause, data_entry};
-/// use soma_runtime::{
-///     IoContext, IoResources, IoTaskKind, ObservedTaskExit, TaskMetadata, UnregisteredResource,
+/// use soma_runtime::flow::core_flow_state::IoTaskExit;
+/// use soma_runtime::flow::data_entry_receiver::data_entry;
+/// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+/// use soma_runtime::flow::write_protocol::TerminalCause;
+/// use soma_runtime::io_context::IoContext;
+/// use soma_runtime::io_resources::io_resources::{
+///     IoResources, IoTaskKind, ObservedTaskExit, TaskMetadata, UnregisteredResource,
 /// };
 /// use tokio::task::{JoinSet, LocalSet};
 ///
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(LocalSet::new().run_until(async {
 /// # let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -182,7 +194,10 @@ pub enum ObservedTaskExit {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::{IoResources, IoTaskKind, TaskMetadata, UnregisteredResource};
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::io_resources::io_resources::IoTaskKind;
+/// use soma_runtime::io_resources::io_resources::TaskMetadata;
+/// use soma_runtime::io_resources::io_resources::UnregisteredResource;
 ///
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -205,7 +220,10 @@ impl TaskMetadata {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, IoTaskKind, TaskMetadata, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::io_resources::IoTaskKind;
+    /// use soma_runtime::io_resources::io_resources::TaskMetadata;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     ///
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -227,7 +245,10 @@ impl TaskMetadata {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, IoTaskKind, TaskMetadata, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::io_resources::IoTaskKind;
+    /// use soma_runtime::io_resources::io_resources::TaskMetadata;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     ///
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -245,7 +266,10 @@ impl TaskMetadata {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, IoTaskKind, TaskMetadata, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::io_resources::IoTaskKind;
+    /// use soma_runtime::io_resources::io_resources::TaskMetadata;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     ///
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -268,9 +292,10 @@ impl TaskMetadata {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::{
-///     IoResources, ResourceLifecycle, ResourceOperationError, UnregisteredResource,
+/// use soma_runtime::io_resources::io_resources::{
+///     IoResources, ResourceOperationError, UnregisteredResource,
 /// };
+/// use soma_runtime::io_resources::lifecycle::ResourceLifecycle;
 ///
 /// let mut resources = IoResources::default();
 /// let file = std::fs::File::open("/dev/null").unwrap();
@@ -317,8 +342,9 @@ pub enum ResourceOperationError {
 /// exercises successful admission; the recovery closure is used only if classification fails.
 ///
 /// ```
-/// use soma_runtime::{IoResources, UnregisteredResource};
 /// use std::os::fd::AsRawFd;
+///
+/// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
 ///
 /// let file = std::fs::File::open("/dev/null").unwrap();
 /// let original = file.as_raw_fd();
@@ -337,7 +363,9 @@ pub enum ResourceOperationError {
 /// ```
 #[derive(Debug)]
 pub enum ResourceRegistrationError {
+    /// The descriptor could not be classified; it is handed back still open.
     Classification {
+        /// The rejected descriptor.
         resource: Descriptor<OwnedFd>,
     },
 }
@@ -351,8 +379,9 @@ impl ResourceRegistrationError {
     /// original owned descriptor through the same public registration API.
     ///
     /// ```
-    /// use soma_runtime::{IoResources, UnregisteredResource};
     /// use std::os::fd::AsRawFd;
+    ///
+    /// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
     ///
     /// let file = std::fs::File::open("/dev/null").unwrap();
     /// let original = file.as_raw_fd();
@@ -392,8 +421,10 @@ impl ResourceRegistrationError {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::{IoResources, ResourceLifecycle, UnregisteredResource};
 /// use std::os::fd::AsRawFd;
+///
+/// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+/// use soma_runtime::io_resources::lifecycle::ResourceLifecycle;
 ///
 /// let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// let original = socket.as_raw_fd();
@@ -434,10 +465,11 @@ impl UnregisteredResource {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::UnregisteredResource;
     /// use std::os::fd::AsRawFd;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
+    ///
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
     /// let original = socket.as_raw_fd();
@@ -455,11 +487,12 @@ impl UnregisteredResource {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::UnregisteredResource;
     /// use std::os::fd::AsRawFd;
+    ///
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     /// # use std::os::linux::net::SocketAddrExt;
     /// # use std::os::unix::net::{SocketAddr, UnixListener};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// # let name = format!("runtime-doc-unregistered-listener-{}", std::process::id());
     /// # let address = SocketAddr::from_abstract_name(name).unwrap();
@@ -483,8 +516,9 @@ impl UnregisteredResource {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::UnregisteredResource;
     /// use std::os::fd::AsRawFd;
+    ///
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     ///
     /// let file = std::fs::File::open("/dev/null").unwrap();
     /// let original = file.as_raw_fd();
@@ -506,9 +540,11 @@ impl UnregisteredResource {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::{IoResources, ResourceOperationError, UnregisteredResource};
+/// use soma_runtime::io_resources::io_resources::{
+///     IoResources, ResourceOperationError, UnregisteredResource,
+/// };
 ///
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # let _context = runtime.enter();
 /// # let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -535,10 +571,11 @@ impl CoreStream {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, UnregisteredResource};
     /// use std::os::fd::AsRawFd;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+    ///
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// # let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -571,9 +608,11 @@ impl CoreStream {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::{IoResources, ResourceOperationError, UnregisteredResource};
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::io_resources::io_resources::ResourceOperationError;
+/// use soma_runtime::io_resources::io_resources::UnregisteredResource;
 ///
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # let _context = runtime.enter();
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # socket.set_nonblocking(true).unwrap();
@@ -599,10 +638,11 @@ impl PollableTaskResource {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     /// use std::io::Write;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// # let (socket, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # socket.set_nonblocking(true).unwrap();
@@ -629,10 +669,11 @@ impl PollableTaskResource {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     /// use std::os::fd::AsRawFd;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # socket.set_nonblocking(true).unwrap();
@@ -655,7 +696,10 @@ impl PollableTaskResource {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::{IoResources, QuiesceIntent, QuiesceOutcome, UnregisteredResource};
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+/// use soma_runtime::io_resources::lifecycle::QuiesceOutcome;
+/// use soma_runtime::io_resources::io_resources::UnregisteredResource;
 ///
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -676,7 +720,9 @@ impl QuiescingLease {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, QuiesceIntent, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     /// use std::os::fd::AsRawFd;
     ///
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -706,9 +752,10 @@ enum TransportLease {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::{IoResources, QuiesceIntent, QuiesceOutcome, UnregisteredResource};
+/// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+/// use soma_runtime::io_resources::lifecycle::{QuiesceIntent, QuiesceOutcome};
 ///
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # let _context = runtime.enter();
 /// # let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -736,10 +783,11 @@ impl TransportTaskResource {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, UnregisteredResource};
     /// use std::os::fd::AsRawFd;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+    ///
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// # let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -776,11 +824,12 @@ impl TransportTaskResource {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, UnregisteredResource};
     /// use std::os::fd::AsRawFd;
+    ///
+    /// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
     /// # use std::os::linux::net::SocketAddrExt;
     /// # use std::os::unix::net::{SocketAddr, UnixListener};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// # let name = format!("runtime-doc-transport-listener-{}", std::process::id());
     /// # let address = SocketAddr::from_abstract_name(name).unwrap();
@@ -825,9 +874,8 @@ impl TransportTaskResource {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::{
-///     IoResources, QuiesceIntent, QuiesceOutcome, ResourceLifecycle, UnregisteredResource,
-/// };
+/// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+/// use soma_runtime::io_resources::lifecycle::{QuiesceIntent, QuiesceOutcome, ResourceLifecycle};
 ///
 /// let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// let mut resources = IoResources::default();
@@ -893,7 +941,7 @@ impl ResourceEntry {
     /// Classify and take ownership of an admission, retaining its descriptor witness.
     /// Raw-fd classification failure returns the descriptor; success starts active at the initial
     /// epoch, with flow state installed later once the table has assigned a resource identity.
-    fn try_new(resource: UnregisteredResource) -> std::result::Result<Self, ResourceRegistrationError> {
+    fn try_new(resource: UnregisteredResource) -> Result<Self, ResourceRegistrationError> {
         let root = match resource {
             UnregisteredResource::Stream(stream) => ResourceRoot::Stream(Rooted::share(stream)),
             UnregisteredResource::Listener(listener) => ResourceRoot::Listener(Rooted::share(listener)),
@@ -975,7 +1023,8 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, ResourceLifecycle, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+    /// use soma_runtime::io_resources::lifecycle::ResourceLifecycle;
     ///
     /// let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// let mut resources = IoResources::default();
@@ -1003,7 +1052,7 @@ impl IoResources {
     pub fn try_register(
         &mut self,
         resource: UnregisteredResource,
-    ) -> std::result::Result<ResourceId, ResourceRegistrationError> {
+    ) -> Result<ResourceId, ResourceRegistrationError> {
         let entry = ResourceEntry::try_new(resource)?;
         let resource = self
             .entries
@@ -1021,7 +1070,10 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, QuiesceIntent, ResourceOperationError, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+    /// use soma_runtime::io_resources::io_resources::ResourceOperationError;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     ///
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -1032,7 +1084,7 @@ impl IoResources {
     /// # resources.finish_quiesce(resource).unwrap();
     /// assert!(matches!(resources.source(resource), Err(ResourceOperationError::MissingResource)));
     /// ```
-    pub fn source(&self, resource: ResourceId) -> std::result::Result<ResourceEpoch, ResourceOperationError> {
+    pub fn source(&self, resource: ResourceId) -> Result<ResourceEpoch, ResourceOperationError> {
         self.entries
             .get(resource)
             .map(|entry| entry.source(resource))
@@ -1046,8 +1098,10 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, QuiesceIntent, UnregisteredResource};
     /// use std::os::fd::AsRawFd;
+    ///
+    /// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+    /// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
     ///
     /// let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// let original = socket.as_raw_fd();
@@ -1074,10 +1128,7 @@ impl IoResources {
     ///     original
     /// );
     /// ```
-    pub fn descriptor(
-        &self,
-        resource: ResourceId,
-    ) -> std::result::Result<BorrowedFd<'_>, ResourceOperationError> {
+    pub fn descriptor(&self, resource: ResourceId) -> Result<BorrowedFd<'_>, ResourceOperationError> {
         let entry = self
             .entries
             .get(resource)
@@ -1100,7 +1151,10 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, QuiesceIntent, ResourceLifecycle, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+    /// use soma_runtime::io_resources::lifecycle::ResourceLifecycle;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     ///
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -1111,10 +1165,7 @@ impl IoResources {
     /// # resources.finish_quiesce(resource).unwrap();
     /// assert_eq!(resources.lifecycle(resource).unwrap(), ResourceLifecycle::Closed);
     /// ```
-    pub fn lifecycle(
-        &self,
-        resource: ResourceId,
-    ) -> std::result::Result<ResourceLifecycle, ResourceOperationError> {
+    pub fn lifecycle(&self, resource: ResourceId) -> Result<ResourceLifecycle, ResourceOperationError> {
         if let Some(entry) = self
             .entries
             .get(resource)
@@ -1139,9 +1190,11 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, ResourceOperationError, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::{
+    ///     IoResources, ResourceOperationError, UnregisteredResource,
+    /// };
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// # let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -1173,7 +1226,7 @@ impl IoResources {
     pub fn try_lease_transport(
         &self,
         resource: ResourceId,
-    ) -> std::result::Result<TransportTaskResource, ResourceOperationError> {
+    ) -> Result<TransportTaskResource, ResourceOperationError> {
         let entry = self.active_entry(resource)?;
         let root = entry
             .root
@@ -1208,10 +1261,13 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, ResourceOperationError, UnregisteredResource};
     /// use std::os::fd::AsRawFd;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::io_resources::io_resources::{
+    ///     IoResources, ResourceOperationError, UnregisteredResource,
+    /// };
+    ///
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// # let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -1241,10 +1297,7 @@ impl IoResources {
     ///         .is_ok()
     /// );
     /// ```
-    pub fn try_borrow_stream(
-        &self,
-        resource: ResourceId,
-    ) -> std::result::Result<CoreStream, ResourceOperationError> {
+    pub fn try_borrow_stream(&self, resource: ResourceId) -> Result<CoreStream, ResourceOperationError> {
         match self
             .active_entry(resource)?
             .root
@@ -1266,10 +1319,13 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, ResourceOperationError, UnregisteredResource};
     /// use std::os::fd::AsRawFd;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::io_resources::io_resources::{
+    ///     IoResources, ResourceOperationError, UnregisteredResource,
+    /// };
+    ///
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// socket
@@ -1306,7 +1362,7 @@ impl IoResources {
     pub fn try_lease_pollable(
         &self,
         resource: ResourceId,
-    ) -> std::result::Result<PollableTaskResource, ResourceOperationError> {
+    ) -> Result<PollableTaskResource, ResourceOperationError> {
         self.pollable_registration(resource, FdLease::borrow)
     }
 
@@ -1319,7 +1375,7 @@ impl IoResources {
     pub(crate) fn try_register_polled(
         &self,
         resource: ResourceId,
-    ) -> std::result::Result<PollableTaskResource, ResourceOperationError> {
+    ) -> Result<PollableTaskResource, ResourceOperationError> {
         self.pollable_registration(resource, FdLease::borrow_for_core)
     }
 
@@ -1329,7 +1385,7 @@ impl IoResources {
         &self,
         resource: ResourceId,
         borrow: fn(&Rc<Rooted<OwnedFd>>) -> FdLease,
-    ) -> std::result::Result<PollableTaskResource, ResourceOperationError> {
+    ) -> Result<PollableTaskResource, ResourceOperationError> {
         let entry = self.active_entry(resource)?;
         let root = entry
             .root
@@ -1355,7 +1411,10 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, QuiesceIntent, ResourceOperationError, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+    /// use soma_runtime::io_resources::io_resources::ResourceOperationError;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     /// use std::os::fd::AsRawFd;
     ///
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -1369,10 +1428,7 @@ impl IoResources {
     /// drop(lease);
     /// # resources.finish_quiesce(resource).unwrap();
     /// ```
-    pub fn try_lease_quiescing(
-        &self,
-        resource: ResourceId,
-    ) -> std::result::Result<QuiescingLease, ResourceOperationError> {
+    pub fn try_lease_quiescing(&self, resource: ResourceId) -> Result<QuiescingLease, ResourceOperationError> {
         let entry = self
             .entries
             .get(resource)
@@ -1400,7 +1456,10 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, QuiesceIntent, QuiesceOutcome, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceOutcome;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     ///
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -1419,7 +1478,7 @@ impl IoResources {
     pub fn transport_progress(
         &self,
         resource: ResourceId,
-    ) -> std::result::Result<Rc<TransportProgress>, ResourceOperationError> {
+    ) -> Result<Rc<TransportProgress>, ResourceOperationError> {
         self.entries
             .get(resource)
             .map(|entry| Rc::clone(&entry.transport_progress))
@@ -1433,10 +1492,17 @@ impl IoResources {
     /// A completed task remains tracked until its join result is observed:
     ///
     /// ```
-    /// use soma_runtime::{IoContext, IoResources, IoTaskKind, TaskMetadata, UnregisteredResource};
-    /// # use soma_runtime::flow::{IoTaskExit, ResourceFlowProducer, TerminalCause, data_entry};
+    /// use soma_runtime::io_context::IoContext;
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::io_resources::IoTaskKind;
+    /// use soma_runtime::io_resources::io_resources::TaskMetadata;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
+    /// # use soma_runtime::flow::core_flow_state::IoTaskExit;
+    /// # use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+    /// # use soma_runtime::flow::write_protocol::TerminalCause;
+    /// # use soma_runtime::flow::data_entry_receiver::data_entry;
     /// # use tokio::task::{JoinSet, LocalSet};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(LocalSet::new().run_until(async {
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -1470,10 +1536,7 @@ impl IoResources {
     /// Reject missing/stale epochs, incompatible kinds/lifecycles, and an already tracked task
     /// for this epoch. Success reserves storage, not a task identity or join debt; the caller
     /// must follow with spawn and `track_reserved_task` without interleaving another admission.
-    pub(crate) fn try_reserve_task(
-        &mut self,
-        metadata: TaskMetadata,
-    ) -> std::result::Result<(), TrackTaskError> {
+    pub(crate) fn try_reserve_task(&mut self, metadata: TaskMetadata) -> Result<(), TrackTaskError> {
         let entry = self
             .entries
             .get(
@@ -1529,10 +1592,17 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoContext, IoResources, IoTaskKind, TaskMetadata, UnregisteredResource};
-    /// # use soma_runtime::flow::{IoTaskExit, ResourceFlowProducer, TerminalCause, data_entry};
+    /// use soma_runtime::io_context::IoContext;
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::io_resources::IoTaskKind;
+    /// use soma_runtime::io_resources::io_resources::TaskMetadata;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
+    /// # use soma_runtime::flow::core_flow_state::IoTaskExit;
+    /// # use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+    /// # use soma_runtime::flow::write_protocol::TerminalCause;
+    /// # use soma_runtime::flow::data_entry_receiver::data_entry;
     /// # use tokio::task::{JoinSet, LocalSet};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(LocalSet::new().run_until(async {
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -1562,10 +1632,17 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoContext, IoResources, IoTaskKind, TaskMetadata, UnregisteredResource};
-    /// # use soma_runtime::flow::{IoTaskExit, ResourceFlowProducer, TerminalCause, data_entry};
+    /// use soma_runtime::io_context::IoContext;
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::io_resources::IoTaskKind;
+    /// use soma_runtime::io_resources::io_resources::TaskMetadata;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
+    /// # use soma_runtime::flow::core_flow_state::IoTaskExit;
+    /// # use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+    /// # use soma_runtime::flow::write_protocol::TerminalCause;
+    /// # use soma_runtime::flow::data_entry_receiver::data_entry;
     /// # use tokio::task::{JoinSet, LocalSet};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(LocalSet::new().run_until(async {
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// let mut resources = IoResources::default();
@@ -1599,13 +1676,22 @@ impl IoResources {
     /// Observing a join settles the task, but queued write progress still blocks close:
     ///
     /// ```
-    /// use soma_runtime::flow::{IoTaskExit, ResourceFlowProducer, TerminalCause, TryDataEntry, data_entry};
-    /// use soma_runtime::{
-    ///     IoContext, IoResources, IoTaskKind, ObservedTaskExit, QuiesceIntent, QuiesceOutcome,
-    ///     ResourceOperationError, TaskMetadata, UnregisteredResource,
-    /// };
+    /// use soma_runtime::flow::core_flow_state::IoTaskExit;
+    /// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+    /// use soma_runtime::flow::write_protocol::TerminalCause;
+    /// use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+    /// use soma_runtime::flow::data_entry_receiver::data_entry;
+    /// use soma_runtime::io_context::IoContext;
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::io_resources::IoTaskKind;
+    /// use soma_runtime::io_resources::io_resources::ObservedTaskExit;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceOutcome;
+    /// use soma_runtime::io_resources::io_resources::ResourceOperationError;
+    /// use soma_runtime::io_resources::io_resources::TaskMetadata;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     /// # use tokio::task::{JoinSet, LocalSet};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(LocalSet::new().run_until(async {
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -1634,7 +1720,7 @@ impl IoResources {
         &mut self,
         task: TaskId,
         exit: IoTaskExit,
-    ) -> std::result::Result<super::ObservedTaskExit, super::ObserveTaskError> {
+    ) -> Result<ObservedTaskExit, ObserveTaskError> {
         let index = self
             .tasks
             .iter()
@@ -1692,13 +1778,17 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::IoTaskExit;
-    /// use soma_runtime::{
-    ///     IoContext, IoResources, IoTaskKind, ResourceFault, ResourceLifecycle, TaskFailure,
-    ///     TaskMetadata, UnregisteredResource,
-    /// };
+    /// use soma_runtime::flow::core_flow_state::IoTaskExit;
+    /// use soma_runtime::io_context::IoContext;
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::io_resources::IoTaskKind;
+    /// use soma_runtime::io_resources::lifecycle::ResourceFault;
+    /// use soma_runtime::io_resources::lifecycle::ResourceLifecycle;
+    /// use soma_runtime::io_resources::lifecycle::TaskFailure;
+    /// use soma_runtime::io_resources::io_resources::TaskMetadata;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     /// # use tokio::task::{JoinSet, LocalSet};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(LocalSet::new().run_until(async {
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -1726,7 +1816,7 @@ impl IoResources {
         &mut self,
         task: TaskId,
         failure: TaskFailure,
-    ) -> std::result::Result<(TaskMetadata, bool), ObserveTaskError> {
+    ) -> Result<(TaskMetadata, bool), ObserveTaskError> {
         let index = self
             .tasks
             .iter()
@@ -1766,10 +1856,14 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::{ResourceFlowProducer, TryDataEntry, data_entry};
-    /// use soma_runtime::{IoResources, QuiesceIntent, UnregisteredResource};
+    /// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+    /// use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+    /// use soma_runtime::flow::data_entry_receiver::data_entry;
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -1789,10 +1883,7 @@ impl IoResources {
     /// assert_eq!(resources.observe_data(fact).unwrap(), None);
     /// # });
     /// ```
-    pub fn observe_data(
-        &mut self,
-        fact: DataFact,
-    ) -> std::result::Result<Option<bool>, (ResourceEpoch, FlowProtocolError)> {
+    pub fn observe_data(&mut self, fact: DataFact) -> Result<Option<bool>, (ResourceEpoch, FlowProtocolError)> {
         let source = fact.source();
         let Some(entry) = self
             .entries
@@ -1834,7 +1925,11 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, QuiesceIntent, ResourceLifecycle, ResourceOperationError, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+    /// use soma_runtime::io_resources::lifecycle::ResourceLifecycle;
+    /// use soma_runtime::io_resources::io_resources::ResourceOperationError;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     ///
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -1848,7 +1943,7 @@ impl IoResources {
         &mut self,
         resource: ResourceId,
         intent: QuiesceIntent,
-    ) -> std::result::Result<(), ResourceOperationError> {
+    ) -> Result<(), ResourceOperationError> {
         let entry = self
             .entries
             .get_mut(resource)
@@ -1872,7 +1967,11 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, QuiesceIntent, QuiesceOutcome, ResourceLifecycle, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceOutcome;
+    /// use soma_runtime::io_resources::lifecycle::ResourceLifecycle;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     ///
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -1885,10 +1984,7 @@ impl IoResources {
     /// assert!(matches!(resources.finish_quiesce(resource), Ok(QuiesceOutcome::Closed)));
     /// assert_eq!(resources.lifecycle(resource).unwrap(), ResourceLifecycle::Closed);
     /// ```
-    pub fn finish_quiesce(
-        &mut self,
-        resource: ResourceId,
-    ) -> std::result::Result<QuiesceOutcome, ResourceOperationError> {
+    pub fn finish_quiesce(&mut self, resource: ResourceId) -> Result<QuiesceOutcome, ResourceOperationError> {
         let entry = self
             .entries
             .get(resource)
@@ -1948,10 +2044,7 @@ impl IoResources {
     /// Drop a faulted resource only after its joins/data fences and all root borrowers are gone.
     /// Missing/non-faulted entries or pending barriers return errors while retaining ownership;
     /// this cleanup performs no replay and does not itself cancel or join a task.
-    pub(crate) fn try_close_failed(
-        &mut self,
-        resource: ResourceId,
-    ) -> std::result::Result<(), ResourceOperationError> {
+    pub(crate) fn try_close_failed(&mut self, resource: ResourceId) -> Result<(), ResourceOperationError> {
         let entry = self
             .entries
             .get(resource)
@@ -1990,7 +2083,10 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, QuiesceIntent, ResourceLifecycle, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+    /// use soma_runtime::io_resources::lifecycle::ResourceLifecycle;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     ///
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -2005,10 +2101,7 @@ impl IoResources {
     /// assert_eq!(resources.lifecycle(resource).unwrap(), ResourceLifecycle::Active);
     /// assert_eq!(resources.tracked_task_count(), 0);
     /// ```
-    pub fn resume(
-        &mut self,
-        resource: ResourceId,
-    ) -> std::result::Result<ResourceEpoch, ResourceOperationError> {
+    pub fn resume(&mut self, resource: ResourceId) -> Result<ResourceEpoch, ResourceOperationError> {
         let entry = self
             .entries
             .get_mut(resource)
@@ -2026,7 +2119,7 @@ impl IoResources {
     }
 
     /// Borrow a live active entry, rejecting removed keys and all non-active lifecycles.
-    fn active_entry(&self, resource: ResourceId) -> std::result::Result<&ResourceEntry, ResourceOperationError> {
+    fn active_entry(&self, resource: ResourceId) -> Result<&ResourceEntry, ResourceOperationError> {
         let entry = self
             .entries
             .get(resource)
@@ -2055,11 +2148,17 @@ impl IoResources {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
-    /// use soma_runtime::flow::IoTaskExit;
-    /// use soma_runtime::{IoContext, IoResources, IoTaskKind, TaskFailure, TaskMetadata, UnregisteredResource};
+    /// use soma_runtime::census::resource_census::OwnerFamily;
+    /// use soma_runtime::census::resource_census::ResourceCensus;
+    /// use soma_runtime::flow::core_flow_state::IoTaskExit;
+    /// use soma_runtime::io_context::IoContext;
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::io_resources::IoTaskKind;
+    /// use soma_runtime::io_resources::lifecycle::TaskFailure;
+    /// use soma_runtime::io_resources::io_resources::TaskMetadata;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     /// use tokio::task::{JoinSet, LocalSet};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(LocalSet::new().run_until(async {
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -2086,12 +2185,12 @@ impl IoResources {
     /// # }));
     /// ```
     #[cfg(soma_internal_resource_probe)]
-    pub fn census(&self, census: &mut crate::census::ResourceCensus) {
+    pub fn census(&self, census: &mut crate::census::resource_census::ResourceCensus) {
         census.add_tracked_tasks(
             self.tasks
                 .len(),
         );
-        census.cover(crate::census::OwnerFamily::RESOURCES);
+        census.cover(crate::census::resource_census::OwnerFamily::RESOURCES);
     }
 }
 
@@ -2106,8 +2205,10 @@ mod tests {
     use tokio::task::{JoinSet, LocalSet};
 
     use super::*;
-    use crate::build_current_thread;
-    use crate::flow::{ResourceFlowProducer, TerminalCause, data_entry};
+    use crate::flow::data_entry_receiver::data_entry;
+    use crate::flow::resource_flow_producer::ResourceFlowProducer;
+    use crate::flow::write_protocol::TerminalCause;
+    use crate::runtime_startup::build_current_thread;
 
     fn tokio_stream(stream: StdUnixStream) -> UnixStream {
         stream
@@ -2123,12 +2224,16 @@ mod tests {
     }
 
     mod pollable_io {
-        use super::*;
         use std::io::Write;
+
+        use super::*;
 
         /// Given a leased nonblocking socket, when readable bytes arrive, then readiness I/O preserves raw bytes.
         #[test]
         fn readiness_reads_the_leased_descriptor_without_changing_bytes() {
+            use std::io as std_io;
+
+            use rustix::io;
             // Given
             let runtime = build_current_thread().expect("test runtime");
             runtime.block_on(async {
@@ -2154,7 +2259,7 @@ mod tests {
                 let mut bytes = [0; 7];
                 let read = ready
                     .try_io(|registration| {
-                        rustix::io::read(registration.get_ref(), &mut bytes).map_err(std::io::Error::from)
+                        io::read(registration.get_ref(), &mut bytes).map_err(std_io::Error::from)
                     })
                     .expect("socket still ready")
                     .expect("read socket");
@@ -2464,12 +2569,13 @@ mod tests {
     }
 
     mod closed_slot {
-        use soma_slots::Key;
         use std::os::unix::net::UnixStream as StdUnixStream;
+
+        use soma_slots::key::Key;
         use tokio::net::UnixStream;
 
         use super::super::*;
-        use crate::build_current_thread;
+        use crate::runtime_startup::build_current_thread;
 
         fn register_stream(resources: &mut IoResources) -> ResourceId {
             let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
@@ -2596,8 +2702,10 @@ mod tests {
         use tokio::task::{JoinSet, LocalSet};
 
         use super::super::*;
-        use crate::build_current_thread;
-        use crate::flow::{ResourceFlowProducer, TerminalCause, TryDataEntry, data_entry};
+        use crate::flow::data_entry_receiver::{TryDataEntry, data_entry};
+        use crate::flow::resource_flow_producer::ResourceFlowProducer;
+        use crate::flow::write_protocol::TerminalCause;
+        use crate::runtime_startup::build_current_thread;
 
         fn tokio_stream(stream: StdUnixStream) -> UnixStream {
             stream

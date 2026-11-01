@@ -17,11 +17,15 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  ****************************************************************************/
 
-use super::{EncodedPeerFrame, ReceivedDescriptors};
-use crate::PeerMessage;
-use crate::runtime::witness::{Descriptor, Payload};
-use soma_tmux_ipc::{FrameHeader, IMSG_FD_MARK, MAX_IMSGSIZE, WIRE_HEADER_LEN};
 use std::os::fd::OwnedFd;
+
+use soma_runtime::witness::descriptor::Descriptor;
+use soma_runtime::witness::payload::Payload;
+use soma_tmux_ipc::frame::{FrameHeader, IMSG_FD_MARK, MAX_IMSGSIZE, WIRE_HEADER_LEN};
+
+use super::encoded_peer_frame::EncodedPeerFrame;
+use super::received_descriptors::ReceivedDescriptors;
+use crate::peer_message::PeerMessage;
 
 /// Refusal to configure a frame bound that cannot contain a header or overlaps the descriptor marker.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -120,7 +124,7 @@ impl Default for PeerMessageCodec {
 impl PeerMessageCodec {
     /// Creates an empty codec with a total-frame bound, including the header.
     /// Rejects bounds shorter than the header or containing `IMSG_FD_MARK`, before allocating body storage.
-    pub(crate) fn with_max_frame_len(max_frame_len: u32) -> std::result::Result<Self, CodecConfigurationError> {
+    pub(crate) fn with_max_frame_len(max_frame_len: u32) -> Result<Self, CodecConfigurationError> {
         if max_frame_len < WIRE_HEADER_LEN as u32 || max_frame_len & IMSG_FD_MARK != 0 {
             return Err(CodecConfigurationError::InvalidMaximumFrameLength);
         }
@@ -135,7 +139,7 @@ impl PeerMessageCodec {
     /// Serializes explicit header fields in host byte order and replaces the caller's encoded length.
     /// Port of the framing in `imsg_compose()` and `imsg_close()`; the write queue receives the descriptor.
     /// An overflowing or oversized frame returns the original message without losing its descriptor.
-    pub(crate) fn encode(&self, message: PeerMessage) -> std::result::Result<EncodedPeerFrame, EncodeError> {
+    pub(crate) fn encode(&self, message: PeerMessage) -> Result<EncodedPeerFrame, EncodeError> {
         let (header, payload, descriptor) = message.into_parts();
         let Some(frame_len) = WIRE_HEADER_LEN.checked_add(payload.len()) else {
             return Err(PeerMessage::from_parts(header, payload, descriptor));
@@ -163,7 +167,7 @@ impl PeerMessageCodec {
         &mut self,
         source: &[u8],
         descriptors: &mut ReceivedDescriptors,
-    ) -> std::result::Result<super::DecodeProgress, DecodeError> {
+    ) -> Result<DecodeProgress, DecodeError> {
         let mut consumed = 0;
 
         loop {
@@ -243,15 +247,16 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
+    use soma_runtime::witness::descriptor::Descriptor;
+    #[cfg(soma_internal_resource_probe)]
+    use soma_runtime::witness::ledger::live_counts;
+    use soma_tmux_ipc::frame::FrameHeader;
+
     use super::{
         CodecConfigurationError, IMSG_FD_MARK, MAX_IMSGSIZE, PeerMessageCodec, ReceivedDescriptors,
         WIRE_HEADER_LEN,
     };
-    use crate::PeerMessage;
-    #[cfg(soma_internal_resource_probe)]
-    use crate::runtime::test_support::live_counts;
-    use crate::runtime::witness::Descriptor;
-    use soma_tmux_ipc::FrameHeader;
+    use crate::peer_message::PeerMessage;
 
     fn header(encoded_len: u32) -> FrameHeader {
         FrameHeader {
@@ -367,10 +372,7 @@ mod tests {
             .expect("frame remained partial")
     }
 
-    fn try_enqueue(
-        slot: &mut Option<PeerMessage>,
-        message: PeerMessage,
-    ) -> std::result::Result<(), PeerMessage> {
+    fn try_enqueue(slot: &mut Option<PeerMessage>, message: PeerMessage) -> Result<(), PeerMessage> {
         if slot.is_some() {
             return Err(message);
         }

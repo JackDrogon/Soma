@@ -711,34 +711,35 @@ dependencies = [
 name = "soma"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.2",
  "bstr",
  "criterion",
  "jiff",
- "log",
- "nix",
- "pure-rust-locales",
- "regex",
  "rustix",
- "signal-hook-registry",
  "smallvec",
  "soma-app",
+ "soma-buffer",
+ "soma-client",
  "soma-command",
+ "soma-config",
+ "soma-control",
+ "soma-deadline",
+ "soma-emulator",
+ "soma-events",
  "soma-format",
+ "soma-handlers",
  "soma-kernel",
  "soma-language",
+ "soma-mux",
+ "soma-parser",
  "soma-platform",
+ "soma-process",
  "soma-queue",
  "soma-runtime",
- "soma-slots",
- "soma-terminfo",
- "soma-test-harness",
+ "soma-server",
  "soma-text",
- "soma-tmux-ipc",
- "soma-tmux-transport",
- "tokio",
- "usdt",
- "xerror",
+ "soma-time",
+ "soma-tty",
+ "soma-ui",
 ]
 
 [[package]]
@@ -753,12 +754,13 @@ dependencies = [
  "soma-client",
  "soma-command",
  "soma-config",
- "soma-connection",
  "soma-control",
  "soma-deadline",
  "soma-emulator",
  "soma-events",
  "soma-format",
+ "soma-handlers",
+ "soma-interaction",
  "soma-kernel",
  "soma-language",
  "soma-mux",
@@ -768,8 +770,10 @@ dependencies = [
  "soma-resource-probe",
  "soma-runtime",
  "soma-server",
+ "soma-slots",
  "soma-test-harness",
  "soma-text",
+ "soma-time",
  "soma-tmux-ipc",
  "soma-tmux-transport",
  "soma-tty",
@@ -801,11 +805,13 @@ dependencies = [
  "soma-deadline",
  "soma-emulator",
  "soma-kernel",
+ "soma-language",
  "soma-mux",
  "soma-platform",
  "soma-process",
  "soma-queue",
  "soma-runtime",
+ "soma-slots",
  "soma-test-harness",
  "soma-text",
  "soma-tmux-ipc",
@@ -820,9 +826,7 @@ version = "0.1.0"
 dependencies = [
  "bstr",
  "jiff",
- "nix",
  "rustix",
- "smallvec",
  "soma-buffer",
  "soma-client",
  "soma-config",
@@ -840,8 +844,11 @@ dependencies = [
  "soma-queue",
  "soma-runtime",
  "soma-server",
+ "soma-slots",
  "soma-test-harness",
  "soma-text",
+ "soma-time",
+ "soma-tmux-transport",
  "soma-tty",
  "soma-ui",
  "tokio",
@@ -857,29 +864,9 @@ dependencies = [
  "soma-kernel",
  "soma-language",
  "soma-platform",
+ "soma-slots",
  "soma-test-harness",
  "soma-text",
-]
-
-[[package]]
-name = "soma-connection"
-version = "0.1.0"
-dependencies = [
- "bstr",
- "rustix",
- "soma-client",
- "soma-command",
- "soma-control",
- "soma-events",
- "soma-kernel",
- "soma-platform",
- "soma-process",
- "soma-runtime",
- "soma-server",
- "soma-test-harness",
- "soma-tmux-ipc",
- "soma-tmux-transport",
- "tokio",
 ]
 
 [[package]]
@@ -888,18 +875,28 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "bstr",
+ "jiff",
  "rustix",
  "smallvec",
+ "soma-buffer",
  "soma-client",
+ "soma-config",
+ "soma-deadline",
+ "soma-emulator",
  "soma-events",
  "soma-format",
  "soma-kernel",
  "soma-mux",
  "soma-platform",
  "soma-process",
+ "soma-queue",
  "soma-resource-probe",
  "soma-runtime",
+ "soma-slots",
  "soma-text",
+ "soma-time",
+ "soma-tmux-transport",
+ "soma-tty",
  "tokio",
 ]
 
@@ -909,6 +906,7 @@ version = "0.1.0"
 dependencies = [
  "soma-kernel",
  "soma-runtime",
+ "soma-slots",
  "tokio",
 ]
 
@@ -918,8 +916,6 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "bstr",
- "jiff",
- "rustix",
  "smallvec",
  "soma-buffer",
  "soma-deadline",
@@ -927,6 +923,7 @@ dependencies = [
  "soma-platform",
  "soma-process",
  "soma-runtime",
+ "soma-slots",
  "soma-test-harness",
  "soma-text",
  "tokio",
@@ -938,6 +935,8 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "bstr",
+ "jiff",
+ "soma-buffer",
  "soma-client",
  "soma-config",
  "soma-deadline",
@@ -948,9 +947,14 @@ dependencies = [
  "soma-mux",
  "soma-parser",
  "soma-platform",
+ "soma-process",
  "soma-queue",
  "soma-runtime",
+ "soma-slots",
  "soma-text",
+ "soma-time",
+ "soma-tmux-transport",
+ "soma-tty",
  "tokio",
 ]
 
@@ -961,7 +965,6 @@ dependencies = [
  "bitflags 2.13.2",
  "bstr",
  "jiff",
- "nix",
  "rustix",
  "soma-buffer",
  "soma-client",
@@ -969,13 +972,89 @@ dependencies = [
  "soma-deadline",
  "soma-emulator",
  "soma-kernel",
+ "soma-language",
  "soma-mux",
  "soma-platform",
  "soma-process",
  "soma-queue",
  "soma-runtime",
+ "soma-slots",
  "soma-test-harness",
  "soma-text",
+ "soma-time",
+ "soma-tmux-transport",
+ "soma-tty",
+ "tokio",
+]
+
+[[package]]
+name = "soma-handlers"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "jiff",
+ "nix",
+ "rustix",
+ "soma-buffer",
+ "soma-client",
+ "soma-command",
+ "soma-config",
+ "soma-control",
+ "soma-deadline",
+ "soma-emulator",
+ "soma-events",
+ "soma-format",
+ "soma-interaction",
+ "soma-kernel",
+ "soma-language",
+ "soma-mux",
+ "soma-platform",
+ "soma-process",
+ "soma-queue",
+ "soma-runtime",
+ "soma-server",
+ "soma-slots",
+ "soma-test-harness",
+ "soma-text",
+ "soma-time",
+ "soma-tmux-transport",
+ "soma-tty",
+ "soma-ui",
+ "tokio",
+]
+
+[[package]]
+name = "soma-interaction"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "jiff",
+ "nix",
+ "rustix",
+ "smallvec",
+ "soma-buffer",
+ "soma-client",
+ "soma-command",
+ "soma-config",
+ "soma-control",
+ "soma-deadline",
+ "soma-emulator",
+ "soma-events",
+ "soma-format",
+ "soma-kernel",
+ "soma-language",
+ "soma-mux",
+ "soma-platform",
+ "soma-process",
+ "soma-queue",
+ "soma-runtime",
+ "soma-server",
+ "soma-test-harness",
+ "soma-text",
+ "soma-time",
+ "soma-tmux-transport",
+ "soma-tty",
+ "soma-ui",
  "tokio",
 ]
 
@@ -1011,10 +1090,9 @@ dependencies = [
  "bitflags 2.13.2",
  "bstr",
  "jiff",
- "nix",
- "regex",
  "rustix",
  "smallvec",
+ "soma-buffer",
  "soma-config",
  "soma-deadline",
  "soma-emulator",
@@ -1024,6 +1102,8 @@ dependencies = [
  "soma-process",
  "soma-resource-probe",
  "soma-runtime",
+ "soma-slots",
+ "soma-test-harness",
  "soma-text",
  "tokio",
 ]
@@ -1050,7 +1130,6 @@ dependencies = [
  "jiff",
  "log",
  "nix",
- "pure-rust-locales",
  "regex",
  "rustix",
  "soma-kernel",
@@ -1070,6 +1149,7 @@ dependencies = [
  "soma-platform",
  "soma-resource-probe",
  "soma-runtime",
+ "soma-slots",
  "soma-test-harness",
  "soma-text",
  "tokio",
@@ -1085,32 +1165,8 @@ dependencies = [
  "soma-kernel",
  "soma-language",
  "soma-platform",
- "soma-text",
-]
-
-[[package]]
-name = "soma-reach"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.13.2",
- "bstr",
- "jiff",
- "log",
- "nix",
- "pure-rust-locales",
- "regex",
- "rustix",
- "signal-hook-registry",
- "smallvec",
- "soma-runtime",
  "soma-slots",
- "soma-terminfo",
  "soma-text",
- "soma-tmux-ipc",
- "soma-tmux-transport",
- "tokio",
- "usdt",
- "xerror",
 ]
 
 [[package]]
@@ -1140,7 +1196,6 @@ version = "0.1.0"
 dependencies = [
  "bstr",
  "jiff",
- "nix",
  "rustix",
  "smallvec",
  "soma-buffer",
@@ -1159,8 +1214,11 @@ dependencies = [
  "soma-queue",
  "soma-resource-probe",
  "soma-runtime",
+ "soma-slots",
+ "soma-terminfo",
  "soma-test-harness",
  "soma-text",
+ "soma-time",
  "soma-tmux-ipc",
  "soma-tmux-transport",
  "soma-tty",
@@ -1189,6 +1247,7 @@ version = "0.1.0"
 dependencies = [
  "nix",
  "rustix",
+ "tokio",
 ]
 
 [[package]]
@@ -1197,6 +1256,16 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "unicode-width",
+]
+
+[[package]]
+name = "soma-time"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "pure-rust-locales",
+ "soma-test-harness",
+ "soma-text",
 ]
 
 [[package]]
@@ -1222,7 +1291,6 @@ dependencies = [
  "bitflags 2.13.2",
  "bstr",
  "rustix",
- "smallvec",
  "soma-config",
  "soma-deadline",
  "soma-emulator",
@@ -1243,8 +1311,6 @@ dependencies = [
  "bitflags 2.13.2",
  "bstr",
  "jiff",
- "nix",
- "regex",
  "smallvec",
  "soma-buffer",
  "soma-client",
@@ -1257,10 +1323,14 @@ dependencies = [
  "soma-language",
  "soma-mux",
  "soma-platform",
+ "soma-process",
  "soma-queue",
  "soma-runtime",
+ "soma-slots",
  "soma-test-harness",
  "soma-text",
+ "soma-time",
+ "soma-tmux-transport",
  "soma-tty",
  "tokio",
 ]

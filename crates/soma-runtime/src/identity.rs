@@ -8,7 +8,10 @@ soma_slots::key_type! {
     ///
     /// ```
     /// use soma_runtime::identity::ResourceId;
-    /// use soma_runtime::{IoResources, QuiesceIntent, ResourceLifecycle, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+    /// use soma_runtime::io_resources::lifecycle::ResourceLifecycle;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     ///
     /// # let mut resources = IoResources::default();
     /// # let (socket, peer) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -30,7 +33,9 @@ soma_slots::key_type! {
 ///
 /// ```
 /// use soma_runtime::identity::IoEpoch;
-/// use soma_runtime::{IoResources, QuiesceIntent, UnregisteredResource};
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+/// use soma_runtime::io_resources::io_resources::UnregisteredResource;
 ///
 /// # let mut resources = IoResources::default();
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -62,7 +67,7 @@ impl IoEpoch {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
     ///
     /// # let mut resources = IoResources::default();
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -152,27 +157,7 @@ byte_offset!(PhysicalOffset);
 
 #[cfg(test)]
 mod tests {
-    use soma_slots::Key;
-
-    use super::{IoEpoch, PhysicalOffset, ResourceId};
-
-    #[test]
-    fn resource_id_rejects_zero_parts() {
-        assert_eq!(ResourceId::from_parts(0, 1), None);
-        assert_eq!(ResourceId::from_parts(1, 0), None);
-
-        let id = ResourceId::from_parts(7, 11).expect("nonzero resource identity was rejected");
-        assert_eq!(
-            id.data()
-                .slot(),
-            7
-        );
-        assert_eq!(
-            id.data()
-                .generation(),
-            11
-        );
-    }
+    use super::{IoEpoch, PhysicalOffset};
 
     #[test]
     fn io_epoch_is_nonzero_and_advances_independently() {

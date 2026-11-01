@@ -3,12 +3,16 @@ extend-exclude = [
   ".git",
   "target",
   "Cargo.lock",
-  # Ratchet allowlists list the very words they accept.
-  "tests/source/known",
+  # Captured native traces and terminfo dumps, not prose.
+  "tests/fixtures",
+  # Generated month and weekday names of every locale, not English prose.
+  "crates/soma-time/src/lc_time/data.rs",
 ]
 
 [default]
 extend-ignore-re = [
+  # CSI escape sequences in terminal test data: the final byte runs into the next word (`\x1b[9Skept`).
+  "\\\\x1b\\[[0-9;?]*[ -/]*[@-~]",
   "(?i)0x[0-9a-f]{8}",
   "(?i)0x[0-9a-f]{40}",
   "(?i)0x[0-9a-f]{64}",
@@ -22,3 +26,21 @@ WRONLY = "WRONLY"
 crate = "crate"
 ser = "ser"
 consts = "consts"
+# terminfo capability names (`kend`, `rin`, `home`'s `HOM` key, `Sxl`).
+kend = "kend"
+rin = "rin"
+hom = "hom"
+sxl = "sxl"
+# tmux flag strings (`abd`, `caf`, `Ot`) and the termios value `tio`.
+abd = "abd"
+caf = "caf"
+ot = "ot"
+tio = "tio"
+# Upstream's own identifier quoted from `tty-term.c` (DIFF.md).
+envent = "envent"
+# Deliberate prefixes and fragments in test inputs (base64, float parsing, name lookup, prompt input).
+fo = "fo"
+infinit = "infinit"
+descriptio = "descriptio"
+nam = "nam"
+ba = "ba"

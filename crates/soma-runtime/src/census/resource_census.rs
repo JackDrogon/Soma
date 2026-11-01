@@ -26,7 +26,7 @@
 //! a descriptor or retains a lease, so taking a census cannot extend any
 //! resource's lifetime.
 
-use super::NativeResourceSnapshot;
+use super::native_resource_snapshot::NativeResourceSnapshot;
 use crate::witness;
 
 /// Owner families that each contribute part of the census.
@@ -37,7 +37,7 @@ use crate::witness;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+/// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
 ///
 /// const READER: OwnerFamily = OwnerFamily::new("reader");
 /// let mut census = ResourceCensus::new(&[READER]);
@@ -58,7 +58,7 @@ impl OwnerFamily {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
     ///
     /// let snapshot = ResourceCensus::new(&[OwnerFamily::RESOURCES]).finish();
     /// let fields = snapshot.fields();
@@ -71,7 +71,7 @@ impl OwnerFamily {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
     ///
     /// let snapshot = ResourceCensus::new(&[OwnerFamily::PUBLIC_FLOW]).finish();
     /// let fields = snapshot.fields();
@@ -84,7 +84,7 @@ impl OwnerFamily {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
     ///
     /// let snapshot = ResourceCensus::new(&[OwnerFamily::ENDPOINT]).finish();
     /// let fields = snapshot.fields();
@@ -96,7 +96,7 @@ impl OwnerFamily {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
     ///
     /// let snapshot = ResourceCensus::new(&[OwnerFamily::TRANSIT]).finish();
     /// let fields = snapshot.fields();
@@ -110,7 +110,7 @@ impl OwnerFamily {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
     ///
     /// let snapshot = ResourceCensus::new(&[OwnerFamily::TRANSPORT_LOCALS]).finish();
     /// let fields = snapshot.fields();
@@ -124,7 +124,7 @@ impl OwnerFamily {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
     ///
     /// let snapshot = ResourceCensus::new(&[OwnerFamily::OWNER_CHANNELS]).finish();
     /// let fields = snapshot.fields();
@@ -137,7 +137,7 @@ impl OwnerFamily {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
     ///
     /// const WRITER: OwnerFamily = OwnerFamily::new("writer");
     /// assert_eq!(WRITER, OwnerFamily::new("writer"));
@@ -165,10 +165,10 @@ impl OwnerFamily {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::census::{OwnerFamily, ResourceCensus};
-/// use soma_runtime::{IoResources, UnregisteredResource};
+/// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
+/// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
 ///
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # let _context = runtime.enter();
 /// let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
 /// let mut resources = IoResources::default();
@@ -194,7 +194,7 @@ impl ResourceCensus {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
     ///
     /// let snapshot = ResourceCensus::new(&[OwnerFamily::RESOURCES, OwnerFamily::ENDPOINT]).finish();
     /// assert_eq!(snapshot.reported, 0);
@@ -218,7 +218,7 @@ impl ResourceCensus {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
+    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
     ///
     /// let mut census = ResourceCensus::new(&[OwnerFamily::RESOURCES, OwnerFamily::ENDPOINT]);
     /// census.cover(OwnerFamily::RESOURCES);
@@ -253,7 +253,7 @@ impl ResourceCensus {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::ResourceCensus;
+    /// use soma_runtime::census::resource_census::ResourceCensus;
     ///
     /// let mut census = ResourceCensus::new(&[]);
     /// census.fault("buffer count mismatch");
@@ -276,7 +276,7 @@ impl ResourceCensus {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::ResourceCensus;
+    /// use soma_runtime::census::resource_census::ResourceCensus;
     ///
     /// let mut census = ResourceCensus::new(&[]);
     /// assert_eq!(census.checked_difference(5, 2, "excess slots"), 3);
@@ -305,7 +305,7 @@ impl ResourceCensus {
     /// are their only source. Payload is added instead, because owners also
     /// report the buffers they hold themselves.
     fn adopt_witnessed_lifetimes(&mut self) {
-        let live = witness::live_counts();
+        let live = witness::ledger::live_counts();
         if live.imbalances != 0 {
             self.fault("a lifetime witness was released without a matching hold");
         }
@@ -357,7 +357,7 @@ impl ResourceCensus {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::ResourceCensus;
+    /// use soma_runtime::census::resource_census::ResourceCensus;
     ///
     /// # let baseline = ResourceCensus::new(&[]).finish();
     /// let mut census = ResourceCensus::new(&[]);
@@ -391,7 +391,7 @@ impl ResourceCensus {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::ResourceCensus;
+    /// use soma_runtime::census::resource_census::ResourceCensus;
     ///
     /// # let baseline = ResourceCensus::new(&[]).finish();
     /// let mut census = ResourceCensus::new(&[]);
@@ -412,10 +412,10 @@ impl ResourceCensus {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::{OwnerFamily, ResourceCensus};
-    /// use soma_runtime::{IoResources, UnregisteredResource};
+    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
+    /// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
     /// # let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -463,10 +463,10 @@ impl ResourceCensus {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::census::{OwnerFamily, collect_after_owners};
-/// use soma_runtime::{IoResources, UnregisteredResource};
+/// use soma_runtime::census::resource_census::{OwnerFamily, collect_after_owners};
+/// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
 ///
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # let _context = runtime.enter();
 /// # let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -495,14 +495,14 @@ impl ResourceCensus {
 /// ```
 pub fn collect_after_owners(required: &'static [OwnerFamily]) -> NativeResourceSnapshot {
     let mut census = ResourceCensus::new(required);
-    crate::channel::census(&mut census);
+    crate::channel::ledger::census(&mut census);
     census.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::OWNER_FAMILIES;
+    use crate::test_fixtures::OWNER_FAMILIES;
 
     #[test]
     fn an_unreported_family_keeps_the_snapshot_incomplete() {
@@ -595,15 +595,16 @@ mod tests {
         use tokio::task::{JoinSet, LocalSet};
 
         use super::super::*;
-        use crate::NativeEndpoint;
-        use crate::build_current_thread;
-        use crate::flow::{IoTaskExit, ResourceFlowProducer, TransitBytes, data_entry};
-        use crate::test_support::OWNER_FAMILIES;
-        use crate::witness::watch;
-        use crate::{
-            IoResources, IoTaskKind, QuiesceIntent, QuiesceOutcome, TaskFailure, TaskMetadata,
-            UnregisteredResource,
-        };
+        use crate::flow::core_flow_state::IoTaskExit;
+        use crate::flow::data_entry_receiver::data_entry;
+        use crate::flow::resource_flow_producer::ResourceFlowProducer;
+        use crate::flow::transit_bytes::TransitBytes;
+        use crate::io_resources::io_resources::{IoResources, IoTaskKind, TaskMetadata, UnregisteredResource};
+        use crate::io_resources::lifecycle::{QuiesceIntent, QuiesceOutcome, TaskFailure};
+        use crate::native_endpoint::native_endpoint::NativeEndpoint;
+        use crate::runtime_startup::build_current_thread;
+        use crate::test_fixtures::OWNER_FAMILIES;
+        use crate::witness::lifetime::watch;
 
         fn tokio_stream(stream: StdUnixStream) -> UnixStream {
             stream
@@ -753,7 +754,7 @@ mod tests {
                     IoTaskExit::new(
                         source,
                         ResourceFlowProducer::new(source, data_entry().0)
-                            .write_fence(crate::flow::TerminalCause::Drained),
+                            .write_fence(crate::flow::write_protocol::TerminalCause::Drained),
                     )
                 }));
                 resources.track_reserved_task(handle.id(), metadata);
@@ -1002,7 +1003,8 @@ mod tests {
                     .resume(resource)
                     .expect("failed to resume the census test resource");
 
-                let crate::flow::TryDataEntry::Ready(stale) = receiver.try_recv_entry() else {
+                let crate::flow::data_entry_receiver::TryDataEntry::Ready(stale) = receiver.try_recv_entry()
+                else {
                     panic!("the stale census test payload disappeared");
                 };
                 assert!(

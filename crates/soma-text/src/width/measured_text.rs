@@ -1,4 +1,6 @@
-use crate::utf8::{TextPiece, Utf8Char, is_printable_ascii};
+use crate::utf8::bytes::is_printable_ascii;
+use crate::utf8::text_pieces::TextPiece;
+use crate::utf8::utf8_char::Utf8Char;
 use crate::vis::{VisFlags, vis_into};
 
 /// Compatibility failure when sanitization encounters a zero-width character before producing bytes.
@@ -7,8 +9,9 @@ use crate::vis::{VisFlags, vis_into};
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::{TextPiece, Utf8Char};
-/// use soma_text::width::sanitize;
+/// use soma_text::utf8::text_pieces::TextPiece;
+/// use soma_text::utf8::utf8_char::Utf8Char;
+/// use soma_text::width::measured_text::sanitize;
 ///
 /// let mark = Utf8Char::from_parts("\u{301}".as_bytes(), 0);
 /// let pieces = [TextPiece::Character(mark, 0x301)];
@@ -24,8 +27,8 @@ pub struct ZeroSize;
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::TextPieces;
-/// use soma_text::width::is_valid;
+/// use soma_text::utf8::text_pieces::TextPieces;
+/// use soma_text::width::measured_text::is_valid;
 ///
 /// assert!(is_valid(TextPieces::new("Aé".as_bytes())));
 /// assert!(is_valid(TextPieces::new(b"")));
@@ -48,8 +51,9 @@ pub fn is_valid(pieces: impl Iterator<Item = TextPiece>) -> bool {
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::{TextPiece, Utf8Char};
-/// use soma_text::width::sanitize;
+/// use soma_text::utf8::text_pieces::TextPiece;
+/// use soma_text::utf8::utf8_char::Utf8Char;
+/// use soma_text::width::measured_text::sanitize;
 ///
 /// let wide = Utf8Char::from_parts("界".as_bytes(), 2);
 /// let pieces = [
@@ -62,10 +66,7 @@ pub fn is_valid(pieces: impl Iterator<Item = TextPiece>) -> bool {
 /// let mark = Utf8Char::from_parts("\u{301}".as_bytes(), 0);
 /// assert!(sanitize(2, [TextPiece::Character(mark, 0x301)].into_iter()).is_err());
 /// ```
-pub fn sanitize(
-    length: usize,
-    pieces: impl Iterator<Item = TextPiece>,
-) -> std::result::Result<Vec<u8>, ZeroSize> {
+pub fn sanitize(length: usize, pieces: impl Iterator<Item = TextPiece>) -> Result<Vec<u8>, ZeroSize> {
     let mut sanitized = Vec::with_capacity(length);
     for piece in pieces {
         match piece {
@@ -88,8 +89,8 @@ pub fn sanitize(
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::TextPieces;
-/// use soma_text::width::characters;
+/// use soma_text::utf8::text_pieces::TextPieces;
+/// use soma_text::width::measured_text::characters;
 ///
 /// let stored = characters(0, TextPieces::new(b"A\0\xff"));
 /// assert_eq!(stored.len(), 4);
@@ -111,8 +112,9 @@ pub fn characters(length: usize, pieces: impl Iterator<Item = TextPiece>) -> Vec
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::{TextPiece, Utf8Char};
-/// use soma_text::width::width;
+/// use soma_text::utf8::text_pieces::TextPiece;
+/// use soma_text::utf8::utf8_char::Utf8Char;
+/// use soma_text::width::measured_text::width;
 ///
 /// let wide = Utf8Char::from_parts("界".as_bytes(), 2);
 /// let pieces = [
@@ -140,8 +142,8 @@ pub fn width(pieces: impl Iterator<Item = TextPiece>) -> u32 {
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::TextPieces;
-/// use soma_text::width::pad;
+/// use soma_text::utf8::text_pieces::TextPieces;
+/// use soma_text::width::measured_text::pad;
 ///
 /// assert_eq!(pad(b"ab", 4, TextPieces::new(b"ab"), true), b"  ab");
 /// assert_eq!(pad(b"ab", 4, TextPieces::new(b"ab"), false), b"ab  ");
@@ -165,8 +167,9 @@ pub fn pad(text: &[u8], columns: u32, pieces: impl Iterator<Item = TextPiece>, l
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::{TextPieces, Utf8Char};
-/// use soma_text::width::contains;
+/// use soma_text::utf8::text_pieces::TextPieces;
+/// use soma_text::utf8::utf8_char::Utf8Char;
+/// use soma_text::width::measured_text::contains;
 ///
 /// let wanted = Utf8Char::from_parts("é".as_bytes(), 2);
 /// assert!(contains(TextPieces::new("café".as_bytes()), &wanted));
@@ -183,9 +186,9 @@ pub fn contains(mut pieces: impl Iterator<Item = TextPiece>, character: &Utf8Cha
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::TextPieces;
+/// use soma_text::utf8::text_pieces::TextPieces;
 /// use soma_text::vis::VisFlags;
-/// use soma_text::width::strvis;
+/// use soma_text::width::measured_text::strvis;
 ///
 /// let text = b"\xc3\xa9\0\xff";
 /// let escaped = strvis(text.len(), TextPieces::new(text), VisFlags::OCTAL);
@@ -204,9 +207,9 @@ pub fn strvis(length: usize, pieces: impl Iterator<Item = TextPiece>, flags: Vis
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::TextPieces;
+/// use soma_text::utf8::text_pieces::TextPieces;
 /// use soma_text::vis::VisFlags;
-/// use soma_text::width::strvis_into;
+/// use soma_text::width::measured_text::strvis_into;
 ///
 /// let mut out = b"value: ".to_vec();
 /// let text = b"$HOME $1\0";
@@ -233,8 +236,8 @@ pub fn strvis_into(out: &mut Vec<u8>, length: usize, pieces: impl Iterator<Item 
 #[cfg(test)]
 mod tests {
     use super::{ZeroSize, sanitize};
-    use crate::test_support::pieces;
-    use crate::width::WidthTable;
+    use crate::test_fixtures::pieces;
+    use crate::width::width_table::WidthTable;
 
     #[test]
     fn leading_zero_width_sanitization_reports_the_compatibility_failure() {

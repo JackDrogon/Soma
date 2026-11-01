@@ -15,7 +15,7 @@ parser、命令树或日志开关的维护者：哪些写法是测出来的，�
 | `arg_string.rs`             | [args/string.rs](../../src/command/args/string.rs)                                            |
 | `arguments.rs`              | [args/mod.rs](../../src/command/args/mod.rs)                                                  |
 | `cmd.rs`                    | [table.rs](../../src/command/table.rs)                                                        |
-| `parser/descent.rs` adapter | `src/command/parser/mod.rs::tests::benchmark_adapter`；唯一共享出口为 `command::test_support` |
+| `parser/descent.rs` adapter | `crates/soma-command/src/parser/mod.rs::tests::benchmark_adapter`；唯一共享出口为 `command::test_support` |
 
 共享出口提供 `ParserInput`、`ParserAst`、`ParserBuildInput`、`ParserNode` 与 bottom-up 的
 `parse_command`；有界深树测试共用 `run_deep_stack`。私有访问实现仍与被测代码同文件， `parse`
@@ -75,7 +75,7 @@ parser、命令树或日志开关的维护者：哪些写法是测出来的，�
 
 1. 编译 bench：`just bench-parser --no-run`；冒烟用
    `just bench-parser -- '^(load|build|print|copy|drop)-real/' --test`。 负载与分组定义见
-   [benches/README.md](../../benches/README.md)，负载来源见[业务模型](workload-model.md)。
+   [parser-bench.md](../parser-bench.md)，负载来源见[业务模型](workload-model.md)。
 2. 冻结两份 bench 二进制（复制出来并去掉写权限，记 sha256），之后只测冻结件。并行实验必须各自在 pin
    tree 里构建， 主树用 `just pin-tree <slice> <snapshot>` 建隔离树，`just agent-target <slice>`
    给子任务私有 target。
@@ -121,7 +121,7 @@ parser、命令树或日志开关的维护者：哪些写法是测出来的，�
 | 差分            | [差分工具说明](../../scripts/perf/parser-pipeline/common/parser-diff.md)：先 build-only，再逐 seed 跑 1 到 8 | 8 seed × 59,415 次，0 不一致               |
 | transcript      | 定向测试里的 parser、command、argument 三份录制哈希                                                          | 哈希不变；要改哈希必须说明行为为什么允许变 |
 | 性能            | 上节的 12 轮 load 计时块；需要时补计数块                                                                     | 区间完全落在预先登记的阈值内               |
-| 全量验收        | `just verify --full`，按 [tests/README.md](../../tests/README.md) 分段跑，每段前台 ≤240 秒                   | 退出 0；首次失败保留，不覆盖               |
+| 全量验收        | `just verify --full`，按 [verification.md](../verification.md) 分段跑，每段前台 ≤240 秒                   | 退出 0；首次失败保留，不覆盖               |
 
 差分只比对 OLD 表驱动 parser 与当前 parser 共享的命令树、参数与打印器，不是对 C tmux
 的独立重放，见[适用范围](scope.md)。 `diff-screenwriter`
@@ -147,6 +147,6 @@ parser、命令树或日志开关的维护者：哪些写法是测出来的，�
 2. 负载加在 `benches/parser/support.rs`；分阶段组放
    `benches/parser/lifecycle.rs`，计时外做字节、拓扑和 ownership 预检。
    不复制生产实现，也不把新算法回填进 OLD fixture（规则见
-   [benches/README.md](../../benches/README.md)）。
+   [parser-bench.md](../parser-bench.md)）。
 3. 计时前先校验结果正确；至少加一个随机化输入的用例，避免分支预测偏差。
 4. 用 `--test` 冒烟，再按上文对照新旧二进制；新组的 A/A 噪声要先测，再定晋级线。

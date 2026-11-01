@@ -58,7 +58,7 @@
 | `ba92a5b0fa2bafd11aadf451f85040e2cee55b9f` | 2026-10-06 21:40 +0800 | 递归下降解析器、显式栈遍历、分配削减，以及流水线到“flag 掩码与分组打印早退”为止的全部保留改动；`benches/` 的 parser 基准 |
 | `9cbc40c` | 2026-10-06 21:42 +0800 | 日志关闭检查改原子标志 |
 | `0d0bd4e` | 2026-10-06 21:44 +0800 | `docs/perf.md` 的 AMD EPYC 一节（BRS、IBS、指令集级别） |
-| `6cf4b83` | 2026-10-08 00:39 +0800 | 词直接写入待定栈（`src/command/arg_string.rs`、`src/command/arguments.rs`、`src/command/parser/{grammar,lexer,tree}.rs`） |
+| `6cf4b83` | 2026-10-08 00:39 +0800 | 词直接写入待定栈（`crates/soma-command/src/arg_string.rs`、`crates/soma-command/src/arguments.rs`、`crates/soma-command/src/parser/{grammar,lexer,tree}.rs`） |
 
 各次 `just verify --full` 通过的结论只剩工作记录摘要，原始报告已删除。
 

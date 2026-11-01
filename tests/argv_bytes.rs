@@ -1,3 +1,5 @@
+//! Regression coverage for version output when Unix command-line arguments contain non-UTF-8 bytes.
+
 #![cfg(unix)]
 
 use std::ffi::OsString;
@@ -6,9 +8,10 @@ use std::process::Command;
 
 #[test]
 fn version_accepts_non_utf8_argv_bytes() {
-    let socket_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    use std::{path, process};
+    let socket_path = path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("_ref/tmp")
-        .join(format!("soma-argv-bytes-{}.sock", std::process::id()));
+        .join(format!("soma-argv-bytes-{}.sock", process::id()));
     let output = Command::new(env!("CARGO_BIN_EXE_tmux"))
         .arg("-S")
         .arg(socket_path)

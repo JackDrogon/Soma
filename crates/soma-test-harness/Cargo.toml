@@ -7,8 +7,7 @@ description = "Test-process tools of Soma's unit tests: re-running one test in a
 readme = "README.md"
 publish = false
 
-# Test code only: packages reach it as a dev-dependency, or as an optional dependency that only their own
-# `test-support` feature enables (tests/source/check.py, crate-manifest), so ordinary builds never compile it.
+# Test code only: packages reach it as a dev-dependency, so ordinary builds never compile it.
 [lib]
 path = "src/lib.rs"
 bench = false
@@ -16,6 +15,7 @@ bench = false
 [dependencies]
 nix.workspace = true
 rustix.workspace = true
+tokio = { workspace = true, features = ["rt"] }
 
 [lints]
 workspace = true

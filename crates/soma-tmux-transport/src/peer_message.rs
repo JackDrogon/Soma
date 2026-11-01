@@ -1,6 +1,7 @@
-use crate::runtime::witness::Descriptor;
-use soma_tmux_ipc::FrameHeader;
 use std::os::fd::OwnedFd;
+
+use soma_runtime::witness::descriptor::Descriptor;
+use soma_tmux_ipc::frame::FrameHeader;
 
 /// Owned counterpart of tmux's `struct imsg`: header, binary payload and optional passed descriptor.
 /// Dropping a message closes any descriptor not transferred out, with its witness intact.
@@ -10,11 +11,12 @@ use std::os::fd::OwnedFd;
 /// Receive an owned frame from a socket pair:
 ///
 /// ```
-/// use soma_tmux_ipc::message::IdentifyDone;
-/// use soma_tmux_transport::{PeerMessage, Peers};
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// use soma_tmux_ipc::message::identify::IdentifyDone;
+/// use soma_tmux_transport::peer_message::PeerMessage;
+/// use soma_tmux_transport::peers::Peers;
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(async {
-/// # let mut resources = soma_runtime::IoResources::default();
+/// # let mut resources = soma_runtime::io_resources::io_resources::IoResources::default();
 /// # let mut peers = Peers::new(std::sync::Arc::default());
 /// # let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
 /// let sender = peers
@@ -89,16 +91,18 @@ impl PeerMessage {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::{MessageType, PROTOCOL_VERSION, WIRE_HEADER_LEN};
-    /// # use soma_tmux_transport::Peers;
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_tmux_ipc::message_type::MessageType;
+    /// use soma_tmux_ipc::message_type::PROTOCOL_VERSION;
+    /// use soma_tmux_ipc::frame::WIRE_HEADER_LEN;
+    /// # use soma_tmux_transport::peers::Peers;
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
-    /// # let mut resources = soma_runtime::IoResources::default();
+    /// # let mut resources = soma_runtime::io_resources::io_resources::IoResources::default();
     /// # let mut peers = Peers::new(std::sync::Arc::default());
     /// # let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let sender = peers.add_peer_fd(ours.into(), &mut resources).unwrap();
     /// # let receiver = peers.add_peer_fd(theirs.into(), &mut resources).unwrap();
-    /// # sender.send(&soma_tmux_ipc::message::IdentifyDone.encode(), None).unwrap();
+    /// # sender.send(&soma_tmux_ipc::message::identify::IdentifyDone.encode(), None).unwrap();
     /// # peers.drain_outbox();
     /// # let message = tokio::time::timeout(std::time::Duration::from_secs(2), async {
     /// #     loop {
@@ -124,11 +128,11 @@ impl PeerMessage {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::message::WriteData;
-    /// # use soma_tmux_transport::Peers;
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_tmux_ipc::message::file::WriteData;
+    /// # use soma_tmux_transport::peers::Peers;
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
-    /// # let mut resources = soma_runtime::IoResources::default();
+    /// # let mut resources = soma_runtime::io_resources::io_resources::IoResources::default();
     /// # let mut peers = Peers::new(std::sync::Arc::default());
     /// # let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let sender = peers.add_peer_fd(ours.into(), &mut resources).unwrap();
@@ -165,17 +169,17 @@ impl PeerMessage {
     /// ```
     /// use std::io::{Read, Write};
     /// use std::os::unix::net::UnixStream;
-    /// # use soma_tmux_transport::Peers;
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # use soma_tmux_transport::peers::Peers;
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
-    /// # let mut resources = soma_runtime::IoResources::default();
+    /// # let mut resources = soma_runtime::io_resources::io_resources::IoResources::default();
     /// # let mut peers = Peers::new(std::sync::Arc::default());
     /// # let (ours, theirs) = UnixStream::pair().unwrap();
     /// # let sender = peers.add_peer_fd(ours.into(), &mut resources).unwrap();
     /// # let receiver = peers.add_peer_fd(theirs.into(), &mut resources).unwrap();
     /// # let (passed, mut other) = UnixStream::pair().unwrap();
     /// # other.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
-    /// # sender.send(&soma_tmux_ipc::message::IdentifyStdin.encode(), Some(passed.into())).unwrap();
+    /// # sender.send(&soma_tmux_ipc::message::identify::IdentifyStdin.encode(), Some(passed.into())).unwrap();
     /// # peers.drain_outbox();
     /// # let mut message = tokio::time::timeout(std::time::Duration::from_secs(2), async {
     /// #     loop {
@@ -210,8 +214,9 @@ impl PeerMessage {
 mod tests {
     use std::os::unix::net::UnixStream as StdUnixStream;
 
+    use soma_tmux_ipc::frame::FrameHeader;
+
     use super::{Descriptor, OwnedFd, PeerMessage};
-    use soma_tmux_ipc::FrameHeader;
 
     mod payload_copy {
         use super::{PeerMessage, header};

@@ -8,7 +8,7 @@
 /// # Examples
 ///
 /// ```
-/// use soma_text::c_string_bytes;
+/// use soma_text::c_string::c_string_bytes;
 ///
 /// assert_eq!(c_string_bytes(b"raw\xff\0hidden"), b"raw\xff");
 /// assert_eq!(c_string_bytes(b"unterminated"), b"unterminated");

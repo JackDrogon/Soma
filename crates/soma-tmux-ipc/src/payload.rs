@@ -16,15 +16,15 @@
 
 //! Shared payload layout rules, independent of message dispatch and transport.
 
-use std::{array, fmt};
+use std::{array, error, fmt};
 
 /// The payload does not match the message layout.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::PayloadError;
-/// use soma_tmux_ipc::message::{IdentifyLongFlags, IdentifyTerm};
+/// use soma_tmux_ipc::message::identify::{IdentifyLongFlags, IdentifyTerm};
+/// use soma_tmux_ipc::payload::PayloadError;
 ///
 /// assert_eq!(IdentifyLongFlags::decode(&[0; 7]), Err(PayloadError::Size));
 /// assert_eq!(IdentifyTerm::decode(b"xterm"), Err(PayloadError::String));
@@ -46,7 +46,7 @@ impl fmt::Display for PayloadError {
     }
 }
 
-impl std::error::Error for PayloadError {}
+impl error::Error for PayloadError {}
 
 /// Requires a non-empty, NUL-terminated payload, returning bytes before its first NUL as upstream does.
 pub(crate) fn c_string(payload: &[u8]) -> Result<&[u8], PayloadError> {

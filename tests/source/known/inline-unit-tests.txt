@@ -1,2 +1,0 @@
-# Rust unit tests must stay in their source file: no external cfg(test) modules except test_support, or include! in them.
-# Entries below are reviewed layout debt, not permission to add more external test code.

@@ -4,6 +4,7 @@ use_small_heuristics = "Off"
 
 chain_width = 0
 format_macro_bodies = false
+format_macro_matchers = true
 
 wrap_comments = false
 format_code_in_doc_comments = true
@@ -11,3 +12,8 @@ format_code_in_doc_comments = true
 # Control single-line formatting limits
 single_line_if_else_max_width = 60
 single_line_let_else_max_width = 60
+
+# Imports (docs/rust-coding-style.md §1.2): one `use` per module, grouped std/core → external → workspace.
+imports_granularity = "Module"
+group_imports = "StdExternalCrate"
+hex_literal_case = "Lower"

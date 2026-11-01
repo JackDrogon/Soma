@@ -8,7 +8,9 @@ use crate::identity::{IoEpoch, PhysicalOffset, ResourceId};
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::{IoResources, QuiesceIntent, UnregisteredResource};
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+/// use soma_runtime::io_resources::io_resources::UnregisteredResource;
 ///
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -40,7 +42,7 @@ impl ResourceEpoch {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
     ///
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -61,7 +63,9 @@ impl ResourceEpoch {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::{IoResources, QuiesceIntent, UnregisteredResource};
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     ///
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -86,9 +90,13 @@ impl ResourceEpoch {
 /// Sequence values are exposed when a fact arrives out of order:
 ///
 /// ```
-/// use soma_runtime::flow::{FlowProtocolError, ResourceFlowProducer, TryDataEntry, data_entry};
-/// # use soma_runtime::{IoResources, UnregisteredResource};
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// use soma_runtime::flow::core_flow_state::FlowProtocolError;
+/// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+/// use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+/// use soma_runtime::flow::data_entry_receiver::data_entry;
+/// # use soma_runtime::io_resources::io_resources::IoResources;
+/// # use soma_runtime::io_resources::io_resources::UnregisteredResource;
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(async {
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -132,9 +140,12 @@ impl WriteSequence {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::flow::{ResourceFlowProducer, TryDataEntry, data_entry};
-/// # use soma_runtime::{IoResources, UnregisteredResource};
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+/// use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+/// use soma_runtime::flow::data_entry_receiver::data_entry;
+/// # use soma_runtime::io_resources::io_resources::IoResources;
+/// # use soma_runtime::io_resources::io_resources::UnregisteredResource;
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(async {
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -184,9 +195,12 @@ impl DataFact {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::{ResourceFlowProducer, TryDataEntry, data_entry};
-    /// # use soma_runtime::{IoResources, UnregisteredResource};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+    /// use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+    /// use soma_runtime::flow::data_entry_receiver::data_entry;
+    /// # use soma_runtime::io_resources::io_resources::IoResources;
+    /// # use soma_runtime::io_resources::io_resources::UnregisteredResource;
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -213,8 +227,9 @@ impl DataFact {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::flow::{IoFailure, TerminalCause};
 /// use std::io;
+///
+/// use soma_runtime::flow::write_protocol::{IoFailure, TerminalCause};
 ///
 /// let cause = TerminalCause::Failed(IoFailure::from_parts(io::ErrorKind::BrokenPipe, None));
 /// let TerminalCause::Failed(failure) = cause else {
@@ -241,9 +256,12 @@ pub enum TerminalCause {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::flow::{ResourceFlowProducer, TerminalCause, data_entry};
-/// # use soma_runtime::{IoResources, UnregisteredResource};
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+/// use soma_runtime::flow::write_protocol::TerminalCause;
+/// use soma_runtime::flow::data_entry_receiver::data_entry;
+/// # use soma_runtime::io_resources::io_resources::IoResources;
+/// # use soma_runtime::io_resources::io_resources::UnregisteredResource;
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(async {
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -304,8 +322,9 @@ impl WriteTerminalFence {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::flow::IoFailure;
 /// use std::io;
+///
+/// use soma_runtime::flow::write_protocol::IoFailure;
 ///
 /// let failure = {
 ///     let error = io::Error::new(io::ErrorKind::TimedOut, "peer did not respond");
@@ -326,8 +345,9 @@ impl IoFailure {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::IoFailure;
     /// use std::io;
+    ///
+    /// use soma_runtime::flow::write_protocol::IoFailure;
     ///
     /// let error = io::Error::from_raw_os_error(32);
     /// let failure = IoFailure::from_error(&error);
@@ -346,8 +366,9 @@ impl IoFailure {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::IoFailure;
     /// use std::io;
+    ///
+    /// use soma_runtime::flow::write_protocol::IoFailure;
     ///
     /// let failure = IoFailure::from_parts(io::ErrorKind::Other, Some(32));
     /// assert_eq!(failure.raw_os_error(), Some(32));
@@ -365,8 +386,9 @@ impl IoFailure {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::IoFailure;
     /// use std::io;
+    ///
+    /// use soma_runtime::flow::write_protocol::IoFailure;
     ///
     /// let os_failure = IoFailure::from_error(&io::Error::from_raw_os_error(32));
     /// let classified = IoFailure::from_error(&io::Error::from(io::ErrorKind::UnexpectedEof));
@@ -381,7 +403,7 @@ impl IoFailure {
 #[cfg(test)]
 mod tests {
     use super::{IoFailure, io};
-    use crate::flow::TerminalCause;
+    use crate::flow::write_protocol::TerminalCause;
 
     #[test]
     fn io_failure_fact_preserves_error_classification() {

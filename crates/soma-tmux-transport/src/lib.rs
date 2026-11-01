@@ -4,32 +4,19 @@
 
 #![forbid(unsafe_code)]
 
-use soma_runtime as runtime;
-
-mod accepted_connection;
-mod accepted_input;
+/// Accepted socket ownership and peer credentials before registration in the peer table.
+pub mod accepted_connection;
+/// Bounded listener-to-role connection handoff and the cancellable accept task.
+pub mod accepted_input;
 pub(crate) mod codec;
-mod encoded_peer_frame;
-mod listener;
-mod peer_link;
-mod peer_message;
-mod peer_sender;
-mod peers;
-mod received_descriptors;
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
-
-pub use accepted_connection::AcceptedConnection;
-pub(crate) use accepted_connection::PeerCredentials;
-pub use accepted_input::{
-    AcceptedInput, AcceptedInputReceiver, AcceptedInputSender, accepted_input_channel, run_listener,
-};
-pub(crate) use codec::{DecodeProgress, EncodeError, PeerMessageCodec};
-pub(crate) use encoded_peer_frame::EncodedPeerFrame;
-pub use listener::{SOCKET_PATH_CAPACITY, SocketAccess, create_listener};
-pub(crate) use peer_link::PeerLink;
-pub use peer_link::PeerRead;
-pub use peer_message::PeerMessage;
-pub use peer_sender::PeerSender;
-pub use peers::{AddPeerError, Peer, PeerId, PeerWrite, Peers};
-pub(crate) use received_descriptors::ReceivedDescriptors;
+pub(crate) mod encoded_peer_frame;
+pub mod listener;
+/// Nonblocking socket reads and writes with imsg framing and descriptor transfer.
+pub mod peer_link;
+/// Owned received frames with raw payloads and optional passed descriptors.
+pub mod peer_message;
+/// Cloneable send capabilities that enqueue frames without borrowing the peer table.
+pub mod peer_sender;
+/// Role-local peer identities, I/O steps, version checks, and deferred retirement.
+pub mod peers;
+pub(crate) mod received_descriptors;

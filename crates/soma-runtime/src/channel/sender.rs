@@ -18,7 +18,7 @@
 //! lets go.
 //!
 //! What a queued message contributes is the message type's own answer
-//! ([`Queued`](crate::channel::Queued)), because only it knows whether its bytes are already witnessed
+//! ([`Queued`]), because only it knows whether its bytes are already witnessed
 //! somewhere else -- payload in transit carries a witness of its own, and a TTY
 //! chunk's bytes are reported by the owner's write progress. Reporting those
 //! bytes here as well would count one buffer twice.
@@ -35,9 +35,11 @@ use tokio::sync::mpsc::error::{SendError, TrySendError};
 
 use super::ledger;
 use super::ledger::Handle;
+use super::owned_permit::OwnedPermit;
+use super::queued::Queued;
+use super::receiver::Receiver;
 use super::reservation::Reservation;
 use super::slot::{Carried, Slot};
-use super::{OwnedPermit, Queued, Receiver};
 
 /// Create an owner-to-task channel bounded by message slots, not by payload bytes.
 ///
@@ -47,7 +49,7 @@ use super::{OwnedPermit, Queued, Receiver};
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::channel::bounded;
+/// use soma_runtime::channel::sender::bounded;
 /// use tokio::sync::mpsc::error::TrySendError;
 ///
 /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
@@ -87,7 +89,7 @@ pub fn bounded<T: Queued>(capacity: usize) -> (Sender<T>, Receiver<T>) {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::channel::{Sender, bounded};
+/// use soma_runtime::channel::sender::{Sender, bounded};
 ///
 /// let (sender, mut receiver): (Sender<Vec<u8>>, _) = bounded(2);
 /// let other = sender.clone();
@@ -123,7 +125,7 @@ pub struct Sender<T: Queued> {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::channel::bounded;
+/// use soma_runtime::channel::sender::bounded;
 /// use tokio::sync::mpsc::error::TrySendError;
 ///
 /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
@@ -154,7 +156,7 @@ impl<T: Queued> Permit<'_, T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::channel::bounded;
+    /// use soma_runtime::channel::sender::bounded;
     /// use tokio::sync::mpsc::error::TrySendError;
     ///
     /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
@@ -204,7 +206,7 @@ impl<T: Queued> Sender<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::channel::bounded;
+    /// use soma_runtime::channel::sender::bounded;
     /// use tokio::sync::mpsc::error::TrySendError;
     ///
     /// let (sender, receiver) = bounded::<Vec<u8>>(1);
@@ -219,7 +221,7 @@ impl<T: Queued> Sender<T> {
     ///     Err(TrySendError::Closed(message)) if message == vec![3]
     /// ));
     /// ```
-    pub fn try_send(&self, message: T) -> std::result::Result<(), TrySendError<T>> {
+    pub fn try_send(&self, message: T) -> Result<(), TrySendError<T>> {
         self.inner
             .try_send(self.carry(message))
             .map_err(|error| match error {
@@ -235,9 +237,9 @@ impl<T: Queued> Sender<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::channel::bounded;
+    /// use soma_runtime::channel::sender::bounded;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
     /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
     /// sender
@@ -258,7 +260,7 @@ impl<T: Queued> Sender<T> {
     /// assert_eq!(refused.0, vec![3]);
     /// # });
     /// ```
-    pub async fn send(&self, message: T) -> std::result::Result<(), SendError<T>> {
+    pub async fn send(&self, message: T) -> Result<(), SendError<T>> {
         // A waiting send still belongs to the caller. Occupying a slot before
         // Tokio admits it makes a full channel report more queued messages
         // than it has room for, and dropping the payload to hide that overflow
@@ -282,7 +284,7 @@ impl<T: Queued> Sender<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::channel::bounded;
+    /// use soma_runtime::channel::sender::bounded;
     /// use tokio::sync::mpsc::error::TrySendError;
     ///
     /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
@@ -300,7 +302,7 @@ impl<T: Queued> Sender<T> {
     /// drop(receiver);
     /// assert!(matches!(sender.try_reserve(), Err(TrySendError::Closed(()))));
     /// ```
-    pub fn try_reserve(&self) -> std::result::Result<Permit<'_, T>, TrySendError<()>> {
+    pub fn try_reserve(&self) -> Result<Permit<'_, T>, TrySendError<()>> {
         let inner = self
             .inner
             .try_reserve()?;
@@ -318,10 +320,10 @@ impl<T: Queued> Sender<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::channel::bounded;
+    /// use soma_runtime::channel::sender::bounded;
     /// use tokio::sync::mpsc::error::TrySendError;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
     /// let (sender, mut receiver) = bounded::<Vec<u8>>(1);
     /// let permit = sender
@@ -346,7 +348,7 @@ impl<T: Queued> Sender<T> {
     /// );
     /// # });
     /// ```
-    pub async fn reserve_owned(self) -> std::result::Result<OwnedPermit<T>, SendError<()>> {
+    pub async fn reserve_owned(self) -> Result<OwnedPermit<T>, SendError<()>> {
         let Self {
             inner,
             ledger,
@@ -361,40 +363,6 @@ impl<T: Queued> Sender<T> {
     fn carry(&self, message: T) -> Carried<T> {
         let slot = Slot::occupy(&self.ledger, &message);
         Carried::new(message, slot)
-    }
-}
-
-#[cfg(all(soma_internal_resource_probe, any(test, feature = "test-support")))]
-pub(crate) mod fixture {
-    use super::{Queued, Sender};
-
-    /// One sender's queued bytes and storage, read from its ledger for other crates' tests.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use soma_runtime::channel::bounded;
-    /// use soma_runtime::test_support::queued_payload;
-    ///
-    /// let (sender, mut receiver) = bounded(2);
-    /// let mut message = Vec::with_capacity(16);
-    /// message.extend_from_slice(b"raw");
-    /// assert!(
-    ///     sender
-    ///         .try_send(message)
-    ///         .is_ok()
-    /// );
-    /// assert_eq!(queued_payload(&sender), (3, 16));
-    /// receiver
-    ///     .try_recv()
-    ///     .unwrap();
-    /// assert_eq!(queued_payload(&sender), (0, 0));
-    /// ```
-    pub fn queued_payload<T: Queued>(sender: &Sender<T>) -> (usize, usize) {
-        let accounting = sender
-            .ledger
-            .accounting();
-        (accounting.bytes, accounting.storage)
     }
 }
 
@@ -421,9 +389,9 @@ mod tests {
 
     use super::ledger::live_ledgers;
     use super::*;
-    use crate::build_current_thread;
-    use crate::census::collect_after_owners;
+    use crate::census::resource_census::collect_after_owners;
     use crate::channel::ledger::ChannelAccounting;
+    use crate::runtime_startup::build_current_thread;
 
     const CAPACITY: usize = 4;
 
@@ -523,7 +491,7 @@ mod tests {
         let runtime = build_current_thread().expect("failed to build the channel test runtime");
         let local = LocalSet::new();
         runtime.block_on(local.run_until(async {
-            let start = collect_after_owners(&crate::test_support::OWNER_FAMILIES);
+            let start = collect_after_owners(&crate::test_fixtures::OWNER_FAMILIES);
             assert_eq!(start.faults, 0);
             let (sender, _receiver) = bounded::<Vec<u8>>(CAPACITY);
             let permit = sender
@@ -537,14 +505,14 @@ mod tests {
             assert_eq!(reserved.queued, 0, "an empty slot is not a queued message");
             assert_eq!(reserved.bytes, 0);
             // The census sees the held slot as reserved, not queued, and nothing faults.
-            let retained = collect_after_owners(&crate::test_support::OWNER_FAMILIES);
+            let retained = collect_after_owners(&crate::test_fixtures::OWNER_FAMILIES);
             assert_eq!(retained.msg_reserved, start.msg_reserved + 1);
             assert_eq!(retained.msg_queued, start.msg_queued);
             assert_eq!(retained.faults, 0);
 
             drop(permit);
             // Letting go returns the slot; the channel's own capacity is not a leak.
-            let released = collect_after_owners(&crate::test_support::OWNER_FAMILIES);
+            let released = collect_after_owners(&crate::test_fixtures::OWNER_FAMILIES);
             assert_eq!(released.msg_reserved, start.msg_reserved);
             assert_eq!(released.faults, 0);
             assert_eq!(accounting(&sender), empty());
@@ -707,7 +675,7 @@ mod tests {
     }
 
     /// Poll a send once so it parks on a full channel, without dropping it.
-    async fn park_send(send: impl Future<Output = std::result::Result<(), SendError<Waiting>>>) {
+    async fn park_send(send: impl Future<Output = Result<(), SendError<Waiting>>>) {
         tokio::select! {
             biased;
             _ = send => {

@@ -1,4 +1,4 @@
-use super::{DataFact, ResourceEpoch, WriteSequence, WriteTerminalFence};
+use super::write_protocol::{DataFact, ResourceEpoch, WriteSequence, WriteTerminalFence};
 use crate::identity::PhysicalOffset;
 
 /// Invalid acknowledgement or exit ordering detected by the core-side flow ledger.
@@ -9,9 +9,15 @@ use crate::identity::PhysicalOffset;
 /// Consuming the same acknowledgement twice faults the resource rather than advancing it twice:
 ///
 /// ```
-/// use soma_runtime::flow::{FlowProtocolError, ResourceFlowProducer, TryDataEntry, data_entry};
-/// use soma_runtime::{IoResources, ResourceFault, ResourceLifecycle, UnregisteredResource};
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// use soma_runtime::flow::core_flow_state::FlowProtocolError;
+/// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+/// use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+/// use soma_runtime::flow::data_entry_receiver::data_entry;
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::io_resources::lifecycle::ResourceFault;
+/// use soma_runtime::io_resources::lifecycle::ResourceLifecycle;
+/// use soma_runtime::io_resources::io_resources::UnregisteredResource;
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(async {
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -67,13 +73,22 @@ pub(crate) enum ExitObservation {
 /// A joined task's resource cannot close until its queued acknowledgement is consumed:
 ///
 /// ```
-/// use soma_runtime::flow::{IoTaskExit, ResourceFlowProducer, TerminalCause, TryDataEntry, data_entry};
-/// use soma_runtime::{
-///     IoContext, IoResources, IoTaskKind, ObservedTaskExit, QuiesceIntent, QuiesceOutcome,
-///     ResourceOperationError, TaskMetadata, UnregisteredResource,
-/// };
+/// use soma_runtime::flow::core_flow_state::IoTaskExit;
+/// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+/// use soma_runtime::flow::write_protocol::TerminalCause;
+/// use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+/// use soma_runtime::flow::data_entry_receiver::data_entry;
+/// use soma_runtime::io_context::IoContext;
+/// use soma_runtime::io_resources::io_resources::IoResources;
+/// use soma_runtime::io_resources::io_resources::IoTaskKind;
+/// use soma_runtime::io_resources::io_resources::ObservedTaskExit;
+/// use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+/// use soma_runtime::io_resources::lifecycle::QuiesceOutcome;
+/// use soma_runtime::io_resources::io_resources::ResourceOperationError;
+/// use soma_runtime::io_resources::io_resources::TaskMetadata;
+/// use soma_runtime::io_resources::io_resources::UnregisteredResource;
 /// # use tokio::task::{JoinSet, LocalSet};
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(LocalSet::new().run_until(async {
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -108,12 +123,18 @@ impl IoTaskExit {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::{IoTaskExit, ResourceFlowProducer, TerminalCause, data_entry};
-    /// use soma_runtime::{
-    ///     IoContext, IoResources, IoTaskKind, ObservedTaskExit, TaskMetadata, UnregisteredResource,
-    /// };
+    /// use soma_runtime::flow::core_flow_state::IoTaskExit;
+    /// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+    /// use soma_runtime::flow::write_protocol::TerminalCause;
+    /// use soma_runtime::flow::data_entry_receiver::data_entry;
+    /// use soma_runtime::io_context::IoContext;
+    /// use soma_runtime::io_resources::io_resources::IoResources;
+    /// use soma_runtime::io_resources::io_resources::IoTaskKind;
+    /// use soma_runtime::io_resources::io_resources::ObservedTaskExit;
+    /// use soma_runtime::io_resources::io_resources::TaskMetadata;
+    /// use soma_runtime::io_resources::io_resources::UnregisteredResource;
     /// # use tokio::task::{JoinSet, LocalSet};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(LocalSet::new().run_until(async {
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -175,7 +196,7 @@ impl CoreFlowState {
     /// Consume the next acknowledgement and return whether an observed exit fence is now satisfied.
     /// Reject stale sources, unexpected sequences, non-increasing offsets, and sequence overflow
     /// before changing the consumed cursor.
-    pub(crate) fn consume(&mut self, fact: DataFact) -> std::result::Result<bool, FlowProtocolError> {
+    pub(crate) fn consume(&mut self, fact: DataFact) -> Result<bool, FlowProtocolError> {
         if fact.source() != self.source {
             return Err(FlowProtocolError::StaleFact);
         }
@@ -199,10 +220,7 @@ impl CoreFlowState {
     /// Retain a current epoch's exit fence without advancing the consumed data cursor.
     /// Stale output is ignored; mismatched source, duplicate exit, or a final offset behind
     /// consumed progress is a protocol error. A current exit is not necessarily complete yet.
-    pub(crate) fn observe_exit(
-        &mut self,
-        exit: IoTaskExit,
-    ) -> std::result::Result<ExitObservation, FlowProtocolError> {
+    pub(crate) fn observe_exit(&mut self, exit: IoTaskExit) -> Result<ExitObservation, FlowProtocolError> {
         if exit.source != self.source {
             return Ok(ExitObservation::Stale);
         }
@@ -262,8 +280,10 @@ mod tests {
     use super::{
         CoreFlowState, DataFact, ExitObservation, FlowProtocolError, IoTaskExit, PhysicalOffset, WriteSequence,
     };
-    use crate::flow::{ResourceFlowProducer, TerminalCause, TryDataEntry, data_entry};
-    use crate::test_support::source;
+    use crate::flow::data_entry_receiver::{TryDataEntry, data_entry};
+    use crate::flow::resource_flow_producer::ResourceFlowProducer;
+    use crate::flow::write_protocol::TerminalCause;
+    use crate::test_fixtures::source;
 
     #[test]
     fn stale_join_does_not_set_the_current_terminal_fence() {

@@ -1,19 +1,23 @@
 //! Separate command-tree stages; setup and validation never execute commands.
 
 use std::fmt::Write as _;
+use std::fs;
 use std::hint::black_box;
 use std::path::Path;
 use std::rc::Rc;
 
 use bstr::BString;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
+use soma_command::parser;
+use soma_command::parser::command_parse_input::CommandParseInput;
+use soma_kernel::error::Message;
+use soma_language::arg_value::ArgValue;
+use soma_language::catalogue::registration;
+use soma_language::cmd_list::{CmdList, CmdListPrint};
+use soma_language::cmd_parse_flags::CmdParseFlags;
 
-use crate::command::parser::CommandParseInput;
-use crate::command::test_support::CommandFixture as CoreState;
-use crate::command::test_support::{ParserBuildInput as BuildInput, parse_command};
-use crate::kernel::error::Message;
-use crate::language::ArgValue;
-use crate::language::{CmdList, CmdListPrint, CmdParseFlags, Command};
+use crate::bench_core::BenchCore as CoreState;
+use crate::support::ParserBuildInput as BuildInput;
 
 const DEPTHS: [(&str, usize); 3] = [("shallow64", 64), ("medium512", 512), ("deep2499", 2499)];
 const PRINT_MODES: [(&str, CmdListPrint); 4] = [
@@ -23,10 +27,10 @@ const PRINT_MODES: [(&str, CmdListPrint); 4] = [
     ("escaped-no-groups", CmdListPrint::ESCAPED.union(CmdListPrint::NO_GROUPS)),
 ];
 
-fn command(values: &mut [ArgValue]) -> Command {
+fn command(list: &mut CmdList, values: &mut [ArgValue]) {
     // One name per command, as every command's own allocation was in the BEFORE workload.
     let file = Some(Rc::from(b"bench.conf".as_slice()));
-    parse_command(values, file, 1, CmdParseFlags::PARSE_ONLY | CmdParseFlags::NO_ALIAS)
+    registration::append_parsed(list, values, file, 1, CmdParseFlags::PARSE_ONLY | CmdParseFlags::NO_ALIAS)
         .unwrap_or_else(|error| panic!("bottom-up command: {:?}", error.message()))
 }
 
@@ -40,7 +44,7 @@ fn tree(core: &CoreState, depth: usize, leaf: &[u8]) -> Rc<CmdList> {
         core.mux_borrow()
             .widths(),
     );
-    list.append(command(&mut [ArgValue::from("send-keys"), ArgValue::String(leaf.into())]));
+    command(&mut list, &mut [ArgValue::from("send-keys"), ArgValue::String(leaf.into())]);
     for _ in 0..depth {
         let mut parent = CmdList::new(
             clients
@@ -49,16 +53,16 @@ fn tree(core: &CoreState, depth: usize, leaf: &[u8]) -> Rc<CmdList> {
             core.mux_borrow()
                 .widths(),
         );
-        parent.append(command(&mut [ArgValue::from("confirm-before"), ArgValue::from(Rc::new(list))]));
+        command(&mut parent, &mut [ArgValue::from("confirm-before"), ArgValue::from(Rc::new(list))]);
         list = parent;
     }
-    list.append(command(&mut [ArgValue::from("send-keys"), ArgValue::from("tail")]));
+    command(&mut list, &mut [ArgValue::from("send-keys"), ArgValue::from("tail")]);
     list.start_group(
         clients
             .queue()
             .list_groups(),
     );
-    list.append(command(&mut [ArgValue::from("send-keys"), ArgValue::from("end")]));
+    command(&mut list, &mut [ArgValue::from("send-keys"), ArgValue::from("end")]);
     Rc::new(list)
 }
 
@@ -212,7 +216,7 @@ pub(super) fn bench_all(criterion: &mut Criterion, core: &CoreState, input: &Com
         eprintln!("{line}");
         writeln!(report, "{line}").unwrap();
     }
-    std::fs::write(out.join("lifecycle-preflight.txt"), report).expect("lifecycle preflight evidence");
+    fs::write(out.join("lifecycle-preflight.txt"), report).expect("lifecycle preflight evidence");
 
     let mut group = criterion.benchmark_group("build-current");
     for (name, depth) in DEPTHS {
@@ -286,7 +290,7 @@ pub(super) fn bench_all(criterion: &mut Criterion, core: &CoreState, input: &Com
 /// The real parser's tree for a whole configuration, as `source-file` builds it.
 fn load(core: &CoreState, bytes: &[u8], input: &CommandParseInput) -> Rc<CmdList> {
     let mut input = input.clone();
-    crate::command::parser::parse_config(core.command_borrow(), bytes, &mut input)
+    parser::entry::parse_config(core.command_borrow(), bytes, &mut input)
         .unwrap_or_else(|error| panic!("load: {:?}", error.message()))
 }
 
@@ -361,7 +365,7 @@ pub(super) fn bench_real(
         eprintln!("{line}");
         writeln!(report, "{line}").unwrap();
     }
-    std::fs::write(out.join("lifecycle-real-preflight.txt"), report).expect("real preflight evidence");
+    fs::write(out.join("lifecycle-real-preflight.txt"), report).expect("real preflight evidence");
 
     // Source text to tree, the cost a configuration load pays. The bundle is assembled outside the timed routine.
     let command = core.command_borrow();
@@ -372,7 +376,7 @@ pub(super) fn bench_real(
             b.iter_batched_ref(
                 || input.clone(),
                 |input| {
-                    crate::command::parser::parse_config(command, bytes, input)
+                    parser::entry::parse_config(command, bytes, input)
                         .unwrap_or_else(|error| panic!("load failed: {:?}", error.message()))
                 },
                 BatchSize::PerIteration,

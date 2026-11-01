@@ -60,7 +60,7 @@ WP9 与第 16 节第 7、9 条中的应用 C ABI/layout/self-FFI/malloc shell �
 | 任务 37 资源门 | PASS：冻结 probe 构建、30 条 production proof、隔离 probe、`native_resource_acceptance` |
 | 任务 38 性能门 | 暂停；对固定 C tmux 仍未全面领先 |
 | 任务 39 | `staticlib` crate 类型已删除（无消费者）；layout 守卫早已退休；应用导出符号随应用部分移交重写 |
-| 任务 40 | 本节即计划侧结清；USDT `transport-poll-*` 覆盖范围已在 `scripts/perf/README.md` 更新 |
+| 任务 40 | 本节即计划侧结清；USDT `transport-poll-*` 覆盖范围已在 `docs/perf-observability.md`（原 `scripts/perf/README.md`）更新 |
 
 第 16 节判据在收窄范围下：1–5、8 成立；6 的功能与资源成立、性能暂停；9 的 shared window 由集中
 registry + typed link 保持，对象分配归重写；7 与 10 的应用 ABI 部分归重写，layout 测试与

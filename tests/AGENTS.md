@@ -1,37 +1,28 @@
-# 测试套件
+# tests/AGENTS.md
 
-## 概览
+`tests/` 装仓库级的测试与验收：Cargo 集成测试、隔离的 CLI/PTY driver、上游回归、差分对照与参考契约 probe。用例清单、
+前提与命令见 [README.md](README.md)，隔离模型与验收设计见 [verification.md](../docs/verification.md)；
+单元测试不在这里，在各 crate 的源码文件里。
 
-`tests/` 包含 Cargo 测试、隔离的 CLI/PTY driver、固定上游回归工具和参考契约
-probe。权威的用例清单、前提、隔离模型与命令见 [`README.md`](README.md)。
+## 目录布局
 
-## 定位
+| 位置 | 内容 | 指南 |
+| ---- | ---- | ---- |
+| `*.rs` | Cargo 集成测试，每个文件一个 test crate | — |
+| `verify.sh`、`verify_snapshot.*` | 统一验收入口 `just verify` 及其自测 | [验收设计](../docs/verification.md) |
+| `e2e/` | 真实 CLI/PTY 场景 driver | [e2e/AGENTS.md](e2e/AGENTS.md) |
+| `upstream/` | 冻结 tmux `regress/` 的回归 driver 与授权适配 | [upstream/AGENTS.md](upstream/AGENTS.md) |
+| `diff/` | 与冻结 Soma 基线构建的差分对照 | [diff/README.md](diff/README.md) |
+| `runtime/`、`fixtures/` | 对固定 C 参考采集 native 契约的 probe 脚本；probe 的 C 源、期望输出与 terminfo 数据 | [参考契约](../docs/reference-contracts.md) |
+| `perf/` | 性能测量与诊断工具，不属于验收 | [perf/AGENTS.md](perf/AGENTS.md) |
+| `lib/` | 共享 bwrap sandbox、target 容量回收与回写检查 | — |
 
-| 关注点                                      | 位置                                                                                          |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Cargo 集成测试（每个文件一个 test crate）   | 顶层 `*.rs`                                                                                   |
-| 单元与模块测试                              | 与实现相邻的 `src/**` 内 `mod tests`                                                          |
-| 统一的 quick/full 验收入口                  | `verify.sh`                                                                                   |
-| 源码规则检查与棘轮名单                      | `source/`（`check.py`、`known/*.txt`）                                                        |
-| 与冻结 Soma 构建的差分对照                  | `diff/`（基线 `_ref/baseline/sync-95c1c3d7-sgr58-osc8/tmux`，见 [`diff/README.md`](diff/README.md)）     |
-| CLI 与真实 PTY 检查                         | `e2e/`                                                                                        |
-| 固定 tmux 回归用例与适配                    | `upstream/`                                                                                   |
-| 对固定 C 参考运行的原生契约 probe 脚本      | `runtime/`                                                                                    |
-| probe 使用的 C 源、期望输出与 terminfo 数据 | `fixtures/`                                                                                   |
-| 性能测量工具                                | [`perf/README.md`](perf/README.md)（主要入口）；局部约束见 [`perf/AGENTS.md`](perf/AGENTS.md) |
-| 共享 bwrap 设置                             | `lib/sandbox.sh`                                                                              |
+## 约束
 
-## 局部约束
-
-- 使用文档列出的 bwrap 隔离入口，配私有 socket，每次运行的输出放在 `_ref/tmp` 下。sandbox
-  失败不得回退到宿主或开发者默认的 tmux server。
-- 固定 C 参考 probe 与 Soma 产品测试保持区分。原生契约 trace 是关于参考实现的证据，本身不构成对 Rust
-  实现的验收。
-- 上游适配只作用于一次性副本，并限于明确记录、已授权的用例。不要改动冻结的源
-  fixture，不要悄悄扩大适配，不要重试直到通过，也不要改写已记录的失败。
-- [`perf/README.md`](perf/README.md)
-  负责性能工具的用法与测量条件；修改这些工具或解读其输出前先查阅。
-- 先跑受影响行为的定向测试，在完整前提与运行时间预算具备时再跑统一入口
-  `just verify`。如实汇报实际跑了哪些检查。
-- 验收检查（含源码规则与差分对照）属于仓库，放在 `tests/`；`_ref/` 只放每次运行的产物与本地冻结基线。
-  `source/known/*.txt` 是棘轮名单：只能为已审查的例外增加条目并写 `#` 理由，不得为让检查通过而放宽。
+- 所有入口都在 bwrap 私有环境中运行，用私有 socket，产物写入 `_ref/tmp`；sandbox 失败直接失败，不回退到宿主或默认
+  tmux server。新增入口复用 `lib/sandbox.sh`。
+- 固定 C 参考 probe 与 Soma 产品测试分开：native 契约 trace 是参考实现的证据，不是对 Rust 实现的验收。
+- 上游适配只作用于一次性副本，且限于[上游套件契约](../docs/tmux-regress-suite.md)记录的已授权用例；不改冻结 fixture，
+  不重试到通过，不改写已记录的失败。
+- 验收检查（含差分对照）属于仓库，放在这里；`_ref/` 只放每次运行的产物与本地冻结基线。
+- 源码形状与依赖方向的约束只用 Rust 工具链表达（依赖边、可见性、rustc/Clippy lint、`typos`），不写正则扫描 Rust 源码的脚本。

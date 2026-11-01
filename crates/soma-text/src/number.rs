@@ -1,6 +1,6 @@
 //! C-style decimal number conversion over byte slices.
 
-use crate::is_c_space;
+use crate::utf8::bytes::is_c_space;
 
 /// Scans a decimal prefix like glibc `%u`: leading C whitespace, an optional sign,
 /// then digits. Trailing bytes are ignored; missing digits return `None`.

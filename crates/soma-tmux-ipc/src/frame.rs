@@ -19,15 +19,17 @@
 
 //! The imsg frame header layout and its size limits.
 
-use crate::{MessageType, PROTOCOL_VERSION};
-use std::fmt;
+use std::{error, fmt};
+
+use crate::message_type::{MessageType, PROTOCOL_VERSION};
 
 /// Bytes in the fixed frame header: message type, length, peer ID and process ID, each a native-endian `u32`.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::{FrameHeader, MessageType, WIRE_HEADER_LEN};
+/// use soma_tmux_ipc::frame::{FrameHeader, WIRE_HEADER_LEN};
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// assert_eq!(WIRE_HEADER_LEN, 16);
 /// assert_eq!(
@@ -43,7 +45,7 @@ pub const WIRE_HEADER_LEN: usize = 4 * size_of::<u32>();
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::{MAX_IMSGSIZE, MAX_PAYLOAD_LEN, WIRE_HEADER_LEN};
+/// use soma_tmux_ipc::frame::{MAX_IMSGSIZE, MAX_PAYLOAD_LEN, WIRE_HEADER_LEN};
 ///
 /// assert_eq!(MAX_IMSGSIZE as usize, WIRE_HEADER_LEN + MAX_PAYLOAD_LEN);
 /// ```
@@ -53,7 +55,8 @@ pub const MAX_IMSGSIZE: i32 = 16_384;
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::{FrameHeader, IMSG_FD_MARK, MessageType};
+/// use soma_tmux_ipc::frame::{FrameHeader, IMSG_FD_MARK};
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let with_fd = FrameHeader::outgoing(MessageType::MSG_IDENTIFY_STDOUT, 0).encode(0, true);
 /// let without_fd = FrameHeader::outgoing(MessageType::MSG_IDENTIFY_STDOUT, 0).encode(0, false);
@@ -73,7 +76,7 @@ pub const IMSG_FD_MARK: u32 = 0x80000000;
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MAX_PAYLOAD_LEN;
+/// use soma_tmux_ipc::frame::MAX_PAYLOAD_LEN;
 ///
 /// assert_eq!(MAX_PAYLOAD_LEN, 16_368);
 /// ```
@@ -86,7 +89,8 @@ pub const MAX_PAYLOAD_LEN: usize = MAX_IMSGSIZE as usize - WIRE_HEADER_LEN;
 /// A header survives an encode/decode round trip, with `encoded_len` filled in from the payload length:
 ///
 /// ```
-/// use soma_tmux_ipc::{FrameHeader, MAX_IMSGSIZE, MessageType, WIRE_HEADER_LEN};
+/// use soma_tmux_ipc::frame::{FrameHeader, MAX_IMSGSIZE, WIRE_HEADER_LEN};
+/// use soma_tmux_ipc::message_type::MessageType;
 ///
 /// let header = FrameHeader::outgoing(MessageType::MSG_READY, 42);
 /// let bytes = header.encode(3, false);
@@ -115,7 +119,8 @@ impl FrameHeader {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::{FrameHeader, MessageType, PROTOCOL_VERSION};
+    /// use soma_tmux_ipc::frame::FrameHeader;
+    /// use soma_tmux_ipc::message_type::{MessageType, PROTOCOL_VERSION};
     ///
     /// let header = FrameHeader::outgoing(MessageType::MSG_EXITING, 7);
     /// assert_eq!(header.message_type, 205);
@@ -136,7 +141,8 @@ impl FrameHeader {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::{FrameHeader, MessageType};
+    /// use soma_tmux_ipc::frame::FrameHeader;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let header = FrameHeader {
     ///     peer_id: 0x1208,
@@ -153,7 +159,8 @@ impl FrameHeader {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::{FrameHeader, MessageType};
+    /// use soma_tmux_ipc::frame::FrameHeader;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let from_version_7 = |message_type| FrameHeader {
     ///     peer_id: 7,
@@ -176,7 +183,8 @@ impl FrameHeader {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::{FrameHeader, IMSG_FD_MARK, MessageType};
+    /// use soma_tmux_ipc::frame::{FrameHeader, IMSG_FD_MARK};
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let header = FrameHeader::outgoing(MessageType::MSG_IDENTIFY_STDIN, 1);
     /// let bytes = header.encode(0, true);
@@ -226,7 +234,8 @@ impl FrameHeader {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::{FrameHeader, MalformedLength, MessageType};
+    /// use soma_tmux_ipc::frame::{FrameHeader, MalformedLength};
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let bytes = FrameHeader::outgoing(MessageType::MSG_WRITE, 1).encode(48, true);
     /// let (header, descriptor) = FrameHeader::decode(bytes, 64).unwrap();
@@ -258,7 +267,7 @@ impl FrameHeader {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::{FrameHeader, MalformedLength, WIRE_HEADER_LEN};
+/// use soma_tmux_ipc::frame::{FrameHeader, MalformedLength, WIRE_HEADER_LEN};
 ///
 /// // A length field shorter than the header itself.
 /// let mut bytes = [0; WIRE_HEADER_LEN];
@@ -276,7 +285,7 @@ impl fmt::Display for MalformedLength {
     }
 }
 
-impl std::error::Error for MalformedLength {}
+impl error::Error for MalformedLength {}
 
 #[cfg(test)]
 mod tests {

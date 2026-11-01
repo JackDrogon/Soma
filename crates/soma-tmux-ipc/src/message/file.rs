@@ -2,16 +2,18 @@
 
 use std::io;
 
-use crate::payload::{exact, int_fields, push_c_string};
-use crate::{MAX_PAYLOAD_LEN, MessageType, Outgoing, PayloadError};
+use crate::frame::MAX_PAYLOAD_LEN;
+use crate::message_type::MessageType;
+use crate::outgoing::Outgoing;
+use crate::payload::{PayloadError, exact, int_fields, push_c_string};
 
 /// Largest data chunk of one `MSG_READ`/`MSG_WRITE`: one frame minus the stream number (upstream file.c).
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::MAX_PAYLOAD_LEN;
-/// use soma_tmux_ipc::message::{MAX_DATA_LEN, ReadData};
+/// use soma_tmux_ipc::frame::MAX_PAYLOAD_LEN;
+/// use soma_tmux_ipc::message::file::{MAX_DATA_LEN, ReadData};
 ///
 /// assert_eq!(MAX_DATA_LEN, 16_364);
 /// let data = vec![0; MAX_DATA_LEN];
@@ -35,7 +37,7 @@ pub const MAX_DATA_LEN: usize = MAX_PAYLOAD_LEN - size_of::<i32>();
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::message::ReadOpen;
+/// use soma_tmux_ipc::message::file::ReadOpen;
 ///
 /// let open = ReadOpen {
 ///     stream: 7,
@@ -61,8 +63,8 @@ impl<'a> ReadOpen<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::ReadOpen;
+    /// use soma_tmux_ipc::message::file::ReadOpen;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let open = ReadOpen {
     ///     stream: 7,
@@ -96,8 +98,8 @@ impl<'a> ReadOpen<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::ReadOpen;
+    /// use soma_tmux_ipc::message::file::ReadOpen;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let mut payload = [7_i32.to_ne_bytes(), (-1_i32).to_ne_bytes()].concat();
     /// payload.extend_from_slice(b"input\0ignored");
@@ -126,7 +128,7 @@ impl<'a> ReadOpen<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::message::ReadOpen;
+    /// use soma_tmux_ipc::message::file::ReadOpen;
     ///
     /// let open = ReadOpen {
     ///     stream: 7,
@@ -156,7 +158,7 @@ impl<'a> ReadOpen<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::message::ReadData;
+/// use soma_tmux_ipc::message::file::ReadData;
 ///
 /// let read = ReadData {
 ///     stream: 7,
@@ -179,8 +181,8 @@ impl<'a> ReadData<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::ReadData;
+    /// use soma_tmux_ipc::message::file::ReadData;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let read = ReadData {
     ///     stream: 7,
@@ -211,8 +213,8 @@ impl<'a> ReadData<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::ReadData;
+    /// use soma_tmux_ipc::message::file::ReadData;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let payload = [&7_i32.to_ne_bytes()[..], b"a\0\xff"].concat();
     /// let read = ReadData::decode(&payload).unwrap();
@@ -239,7 +241,7 @@ impl<'a> ReadData<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::message::ReadDone;
+/// use soma_tmux_ipc::message::file::ReadDone;
 ///
 /// let done = ReadDone {
 ///     stream: 7,
@@ -262,8 +264,8 @@ impl ReadDone {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::ReadDone;
+    /// use soma_tmux_ipc::message::file::ReadDone;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let done = ReadDone {
     ///     stream: 7,
@@ -291,8 +293,8 @@ impl ReadDone {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::ReadDone;
+    /// use soma_tmux_ipc::message::file::ReadDone;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let payload = [7_i32.to_ne_bytes(), 2_i32.to_ne_bytes()].concat();
     /// assert_eq!(
@@ -318,7 +320,7 @@ impl ReadDone {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::message::ReadDone;
+    /// use soma_tmux_ipc::message::file::ReadDone;
     ///
     /// let done = ReadDone {
     ///     stream: 7,
@@ -347,7 +349,7 @@ impl ReadDone {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::message::WriteOpen;
+/// use soma_tmux_ipc::message::file::WriteOpen;
 ///
 /// let open = WriteOpen {
 ///     stream: 7,
@@ -376,8 +378,8 @@ impl<'a> WriteOpen<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::WriteOpen;
+    /// use soma_tmux_ipc::message::file::WriteOpen;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let open = WriteOpen {
     ///     stream: 7,
@@ -418,8 +420,8 @@ impl<'a> WriteOpen<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::WriteOpen;
+    /// use soma_tmux_ipc::message::file::WriteOpen;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let mut payload =
     ///     [7_i32.to_ne_bytes(), (-1_i32).to_ne_bytes(), 0x400_i32.to_ne_bytes()].concat();
@@ -451,7 +453,7 @@ impl<'a> WriteOpen<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::message::WriteOpen;
+    /// use soma_tmux_ipc::message::file::WriteOpen;
     ///
     /// let open = WriteOpen {
     ///     stream: 7,
@@ -482,7 +484,7 @@ impl<'a> WriteOpen<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::message::WriteData;
+/// use soma_tmux_ipc::message::file::WriteData;
 ///
 /// let write = WriteData {
 ///     stream: 7,
@@ -505,8 +507,8 @@ impl<'a> WriteData<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::WriteData;
+    /// use soma_tmux_ipc::message::file::WriteData;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let write = WriteData {
     ///     stream: 7,
@@ -537,8 +539,8 @@ impl<'a> WriteData<'a> {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::WriteData;
+    /// use soma_tmux_ipc::message::file::WriteData;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let payload = [&7_i32.to_ne_bytes()[..], b"a\0\xff"].concat();
     /// let write = WriteData::decode(&payload).unwrap();
@@ -565,7 +567,7 @@ impl<'a> WriteData<'a> {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::message::WriteReady;
+/// use soma_tmux_ipc::message::file::WriteReady;
 ///
 /// let ready = WriteReady {
 ///     stream: 7,
@@ -588,8 +590,8 @@ impl WriteReady {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::WriteReady;
+    /// use soma_tmux_ipc::message::file::WriteReady;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let ready = WriteReady {
     ///     stream: 7,
@@ -617,8 +619,8 @@ impl WriteReady {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::WriteReady;
+    /// use soma_tmux_ipc::message::file::WriteReady;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let payload = [7_i32.to_ne_bytes(), 2_i32.to_ne_bytes()].concat();
     /// assert_eq!(
@@ -644,7 +646,7 @@ impl WriteReady {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::message::WriteReady;
+    /// use soma_tmux_ipc::message::file::WriteReady;
     ///
     /// let ready = WriteReady {
     ///     stream: 7,
@@ -674,7 +676,7 @@ impl WriteReady {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::message::WriteClose;
+/// use soma_tmux_ipc::message::file::WriteClose;
 ///
 /// let close = WriteClose {
 ///     stream: 7,
@@ -694,8 +696,8 @@ impl WriteClose {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::WriteClose;
+    /// use soma_tmux_ipc::message::file::WriteClose;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let close = WriteClose {
     ///     stream: 7,
@@ -718,8 +720,8 @@ impl WriteClose {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::WriteClose;
+    /// use soma_tmux_ipc::message::file::WriteClose;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// assert_eq!(
     ///     WriteClose::decode(&7_i32.to_ne_bytes()),
@@ -741,7 +743,7 @@ impl WriteClose {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::message::ReadCancel;
+/// use soma_tmux_ipc::message::file::ReadCancel;
 ///
 /// let cancel = ReadCancel {
 ///     stream: 7,
@@ -761,8 +763,8 @@ impl ReadCancel {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::ReadCancel;
+    /// use soma_tmux_ipc::message::file::ReadCancel;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let cancel = ReadCancel {
     ///     stream: 7,
@@ -785,8 +787,8 @@ impl ReadCancel {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::ReadCancel;
+    /// use soma_tmux_ipc::message::file::ReadCancel;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// assert_eq!(
     ///     ReadCancel::decode(&7_i32.to_ne_bytes()),
@@ -808,7 +810,7 @@ impl ReadCancel {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_ipc::message::WriteDone;
+/// use soma_tmux_ipc::message::file::WriteDone;
 ///
 /// let done = WriteDone {
 ///     stream: 7,
@@ -831,8 +833,8 @@ impl WriteDone {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::MessageType;
-    /// use soma_tmux_ipc::message::WriteDone;
+    /// use soma_tmux_ipc::message::file::WriteDone;
+    /// use soma_tmux_ipc::message_type::MessageType;
     ///
     /// let done = WriteDone {
     ///     stream: 7,
@@ -860,8 +862,8 @@ impl WriteDone {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::PayloadError;
-    /// use soma_tmux_ipc::message::WriteDone;
+    /// use soma_tmux_ipc::message::file::WriteDone;
+    /// use soma_tmux_ipc::payload::PayloadError;
     ///
     /// let payload = [7_i32.to_ne_bytes(), 2_i32.to_ne_bytes()].concat();
     /// assert_eq!(
@@ -887,7 +889,7 @@ impl WriteDone {
     /// # Examples
     ///
     /// ```
-    /// use soma_tmux_ipc::message::WriteDone;
+    /// use soma_tmux_ipc::message::file::WriteDone;
     ///
     /// let done = WriteDone {
     ///     stream: 7,

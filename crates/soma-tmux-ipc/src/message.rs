@@ -2,19 +2,29 @@
 //! uses (an `encode` where something sends it, a `decode` where something validates it). The four groups follow
 //! upstream: connection setup, command and shell, the other calls, and file transfer.
 
-mod command;
-mod file;
-mod identify;
-mod lifecycle;
-
-pub use {command::*, file::*, identify::*, lifecycle::*};
+pub mod command;
+pub mod file;
+pub mod identify;
+pub mod lifecycle;
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::*;
-    use crate::{MessageType, Outgoing};
+    use super::command::{Command, ShellRequest};
+    use super::file::{
+        ReadCancel, ReadData, ReadDone, ReadOpen, WriteClose, WriteData, WriteDone, WriteOpen, WriteReady,
+    };
+    use super::identify::{
+        IdentifyClientPid, IdentifyCwd, IdentifyDone, IdentifyEnviron, IdentifyFeatures, IdentifyFlags,
+        IdentifyLongFlags, IdentifyStdin, IdentifyStdout, IdentifyTerm, IdentifyTermInfo, IdentifyTtyName,
+    };
+    use super::lifecycle::{
+        Detach, Exec, Exit, Exited, Exiting, Flags, Lock, Ready, Resize, Shutdown, Suspend, Unlock, Version,
+        Wakeup,
+    };
+    use crate::message_type::MessageType;
+    use crate::outgoing::Outgoing;
 
     enum Entry {
         Sent(Outgoing),

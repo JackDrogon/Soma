@@ -57,32 +57,32 @@ runtime 不能依赖 kernel（kernel 装的是领域值），复制一份又违�
 表从不读它，是死参数。`IoResources::try_register(resource)`、`NativeEndpoint::create(fd, read_enabled, write_enabled)`、
 `EndpointState::Pending` 去掉 `model`。147 处调用点机械删除实参。
 
-### 3.4 deadline：机制留 runtime，身份成为新上下文 `src/deadline/`
+### 3.4 deadline：机制留 runtime，身份成为新上下文 `crates/soma-deadline/src/`
 
 - runtime：`Deadlines<K: TimerKind>`、`DueDeadline<K>`、`DeadlineRevision`、`DeadlineDispatchOrder` 泛型化；
   `pub trait TimerKind: Copy + Eq + Debug { type Owner: Copy + Eq + Debug; fn belongs_to(self, owner: Self::Owner) -> bool; }`，
   `register`/`transfer` 的配对断言保留在原处（经 trait 调用）。
-- 新上下文 `soma-deadline`（`src/deadline/`，依赖 kernel、runtime）：`DeadlineOwner`、`DeadlineKind`（`impl TimerKind`）、`InputDeadlineOwner`、
+- 新上下文 `soma-deadline`（`crates/soma-deadline/src/`，依赖 kernel、runtime）：`DeadlineOwner`、`DeadlineKind`（`impl TimerKind`）、`InputDeadlineOwner`、
   `ModeInstance`、`DeadlineState`（含 role rank），以及 `pub type Deadlines = runtime::Deadlines<DeadlineKind>`、
   `pub type DueDeadline = runtime::DueDeadline<DeadlineKind>`，使用方只改 `crate::runtime::X` → `crate::deadline::X`。
 - 放哪、为什么：这是“role 的定时器属于哪个领域 owner、到期做哪件事”这一个概念；它要同时引用 kernel 的 model key 和 runtime 的资源身份
   （`Tty { resource, epoch }`），只能在两者之上；11 个上下文都 arm deadline，所以它在它们之下。C 侧对应各对象自带的 `evtimer`。
 - R3 细化（2026-10-22）：`DeadlineDispatchOrder`、`DeadlineRevision` 是机制值，留在 runtime，路径不变；`DeadlineState` 从
   `deadline::DeadlineState` 直接导出（不再有 `deadline_state` 公共模块）。`Deadlines<K>` 手写 `Default`（derive 会给 `K` 加 `Default` 约束）。
-  runtime 的 deadline 测试改用测试本地的 `TimerKind` 实现（断言不变）；真实 kind/owner 配对表的 panic 测试在 `src/deadline/` 另有一份。
+  runtime 的 deadline 测试改用测试本地的 `TimerKind` 实现（断言不变）；真实 kind/owner 配对表的 panic 测试在 `crates/soma-deadline/src/` 另有一份。
   这次之后 runtime 生产代码不再用 kernel，`soma-runtime` 去掉 `soma-kernel` 依赖。
 
 ### 3.5 其他领域内容移出或改名
 
 | 现在 | 改成 |
 |---|---|
-| `EndpointOwner` | 搬到 app（`src/app/endpoint_owner.rs`），只有 app 用 |
+| `EndpointOwner` | 搬到 app（`crates/soma-app/src/endpoint_owner.rs`），只有 app 用 |
 | `DeferredFrees` | `DeferredFrees<T>` 泛型；使用方写 `DeferredFrees<DeferredFree>` |
 | `JobTerminalCause`、`JOB_READ_QUANTUM` | `StreamTerminalCause`、`READ_QUANTUM`；`Failed(io::ErrorKind, Option<i32>)` → `Failed(IoFailure)`（同一事实统一成一份，DRY） |
 | `TtyChunkSequence`、`TtyDiscard` | `ChunkSequence`、`ChunkDiscard` |
 | `IoTaskKind::TtyActive`、`TtyRestore`；`TtyRestoreResource`、`try_lease_tty_restore` | `IoTaskKind::ChunkedWriter`、`QuiesceTask`；`QuiescingLease`、`try_lease_quiescing`（按机制命名：分块写进度账本的 task；只在 quiescing 时准入的 task） |
 | `OwnerFamily` 枚举 | `pub struct OwnerFamily(&'static str)`（`const fn new`）；runtime 只定义自己的家族（Resources、PublicFlow、Endpoint、Transit、TransportLocals、OwnerChannels），上层家族的常量定义在各自 census 代码旁；完整性要求的家族表由 app 提供，覆盖位按该表下标——表顺序与今天的 `ALL` 相同，报告字节不变。R3 细化见下 |
-| `probe.rs` | 新上下文 `src/resource_probe/`（`soma-resource-probe`，依赖 runtime）：“内部资源探针的场景记录器”一个概念，Soma 自有诊断，无 C 对应；`with_resource_probe_trace` 等测试钩子随之搬家。R3 定名 `resource_probe` 而非 `probe`：仓库里已有十几个测试用 `probe` 模块和 USDT probe，名字要回答“探什么” |
+| `probe.rs` | 新上下文 `crates/soma-resource-probe/src/`（`soma-resource-probe`，依赖 runtime）：“内部资源探针的场景记录器”一个概念，Soma 自有诊断，无 C 对应；`with_resource_probe_trace` 等测试钩子随之搬家。R3 定名 `resource_probe` 而非 `probe`：仓库里已有十几个测试用 `probe` 模块和 USDT probe，名字要回答“探什么” |
 | `trace.rs` 的 `ROLE_*`、`SPAWN_*` | 常量搬到使用方（app、process）；provider 留在 runtime：usdt 的探针宏是 crate 局部的，provider 只能定义一次，而 runtime 自己发 `transport-poll-*`；probe 名与参数是 collector 契约，不变 |
 | `ROLE_SIGNALS`、`RoleSignalReceivers` | `SignalReceivers::install(signals)`，信号集由调用方传；`ROLE_SIGNALS` 搬到 process（C `proc.c` 的 `proc_set_signals`）；SIGCHLD 合并是 POSIX 语义，留在 runtime |
 
@@ -94,8 +94,8 @@ census 家族的 R3 细化（2026-10-22）：
   `collect_after_owners(required)` 同样收表。
 - 上层家族是 owner 类型的关联常量，与它的 `census` 方法同处：`ControlClients::CENSUS_FAMILY`（control）、`JobRegistry::CENSUS_FAMILY`（job）、
   `ClientFiles::CENSUS_FAMILY`（file）、`Peers::CENSUS_FAMILY`（peer）、`Tty::CENSUS_FAMILY`（tty）；`scm-rights` 只由 app 声明，常量在
-  `src/app/resource_census.rs`。
-- 完整性表 `OWNER_FAMILIES` 在 `src/app/driver.rs`（要点名 `Peers`，只有端点能点名 transport），顺序与原 `ALL` 相同，报告字节不变。
+  `crates/soma-app/src/resource_census.rs`。
+- 完整性表 `OWNER_FAMILIES` 在 `crates/soma-app/src/driver.rs`（要点名 `Peers`，只有端点能点名 transport），顺序与原 `ALL` 相同，报告字节不变。
 - probe 的 `record_shutdown_completed` 改为收快照闭包（与 `record_shutdown_phase` 同形），app 传 `resource_census::after_owners`
   （普通构建的空孪生返回 `()`）；探针因此不再自己调 census。runtime 测试用 `test_support` 里一份同名同序的测试表，proof 行的 coverage 不变。
 

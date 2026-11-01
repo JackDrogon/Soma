@@ -3,7 +3,7 @@
 //! Every handler records its own delivery and then writes one byte to a
 //! nonblocking socket pair whose read end the role driver polls. One readiness
 //! check per driver wake replaces polling a Tokio listener per signal.
-#![allow(unsafe_code)]
+#![allow(unsafe_code, reason = "audited OS boundary; every unsafe block carries `// SAFETY:`")]
 
 use std::collections::VecDeque;
 use std::io;
@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
-use nix::sys::signal::Signal;
+use rustix::io as rustix_io;
+use rustix::process::Signal;
 use signal_hook_registry::{SigId, register, unregister};
 use tokio::net::UnixStream;
 
@@ -197,7 +198,7 @@ impl SignalReceiver {
                     .store(true, Ordering::Release);
                 // Only a full socket fails here, and a full socket already
                 // holds a pending wake.
-                let _ = rustix::io::write(&wake.writer, &[0]);
+                let _ = rustix_io::write(&wake.writer, &[0]);
             })
         }?;
 
@@ -257,12 +258,13 @@ fn claim_signal(signum: i32, signals: &[i32]) -> io::Result<()> {
 /// This example runs in a separate process because signal claims are process-wide:
 ///
 /// ```standalone_crate
-/// use soma_runtime::SignalReceivers;
-/// use nix::sys::signal::Signal;
+/// use soma_runtime::signal::SignalReceivers;
+/// use rustix::process::Signal;
 ///
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # let _context = runtime.enter();
-/// let mut signals = SignalReceivers::install(&[Signal::SIGUSR1 as i32]).unwrap();
+/// const ROLE_SIGNALS: [i32; 1] = [Signal::USR1.as_raw()];
+/// let mut signals = SignalReceivers::install(&ROLE_SIGNALS).unwrap();
 /// let mut dispatched = Vec::new();
 /// assert_eq!(signals.dispatch_bounded(8, |signum| dispatched.push(signum)), 0);
 /// assert!(dispatched.is_empty());
@@ -286,13 +288,13 @@ impl SignalReceivers {
     /// A signal cannot be installed again, even after its first owner is dropped:
     ///
     /// ```standalone_crate
-    /// use soma_runtime::SignalReceivers;
-    /// use nix::sys::signal::Signal;
+    /// use soma_runtime::signal::SignalReceivers;
+    /// use rustix::process::Signal;
     /// use std::io::ErrorKind;
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
-    /// const SIGNALS: &[i32] = &[Signal::SIGUSR1 as i32];
+    /// const SIGNALS: &[i32] = &[Signal::USR1.as_raw()];
     /// let signals = SignalReceivers::install(SIGNALS).unwrap();
     /// drop(signals);
     /// assert!(matches!(
@@ -329,22 +331,24 @@ impl SignalReceivers {
     /// Polling collects a delivery but leaves it ready until dispatch:
     ///
     /// ```standalone_crate
-    /// use soma_runtime::SignalReceivers;
-    /// use nix::sys::signal::{Signal, raise};
+    /// use soma_runtime::signal::SignalReceivers;
+    /// use nix::sys::signal::{Signal as NixSignal, raise};
+    /// use rustix::process::Signal;
     /// use std::task::{Context, Poll, Waker};
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
-    /// let mut signals = SignalReceivers::install(&[Signal::SIGUSR1 as i32]).unwrap();
+    /// const ROLE_SIGNALS: [i32; 1] = [Signal::USR1.as_raw()];
+    /// let mut signals = SignalReceivers::install(&ROLE_SIGNALS).unwrap();
     /// let mut context = Context::from_waker(Waker::noop());
     /// assert!(signals.poll_progress(&mut context).is_pending());
     /// # let mut unblocked = nix::sys::signal::SigSet::empty();
-    /// # unblocked.add(Signal::SIGUSR1);
+    /// # unblocked.add(NixSignal::SIGUSR1);
     /// # unblocked.thread_unblock().unwrap();
-    /// raise(Signal::SIGUSR1).unwrap();
+    /// raise(NixSignal::SIGUSR1).unwrap();
     /// assert!(matches!(signals.poll_progress(&mut context), Poll::Ready(Ok(()))));
     /// assert!(matches!(signals.poll_progress(&mut context), Poll::Ready(Ok(()))));
-    /// assert_eq!(signals.dispatch_bounded(1, |signum| assert_eq!(signum, Signal::SIGUSR1 as i32)), 1);
+    /// assert_eq!(signals.dispatch_bounded(1, |signum| assert_eq!(signum, Signal::USR1.as_raw())), 1);
     /// ```
     pub fn poll_progress(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self
@@ -377,7 +381,7 @@ impl SignalReceivers {
             }
             // SIGCHLD only says that some child changed state; reaping finds
             // out how many, so its deliveries are not counted.
-            let calls = if source.signum == Signal::SIGCHLD as i32 {
+            let calls = if source.signum == Signal::CHILD.as_raw() {
                 usize::from(delivered.count != 0)
             } else {
                 delivered.count
@@ -416,27 +420,29 @@ impl SignalReceivers {
     /// Completed handler calls survive a turn's dispatch limit:
     ///
     /// ```standalone_crate
-    /// use soma_runtime::SignalReceivers;
-    /// use nix::sys::signal::{Signal, raise};
+    /// use soma_runtime::signal::SignalReceivers;
+    /// use nix::sys::signal::{Signal as NixSignal, raise};
+    /// use rustix::process::Signal;
     /// # use std::task::{Context, Poll, Waker};
     ///
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _context = runtime.enter();
-    /// let mut signals = SignalReceivers::install(&[Signal::SIGUSR1 as i32]).unwrap();
+    /// const ROLE_SIGNALS: [i32; 1] = [Signal::USR1.as_raw()];
+    /// let mut signals = SignalReceivers::install(&ROLE_SIGNALS).unwrap();
     /// # let mut unblocked = nix::sys::signal::SigSet::empty();
-    /// # unblocked.add(Signal::SIGUSR1);
+    /// # unblocked.add(NixSignal::SIGUSR1);
     /// # unblocked.thread_unblock().unwrap();
     /// for _ in 0..3 {
-    ///     raise(Signal::SIGUSR1).unwrap();
+    ///     raise(NixSignal::SIGUSR1).unwrap();
     /// }
     /// # let mut context = Context::from_waker(Waker::noop());
     /// # assert!(matches!(signals.poll_progress(&mut context), Poll::Ready(Ok(()))));
     /// let mut dispatched = Vec::new();
     /// assert_eq!(signals.dispatch_bounded(0, |signum| dispatched.push(signum)), 0);
     /// assert_eq!(signals.dispatch_bounded(2, |signum| dispatched.push(signum)), 2);
-    /// assert_eq!(dispatched, [Signal::SIGUSR1 as i32; 2]);
+    /// assert_eq!(dispatched, [Signal::USR1.as_raw(); 2]);
     /// assert_eq!(signals.dispatch_bounded(2, |signum| dispatched.push(signum)), 1);
-    /// assert_eq!(dispatched, [Signal::SIGUSR1 as i32; 3]);
+    /// assert_eq!(dispatched, [Signal::USR1.as_raw(); 3]);
     /// assert_eq!(signals.dispatch_bounded(2, |signum| dispatched.push(signum)), 0);
     /// ```
     pub fn dispatch_bounded(&mut self, limit: usize, mut dispatch: impl FnMut(i32)) -> usize {
@@ -468,11 +474,15 @@ impl SignalReceivers {
 }
 
 fn delivery_count_overflow() -> io::Error {
-    io::Error::from(rustix::io::Errno::OVERFLOW)
+    io::Error::from(rustix_io::Errno::OVERFLOW)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{env, fs, process, thread};
+
+    use soma_test_harness::child_test;
+    use tokio::time;
     mod delivery_state {
         use super::super::{DeliveryCount, DeliveryState, Ordering};
 
@@ -549,26 +559,24 @@ mod tests {
     use std::io;
     use std::path::PathBuf;
     use std::process::{Command, ExitStatus};
-    use std::sync::Arc;
     use std::sync::atomic::Ordering;
-    use std::sync::mpsc;
+    use std::sync::{Arc, mpsc};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use crate::build_current_thread;
-    use nix::sys::signal::{SigSet, Signal, kill, raise};
-    use nix::unistd::Pid;
+    use nix::sys::signal::SigSet;
 
     use super::*;
+    use crate::runtime_startup::build_current_thread;
 
     const SIGNALS: [i32; 8] = [
-        Signal::SIGHUP as i32,
-        Signal::SIGINT as i32,
-        Signal::SIGUSR1 as i32,
-        Signal::SIGUSR2 as i32,
-        Signal::SIGTERM as i32,
-        Signal::SIGCHLD as i32,
-        Signal::SIGCONT as i32,
-        Signal::SIGWINCH as i32,
+        Signal::HUP.as_raw(),
+        Signal::INT.as_raw(),
+        Signal::USR1.as_raw(),
+        Signal::USR2.as_raw(),
+        Signal::TERM.as_raw(),
+        Signal::CHILD.as_raw(),
+        Signal::CONT.as_raw(),
+        Signal::WINCH.as_raw(),
     ];
 
     mod os_contract {
@@ -585,7 +593,7 @@ mod tests {
         #[test]
         fn unselected_signals_are_rejected() {
             // Given
-            for signum in [-1, 0, Signal::SIGKILL as i32, Signal::SIGPIPE as i32, i32::MAX] {
+            for signum in [-1, 0, Signal::KILL.as_raw(), Signal::PIPE.as_raw(), i32::MAX] {
                 // When / Then
                 assert_eq!(
                     claim_signal(signum, &SIGNALS)
@@ -601,23 +609,23 @@ mod tests {
     const CHILD_TIMEOUT: Duration = Duration::from_secs(2);
 
     fn new_run_root(case: &str) -> PathBuf {
-        let output_root = soma_test_harness::repo_root().join("_ref/tmp");
+        let output_root = child_test::repo_root().join("_ref/tmp");
         assert!(output_root.is_dir(), "missing _ref/tmp test output root");
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system clock is before the Unix epoch")
             .as_nanos();
-        let run_root = output_root.join(format!("wp7-signal-component-{case}-{}-{nonce}", std::process::id()));
-        std::fs::create_dir(&run_root).expect("failed to create private signal run root");
+        let run_root = output_root.join(format!("wp7-signal-component-{case}-{}-{nonce}", process::id()));
+        fs::create_dir(&run_root).expect("failed to create private signal run root");
         for directory in ["home", "tmp", "sockets", "evidence"] {
-            std::fs::create_dir(run_root.join(directory))
+            fs::create_dir(run_root.join(directory))
                 .unwrap_or_else(|error| panic!("failed to create private {directory}: {error}"));
         }
         run_root
     }
 
     fn private_child(case: &str) -> (ExitStatus, PathBuf) {
-        let executable = std::env::current_exe().expect("missing current unit-test executable");
+        let executable = env::current_exe().expect("missing current unit-test executable");
         let run_root = new_run_root(case);
         let mut command = Command::new("/usr/bin/prlimit");
         command
@@ -682,8 +690,8 @@ mod tests {
         .unwrap_or_else(|error| panic!("failed to launch private {case} test: {error}"));
         eprintln!("{}", String::from_utf8_lossy(&output.stdout));
         eprintln!("{}", String::from_utf8_lossy(&output.stderr));
-        soma_test_harness::assert_one_test_ran(CHILD_TEST, &output.stdout, &output.stderr);
-        std::fs::write(run_root.join("evidence/status.txt"), format!("case={case}\nstatus={}\n", output.status))
+        child_test::assert_one_test_ran(CHILD_TEST, &output.stdout, &output.stderr);
+        fs::write(run_root.join("evidence/status.txt"), format!("case={case}\nstatus={}\n", output.status))
             .expect("failed to write private child status");
         (output.status, run_root)
     }
@@ -710,7 +718,8 @@ mod tests {
 
     #[test]
     fn signal_contract_child() -> io::Result<()> {
-        let Some(case) = std::env::var_os("SOMA_WP7_SIGNAL_CASE") else {
+        use std::env;
+        let Some(case) = env::var_os("SOMA_WP7_SIGNAL_CASE") else {
             return Ok(());
         };
         match case
@@ -729,13 +738,18 @@ mod tests {
     }
 
     fn raise_self(signum: i32) {
-        let signal = Signal::try_from(signum).expect("invalid private-child signal");
-        kill(Pid::this(), signal)
+        use rustix::process::{Pid, Signal, kill_process};
+
+        let signal = Signal::from_named_raw(signum).expect("invalid private-child signal");
+        let this = Pid::from_raw(process::id().cast_signed()).expect("a process id is positive");
+        kill_process(this, signal)
             .unwrap_or_else(|error| panic!("failed to deliver signal {signum} to private child: {error}"));
     }
 
     /// Thread-directed raises complete the handler before returning, preventing batch coalescing.
     fn deliver_counted(signum: i32, count: usize) {
+        use nix::sys::signal::{Signal, raise};
+
         let signal = Signal::try_from(signum).expect("invalid private-child signal");
         for _ in 0..count {
             raise(signal).expect("failed to deliver counted signal");
@@ -743,7 +757,7 @@ mod tests {
     }
 
     async fn wait_ready(wake: &mut SignalWake) -> io::Result<()> {
-        tokio::time::timeout(CHILD_TIMEOUT, poll_fn(|context| wake.poll_ready(context)))
+        time::timeout(CHILD_TIMEOUT, poll_fn(|context| wake.poll_ready(context)))
             .await
             .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))?
     }
@@ -752,8 +766,8 @@ mod tests {
         let runtime = build_current_thread()?;
         runtime.block_on(async {
             let mut wake = SignalWake::new()?;
-            let receiver = SignalReceiver::new(Signal::SIGUSR2 as i32, &SIGNALS, &wake)?;
-            deliver_counted(Signal::SIGUSR2 as i32, 3);
+            let receiver = SignalReceiver::new(Signal::USR2.as_raw(), &SIGNALS, &wake)?;
+            deliver_counted(Signal::USR2.as_raw(), 3);
             wait_ready(&mut wake).await?;
             let delivered = receiver.take_deliveries();
             assert_eq!(
@@ -769,13 +783,13 @@ mod tests {
     }
 
     fn blocked_standard_signals_coalesce_once() -> io::Result<()> {
-        assert_eq!(std::env::var("SOMA_WP7_PREBLOCK").as_deref(), Ok("12"));
+        assert_eq!(env::var("SOMA_WP7_PREBLOCK").as_deref(), Ok("12"));
         let runtime = build_current_thread()?;
         runtime.block_on(async {
             let mut wake = SignalWake::new()?;
-            let receiver = SignalReceiver::new(Signal::SIGUSR2 as i32, &SIGNALS, &wake)?;
+            let receiver = SignalReceiver::new(Signal::USR2.as_raw(), &SIGNALS, &wake)?;
             for _ in 0..3 {
-                raise_self(Signal::SIGUSR2 as i32);
+                raise_self(Signal::USR2.as_raw());
             }
             SigSet::empty()
                 .thread_set_mask()
@@ -798,11 +812,11 @@ mod tests {
         let runtime = build_current_thread()?;
         runtime.block_on(async {
             let mut wake = SignalWake::new()?;
-            let hup = SignalReceiver::new(Signal::SIGHUP as i32, &SIGNALS, &wake)?;
-            let usr2 = SignalReceiver::new(Signal::SIGUSR2 as i32, &SIGNALS, &wake)?;
-            deliver_counted(Signal::SIGUSR2 as i32, 1);
-            deliver_counted(Signal::SIGHUP as i32, 1);
-            deliver_counted(Signal::SIGUSR2 as i32, 1);
+            let hup = SignalReceiver::new(Signal::HUP.as_raw(), &SIGNALS, &wake)?;
+            let usr2 = SignalReceiver::new(Signal::USR2.as_raw(), &SIGNALS, &wake)?;
+            deliver_counted(Signal::USR2.as_raw(), 1);
+            deliver_counted(Signal::HUP.as_raw(), 1);
+            deliver_counted(Signal::USR2.as_raw(), 1);
 
             wait_ready(&mut wake).await?;
             assert_eq!(
@@ -816,7 +830,7 @@ mod tests {
                 2
             );
 
-            deliver_counted(Signal::SIGUSR2 as i32, 3);
+            deliver_counted(Signal::USR2.as_raw(), 3);
             assert_eq!(
                 usr2.take_deliveries(),
                 DeliveryCount {
@@ -839,13 +853,13 @@ mod tests {
         let runtime = build_current_thread()?;
         runtime.block_on(async {
             let mut receivers = SignalReceivers::install(&SIGNALS)?;
-            deliver_counted(Signal::SIGCHLD as i32, 3);
-            tokio::time::timeout(CHILD_TIMEOUT, poll_fn(|context| receivers.poll_progress(context)))
+            deliver_counted(Signal::CHILD.as_raw(), 3);
+            time::timeout(CHILD_TIMEOUT, poll_fn(|context| receivers.poll_progress(context)))
                 .await
                 .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))??;
             let mut dispatched = Vec::new();
             assert_eq!(receivers.dispatch_bounded(usize::MAX, |signum| dispatched.push(signum)), 1);
-            assert_eq!(dispatched, [Signal::SIGCHLD as i32], "three SIGCHLD deliveries must dispatch once");
+            assert_eq!(dispatched, [Signal::CHILD.as_raw()], "three SIGCHLD deliveries must dispatch once");
             assert_eq!(receivers.dispatch_bounded(usize::MAX, |signum| panic!("extra signal {signum}")), 0);
             Ok(())
         })
@@ -855,12 +869,12 @@ mod tests {
         let runtime = build_current_thread()?;
         runtime.block_on(async {
             let mut wake = SignalWake::new()?;
-            let receiver = SignalReceiver::new(Signal::SIGTERM as i32, &SIGNALS, &wake)?;
+            let receiver = SignalReceiver::new(Signal::TERM.as_raw(), &SIGNALS, &wake)?;
             receiver
                 .state
                 .count
                 .store(usize::MAX, Ordering::Relaxed);
-            deliver_counted(Signal::SIGTERM as i32, 1);
+            deliver_counted(Signal::TERM.as_raw(), 1);
             wait_ready(&mut wake).await?;
             assert_eq!(
                 receiver.take_deliveries(),
@@ -878,9 +892,9 @@ mod tests {
         let runtime = build_current_thread()?;
         runtime.block_on(async {
             let mut wake = SignalWake::new()?;
-            let mut receiver = SignalReceiver::new(Signal::SIGCONT as i32, &SIGNALS, &wake)?;
+            let mut receiver = SignalReceiver::new(Signal::CONT.as_raw(), &SIGNALS, &wake)?;
             let state = Arc::downgrade(&receiver.state);
-            deliver_counted(Signal::SIGCONT as i32, 1);
+            deliver_counted(Signal::CONT.as_raw(), 1);
             wait_ready(&mut wake).await?;
             assert_eq!(
                 receiver.take_deliveries(),
@@ -891,7 +905,7 @@ mod tests {
             );
             assert!(receiver.close(), "owned registry action was not removed");
             assert!(receiver.close(), "second close was not idempotent");
-            deliver_counted(Signal::SIGCONT as i32, 1);
+            deliver_counted(Signal::CONT.as_raw(), 1);
             assert_eq!(
                 receiver.take_deliveries(),
                 DeliveryCount::default(),
@@ -905,7 +919,7 @@ mod tests {
                 "counter state leaked after unregister"
             );
 
-            let error = match SignalReceiver::new(Signal::SIGCONT as i32, &SIGNALS, &wake) {
+            let error = match SignalReceiver::new(Signal::CONT.as_raw(), &SIGNALS, &wake) {
                 Ok(_) => panic!("a closed role signal was constructed a second time"),
                 Err(error) => error,
             };
@@ -921,14 +935,14 @@ mod tests {
         let runtime = build_current_thread()?;
         runtime.block_on(async {
             let mut wake = SignalWake::new()?;
-            let receiver = SignalReceiver::new(Signal::SIGUSR1 as i32, &SIGNALS, &wake)?;
+            let receiver = SignalReceiver::new(Signal::USR1.as_raw(), &SIGNALS, &wake)?;
             let (consumed_tx, consumed_rx) = mpsc::channel();
-            let sender = std::thread::spawn(move || {
+            let sender = thread::spawn(move || {
                 SigSet::empty()
                     .thread_set_mask()
                     .expect("sender failed to unblock signals");
                 for _ in 0..DELIVERIES {
-                    deliver_counted(Signal::SIGUSR1 as i32, 1);
+                    deliver_counted(Signal::USR1.as_raw(), 1);
                     // Do not send the next signal until the previous wake and count are consumed.
                     consumed_rx
                         .recv_timeout(CHILD_TIMEOUT)

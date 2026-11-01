@@ -1,6 +1,7 @@
 //! Byte-preserving UTF-8 character storage and decoding.
 
-use super::{MAX_CODEPOINT, TextPiece, TextPieces};
+use super::MAX_CODEPOINT;
+use super::text_pieces::{TextPiece, TextPieces};
 
 /// Incremental terminal decode outcome, mirroring tmux's `enum utf8_state`.
 /// `UTF8_MORE` requires further bytes; completion and malformed input are distinct final outcomes.
@@ -8,7 +9,7 @@ use super::{MAX_CODEPOINT, TextPiece, TextPieces};
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+/// use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
 ///
 /// let mut character = Utf8Char::EMPTY;
 /// let state: Utf8DecodeStatus = character.open(0xc2);
@@ -22,7 +23,7 @@ impl Utf8DecodeStatus {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    /// use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
     ///
     /// let mut character = Utf8Char::EMPTY;
     /// assert_eq!(character.open(0xe4), Utf8DecodeStatus::UTF8_MORE);
@@ -34,7 +35,7 @@ impl Utf8DecodeStatus {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    /// use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
     ///
     /// let mut character = Utf8Char::EMPTY;
     /// # assert_eq!(character.open(0xc2), Utf8DecodeStatus::UTF8_MORE);
@@ -46,7 +47,7 @@ impl Utf8DecodeStatus {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    /// use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
     ///
     /// let mut character = Utf8Char::EMPTY;
     /// assert_eq!(character.open(0x80), Utf8DecodeStatus::UTF8_ERROR);
@@ -63,7 +64,7 @@ impl Utf8DecodeStatus {
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+/// use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
 ///
 /// let mut character = Utf8Char::EMPTY;
 /// # assert_eq!(character.open(0xc2), Utf8DecodeStatus::UTF8_MORE);
@@ -87,7 +88,7 @@ pub struct DecodeOverflow;
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::Utf8Char;
+/// use soma_text::utf8::utf8_char::Utf8Char;
 ///
 /// let mut character = Utf8Char::from_parts(b"e", 1);
 /// character.push_bytes("\u{301}".as_bytes());
@@ -107,7 +108,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// assert_eq!(Utf8Char::CAPACITY, 32);
     /// let character = Utf8Char::from_parts(&[b'a'; Utf8Char::CAPACITY], 1);
@@ -118,7 +119,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// let empty = Utf8Char::EMPTY;
     /// assert!(empty.is_empty());
@@ -155,7 +156,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// let character = Utf8Char::from_byte(0xff);
     /// assert_eq!(character.as_bytes(), b"\xff");
@@ -184,7 +185,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// let character = Utf8Char::from_parts("世".as_bytes(), 2);
     /// assert_eq!(character.as_bytes(), b"\xe4\xb8\x96");
@@ -214,7 +215,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// let mut storage = [0; Utf8Char::CAPACITY];
     /// storage[..2].copy_from_slice(b"ab");
@@ -238,7 +239,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// let placeholder = Utf8Char::placeholder(b'_');
     /// assert!(placeholder.is_empty());
@@ -260,7 +261,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    /// use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
     ///
     /// assert_eq!(Utf8Char::EMPTY.len(), 0);
     /// let mut character = Utf8Char::EMPTY;
@@ -279,7 +280,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// assert!(Utf8Char::EMPTY.is_empty());
     /// assert!(Utf8Char::placeholder(b'_').is_empty());
@@ -296,7 +297,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    /// use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
     ///
     /// assert_eq!(Utf8Char::from_parts("世".as_bytes(), 2).width(), 2);
     /// let mut character = Utf8Char::EMPTY;
@@ -315,7 +316,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// let mut character = Utf8Char::from_parts("世".as_bytes(), 1);
     /// character.set_width(2);
@@ -333,7 +334,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    /// use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
     ///
     /// let mut character = Utf8Char::EMPTY;
     /// assert_eq!(character.decoded_len(), 0);
@@ -358,7 +359,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    /// use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
     ///
     /// assert_eq!(Utf8Char::from_parts(b"\xff\0", 1).as_bytes(), b"\xff\0");
     /// let mut character = Utf8Char::EMPTY;
@@ -378,7 +379,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// let mut character = Utf8Char::from_parts(b"ab", 1);
     /// character.set_bytes(b"x");
@@ -395,7 +396,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// assert_eq!(Utf8Char::EMPTY.first_byte(), 0);
     /// let placeholder = Utf8Char::placeholder(b'_');
@@ -417,7 +418,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// let mut character = Utf8Char::from_parts(b"abc", 2);
     /// character.set_bytes(b"x");
@@ -441,7 +442,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// let mut character = Utf8Char::from_byte(b'e');
     /// character.push_bytes("\u{301}".as_bytes());
@@ -463,7 +464,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// let mut source = Utf8Char::from_parts(b"ab", 2);
     /// source.set_bytes(b"x");
@@ -488,7 +489,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    /// use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
     ///
     /// let mut character = Utf8Char::from_byte(b'q');
     /// assert_eq!(character.open(0xe4), Utf8DecodeStatus::UTF8_MORE);
@@ -520,7 +521,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::{Utf8Char, Utf8DecodeStatus};
+    /// use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
     ///
     /// let mut character = Utf8Char::EMPTY;
     /// # assert_eq!(character.open(0xe4), Utf8DecodeStatus::UTF8_MORE);
@@ -532,7 +533,7 @@ impl Utf8Char {
     /// assert!(overflow.is_err());
     /// ```
     #[inline]
-    pub fn append_byte(&mut self, byte: u8) -> std::result::Result<Utf8DecodeStatus, DecodeOverflow> {
+    pub fn append_byte(&mut self, byte: u8) -> Result<Utf8DecodeStatus, DecodeOverflow> {
         if self.decoded >= self.len {
             return Err(DecodeOverflow);
         }
@@ -557,7 +558,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// let nul = Utf8Char::from_codepoint(0).unwrap();
     /// assert_eq!(nul.as_bytes(), b"\0");
@@ -599,7 +600,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// let joined = Utf8Char::from_parts("\u{1f468}\u{200d}".as_bytes(), 2);
     /// assert!(joined.ends_with_zwj());
@@ -615,7 +616,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// assert!(Utf8Char::from_parts("\u{200d}".as_bytes(), 0).is_zwj());
     /// let joined = Utf8Char::from_parts("a\u{200d}".as_bytes(), 1);
@@ -630,7 +631,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// assert!(Utf8Char::from_parts("\u{fe0f}".as_bytes(), 0).is_emoji_variation_selector());
     /// assert!(!Utf8Char::from_parts("\u{fe0e}".as_bytes(), 0).is_emoji_variation_selector());
@@ -644,7 +645,7 @@ impl Utf8Char {
     /// # Examples
     ///
     /// ```
-    /// use soma_text::utf8::Utf8Char;
+    /// use soma_text::utf8::utf8_char::Utf8Char;
     ///
     /// assert!(Utf8Char::from_parts("\u{3164}".as_bytes(), 2).is_hangul_filler());
     /// assert!(!Utf8Char::from_byte(b' ').is_hangul_filler());
@@ -678,7 +679,7 @@ impl From<u8> for Utf8Char {
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::decode_codepoint;
+/// use soma_text::utf8::utf8_char::decode_codepoint;
 ///
 /// assert_eq!(decode_codepoint("é!".as_bytes()), Some(0xe9));
 /// assert_eq!(decode_codepoint(b"\xfd\xbf\xbf\xbf\xbf\xbf"), Some(0x7fff_ffff));
@@ -726,7 +727,7 @@ impl From<TextPiece> for Utf8Char {
 /// # Examples
 ///
 /// ```
-/// use soma_text::utf8::single_codepoint;
+/// use soma_text::utf8::utf8_char::single_codepoint;
 ///
 /// assert_eq!(single_codepoint("é".as_bytes()), Some(0xe9));
 /// assert_eq!(single_codepoint(b"ab"), None);

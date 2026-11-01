@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::flow::TransportProgress;
+/// use soma_runtime::flow::transport_progress::TransportProgress;
 ///
 /// let progress = TransportProgress::default();
 /// let first = progress
@@ -31,7 +31,7 @@ pub struct ChunkSequence(u64);
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::flow::{ChunkDiscard, TransportProgress};
+/// use soma_runtime::flow::transport_progress::{ChunkDiscard, TransportProgress};
 ///
 /// let progress = TransportProgress::default();
 /// let chunk = progress
@@ -62,7 +62,7 @@ pub struct ChunkDiscard {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::flow::TransportProgress;
+/// use soma_runtime::flow::transport_progress::TransportProgress;
 ///
 /// let progress = TransportProgress::default();
 /// let chunk = progress
@@ -123,7 +123,7 @@ impl TransportProgress {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::TransportProgress;
+    /// use soma_runtime::flow::transport_progress::TransportProgress;
     ///
     /// let progress = TransportProgress::default();
     /// let first = progress
@@ -166,7 +166,7 @@ impl TransportProgress {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::TransportProgress;
+    /// use soma_runtime::flow::transport_progress::TransportProgress;
     ///
     /// let progress = TransportProgress::default();
     /// let chunk = progress
@@ -194,7 +194,7 @@ impl TransportProgress {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::TransportProgress;
+    /// use soma_runtime::flow::transport_progress::TransportProgress;
     ///
     /// let progress = TransportProgress::default();
     /// let chunk = progress
@@ -240,7 +240,7 @@ impl TransportProgress {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::TransportProgress;
+    /// use soma_runtime::flow::transport_progress::TransportProgress;
     ///
     /// let progress = TransportProgress::default();
     /// let first = progress
@@ -282,7 +282,7 @@ impl TransportProgress {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::TransportProgress;
+    /// use soma_runtime::flow::transport_progress::TransportProgress;
     ///
     /// let progress = TransportProgress::default();
     /// let first = progress
@@ -307,7 +307,7 @@ impl TransportProgress {
     /// assert_eq!(progress.write_cursor(later), Some(0));
     /// assert_eq!(progress.outstanding(), 4);
     /// ```
-    pub fn discard_submitted(&self) -> super::ChunkDiscard {
+    pub fn discard_submitted(&self) -> ChunkDiscard {
         let mut state = self
             .state
             .borrow_mut();
@@ -337,7 +337,7 @@ impl TransportProgress {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::TransportProgress;
+    /// use soma_runtime::flow::transport_progress::TransportProgress;
     ///
     /// let progress = TransportProgress::default();
     /// assert_eq!(progress.outstanding(), 0);

@@ -29,7 +29,7 @@
 | 项 | 内容 | 来源 |
 | --- | --- | --- |
 | 配置加载 | 启动或 `source-file` 时一次解析整个文件，结果立即构建成 `CmdList` 并入队执行 | 规范（上游 `cfg.c`）+ 调用方代码 |
-| 默认按键绑定 | 每个 server 启动时解析一次 | 调用方代码（`src/config/key_bindings.rs`） |
+| 默认按键绑定 | 每个 server 启动时解析一次 | 调用方代码（`crates/soma-config/src/key_bindings.rs`） |
 | 交互命令 | 命令提示符、`bind-key` 触发的命令：每次一条短文本，频率是人的操作速度 | 规范；频率是**假设**，影响“copy 每条交互命令只跑一次、常数回退可接受”的判断 |
 | 模板复制 | `confirm-before`、菜单等带 `%1` 的模板，每次触发复制一次子树并替换 | 调用方代码 |
 | 结果生命周期 | `CmdList` 由 `Rc` 共享，可能被按键表、队列项同时持有；最后一个引用释放时整棵树析构 | 调用方代码 |
@@ -46,7 +46,7 @@
 
 ## 推导出的 benchmark
 
-benchmark 定义与运行方式以 [`benches/README.md`](../../benches/README.md) 为准，这里只写它们对应哪种负载。
+benchmark 定义以 [`parser-bench.md`](../parser-bench.md)、运行方式以 [`benches/README.md`](../../benches/README.md) 为准，这里只写它们对应哪种负载。
 
 | 组 | 对应的负载 | 业务权重 | 输入是否随机化 |
 | --- | --- | --- | --- |

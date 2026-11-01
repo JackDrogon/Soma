@@ -1,2 +1,0 @@
-# Every file under `src/kernel/error/` names only std, bstr, xerror and crate::platform::bytes (shared kernel, future bottom crate).
-# No exceptions: a domain type is converted to field data at the call site, never imported here.

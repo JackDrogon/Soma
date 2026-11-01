@@ -7,9 +7,10 @@
 
 - `AGENTS.md`：项目定位、稳定的工作约束与文档入口，不记录逐轮进度或验收流水。
 - 本指南：开发方法与工程约定，不堆放具体运行结果。
-- [perf.md](perf.md)：C/Rust 性能分析与优化的唯一方法论来源。仓库采集器 CLI contract 见
-  [`scripts/perf/README.md`](../scripts/perf/README.md)。
-- [tests/README.md](../tests/README.md)：测试入口、隔离前提及经授权的 fixture 适配规则。
+- [perf.md](perf.md)：C/Rust 性能分析与优化的唯一方法论来源。仓库采集器 contract 见
+  [perf-observability.md](perf-observability.md)。
+- [tests/README.md](../tests/README.md)：测试入口与隔离前提；验收语义见 [verification.md](verification.md)，经授权的
+  fixture 适配规则见 [tmux-regress-suite.md](tmux-regress-suite.md)。
 - [DIFF.md](../DIFF.md)：已授权的用户可见行为差异及适用边界。
 - [Tokio 性能根因与原生执行模型](tokio-architecture-performance.md)：按日期冻结的架构分析快照，
   记录当时的证据边界、预期收益与风险；它不描述当前代码状态，也不替代 [perf.md](perf.md)
@@ -35,14 +36,14 @@
   ABI 消费者确认为退休前置；增量迁移期间的存量声明要登记退休任务。 应用 C ABI
   与内存布局不是兼容承诺，迁移也不得新建长期存在的 FFI 适配层。
 - 集中 libc 声明文件已删除：应用代码不手写 `extern "C"` 声明、不复制 C 类型布局，也不直接依赖
-  `libc` crate。系统能力走 std、Tokio、rustix/nix 等 typed API；必须直接调用的 C 函数经 `nix::libc`
+  `libc` crate。能力按“标准库优先，OS 调用其次 rustix，nix 待清理”选 typed API（见下文）；必须直接调用的 C 函数经 `nix::libc`
   重导出并写 `// SAFETY:`。crate 级已设 `unsafe_code = "deny"`，剩余 unsafe 只在经审计的
   OS 边界白名单内。
 - 字节串约定：终端、环境、参数、选项、缓冲区等数据按原始字节处理。拥有型用 `Vec<u8>` 或
   `bstr::BString`，借用型用 `&[u8]` 或 `&BStr`，字符串操作优先用 `bstr` 的 `ByteSlice`/`ByteVec`；
   编译期文本用 `&'static str`。`CString`/`CStr`/`c_char`/`c"…"` 不出现在任何接口里，只作三处 OS 边界的私有表示：
-  process 的 exec 镜像（`src/process/exec_string.rs`，fork 前备好）、NSS 查询（`src/platform/query.rs`）与 `system(3)`
-  （`src/platform/system.rs`）；C 的“遇 NUL 截断”用 `text::c_string_bytes` 原地显式写出。源码规则 `c-strings` 守住这条
+  process 的 exec 镜像（`crates/soma-process/src/exec_string.rs`，fork 前备好）、NSS 查询（`crates/soma-platform/src/query.rs`）与 `system(3)`
+  （`crates/soma-platform/src/system.rs`）；C 的“遇 NUL 截断”用 `text::c_string_bytes` 原地显式写出。源码规则 `c-strings` 守住这条
   （[计划](../plans/cstr-removal.md)）。`BStr` 的 `Display` 会把非法字节替换为
   U+FFFD，只能用于日志和调试，写给终端、client、control、文件或子进程的输出必须原样写出字节。
   不得为方便改用 `String` 或 lossy UTF-8。
@@ -50,8 +51,19 @@
   `*_tests.rs` 文件或 `#[path]` 挂载。
 - 日志与致命错误用 `crate::log_debug!`、`crate::fatal!`、`crate::fatalx!`；原始字节参数用
   `app::log::LogBytes` 包装，以保持与 C `%s` 相同的逐字节转义结果。
-- 系统能力走 std、Tokio 或契约吻合的 typed crate（`nix`、`rustix`）。仍须直接调用的 libc 函数（fork 后的
-  `execve`/`_exit`/`close_range`、锁屏 `system`、`getpwuid_r`）只经 `nix`
+- **标准库优先**：任何能力（不只系统调用，也包括集合、文本、路径、进程、I/O、同步）先看 std（含 `std::os::unix`
+  扩展，允许 nightly 特性）。std 有语义等价的 API 就用 std，不因仓库别处已在用某个 crate 就沿用它。“等价”指行为、
+  标志（如 `CLOEXEC`、`O_NONBLOCK`）、错误值、副作用都相同，在 fork 之后调用时还要求同样 async-signal-safe、不分配内存。
+  不等价时才用第三方 crate，并在调用处写明 std 差在哪里（例：`UnixStream::pair` 固定带 `CLOEXEC`，而 C 的 socketpair
+  不带）。例如工作目录用 `env::current_dir`/`set_current_dir`，删除文件用 `fs::remove_file`，文件锁用 `File::lock`，
+  本进程 id 用 `process::id`。只作身份记录、比较或打印的进程 id 用 std 的表示 `u32`（与 `process::id`、`Child::id`
+  一致），“没有进程”用 `Option` 表达，不用 0/-1 哨兵；要交给 `kill`/`waitpid` 等系统调用的 id 才用 rustix `Pid`。
+- **OS 调用在 std 之外走 `rustix`，`nix` 是待清理的依赖**：rustix 有的接口一律用 rustix，包括 `waitpid`、
+  `kill_process`/`kill_process_group`、`setpgid`、`Pid`、`Signal`、`Errno`、termios、PTY、poll、cmsg、uid/gid、rlimit、
+  `uname`。rustix 的 `runtime` 模块不能用于链接了 libc 的进程，不算 rustix 提供。nix 只留 rustix 确实没有的：`fork`、
+  `sigaction`/`sigprocmask`/`SigSet`、`raise`。fork 返回的 nix `Pid` 在 fork 处立即转成 rustix `Pid`；nix `Signal`
+  只出现在 sigaction、信号掩码与 raise 的调用处。Tokio 只用于运行时本身的 I/O。
+- 仍须直接调用的 libc 函数（fork 后的 `execve`/`_exit`/`close_range`、锁屏 `system`、`getpwuid_r`）只经 `nix`
   的 `libc` 重导出调用，每处带 `// SAFETY:`；不手写 `extern "C"` 声明，新增直接 libc 调用须先说明 typed API
   为何不满足契约。
 - 会报告给用户的失败只有一种类型：`crate::error::Error`（xerror，定义全在 `src/error.rs`）。`Code` 的变体是限界上下文，
@@ -78,9 +90,21 @@
   `types`/`shared` 大杂烩、trait 空壳或到处使用 `Arc<Mutex<_>>`。
 - 迁移中每个 bridge 必须记录现存消费者、负责删除的任务和验收方法；不能保留双实现或用新的 全局
   singleton 隐藏原全局状态。
-- 测试同步例外仅限 [tests/README.md](../tests/README.md) 中已授权的 `tty-keys` 与
+- 测试同步例外仅限 [tmux-regress-suite.md](tmux-regress-suite.md) 中已授权的 `tty-keys` 与
   `prompt-words-history` 一次性副本；冻结来源、产品解码、按键集合、断言和 case 超时不变。
   不扩展到其他 case，不用新结果覆盖首次失败。
+- 重构的目标是简化：改后更短，或同样短而更易读，做不到就不改。改算术、类型、哨兵或边界前，先查清值在真实 tmux 中的来源与
+  大小（[值域事实表](../_ref/progress/rust-idiom-migration/value-ranges.md)）；有界的值直接用自然类型的普通运算，不为不可能的
+  情况加 `checked_*`、分支、helper 或测试。真实可达的回绕在生产方显式写出，`wrapping_*` 旁注明触发场景，不用扩宽后取模伪装。
+- C 标量的原生写法：偏移与增量 `i32`，下标差 `isize`，时间差 `i64`，`time_t` 等系统标量用对应宽度的整数或 `nix` typed 类型；
+  `c_int`/`size_t` 等 C 别名只留在真实 C ABI 边界并在边界一次转换，截断或变号用 `TryFrom`。
+- 改动不得增加 `unsafe`；触及的 `unsafe` 同一步消除。剩余的只在审计过的 OS 边界，用引用而非裸指针，每处写 `// SAFETY:`。
+- 终端、进程与资源：
+  - client、session、PTY、socket、子进程都有明确的 owner；终端解析、屏幕状态、渲染与 OS 交互分开，但不为每个概念建 crate 或抽象层。
+  - client 拆除要恢复终端且不破坏持久 session；销毁 session/pane 要尊重共享 window 的生命周期并释放自有资源。
+  - 显式处理部分读写、EOF、系统调用失败、resize 和子进程回收；不吞 I/O 错误。
+  - 终端输出与 IPC 输入是不可信字节流：UTF-8 与转义序列可跨读取，解析状态与缓冲有上界，畸形输入不 panic，不丢合法行为。
+  - 自造 PTY、终端解析、Unicode 宽度或 IPC 之前，先对比上游行为、标准库、已有依赖与成熟库；契约吻合就复用。
 - 内存耗尽走 Rust 默认处理（abort），不写可失败分配路径或其故障注入（[DIFF.md](../DIFF.md)，计划 D7）；
   来自外部输入的长度仍按协议上限校验。
 - Tokio 默认切换、legacy 删除和功能验收已经完成；其历史计划和中间切片不能作为当前 Rust

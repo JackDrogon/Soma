@@ -1,4 +1,4 @@
-use crate::witness::Payload;
+use crate::witness::payload::Payload;
 
 /// Bytes a transport task is writing out, with the cursor marking what the
 /// descriptor has already taken.
@@ -12,7 +12,7 @@ use crate::witness::Payload;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::flow::PendingWrite;
+/// use soma_runtime::flow::pending_write::PendingWrite;
 ///
 /// let mut pending = PendingWrite::hold(b"frame".to_vec());
 /// pending.advance(2);
@@ -33,7 +33,7 @@ impl PendingWrite {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::PendingWrite;
+    /// use soma_runtime::flow::pending_write::PendingWrite;
     ///
     /// let bytes = vec![0, 0xff, b'\n'];
     /// let allocation = bytes.as_ptr();
@@ -62,7 +62,7 @@ impl PendingWrite {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::PendingWrite;
+    /// use soma_runtime::flow::pending_write::PendingWrite;
     ///
     /// let mut pending = PendingWrite::hold(b"sent\0\xff".to_vec());
     /// pending.advance(4);
@@ -83,7 +83,7 @@ impl PendingWrite {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::PendingWrite;
+    /// use soma_runtime::flow::pending_write::PendingWrite;
     ///
     /// assert!(PendingWrite::hold(Vec::new()).is_drained());
     /// let mut pending = PendingWrite::hold(b"ok".to_vec());
@@ -105,7 +105,7 @@ impl PendingWrite {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::PendingWrite;
+    /// use soma_runtime::flow::pending_write::PendingWrite;
     ///
     /// let mut pending = PendingWrite::hold(b"frame".to_vec());
     /// pending.advance(2);
@@ -124,7 +124,7 @@ impl PendingWrite {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::PendingWrite;
+    /// use soma_runtime::flow::pending_write::PendingWrite;
     ///
     /// let mut pending = PendingWrite::hold(b"sent\0\xff".to_vec());
     /// pending.advance(4);
@@ -160,7 +160,9 @@ impl PendingWrite {
 mod tests {
     use super::PendingWrite;
     #[cfg(soma_internal_resource_probe)]
-    use crate::witness::{LiveCounts, live_counts};
+    use crate::witness::ledger::LiveCounts;
+    #[cfg(soma_internal_resource_probe)]
+    use crate::witness::ledger::live_counts;
 
     mod pending_write {
         use super::PendingWrite;

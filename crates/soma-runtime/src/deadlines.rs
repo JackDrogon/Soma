@@ -12,7 +12,7 @@ use tokio::time::{Instant, Sleep, sleep_until};
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::DeadlineDispatchOrder;
+/// use soma_runtime::deadlines::DeadlineDispatchOrder;
 ///
 /// let first = DeadlineDispatchOrder::new(1).unwrap();
 /// let second = DeadlineDispatchOrder::new(2).unwrap();
@@ -28,7 +28,7 @@ impl DeadlineDispatchOrder {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::DeadlineDispatchOrder;
+    /// use soma_runtime::deadlines::DeadlineDispatchOrder;
     ///
     /// assert!(DeadlineDispatchOrder::new(0).is_none());
     /// assert!(DeadlineDispatchOrder::new(7).is_some());
@@ -49,7 +49,7 @@ impl DeadlineDispatchOrder {
 /// Each kind names the owners it may be armed for:
 ///
 /// ```
-/// use soma_runtime::TimerKind;
+/// use soma_runtime::deadlines::TimerKind;
 ///
 /// #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// enum Owner {
@@ -88,7 +88,7 @@ pub trait TimerKind: Copy + Eq + Debug {
     /// Arming a kind for an owner it does not belong to is a programming error:
     ///
     /// ```should_panic
-    /// use soma_runtime::{DeadlineDispatchOrder, Deadlines, TimerKind};
+    /// use soma_runtime::deadlines::{DeadlineDispatchOrder, Deadlines, TimerKind};
     /// use tokio::time::Instant;
     ///
     /// #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +105,7 @@ pub trait TimerKind: Copy + Eq + Debug {
     ///     }
     /// }
     ///
-    /// let runtime = soma_runtime::build_current_thread().unwrap();
+    /// let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// let _entered = runtime.enter();
     /// let mut deadlines = Deadlines::default();
     /// let rank = DeadlineDispatchOrder::new(1).unwrap();
@@ -120,7 +120,9 @@ pub trait TimerKind: Copy + Eq + Debug {
 /// # Examples
 ///
 /// ```
-/// # use soma_runtime::{DeadlineDispatchOrder, Deadlines, TimerKind};
+/// # use soma_runtime::deadlines::DeadlineDispatchOrder;
+/// # use soma_runtime::deadlines::Deadlines;
+/// # use soma_runtime::deadlines::TimerKind;
 /// # use tokio::time::Instant;
 /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// # struct Owner(u32);
@@ -130,7 +132,7 @@ pub trait TimerKind: Copy + Eq + Debug {
 /// #     type Owner = Owner;
 /// #     fn belongs_to(self, _: Owner) -> bool { true }
 /// # }
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # let _entered = runtime.enter();
 /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
 /// let mut deadlines = Deadlines::default();
@@ -156,7 +158,9 @@ impl DeadlineRevision {
 /// # Examples
 ///
 /// ```
-/// # use soma_runtime::{DeadlineDispatchOrder, Deadlines, TimerKind};
+/// # use soma_runtime::deadlines::DeadlineDispatchOrder;
+/// # use soma_runtime::deadlines::Deadlines;
+/// # use soma_runtime::deadlines::TimerKind;
 /// # use tokio::time::Instant;
 /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// # struct Owner(u32);
@@ -166,7 +170,7 @@ impl DeadlineRevision {
 /// #     type Owner = Owner;
 /// #     fn belongs_to(self, _: Owner) -> bool { true }
 /// # }
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # let _entered = runtime.enter();
 /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
 /// let mut deadlines = Deadlines::default();
@@ -211,7 +215,7 @@ struct DeadlineRecord<K: TimerKind> {
 /// One dispatch turn pops what is due, in due-time then rank order, and leaves rearms for the next turn:
 ///
 /// ```
-/// use soma_runtime::{DeadlineDispatchOrder, Deadlines, TimerKind};
+/// use soma_runtime::deadlines::{DeadlineDispatchOrder, Deadlines, TimerKind};
 /// use tokio::time::Instant;
 ///
 /// #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,7 +234,7 @@ struct DeadlineRecord<K: TimerKind> {
 ///     }
 /// }
 ///
-/// let runtime = soma_runtime::build_current_thread()?;
+/// let runtime = soma_runtime::runtime_startup::build_current_thread()?;
 /// // Arming needs the runtime's timer driver.
 /// let _entered = runtime.enter();
 ///
@@ -280,7 +284,9 @@ impl<K: TimerKind> Deadlines<K> {
     /// # Examples
     ///
     /// ```
-    /// # use soma_runtime::{DeadlineDispatchOrder, Deadlines, TimerKind};
+    /// # use soma_runtime::deadlines::DeadlineDispatchOrder;
+    /// # use soma_runtime::deadlines::Deadlines;
+    /// # use soma_runtime::deadlines::TimerKind;
     /// # use std::time::Duration;
     /// # use tokio::time::Instant;
     /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,7 +297,7 @@ impl<K: TimerKind> Deadlines<K> {
     /// #     type Owner = Owner;
     /// #     fn belongs_to(self, _: Owner) -> bool { true }
     /// # }
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _entered = runtime.enter();
     /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
     /// let mut deadlines = Deadlines::default();
@@ -359,7 +365,9 @@ impl<K: TimerKind> Deadlines<K> {
     /// # Examples
     ///
     /// ```
-    /// # use soma_runtime::{DeadlineDispatchOrder, Deadlines, TimerKind};
+    /// # use soma_runtime::deadlines::DeadlineDispatchOrder;
+    /// # use soma_runtime::deadlines::Deadlines;
+    /// # use soma_runtime::deadlines::TimerKind;
     /// # use tokio::time::Instant;
     /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     /// # struct Owner(u32);
@@ -369,7 +377,7 @@ impl<K: TimerKind> Deadlines<K> {
     /// #     type Owner = Owner;
     /// #     fn belongs_to(self, _: Owner) -> bool { true }
     /// # }
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _entered = runtime.enter();
     /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
     /// let mut deadlines = Deadlines::default();
@@ -402,7 +410,9 @@ impl<K: TimerKind> Deadlines<K> {
     /// # Examples
     ///
     /// ```
-    /// # use soma_runtime::{DeadlineDispatchOrder, Deadlines, TimerKind};
+    /// # use soma_runtime::deadlines::DeadlineDispatchOrder;
+    /// # use soma_runtime::deadlines::Deadlines;
+    /// # use soma_runtime::deadlines::TimerKind;
     /// # use tokio::time::Instant;
     /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     /// # struct Owner(u32);
@@ -412,7 +422,7 @@ impl<K: TimerKind> Deadlines<K> {
     /// #     type Owner = Owner;
     /// #     fn belongs_to(self, _: Owner) -> bool { true }
     /// # }
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _entered = runtime.enter();
     /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
     /// let mut deadlines = Deadlines::default();
@@ -445,7 +455,9 @@ impl<K: TimerKind> Deadlines<K> {
     /// # Examples
     ///
     /// ```
-    /// # use soma_runtime::{DeadlineDispatchOrder, Deadlines, TimerKind};
+    /// # use soma_runtime::deadlines::DeadlineDispatchOrder;
+    /// # use soma_runtime::deadlines::Deadlines;
+    /// # use soma_runtime::deadlines::TimerKind;
     /// # use tokio::time::Instant;
     /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     /// # struct Owner(u32);
@@ -455,7 +467,7 @@ impl<K: TimerKind> Deadlines<K> {
     /// #     type Owner = Owner;
     /// #     fn belongs_to(self, _: Owner) -> bool { true }
     /// # }
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _entered = runtime.enter();
     /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
     /// let mut deadlines = Deadlines::default();
@@ -502,7 +514,9 @@ impl<K: TimerKind> Deadlines<K> {
     /// A role loop waits on the table, then pops what became due:
     ///
     /// ```
-    /// # use soma_runtime::{DeadlineDispatchOrder, Deadlines, TimerKind};
+    /// # use soma_runtime::deadlines::DeadlineDispatchOrder;
+    /// # use soma_runtime::deadlines::Deadlines;
+    /// # use soma_runtime::deadlines::TimerKind;
     /// # use std::time::Duration;
     /// # use tokio::time::Instant;
     /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -514,7 +528,7 @@ impl<K: TimerKind> Deadlines<K> {
     /// #     fn belongs_to(self, _: Owner) -> bool { true }
     /// # }
     /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
-    /// let runtime = soma_runtime::build_current_thread()?;
+    /// let runtime = soma_runtime::runtime_startup::build_current_thread()?;
     /// runtime.block_on(async {
     ///     let mut deadlines = Deadlines::default();
     ///     deadlines.register(Owner(1), Kind::Blink, rank, Instant::now() + Duration::from_millis(5));
@@ -547,7 +561,9 @@ impl<K: TimerKind> Deadlines<K> {
     /// # Examples
     ///
     /// ```
-    /// # use soma_runtime::{DeadlineDispatchOrder, Deadlines, TimerKind};
+    /// # use soma_runtime::deadlines::DeadlineDispatchOrder;
+    /// # use soma_runtime::deadlines::Deadlines;
+    /// # use soma_runtime::deadlines::TimerKind;
     /// # use tokio::time::Instant;
     /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     /// # struct Owner(u32);
@@ -557,7 +573,7 @@ impl<K: TimerKind> Deadlines<K> {
     /// #     type Owner = Owner;
     /// #     fn belongs_to(self, _: Owner) -> bool { true }
     /// # }
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _entered = runtime.enter();
     /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
     /// let mut deadlines = Deadlines::default();
@@ -587,7 +603,9 @@ impl<K: TimerKind> Deadlines<K> {
     /// # Examples
     ///
     /// ```
-    /// # use soma_runtime::{DeadlineDispatchOrder, Deadlines, TimerKind};
+    /// # use soma_runtime::deadlines::DeadlineDispatchOrder;
+    /// # use soma_runtime::deadlines::Deadlines;
+    /// # use soma_runtime::deadlines::TimerKind;
     /// # use std::time::Duration;
     /// # use tokio::time::Instant;
     /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -598,7 +616,7 @@ impl<K: TimerKind> Deadlines<K> {
     /// #     type Owner = Owner;
     /// #     fn belongs_to(self, _: Owner) -> bool { true }
     /// # }
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _entered = runtime.enter();
     /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
     /// let mut deadlines = Deadlines::default();
@@ -635,7 +653,9 @@ impl<K: TimerKind> Deadlines<K> {
     /// # Examples
     ///
     /// ```
-    /// # use soma_runtime::{DeadlineDispatchOrder, Deadlines, TimerKind};
+    /// # use soma_runtime::deadlines::DeadlineDispatchOrder;
+    /// # use soma_runtime::deadlines::Deadlines;
+    /// # use soma_runtime::deadlines::TimerKind;
     /// # use tokio::time::Instant;
     /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     /// # struct Owner(u32);
@@ -645,7 +665,7 @@ impl<K: TimerKind> Deadlines<K> {
     /// #     type Owner = Owner;
     /// #     fn belongs_to(self, _: Owner) -> bool { true }
     /// # }
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # let _entered = runtime.enter();
     /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
     /// let mut deadlines = Deadlines::default();
@@ -699,7 +719,8 @@ impl<K: TimerKind> Deadlines<K> {
 
 #[cfg(test)]
 mod tests {
-    fn next_deadline(deadlines: &super::Deadlines<TestKind>) -> Option<tokio::time::Instant> {
+    use tokio::time;
+    fn next_deadline(deadlines: &Deadlines<TestKind>) -> Option<time::Instant> {
         deadlines
             .earliest_index()
             .map(|index| deadlines.records[index].deadline)
@@ -810,6 +831,7 @@ mod tests {
 
     #[test]
     fn existing_reset_is_allocation_free_and_keeps_dispatch_order_and_sleep() {
+        use std::ptr;
         let runtime = paused_runtime();
         let _entered = runtime.enter();
         let now = Instant::now();
@@ -824,7 +846,7 @@ mod tests {
         let sleep = deadlines
             .sleep
             .as_deref()
-            .map(std::ptr::from_ref)
+            .map(ptr::from_ref)
             .expect("initial registration created no sleep");
 
         let reset = deadlines.register(owner, TestKind::Status, order(7), now + Duration::from_secs(5));
@@ -839,7 +861,7 @@ mod tests {
             deadlines
                 .sleep
                 .as_deref()
-                .map(std::ptr::from_ref),
+                .map(ptr::from_ref),
             Some(sleep)
         );
         assert_eq!(next_deadline(&deadlines), Some(now + Duration::from_secs(5)));
@@ -888,6 +910,7 @@ mod tests {
 
     #[test]
     fn one_sleep_tracks_the_earliest_deadline_after_reset_and_cancel() {
+        use std::ptr;
         let runtime = paused_runtime();
         let start = {
             let _entered = runtime.enter();
@@ -904,7 +927,7 @@ mod tests {
         let sleep = deadlines
             .sleep
             .as_deref()
-            .map(std::ptr::from_ref)
+            .map(ptr::from_ref)
             .unwrap();
         assert_eq!(next_deadline(&deadlines), Some(start + Duration::from_secs(5)));
         assert_eq!(poll_ready(&mut deadlines), Poll::Pending);
@@ -914,7 +937,7 @@ mod tests {
             deadlines
                 .sleep
                 .as_deref()
-                .map(std::ptr::from_ref),
+                .map(ptr::from_ref),
             Some(sleep)
         );
         assert_eq!(next_deadline(&deadlines), Some(start + Duration::from_secs(20)));
@@ -926,6 +949,7 @@ mod tests {
 
     #[test]
     fn empty_table_never_polls_a_retained_expired_sleep() {
+        use std::ptr;
         let runtime = paused_runtime();
         let _entered = runtime.enter();
         let owner = TestOwner::Role;
@@ -934,7 +958,7 @@ mod tests {
         let sleep = deadlines
             .sleep
             .as_deref()
-            .map(std::ptr::from_ref)
+            .map(ptr::from_ref)
             .unwrap();
 
         assert!(deadlines.cancel(owner, TestKind::Redraw));
@@ -948,7 +972,7 @@ mod tests {
             deadlines
                 .sleep
                 .as_deref()
-                .map(std::ptr::from_ref),
+                .map(ptr::from_ref),
             Some(sleep)
         );
         assert_eq!(poll_ready(&mut deadlines), Poll::Pending);

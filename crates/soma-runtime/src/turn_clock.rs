@@ -6,7 +6,7 @@ use std::cell::Cell;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::TurnClock;
+/// use soma_runtime::turn_clock::TurnClock;
 ///
 /// let clock = TurnClock::default();
 /// assert_eq!(clock.now(), 0);
@@ -26,7 +26,7 @@ impl TurnClock {
     /// Sampling publishes the supplied wall time, even when it moves backwards:
     ///
     /// ```
-    /// use soma_runtime::TurnClock;
+    /// use soma_runtime::turn_clock::TurnClock;
     ///
     /// let clock = TurnClock::default();
     /// clock.sample(100);
@@ -44,7 +44,7 @@ impl TurnClock {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::TurnClock;
+    /// use soma_runtime::turn_clock::TurnClock;
     ///
     /// let clock = TurnClock::default();
     /// assert_eq!(clock.now(), 0);

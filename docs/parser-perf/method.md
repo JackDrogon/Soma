@@ -63,14 +63,14 @@
 | --- | --- | --- |
 | CPU | AMD EPYC 7R13（Zen 3），计时绑 CPU 7，记录 SMT sibling CPU 55 的忙碌 tick | [环境记录](../../scripts/perf/parser-pipeline/store-forwarding-handoffs/data/direct-word-sink/environment.txt) |
 | 系统 | Linux x86_64，governor `schedutil` | 同上；[分配削减测量身份](../../scripts/perf/parser-pipeline/command-tree-allocation-cuts/data/measurement.md) |
-| 工具链 | 仓库 `rust-toolchain.toml` 的 nightly（`nightly-2026-09-24`）；bench profile `opt-level=3`、thin LTO、`codegen-units=1` | 同上；[`benches/README.md`](../../benches/README.md) |
+| 工具链 | 仓库 `rust-toolchain.toml` 的 nightly（`nightly-2026-09-24`）；bench profile `opt-level=3`、thin LTO、`codegen-units=1` | 同上；[`parser-bench.md`](../parser-bench.md) |
 | 实际 codegen | 本机全局 Cargo 配置带 `-C target-cpu=native -Cforce-frame-pointers=yes`，所以是 Zen 3 AVX2 并保留帧指针 | 实测（2026-10-06 发现，工作记录摘要） |
-| 计时框架 | Criterion 0.8.2；benchmark 线程 32 MiB 栈，只是测量适配 | [`benches/README.md`](../../benches/README.md) |
+| 计时框架 | Criterion 0.8.2；benchmark 线程 32 MiB 栈，只是测量适配 | [`parser-bench.md`](../parser-bench.md) |
 | 被测对象 | 冻结的 bench 二进制副本，记录 SHA-256；计时锁保证同一时刻只有一个计时作业 | [计时块脚本](../../scripts/perf/parser-pipeline/common/blocks.sh)、[对照脚本](../../scripts/perf/parser-pipeline/common/compare.sh) |
 
 ### benchmark 定义
 
-组与计时边界以 [`benches/README.md`](../../benches/README.md) 为准，负载与权重见[业务模型](workload-model.md)。
+组与计时边界以 [`parser-bench.md`](../parser-bench.md) 为准，负载与权重见[业务模型](workload-model.md)。
 要点是每组只测一个阶段：`load-real` 含 lexer、grammar、build，不含返回树析构；`build-real` 只测 raw AST 到 `CmdList`；
 `lex-grammar-ast` 只测纯解析，返回 AST 的析构不计时。递归下降主题的早期手写计时边界不同，见下方踩坑。
 

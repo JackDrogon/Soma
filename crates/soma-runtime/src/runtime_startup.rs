@@ -13,7 +13,7 @@ use tokio::runtime::{Builder, Runtime};
 /// ```
 /// use std::time::Duration;
 ///
-/// let runtime = soma_runtime::build_current_thread()?;
+/// let runtime = soma_runtime::runtime_startup::build_current_thread()?;
 /// // The timer driver is enabled, so a sleep completes instead of panicking.
 /// runtime.block_on(async { tokio::time::sleep(Duration::from_millis(1)).await });
 /// # Ok::<(), std::io::Error>(())

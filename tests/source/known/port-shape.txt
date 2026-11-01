@@ -1,6 +1,0 @@
-# port-shape：组合根不得实现 crate trait；端口只在系统边界存在，由独立适配器在其自身文件实现；借用包不得新增 &dyn 字段。
-# 本名单只许缩减，NEW 必须失败，P3 结束时必须清空；身份为 kind、文件、impl/trait/字段，不含行号。
-# 2026-10-16 基线：root-impl 121（CoreState 119、RoleDriver 1、IoContext 1），forward-impl 0，single-method-port 57，borrow-dyn 50。
-# root-impl src/app/core.rs impl InputParserHost for CoreState 是第 82 波新增回归，已由 EM-1（2026-10-16）移除。
-# 2026-10-19 AX 批清空：EM-4 改由 ui::PaneUiState 实现 format::PanePresentationAccess（decision 006，登记 BOUNDARY_PORTS），
-# L1/L2 删 ClientRowPins（行 pin 归 ClientModeState 显式拥有）。

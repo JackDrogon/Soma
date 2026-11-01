@@ -1,6 +1,9 @@
+//! Isolated lifecycle coverage for ordinary and shared control endpoints without ending their session.
+
 #![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
+use std::process;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,7 +14,7 @@ fn new_run_root() -> PathBuf {
         .expect("system clock is before the Unix epoch")
         .as_nanos();
     root.join("_ref/tmp")
-        .join(format!("wp7-control-cargo-{}-{nonce}", std::process::id()))
+        .join(format!("wp7-control-cargo-{}-{nonce}", process::id()))
 }
 
 #[test]

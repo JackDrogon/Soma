@@ -1,0 +1,18 @@
+# cargo-deny: dependency policy (`just deps-check`). Licenses are not checked: Soma's own license is not chosen yet
+# (README "来源"), and advisories need a network fetch, so `just deps-check` runs `bans` and `sources` only.
+
+[graph]
+all-features = true
+
+[bans]
+# A second version of a crate is reported; workspace crates must use workspace dependencies, never `*`.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# The user's own error crate, pinned by `rev` in the root `Cargo.toml`.
+allow-git = ["https://github.com/JackDrogon/xerror-rs"]

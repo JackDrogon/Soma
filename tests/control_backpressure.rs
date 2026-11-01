@@ -1,6 +1,9 @@
+//! Isolated control-client backpressure, pause recovery and rejection of false harness evidence.
+
 #![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
+use std::process;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,7 +19,7 @@ fn new_run_root() -> PathBuf {
         .expect("system clock is before the Unix epoch")
         .as_nanos();
     root.join("_ref/tmp")
-        .join(format!("control-backpressure-cargo-{}-{nonce}", std::process::id()))
+        .join(format!("control-backpressure-cargo-{}-{nonce}", process::id()))
 }
 
 #[test]

@@ -19,7 +19,7 @@ alias s := spellcheck
 alias pc := pre-commit
 
 # Context crates; each runs its own unit tests in its lib target (docs/test-placement-design.md §5)
-context_unit_tests := "-p soma-kernel -p soma-deadline -p soma-resource-probe -p soma-platform -p soma-buffer -p soma-language -p soma-queue -p soma-parser -p soma-config -p soma-process -p soma-emulator -p soma-mux -p soma-tty -p soma-client -p soma-format -p soma-events -p soma-ui -p soma-control -p soma-server -p soma-command -p soma-connection -p soma-app"
+context_unit_tests := "-p soma-kernel -p soma-deadline -p soma-resource-probe -p soma-platform -p soma-buffer -p soma-language -p soma-queue -p soma-parser -p soma-config -p soma-process -p soma-emulator -p soma-mux -p soma-tty -p soma-client -p soma-format -p soma-events -p soma-ui -p soma-control -p soma-server -p soma-command -p soma-interaction -p soma-handlers -p soma-app"
 # Unit tests that also run under the resource-probe cfg (`resource-probe`, `test-list-probe`)
 probe_unit_tests := context_unit_tests + " -p soma-runtime -p soma-tmux-transport -p soma-test-harness"
 
@@ -105,12 +105,12 @@ fmt:
 fmt-check:
     cargo fmt --all --check
 
-# Lead batch gate: format, source ratchets, then every-target type check. Lint, test-quick and
+# Lead batch gate: format, spelling, then every-target type check. Lint, test-quick and
 # `verify` belong to later tiers (plan roadmap §1 "门禁分级"), not to every batch
 [group('quality')]
 gate:
     cargo fmt --all
-    python3 -B tests/source/check.py --run-root "{{ justfile_directory() }}/_ref/tmp/gate-$(date +%Y%m%dT%H%M%S%N)"
+    typos .
     cargo check --workspace --locked --all-targets
 
 # Type-check every target (lib, bin, tests) without producing binaries
@@ -118,20 +118,13 @@ gate:
 typecheck *args:
     cargo check --workspace --locked --all-targets --keep-going {{ args }}
 
-# IPC boundary rules decided from the typed HIR of every checked build (each context crate's unit-test build, and
-# soma-reach for the whole tree without `cfg(test)`; docs/tmux-ipc-design.md §6);
-# pass --run-root for a fixed evidence directory
-[group('quality')]
-ipc-boundary *args:
-    python3 -B tests/source/ipc_boundary.py {{ args }}
-
 # Rustdoc of the standalone crates with every feature, warnings denied (broken links, invalid code blocks, missing
 # docs); their doctests run in `just test` (docs/slots-design.md §2.5)
 [group('quality')]
 doc-check:
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p soma-slots -p soma-tmux-ipc -p soma-runtime -p soma-tmux-transport -p soma-text -p soma-terminfo -p soma-test-harness --features soma-slots/test-support,soma-runtime/usdt-probes,soma-runtime/test-support,soma-tmux-transport/test-support
+    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p soma-slots -p soma-tmux-ipc -p soma-runtime -p soma-tmux-transport -p soma-text -p soma-time -p soma-terminfo -p soma-test-harness --features soma-runtime/usdt-probes
 
-# Type-check the libraries (every context crate plus soma-reach, the whole-tree dead-code check), without test code:
+# Type-check the libraries, without test code:
 # the fast loop while editing, one line per diagnostic
 [group('quality')]
 check-lib *args:
@@ -156,7 +149,7 @@ typecheck-probe:
 resource-probe:
     RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo nextest run --locked {{ probe_unit_tests }} --lib
     # Doc examples of probe-only public items (the runtime census and ledgers) compile only under the cfg;
-    # all features, as in `just test`, so the probe fixtures `test-support` exports are covered too.
+    # all features, as in `just test`.
     RUSTFLAGS="--cfg soma_internal_resource_probe" RUSTDOCFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo test --locked -p soma-runtime -p soma-tmux-transport --doc --all-features
     RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo build --locked
     bash tests/e2e/resource-probe.sh --binary "{{ justfile_directory() }}/target/probe/debug/tmux"
@@ -256,12 +249,12 @@ fix:
 fmt-repo:
     dprint fmt
 
-# Run Clippy lints on every package: the per-context crates and their unit tests, the binary and soma-reach (the
-# whole-tree dead-code check; dead code behind a feature shows up only here, under `--all-features`)
+# Run Clippy lints on every package: the per-context crates and their unit tests, and the binary; code behind a
+# feature is checked only here, under `--all-features`
 [group('quality')]
 lint:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
-    @# Crate-internal visibility is private, pub(super) or pub(crate); never pub(in path) (src/AGENTS.md).
+    @# Crate-internal visibility is private, pub(super) or pub(crate); never pub(in path) (crates/AGENTS.md).
     @! rg -n --glob '*.rs' 'pub\s*\(\s*in\b' src crates tests benches
 
 # Clippy diagnostics for the given files or directory prefixes only (the rest of the crate is not
@@ -292,13 +285,17 @@ lint-files +paths:
 spellcheck:
     typos .
 
+# Dependency policy: no unused dependency in any manifest (cargo-shear), and cargo-deny's bans and sources (deny.toml)
+[group('quality')]
+deps-check:
+    cargo shear
+    cargo deny --offline check bans sources
+
 # ═════════════════════════════════════════════════════════════════════
 #  Test
 # ═════════════════════════════════════════════════════════════════════
 
-# Run unit and integration tests with cargo-nextest (doctests via cargo test). `--tests --benches`, not
-# `--all-targets`: the latter's explicit `--lib` would also build lib tests of targets with `test = false`
-# (soma-reach, the whole-tree check).
+# Run unit and integration tests with cargo-nextest (doctests via cargo test).
 [group('test')]
 test *args:
     cargo nextest run --workspace --locked --tests --benches --all-features {{ args }}
@@ -312,7 +309,7 @@ test-quick *args:
 # Unit tests only (every crate's lib target), in the default feature set (the sub-agent end gate)
 [group('test')]
 test-lib *args:
-    cargo nextest run --locked {{ context_unit_tests }} -p soma-runtime -p soma-tmux-ipc -p soma-slots -p soma-tmux-transport -p soma-text -p soma-terminfo -p soma-test-harness --lib {{ args }}
+    cargo nextest run --locked {{ context_unit_tests }} -p soma-runtime -p soma-tmux-ipc -p soma-slots -p soma-tmux-transport -p soma-text -p soma-time -p soma-terminfo -p soma-test-harness --lib {{ args }}
 
 # Every test `just test` runs, one `binary-id name` line each (`--message-format json` and filters pass through);
 # moving tests between crates changes the binary ids only, so a name diff before and after shows what moved

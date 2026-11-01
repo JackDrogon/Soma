@@ -5,31 +5,32 @@ cargo-features = ["profile-rustflags"]
 [workspace]
 members = [
     "crates/soma-text",
+    "crates/soma-time",
     "crates/soma-terminfo",
-    "src/kernel",
-    "src/platform",
+    "crates/soma-kernel",
+    "crates/soma-platform",
     "crates/soma-runtime",
-    "src/resource_probe",
-    "src/deadline",
-    "src/buffer",
-    "src/language",
-    "src/config",
-    "src/parser",
-    "src/process",
-    "src/queue",
-    "src/emulator",
-    "src/mux",
-    "src/tty",
-    "src/client",
-    "src/format",
-    "src/events",
-    "src/control",
-    "src/ui",
-    "src/server",
-    "src/command",
-    "src/connection",
-    "src/app",
-    "tests/reach",
+    "crates/soma-resource-probe",
+    "crates/soma-deadline",
+    "crates/soma-buffer",
+    "crates/soma-language",
+    "crates/soma-config",
+    "crates/soma-parser",
+    "crates/soma-process",
+    "crates/soma-queue",
+    "crates/soma-emulator",
+    "crates/soma-mux",
+    "crates/soma-tty",
+    "crates/soma-client",
+    "crates/soma-format",
+    "crates/soma-events",
+    "crates/soma-control",
+    "crates/soma-ui",
+    "crates/soma-server",
+    "crates/soma-command",
+    "crates/soma-interaction",
+    "crates/soma-handlers",
+    "crates/soma-app",
     "crates/soma-slots",
     "crates/soma-tmux-ipc",
     "crates/soma-tmux-transport",
@@ -41,34 +42,38 @@ resolver = "3"
 version = "0.1.0"
 edition = "2024"
 authors = ["JackDrogon"]
+# Nothing here is published; cargo-deny accepts path dependencies without a version only on unpublished crates.
+publish = false
 
 [workspace.dependencies]
 soma-text = { path = "crates/soma-text" }
+soma-time = { path = "crates/soma-time" }
 soma-terminfo = { path = "crates/soma-terminfo" }
-soma-kernel = { path = "src/kernel" }
-soma-platform = { path = "src/platform" }
+soma-kernel = { path = "crates/soma-kernel" }
+soma-platform = { path = "crates/soma-platform" }
 soma-runtime = { path = "crates/soma-runtime" }
-soma-resource-probe = { path = "src/resource_probe" }
-soma-deadline = { path = "src/deadline" }
-soma-buffer = { path = "src/buffer" }
+soma-resource-probe = { path = "crates/soma-resource-probe" }
+soma-deadline = { path = "crates/soma-deadline" }
+soma-buffer = { path = "crates/soma-buffer" }
 soma-tmux-transport = { path = "crates/soma-tmux-transport" }
-soma-language = { path = "src/language" }
-soma-config = { path = "src/config" }
-soma-parser = { path = "src/parser" }
-soma-process = { path = "src/process" }
-soma-queue = { path = "src/queue" }
-soma-emulator = { path = "src/emulator" }
-soma-mux = { path = "src/mux" }
-soma-tty = { path = "src/tty" }
-soma-client = { path = "src/client" }
-soma-format = { path = "src/format" }
-soma-events = { path = "src/events" }
-soma-control = { path = "src/control" }
-soma-ui = { path = "src/ui" }
-soma-server = { path = "src/server" }
-soma-command = { path = "src/command" }
-soma-connection = { path = "src/connection" }
-soma-app = { path = "src/app" }
+soma-language = { path = "crates/soma-language" }
+soma-config = { path = "crates/soma-config" }
+soma-parser = { path = "crates/soma-parser" }
+soma-process = { path = "crates/soma-process" }
+soma-queue = { path = "crates/soma-queue" }
+soma-emulator = { path = "crates/soma-emulator" }
+soma-mux = { path = "crates/soma-mux" }
+soma-tty = { path = "crates/soma-tty" }
+soma-client = { path = "crates/soma-client" }
+soma-format = { path = "crates/soma-format" }
+soma-events = { path = "crates/soma-events" }
+soma-control = { path = "crates/soma-control" }
+soma-ui = { path = "crates/soma-ui" }
+soma-server = { path = "crates/soma-server" }
+soma-command = { path = "crates/soma-command" }
+soma-interaction = { path = "crates/soma-interaction" }
+soma-handlers = { path = "crates/soma-handlers" }
+soma-app = { path = "crates/soma-app" }
 soma-slots = { path = "crates/soma-slots" }
 soma-tmux-ipc = { path = "crates/soma-tmux-ipc" }
 soma-test-harness = { path = "crates/soma-test-harness" }
@@ -91,24 +96,46 @@ unicode-width = "0.2"
 xerror = { git = "https://github.com/JackDrogon/xerror-rs", rev = "82f176f55b00255a81e6e244168f5537a124100b" }
 criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support", "html_reports"] }
 
+# Rules from docs/rust-coding-style.md, enforced by the compiler and Clippy. `just lint` denies every warning, so a
+# lint listed here at "warn" already fails the gate; "deny" also fails `just typecheck`.
 [workspace.lints.rust]
 unused_must_use = "deny"
 unsafe_code = "deny"
-# `just typecheck-probe` / `just resource-probe` set this cfg through RUSTFLAGS. Context crates gate their fixtures for
-# other crates' tests on their own `test-support` feature; the whole-tree crates (soma-reach, the parser bench) compile
-# those sources without declaring it, and must not warn about it (docs/test-placement-design.md §4).
-unexpected_cfgs = { level = "warn", check-cfg = [
-    "cfg(soma_internal_resource_probe)",
-    'cfg(feature, values("test-support"))',
-] }
+# `just typecheck-probe` / `just resource-probe` set this cfg through RUSTFLAGS.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(soma_internal_resource_probe)"] }
+# §1.2: a path that `use` already brings into scope is written short.
+unused_qualifications = "warn"
+# §10: an item is `pub` only when another crate uses it; rustc reports `pub` items the crate root cannot reach.
+unreachable_pub = "warn"
+# §10: every public item is documented.
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
 
 [workspace.lints.clippy]
 # One type per file, named after the type: `hooks/hooks.rs` holds `Hooks` (plans/ddd-architecture.md §6.2–6.3).
 module_inception = "allow"
-# The context crates are workspace-internal (P4, design/p4-crates.md §4): items are `pub` only so a sibling crate can
-# use them, not a published API, so these API-ergonomics lints would only add `Default`/`is_empty` twins nobody calls.
-new_without_default = "allow"
-len_without_is_empty = "allow"
+# §6 traits and §11 API sets: a type with `new()` implements `Default`; a type with `len()` has `is_empty()`.
+new_without_default = "warn"
+len_without_is_empty = "warn"
+
+# §1.2 imports: no long paths in code (`clippy.toml`: at most `module::item`), no glob imports.
+absolute_paths = "warn"
+wildcard_imports = "warn"
+enum_glob_use = "warn"
+# §3 ownership and borrowing. `needless_pass_by_value` stays off: release tokens and facts (`ClientPin`,
+# `JobReleased`, `*Facts`, `*Init`) are passed by value on purpose so the callee consumes them.
+ref_option = "warn"
+# §6 traits.
+should_implement_trait = "warn"
+# §10 unsafe: every block carries `// SAFETY:` and holds one unsafe operation.
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+# §11 implementation: no bare `unwrap()` outside tests, no stray debugging or placeholders, reasons on allowances.
+unwrap_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+allow_attributes_without_reason = "warn"
 
 # The root package owns the `tmux` binary, the integration tests and the parser bench. Unit tests run in the crate of
 # the code they test.
@@ -117,6 +144,7 @@ name = "soma"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+publish.workspace = true
 autobins = false
 autolib = false
 
@@ -157,43 +185,44 @@ rustflags = ["-Zrelax-elf-relocations=yes", "-Clink-arg=-Wl,-z,pack-relative-rel
 
 [features]
 default = []
-# `dep:usdt` serves the parser bench, a single-crate build; the binary gets probes through soma-app.
-usdt-probes = ["dep:usdt", "soma-app/usdt-probes"]
+usdt-probes = ["soma-app/usdt-probes"]
 
 [dependencies]
 soma-app.workspace = true
-soma-slots.workspace = true
-usdt = { workspace = true, optional = true }
+
+# The frozen parser fixture includes `benches/parser/table.rs` through `#[path]`, which cargo-shear does not follow.
+[package.metadata.cargo-shear]
+ignored-paths = ["benches/parser/table.rs"]
 
 [dev-dependencies]
-# The parser bench depends on the context crates like any other crate; the command fixture and the parser adapters
-# come from `soma-command`'s `test-support`, which a dev-dependency feature never brings into the binary.
-soma-command = { workspace = true, features = ["test-support"] }
+soma-command.workspace = true
+soma-handlers.workspace = true
+soma-config.workspace = true
 soma-format.workspace = true
 soma-kernel.workspace = true
 soma-language.workspace = true
 soma-platform.workspace = true
 soma-queue.workspace = true
-soma-runtime = { workspace = true, features = ["test-support"] }
-soma-slots = { workspace = true, features = ["test-support"] }
 soma-text.workspace = true
-soma-terminfo.workspace = true
-soma-tmux-transport = { workspace = true, features = ["test-support"] }
-soma-test-harness.workspace = true
-nix.workspace = true
-log.workspace = true
-signal-hook-registry.workspace = true
 rustix.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
 bstr.workspace = true
 smallvec.workspace = true
-bitflags.workspace = true
-regex.workspace = true
-jiff.workspace = true
-pure-rust-locales.workspace = true
-xerror.workspace = true
-soma-tmux-ipc.workspace = true
 criterion.workspace = true
+soma-buffer.workspace = true
+soma-client.workspace = true
+soma-control.workspace = true
+soma-deadline.workspace = true
+soma-emulator.workspace = true
+soma-events.workspace = true
+soma-mux.workspace = true
+soma-parser.workspace = true
+soma-process.workspace = true
+soma-runtime.workspace = true
+soma-server.workspace = true
+soma-time.workspace = true
+soma-tty.workspace = true
+soma-ui.workspace = true
+jiff.workspace = true
 
 [[bench]]
 name = "parser"

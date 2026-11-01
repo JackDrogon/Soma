@@ -1,4 +1,6 @@
-use crate::witness::Payload;
+use std::{fmt, ops};
+
+use crate::witness::payload::Payload;
 
 /// Bytes on their way from a task to the owner that will keep them.
 ///
@@ -11,7 +13,7 @@ use crate::witness::Payload;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::flow::TransitBytes;
+/// use soma_runtime::flow::transit_bytes::TransitBytes;
 ///
 /// let payload = TransitBytes::hold(vec![0, 0xff, b'\n']);
 /// assert_eq!(&*payload, &[0, 0xff, b'\n']);
@@ -29,7 +31,7 @@ impl TransitBytes {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::TransitBytes;
+    /// use soma_runtime::flow::transit_bytes::TransitBytes;
     ///
     /// let mut buffer = Vec::with_capacity(16);
     /// buffer.extend_from_slice(b"frame");
@@ -46,7 +48,7 @@ impl TransitBytes {
     }
 }
 
-impl std::ops::Deref for TransitBytes {
+impl ops::Deref for TransitBytes {
     type Target = [u8];
 
     fn deref(&self) -> &[u8] {
@@ -54,8 +56,8 @@ impl std::ops::Deref for TransitBytes {
     }
 }
 
-impl std::fmt::Debug for TransitBytes {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for TransitBytes {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.bytes
             .fmt(formatter)
     }

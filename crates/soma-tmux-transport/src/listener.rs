@@ -1,16 +1,20 @@
 //! The server's listening socket (C `server_create_socket`): the IPC instance that `run_listener` accepts on.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixListener;
+use std::{fs, io};
+
 use rustix::fs::Mode;
 use rustix::process::umask;
-use std::io;
-use std::os::unix::net::UnixListener;
+use rustix::{io as rustix_io, net};
 
 /// Linux sockaddr_un reserves this many pathname bytes, including the terminating NUL.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_transport::{SOCKET_PATH_CAPACITY, SocketAccess, create_listener};
+/// use soma_tmux_transport::listener::{SOCKET_PATH_CAPACITY, SocketAccess, create_listener};
 ///
 /// let path = vec![b'x'; SOCKET_PATH_CAPACITY];
 /// let error = create_listener(&path, SocketAccess::Owner).unwrap_err();
@@ -23,8 +27,10 @@ pub const SOCKET_PATH_CAPACITY: usize = 108;
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_transport::{SocketAccess, create_listener};
-/// use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+/// use std::os::unix::ffi::OsStrExt;
+/// use std::os::unix::fs::PermissionsExt;
+///
+/// use soma_tmux_transport::listener::{SocketAccess, create_listener};
 ///
 /// let path = std::env::temp_dir().join(format!("soma-socket-access-{}.sock", std::process::id()));
 /// for (access, mode) in [(SocketAccess::Owner, 0o600), (SocketAccess::OwnerAndGroup, 0o660)] {
@@ -74,7 +80,8 @@ impl SocketAccess {
 /// # Examples
 ///
 /// ```
-/// use soma_tmux_transport::{SocketAccess, create_listener};
+/// use soma_tmux_transport::listener::SocketAccess;
+/// use soma_tmux_transport::listener::create_listener;
 /// use std::os::unix::{ffi::OsStrExt, net::UnixStream};
 ///
 /// let path = std::env::temp_dir().join(format!("soma-create-listener-{}.sock", std::process::id()));
@@ -89,17 +96,17 @@ pub fn create_listener(path: &[u8], access: SocketAccess) -> io::Result<UnixList
     use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
 
     if path.len() >= SOCKET_PATH_CAPACITY {
-        return Err(rustix::io::Errno::NAMETOOLONG.into());
+        return Err(rustix_io::Errno::NAMETOOLONG.into());
     }
     let address = SocketAddrUnix::new(path)?;
-    let _ = rustix::fs::unlink(path);
-    let descriptor = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+    let _ = fs::remove_file(OsStr::from_bytes(path));
+    let descriptor = net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
 
     let original_mask = umask(access.umask());
-    let bound = rustix::net::bind(&descriptor, &address);
+    let bound = net::bind(&descriptor, &address);
     umask(original_mask);
     bound?;
-    rustix::net::listen(&descriptor, 128)?;
+    net::listen(&descriptor, 128)?;
     let listener = UnixListener::from(descriptor);
     listener.set_nonblocking(true)?;
     Ok(listener)
@@ -107,12 +114,14 @@ pub fn create_listener(path: &[u8], access: SocketAccess) -> io::Result<UnixList
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::path::PathBuf;
+    use std::{env, fs};
 
-    use soma_test_harness::run_isolated_child;
+    use soma_test_harness::child_test::run_isolated_child;
+
+    use super::*;
 
     /// `create_listener` changes the process-wide umask for the length of a bind. Run beside other tests
     /// in one process, that mask leaks into them: into their umask reads, the modes of files and
@@ -122,7 +131,7 @@ mod tests {
 
     /// Runs `test` in its own process unless this already is that process.
     fn in_own_process(test: &str) -> bool {
-        if std::env::var_os(CHILD_ENV).is_some() {
+        if env::var_os(CHILD_ENV).is_some() {
             return true;
         }
         run_isolated_child(CHILD_ENV, &format!("listener::tests::{test}"));
@@ -131,14 +140,15 @@ mod tests {
 
     /// A run directory in the sandbox's private `/tmp`, gone with the sandbox.
     fn new_run_root(case: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(case);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = env::temp_dir().join(case);
+        fs::create_dir_all(&root).unwrap();
         root
     }
 
     /// Given a private socket path, when listening, then the descriptor is nonblocking and inheritable.
     #[test]
     fn listener_keeps_nonblocking_and_inheritance_flags() {
+        use rustix::{fs, io};
         if !in_own_process("listener_keeps_nonblocking_and_inheritance_flags") {
             return;
         }
@@ -153,15 +163,16 @@ mod tests {
         )
         .unwrap();
         // Then
-        let flags = rustix::fs::fcntl_getfl(&listener).unwrap();
-        assert!(flags.contains(rustix::fs::OFlags::NONBLOCK), "listener is blocking");
-        assert_eq!(rustix::io::fcntl_getfd(&listener), Ok(rustix::io::FdFlags::empty()), "listener inheritance");
+        let flags = fs::fcntl_getfl(&listener).unwrap();
+        assert!(flags.contains(fs::OFlags::NONBLOCK), "listener is blocking");
+        assert_eq!(io::fcntl_getfd(&listener), Ok(io::FdFlags::empty()), "listener inheritance");
         drop(listener);
     }
 
     /// Given either socket policy, listener success and bind failure both restore the incoming umask.
     #[test]
     fn listener_modes_and_umask_restoration_follow_the_socket_policy() {
+        use std::fs;
         if !in_own_process("listener_modes_and_umask_restoration_follow_the_socket_policy") {
             return;
         }
@@ -179,7 +190,7 @@ mod tests {
             .unwrap();
             let restored_mask = umask(original_mask);
             assert_eq!(restored_mask, original_mask);
-            let mode = std::fs::metadata(&path)
+            let mode = fs::metadata(&path)
                 .unwrap()
                 .mode()
                 & 0o777;

@@ -1,3 +1,0 @@
-# Seeded 2026-10-04 at b15d-green, before batch B16 of plans/rust-idiom-migration.md turned the C enums that C2Rust
-# left as `struct Kind(pub u32)` plus `const KIND_VALUE: Self = Self(n)` into Rust newtypes with a private field. Only
-# reasoned entries remain.

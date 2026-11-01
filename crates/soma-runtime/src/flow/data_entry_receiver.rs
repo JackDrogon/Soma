@@ -1,13 +1,17 @@
+use std::task;
+
 use tokio::sync::mpsc;
 
-use super::{DATA_ENTRY_MESSAGE_CAPACITY, DataEntrySender, DataFact};
+use super::DATA_ENTRY_MESSAGE_CAPACITY;
+use super::data_entry_sender::DataEntrySender;
+use super::write_protocol::DataFact;
 
 /// Nonblocking queue observation, distinguishing temporary emptiness from final disconnection.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::flow::{TryDataEntry, data_entry};
+/// use soma_runtime::flow::data_entry_receiver::{TryDataEntry, data_entry};
 ///
 /// let (sender, mut receiver) = data_entry();
 /// assert!(matches!(receiver.try_recv_entry(), TryDataEntry::Empty));
@@ -29,9 +33,12 @@ pub enum TryDataEntry {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::flow::{ResourceFlowProducer, TryDataEntry, data_entry};
-/// # use soma_runtime::{IoResources, UnregisteredResource};
-/// # let runtime = soma_runtime::build_current_thread().unwrap();
+/// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+/// use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+/// use soma_runtime::flow::data_entry_receiver::data_entry;
+/// # use soma_runtime::io_resources::io_resources::IoResources;
+/// # use soma_runtime::io_resources::io_resources::UnregisteredResource;
+/// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # runtime.block_on(async {
 /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # let mut resources = IoResources::default();
@@ -57,10 +64,12 @@ impl DataEntryReceiver {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::{ResourceFlowProducer, data_entry};
+    /// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+    /// use soma_runtime::flow::data_entry_receiver::data_entry;
     /// use std::task::{Context, Poll, Waker};
-    /// # use soma_runtime::{IoResources, UnregisteredResource};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// # use soma_runtime::io_resources::io_resources::IoResources;
+    /// # use soma_runtime::io_resources::io_resources::UnregisteredResource;
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -77,7 +86,7 @@ impl DataEntryReceiver {
     /// assert!(matches!(receiver.poll_recv(&mut cx), Poll::Ready(None)));
     /// # });
     /// ```
-    pub fn poll_recv(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<DataFact>> {
+    pub fn poll_recv(&mut self, cx: &mut task::Context<'_>) -> task::Poll<Option<DataFact>> {
         self.receiver
             .poll_recv(cx)
     }
@@ -87,9 +96,12 @@ impl DataEntryReceiver {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::{ResourceFlowProducer, TryDataEntry, data_entry};
-    /// # use soma_runtime::{IoResources, UnregisteredResource};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+    /// use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+    /// use soma_runtime::flow::data_entry_receiver::data_entry;
+    /// # use soma_runtime::io_resources::io_resources::IoResources;
+    /// # use soma_runtime::io_resources::io_resources::UnregisteredResource;
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -122,9 +134,12 @@ impl DataEntryReceiver {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::flow::{ResourceFlowProducer, TryDataEntry, data_entry};
-    /// # use soma_runtime::{IoResources, UnregisteredResource};
-    /// # let runtime = soma_runtime::build_current_thread().unwrap();
+    /// use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
+    /// use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+    /// use soma_runtime::flow::data_entry_receiver::data_entry;
+    /// # use soma_runtime::io_resources::io_resources::IoResources;
+    /// # use soma_runtime::io_resources::io_resources::UnregisteredResource;
+    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
     /// # runtime.block_on(async {
     /// # let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # let mut resources = IoResources::default();
@@ -152,7 +167,7 @@ impl DataEntryReceiver {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::flow::{TryDataEntry, data_entry};
+/// use soma_runtime::flow::data_entry_receiver::{TryDataEntry, data_entry};
 ///
 /// let (sender, mut receiver) = data_entry();
 /// let other_sender = sender.clone();
