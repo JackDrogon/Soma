@@ -13,6 +13,7 @@ use crate::text::width::WidthTable;
 use crate::text::{StrtonumError, strtonum};
 use bstr::BString;
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::rc::Rc;
 
 /// Text and update rules supplied by option commands and the interactive editor.
@@ -175,20 +176,32 @@ impl OptionStore {
 
     /// Inserts a fresh entry for `name`, replacing an existing canonical or aliased entry.
     fn insert_entry(&mut self, name: &[u8], definition: Option<&'static OptionDef>) -> &mut OptionEntry {
-        if self
-            .entries
-            .remove(name)
-            .is_none()
+        let fresh = Box::new(OptionEntry::new(BString::from(name), definition));
+
+        // Step 1: an old name with no entry of its own replaces the entry under its current name.
+        let canonical_name = OptionDef::canonical_name(name);
+        if canonical_name != name
+            && !self
+                .entries
+                .contains_key(name)
         {
             drop(
                 self.entries
-                    .remove(OptionDef::canonical_name(name)),
+                    .remove(canonical_name),
             );
         }
-        let name = BString::from(name);
-        self.entries
-            .entry(name.clone())
-            .or_insert_with(|| Box::new(OptionEntry::new(name, definition)))
+
+        // Step 2: one tree search replaces an existing entry under `name` or adds the fresh one.
+        match self
+            .entries
+            .entry(BString::from(name))
+        {
+            Entry::Occupied(mut existing) => {
+                drop(existing.insert(fresh));
+                existing.into_mut()
+            }
+            Entry::Vacant(slot) => slot.insert(fresh),
+        }
     }
 
     /// Requires a named schema definition valid for this tree's inherited scope.
@@ -876,6 +889,39 @@ mod tests {
 
         fn bytes(value: &BString) -> &[u8] {
             value.as_ref()
+        }
+
+        #[test]
+        fn insert_entry_replaces_the_own_or_current_name_entry() {
+            let characters = LoggedCharacterTable::default();
+            let definition = OptionDef::find(b"cursor-colour").expect("cursor-colour is a schema option");
+            let entries = |options: &OptionStore| {
+                options
+                    .entries()
+                    .map(|entry| {
+                        let value = entry.to_bytes(&characters, None, false);
+                        (BString::from(entry.name()), value)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let pair = |name: &str, value: &str| (BString::from(name), BString::from(value));
+            let mut options = store(None);
+            options
+                .insert_entry(b"cursor-colour", Some(definition))
+                .set_string(b"cursor-colour", BString::from("red"));
+
+            options
+                .insert_entry(b"cursor-color", Some(definition))
+                .set_string(b"cursor-color", BString::from("green"));
+            assert_eq!(entries(&options), [pair("cursor-color", "green")]);
+
+            options
+                .insert_entry(b"cursor-colour", Some(definition))
+                .set_string(b"cursor-colour", BString::from("blue"));
+            assert_eq!(entries(&options), [pair("cursor-color", "green"), pair("cursor-colour", "blue")]);
+
+            options.insert_entry(b"cursor-color", Some(definition));
+            assert_eq!(entries(&options), [pair("cursor-color", ""), pair("cursor-colour", "blue")]);
         }
 
         #[test]
