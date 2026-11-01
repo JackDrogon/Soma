@@ -1631,6 +1631,14 @@ impl RoleDriver {
         }
     }
 
+    /// Whether any peer still holds frames its socket has not accepted.
+    pub(crate) fn has_pending_peer_output(&self) -> bool {
+        self.io
+            .peers
+            .first_pending_peer()
+            .is_some()
+    }
+
     /// Drains accepted frames, then half-closes surviving peers without requesting process exit.
     /// Turn errors and terminal pending output propagate; half-close errors only notify the owner.
     pub(crate) async fn shutdown_peers(&mut self) -> io::Result<()> {
@@ -1827,15 +1835,19 @@ fn peer_ended_with_output() -> io::Error {
 }
 
 /// One queued peer's share of a turn, in upstream `proc_event_cb` order: one
-/// read and every frame it completed, then one write -- which also carries
-/// what those dispatches queued -- and a bad peer whose output has drained is
-/// ended.
+/// read and every frame it completed, then -- if the peer was already waiting
+/// to write -- one write that also carries what those dispatches queued, and a
+/// bad peer whose output has drained is ended.
 ///
 /// Any dispatch may remove, kill or end this peer, so each step re-checks.
 pub(crate) fn service_peer(id: PeerId, driver: &mut RoleDriver) {
     if driver.remove_if_client_lost(id) {
         return;
     }
+    // Frames sent before this service are waiting to write, as `proc_send` arms EV_WRITE when it queues them.
+    driver
+        .peers_mut()
+        .drain_outbox();
     let Some(peer) = driver
         .peers_mut()
         .peer(id)
@@ -1845,6 +1857,7 @@ pub(crate) fn service_peer(id: PeerId, driver: &mut RoleDriver) {
     if peer.is_terminal() {
         return;
     }
+    let was_writing = peer.has_pending_output();
     // Step 1: a bad peer reads nothing more.
     if !peer.is_bad() && !read_peer(id, driver) {
         return end_peer(id, driver);
@@ -1852,7 +1865,18 @@ pub(crate) fn service_peer(id: PeerId, driver: &mut RoleDriver) {
     driver
         .peers_mut()
         .drain_outbox();
-    // Step 2: one write, then end a bad peer only after its output drains.
+    // Step 2: upstream writes only when EV_WRITE was armed as the loop polled. Frames that only this read's
+    // dispatches queued wait for the service their queueing requested, after role maintenance, so a reply and
+    // the MSG_EXIT it leads to leave in one write.
+    let only_new_output = !was_writing
+        && driver
+            .peers_mut()
+            .peer(id)
+            .is_some_and(|peer| peer.has_pending_output());
+    if only_new_output {
+        return;
+    }
+    // Step 3: one write, then end a bad peer only after its output drains.
     match driver
         .peers_mut()
         .write_peer(id)

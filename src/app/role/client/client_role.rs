@@ -30,6 +30,7 @@ use soma_tmux_ipc::message;
 use soma_tmux_ipc::{MessageType, Outgoing};
 use std::cell::{Cell, RefCell};
 use std::io::{self, IsTerminal};
+use std::process;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 
@@ -454,7 +455,13 @@ async fn client_role_main(
 
     // Step 2: identify and flush before the first command and file-draining process loop.
     let role_result = run_client_protocol(state, &mut driver, arguments, features, message_type).await;
-    // Step 3: owners close before peers, tasks join before final exec/status state is captured.
+    // Step 3: upstream `main()` exits as soon as `client_main()` returns. With nothing left to deliver, teardown
+    // would only release what process exit releases, and closing the open streams would add MSG_WRITE_DONE.
+    let role_result = match role_result {
+        Ok(saved_tio) if nothing_left_to_deliver(state, &driver) => exit_finished_role(state, saved_tio),
+        role_result => role_result,
+    };
+    // Step 4: owners close before peers, tasks join before final exec/status state is captured.
     let role_exit = finish_client_role(state, &mut driver, role_result).await;
     drop(driver);
     drop(root);
@@ -641,6 +648,26 @@ fn prepare_control_terminal(
     } else {
         Ok(None)
     }
+}
+
+/// Whether a finished role can end the process now: no `MSG_EXEC` handoff, no frame waiting for the socket and
+/// no stream other than an open write with every accepted byte written.
+fn nothing_left_to_deliver(state: &CoreState, driver: &RoleDriver) -> bool {
+    state.with_client_role(ClientRole::exit_type) != Some(MessageType::MSG_EXEC)
+        && !driver.has_pending_peer_output()
+        && ClientFiles::new(state.client_borrow()).only_idle_writes(FileScope::Role)
+}
+
+/// Prints the exit tail and restores the terminal, then exits with the role status without tearing down
+/// owners, peers, tasks or the root, as upstream `main()` exits straight after `client_main()`.
+fn exit_finished_role(state: &CoreState, saved_tio: Option<Termios>) -> ! {
+    let status = state.with_client_role(|role| role.finish(saved_tio));
+    #[cfg(feature = "usdt-probes")]
+    {
+        trace::runtime_stop();
+        trace::runtime_stopped();
+    }
+    process::exit(status)
 }
 
 /// Closes file owners, peers and tasks before choosing the owned exit/exec handoff.
@@ -2239,6 +2266,193 @@ mod tests {
                 TerminalFeatures::empty(),
             );
             assert_eq!(status, 0, "control client status");
+        }
+    }
+
+    mod command_exit {
+        use std::io::{Read, Write};
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::process;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        use soma_tmux_ipc as frame;
+
+        use super::*;
+
+        const SOCKET_ENV: &str = "SOMA_COMMAND_EXIT_SOCKET";
+        const CHILD: &str = "app::role::client::client_role::tests::command_exit::client_child";
+
+        /// Reads one frame the client sent, or `None` once the client has closed its socket.
+        fn read_client_frame(peer: &mut UnixStream) -> Option<u32> {
+            let mut header = [0; WIRE_HEADER_LEN];
+            match peer.read_exact(&mut header) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return None,
+                Err(error) => panic!("client frame: {error}"),
+            }
+            let kind = u32::from_ne_bytes(
+                header[..4]
+                    .try_into()
+                    .unwrap(),
+            );
+            let length = u32::from_ne_bytes(
+                header[4..8]
+                    .try_into()
+                    .unwrap(),
+            ) & !frame::IMSG_FD_MARK;
+            let mut payload = vec![0; length as usize - WIRE_HEADER_LEN];
+            peer.read_exact(&mut payload)
+                .unwrap();
+            Some(kind)
+        }
+
+        /// Frames one message as the server sends it.
+        fn server_frame(message: &Outgoing) -> Vec<u8> {
+            let payload = message.payload();
+            let header =
+                frame::FrameHeader::outgoing(message.message_type(), process::id()).encode(payload.len(), false);
+            [&header[..], payload].concat()
+        }
+
+        /// Given a command client whose stdout pipe is full when `MSG_EXIT` arrives, when the server exits it,
+        /// then every byte reaches stdout, the wire status and reason survive and, as upstream, the client sends
+        /// only `MSG_WRITE_READY` after its command: leaving does not close the stream with `MSG_WRITE_DONE`.
+        #[test]
+        fn exit_with_unwritten_output_delivers_it_without_closing_the_stream() {
+            use std::{env, fs, thread};
+
+            use soma_test_harness as child_run;
+            use soma_test_harness as child_test;
+            // Given
+            let root = child_run::new_run_root("command-exit");
+            let listener = UnixListener::bind(root.join("socket")).unwrap();
+            listener
+                .set_nonblocking(true)
+                .unwrap();
+            let mut command = Command::new("/usr/bin/timeout");
+            command
+                .args(["--kill-after=1s", "8s"])
+                .arg(env::current_exe().unwrap())
+                .args(["--exact", CHILD, "--nocapture"]);
+            command
+                .env(SOCKET_ENV, "socket")
+                .env("TERM", "")
+                .env("LC_ALL", "C")
+                .current_dir(&root);
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = command
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut peer = loop {
+                match listener.accept() {
+                    Ok((peer, _)) => break peer,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "client did not connect");
+                        thread::yield_now();
+                    }
+                    Err(error) => panic!("client accept: {error}"),
+                }
+            };
+            peer.set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            while read_client_frame(&mut peer).expect("client closed before its command")
+                != u32::from(MessageType::MSG_COMMAND)
+            {}
+            // More than a pipe holds, so bytes are still unwritten when MSG_EXIT is dispatched.
+            let marker = b"<<soma-command-exit>>";
+            let mut output = marker.to_vec();
+            output.extend((0..192_000).map(|index| b'a' + (index % 26) as u8));
+            let mut frames = server_frame(
+                &message::WriteOpen {
+                    stream: 1,
+                    fd: 1,
+                    flags: 0,
+                    path: None,
+                }
+                .encode(),
+            );
+            for chunk in output.chunks(16_000) {
+                frames.extend(server_frame(
+                    &message::WriteData {
+                        stream: 1,
+                        data: chunk,
+                    }
+                    .encode(),
+                ));
+            }
+            frames.extend(server_frame(
+                &message::Exit {
+                    status: 3,
+                    message: Some(b"bye"),
+                }
+                .encode(),
+            ));
+
+            // When
+            peer.write_all(&frames)
+                .unwrap();
+            let mut stdout = Vec::new();
+            child
+                .stdout
+                .take()
+                .unwrap()
+                .read_to_end(&mut stdout)
+                .unwrap();
+            let mut sent = Vec::new();
+            while let Some(kind) = read_client_frame(&mut peer) {
+                sent.push(kind);
+            }
+            let result = child
+                .wait_with_output()
+                .unwrap();
+
+            // Then
+            child_test::assert_one_test_ran(CHILD, &stdout, &result.stderr);
+            assert_eq!(
+                result
+                    .status
+                    .code(),
+                Some(3),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let start = stdout
+                .windows(marker.len())
+                .position(|window| window == marker)
+                .expect("client output missing");
+            assert!(stdout[start..].starts_with(&output), "client output was cut short");
+            assert!(
+                result
+                    .stderr
+                    .windows(4)
+                    .any(|window| window == b"bye\n"),
+                "exit reason missing"
+            );
+            assert_eq!(sent, [u32::from(MessageType::MSG_WRITE_READY)], "frames after the command");
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        /// A subprocess runs the client on the test's descriptors and exits with its status, as `main()` does.
+        #[test]
+        fn client_child() {
+            use std::{env, process};
+
+            use crate::app::core::test_support as test_fixtures;
+            let Some(path) = env::var_os(SOCKET_ENV) else {
+                return;
+            };
+            let core = test_fixtures::test_core();
+            core.set_socket_path(
+                path.into_vec()
+                    .into(),
+            );
+            let arguments: [&[u8]; 1] = [b"list-sessions"];
+            process::exit(client_main(core, &arguments, None, ClientFlags::empty(), TerminalFeatures::empty()));
         }
     }
 

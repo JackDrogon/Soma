@@ -175,6 +175,47 @@ impl<'a> ClientFiles<'a> {
             })
     }
 
+    /// Whether every stream in a scope is an open write with all accepted bytes written, so ending the
+    /// process loses no output and abandons no transfer.
+    pub fn only_idle_writes(&self, scope: FileScope) -> bool {
+        self.owners
+            .with_registry(|registry| {
+                registry
+                    .client_file_keys(scope)
+                    .all(|key| {
+                        let Some(file) = registry.client_file(key) else {
+                            return false;
+                        };
+                        let state = file.state();
+                        let idle_io = match state.io() {
+                            Some(ClientFileIo::PollableWrite {
+                                unwritten,
+                                close_requested,
+                                ..
+                            }) => *unwritten == 0 && !close_requested,
+                            Some(ClientFileIo::ImmediateWrite {
+                                pending,
+                                close_requested,
+                                ..
+                            }) => pending.is_empty() && !close_requested,
+                            _ => false,
+                        };
+                        // Closing, failed or finishing streams still owe the server a completion.
+                        let open = !state.closed()
+                            && matches!(state.completion(), FileCompletionState::Open)
+                            && state
+                                .error()
+                                .is_none()
+                            && !state.transport_done_pending();
+                        idle_io
+                            && open
+                            && state
+                                .buffer()
+                                .is_empty()
+                    })
+            })
+    }
+
     /// Sends a peer message only after the file borrow has ended.
     pub(super) fn send(
         &self,
