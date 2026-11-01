@@ -110,9 +110,10 @@ sandbox_build_bwrap "$SANDBOX_RUN_ROOT" "$LIBEVENT_PREFIX/lib"
 set +e
 # Variables in the command are expanded by the sandbox shell, not the host.
 # shellcheck disable=SC2016
-/usr/bin/timeout --foreground -k 2s 90s \
+"$TIMEOUT_BIN" --foreground -k 2s 90s \
     /usr/bin/prlimit --core=0 --as=8589934592 -- \
     "${SANDBOX_BWRAP[@]}" \
+    --setenv TIMEOUT_BIN "$TIMEOUT_BIN" \
     --setenv PROBE_SOURCE "$PROBE_SOURCE" \
     --setenv EXPECTED_TRACE "$EXPECTED_TRACE" \
     --setenv LIBEVENT_PREFIX "$LIBEVENT_PREFIX" \
@@ -129,7 +130,7 @@ set +e
             -levent_core -o "$probe" \
             >"$evidence/compile.stdout" 2>"$evidence/compile.stderr"
 
-        /usr/bin/timeout --foreground -k 1s 5s "$probe" --list \
+        "$TIMEOUT_BIN" --foreground -k 1s 5s "$probe" --list \
             >"$evidence/cases.txt" 2>"$evidence/list.stderr"
         test -s "$evidence/cases.txt"
 
@@ -139,7 +140,7 @@ set +e
             : >"$combined"
             while IFS= read -r case_name; do
                 test -n "$case_name" || continue
-                if /usr/bin/timeout --foreground -k 1s 5s \
+                if "$TIMEOUT_BIN" --foreground -k 1s 5s \
                     "$probe" "$case_name" \
                     >"$evidence/$run_name/$case_name.trace" \
                     2>"$evidence/$run_name/$case_name.stderr"; then

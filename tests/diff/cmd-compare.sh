@@ -110,9 +110,10 @@ run_side() {
         "$group" "$binary" "$side" >&2
 
     local status=0
-    /usr/bin/timeout --foreground -k 2s 90s \
+    "$TIMEOUT_BIN" --foreground -k 2s 90s \
         /usr/bin/prlimit --core=0 --as=8589934592 -- \
         "${SANDBOX_BWRAP[@]}" \
+        --setenv TIMEOUT_BIN "$TIMEOUT_BIN" \
         --setenv TEST_TMUX "$binary" \
         --setenv TEST_GROUP "$group" \
         --chdir /tmp/work \
@@ -176,7 +177,7 @@ run_side() {
                 fi
                 set -- $command
                 set +e
-                /usr/bin/timeout --foreground -k 1s 10s \
+                "$TIMEOUT_BIN" --foreground -k 1s 10s \
                     "$tmux" -S "$socket" -f /dev/null "$@" \
                     >"$evidence/$label.stdout" 2>"$evidence/$label.stderr"
                 status=$?

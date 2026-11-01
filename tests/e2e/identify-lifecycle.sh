@@ -85,7 +85,7 @@ fi
 
 trace sandbox-start "wall_limit_seconds=50 negative_control=${negative_control:-none}"
 set +e
-PYTHONDONTWRITEBYTECODE=1 /usr/bin/timeout --foreground -k 2s 50s \
+PYTHONDONTWRITEBYTECODE=1 "$TIMEOUT_BIN" --foreground -k 2s 50s \
     /usr/bin/prlimit --core=0 --as=8589934592 -- \
     "${SANDBOX_BWRAP[@]}" \
     --setenv PYTHONDONTWRITEBYTECODE 1 \

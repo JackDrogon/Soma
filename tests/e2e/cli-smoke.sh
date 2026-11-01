@@ -53,7 +53,7 @@ sandbox_build_bwrap "$SANDBOX_RUN_ROOT" "$library_path"
 
 set +e
 # shellcheck disable=SC2016
-/usr/bin/timeout --foreground -k 2s 30s \
+"$TIMEOUT_BIN" --foreground -k 2s 30s \
     /usr/bin/prlimit --core=0 --as=8589934592 -- \
     "${SANDBOX_BWRAP[@]}" \
     --setenv TEST_TMUX "$binary" \

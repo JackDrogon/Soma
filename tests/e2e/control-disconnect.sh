@@ -70,7 +70,7 @@ trace snapshot-ready "$(<"$SANDBOX_RUN_ROOT/evidence/binary.sha256")"
 sandbox_build_bwrap "$SANDBOX_RUN_ROOT" "$library_path"
 trace sandbox-start "wall_limit_seconds=45"
 set +e
-PYTHONDONTWRITEBYTECODE=1 /usr/bin/timeout --foreground -k 2s 45s \
+PYTHONDONTWRITEBYTECODE=1 "$TIMEOUT_BIN" --foreground -k 2s 45s \
     /usr/bin/prlimit --core=0 --as=8589934592 -- \
     "${SANDBOX_BWRAP[@]}" \
     --setenv PYTHONDONTWRITEBYTECODE 1 \

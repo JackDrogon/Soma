@@ -5,10 +5,11 @@ SCRIPT=$(readlink -f "$0")
 
 if [[ ${1:-} == --inner ]]; then
     [[ ${TMUX_TMPDIR:-} == /tmp/work/sockets && $# == 3 ]] || exit 2
+    source "$(dirname "$SCRIPT")/../lib/sandbox.sh"
     binary=$2
     side=$3
-    inner=(timeout 3 "$binary" -S /tmp/work/inner.sock -f /dev/null)
-    outer=(timeout 3 "$binary" -S /tmp/work/outer.sock -f /dev/null)
+    inner=("$TIMEOUT_BIN" 3 "$binary" -S /tmp/work/inner.sock -f /dev/null)
+    outer=("$TIMEOUT_BIN" 3 "$binary" -S /tmp/work/outer.sock -f /dev/null)
     cleanup() {
         "${inner[@]}" kill-server 2>/dev/null || true
         "${outer[@]}" kill-server 2>/dev/null || true
@@ -74,7 +75,7 @@ for side in candidate baseline; do
     [[ $side != baseline ]] || binary=$baseline
     mkdir -p "$run_root/$side"/{home,tmp,sockets,evidence}
     sandbox_build_bwrap "$run_root/$side" ''
-    timeout --foreground -k 2s 45s "${SANDBOX_BWRAP[@]}" --chdir /tmp/work \
+    "$TIMEOUT_BIN" --foreground -k 2s 45s "${SANDBOX_BWRAP[@]}" --chdir /tmp/work \
         --setenv LC_ALL C.UTF-8 --setenv RUST_BACKTRACE 1 \
         -- /bin/bash "$SCRIPT" --inner "$binary" "$side" \
         >"$run_root/$side/trace.log" 2>"$run_root/$side/stderr.log" || {

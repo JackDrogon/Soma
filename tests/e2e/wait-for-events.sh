@@ -51,7 +51,7 @@ trace "snapshot-ready $(<"$SANDBOX_RUN_ROOT/evidence/binary.sha256")"
 sandbox_build_bwrap "$SANDBOX_RUN_ROOT" "$library_path"
 trace 'sandbox-start wall_limit_seconds=100'
 set +e
-/usr/bin/timeout --foreground -k 2s 100s \
+"$TIMEOUT_BIN" --foreground -k 2s 100s \
     /usr/bin/prlimit --core=0 --as=8589934592 -- \
     "${SANDBOX_BWRAP[@]}" \
     --setenv LC_ALL C.UTF-8 --setenv TERM screen \

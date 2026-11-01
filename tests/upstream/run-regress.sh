@@ -351,7 +351,7 @@ run_case() {
     started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     started_ns=$(date +%s%N)
     set +e
-    /usr/bin/timeout --foreground -k 2s "${CASE_LIMIT}s" \
+    "$TIMEOUT_BIN" --foreground -k 2s "${CASE_LIMIT}s" \
         /usr/bin/prlimit --core=0 --as=8589934592 -- \
         "${SANDBOX_BWRAP[@]}" >"$record/shell-x.log" 2>&1
     exit_code=$?

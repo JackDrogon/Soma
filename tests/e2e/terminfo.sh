@@ -88,8 +88,8 @@ if ((needs_secure_env)); then
     [[ -x /usr/bin/cc ]] || { printf 'ERROR missing required command: /usr/bin/cc\n' >&2; exit 2; }
     secure_env_shim="$SANDBOX_RUN_ROOT/terminfo-secure-env.so"
     set +e
-    env -i PATH=/usr/bin:/bin \
-        /usr/bin/timeout --signal=TERM --kill-after=2s 10s \
+    "$ENV_BIN" -i PATH=/usr/bin:/bin \
+        "$TIMEOUT_BIN" --signal=TERM --kill-after=2s 10s \
         /usr/bin/cc -std=c11 -fPIC -shared -Wall -Wextra -Werror \
         -o "$secure_env_shim" "$secure_env_source" -ldl \
         >"$SANDBOX_RUN_ROOT/cc.stdout" \
@@ -135,7 +135,7 @@ fi
 set +e
 "${SANDBOX_BWRAP[@]}" \
     --chdir "$SOMA_TEST_ROOT" \
-    /usr/bin/timeout --signal=TERM --kill-after=2s 90s \
+    "$TIMEOUT_BIN" --signal=TERM --kill-after=2s 90s \
     /usr/bin/prlimit --nproc=128 --nofile=256 \
     /usr/bin/python3 "$SCRIPT_DIR/check-terminfo.py" "${python_args[@]}" \
     >"$SANDBOX_RUN_ROOT/runner.stdout" \

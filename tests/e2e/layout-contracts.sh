@@ -23,7 +23,7 @@ baseline=$(sandbox_resolve_binary "$baseline") || exit $?
 sandbox_new_run soma-layout "$run_root" || exit $?
 sandbox_build_bwrap "$SANDBOX_RUN_ROOT" ""
 
-/usr/bin/timeout --foreground -k 2s 45s \
+"$TIMEOUT_BIN" --foreground -k 2s 45s \
     /usr/bin/prlimit --core=0 --as=8589934592 -- \
     "${SANDBOX_BWRAP[@]}" \
     --chdir "$SOMA_TEST_ROOT" \

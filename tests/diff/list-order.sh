@@ -5,10 +5,11 @@ SCRIPT=$(readlink -f "$0")
 
 if [[ ${1:-} == --inner ]]; then
     [[ ${TMUX_TMPDIR:-} == /tmp/work/sockets && $# == 3 ]] || exit 2
+    source "$(dirname "$SCRIPT")/../lib/sandbox.sh"
     tag=$2 bin=$3 sock="/tmp/work/$2.sock"
     timed_out=0
     tm() {
-        timeout 10 "$bin" -S "$sock" "$@"
+        "$TIMEOUT_BIN" 10 "$bin" -S "$sock" "$@"
         local status=$?
         [[ $status != 124 && $status != 137 ]] || timed_out=1
         return "$status"
@@ -63,7 +64,7 @@ for tag in base cur; do
     work="$run_root/$tag"
     mkdir -p "$work"/{home,tmp,sockets,evidence}
     sandbox_build_bwrap "$work" ""
-    if ! timeout --foreground -k 2s 40s "${SANDBOX_BWRAP[@]}" \
+    if ! "$TIMEOUT_BIN" --foreground -k 2s 40s "${SANDBOX_BWRAP[@]}" \
         --setenv TERM xterm --setenv LC_ALL C.UTF-8 --chdir /tmp/work \
         -- /bin/bash "$SCRIPT" --inner "$tag" "$binary" \
         >"$work/runner.stdout" 2>"$work/runner.stderr"; then

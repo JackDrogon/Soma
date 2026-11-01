@@ -27,7 +27,7 @@ sandbox_bind_binary "$binary" "$SANDBOX_RUN_ROOT" /tmp/work/tmux >"$SANDBOX_RUN_
 printf '%s\n' "binary=$binary" "ld-library-path=$library_path" "case=$scenario" >"$SANDBOX_RUN_ROOT/config.txt"
 sandbox_build_bwrap "$SANDBOX_RUN_ROOT" "$library_path"
 status=0
-/usr/bin/timeout --foreground -k 2s 35s \
+"$TIMEOUT_BIN" --foreground -k 2s 35s \
     /usr/bin/prlimit --core=0 --as=8589934592 -- \
     "${SANDBOX_BWRAP[@]}" --setenv LC_ALL C.UTF-8 --setenv LANG C.UTF-8 \
     --chdir "$SOMA_TEST_ROOT" -- /usr/bin/python3 -B tests/e2e/check-config-contracts.py \

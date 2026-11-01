@@ -53,7 +53,7 @@ chmod 0555 "$SANDBOX_RUN_ROOT/bin"
 
 sandbox_build_bwrap "$SANDBOX_RUN_ROOT" ""
 set +e
-PYTHONDONTWRITEBYTECODE=1 /usr/bin/timeout --foreground -k 3s 150s \
+PYTHONDONTWRITEBYTECODE=1 "$TIMEOUT_BIN" --foreground -k 3s 150s \
     /usr/bin/prlimit --core=0 --as=8589934592 -- \
     "${SANDBOX_BWRAP[@]}" \
     --setenv PYTHONDONTWRITEBYTECODE 1 \

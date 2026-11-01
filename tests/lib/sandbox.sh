@@ -8,10 +8,22 @@ SOMA_TEST_OUTPUT_ROOT="$SOMA_TEST_ROOT/_ref/tmp"
 # Read-only binds that sandbox_bind_binary prepared for the next sandbox_build_bwrap.
 SANDBOX_BINARY_BINDS=()
 
+# Ubuntu 26.04 links timeout, env and the rest of coreutils to uutils, a multi-call binary whose start costs about 2 ms
+# more than GNU's; scripts that wrap every tmux call pay it per call. Prefer the GNU builds the gnu-coreutils package
+# installs under a gnu- prefix, else the plain names. Kept as if-statements so sourcing never returns non-zero.
+TIMEOUT_BIN=/usr/bin/timeout
+if [[ -x /usr/bin/gnutimeout ]]; then
+    TIMEOUT_BIN=/usr/bin/gnutimeout
+fi
+ENV_BIN=/usr/bin/env
+if [[ -x /usr/bin/gnuenv ]]; then
+    ENV_BIN=/usr/bin/gnuenv
+fi
+
 sandbox_require_tools() {
     local command
 
-    for command in /usr/bin/bwrap /usr/bin/prlimit /usr/bin/timeout; do
+    for command in /usr/bin/bwrap /usr/bin/prlimit "$TIMEOUT_BIN"; do
         if [[ ! -x $command ]]; then
             printf 'ERROR missing required command: %s\n' "$command" >&2
             return 2

@@ -14,6 +14,7 @@ OUTPUT_ROOT = REPO_ROOT / "_ref/tmp"
 VERIFY = REPO_ROOT / "tests/verify.sh"
 WRITEBACK_CHECK = REPO_ROOT / "tests/lib/check-writeback.py"
 PRUNE_TARGET = REPO_ROOT / "tests/lib/prune-target.py"
+SANDBOX = REPO_ROOT / "tests/lib/sandbox.sh"
 BINARY_A = b"#!/usr/bin/env bash\nprintf 'A\\n'\n"
 BINARY_B = b"#!/usr/bin/env bash\nprintf 'B\\n'\n"
 
@@ -39,6 +40,7 @@ class VerifySnapshotTest(unittest.TestCase):
         shutil.copy2(VERIFY, project / "tests/verify.sh")
         shutil.copy2(WRITEBACK_CHECK, project / "tests/lib/check-writeback.py")
         shutil.copy2(PRUNE_TARGET, project / "tests/lib/prune-target.py")
+        shutil.copy2(SANDBOX, project / "tests/lib/sandbox.sh")
         (source / "tmux.c").write_text("mock source\n")
         noop_test = (
             "import unittest\n\n"

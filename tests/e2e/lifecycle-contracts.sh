@@ -23,7 +23,7 @@ binary=$(sandbox_resolve_binary "$binary") || exit $?
 sandbox_new_run soma-lifecycle "$run_root" || exit $?
 sandbox_build_bwrap "$SANDBOX_RUN_ROOT" "$library_path"
 
-/usr/bin/timeout --foreground -k 2s 28s \
+"$TIMEOUT_BIN" --foreground -k 2s 28s \
     /usr/bin/prlimit --core=0 --as=8589934592 -- \
     "${SANDBOX_BWRAP[@]}" \
     --chdir "$SOMA_TEST_ROOT" \

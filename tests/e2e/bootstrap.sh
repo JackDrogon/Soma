@@ -91,8 +91,8 @@ cc=$(command -v cc) || {
 }
 trace compile-start "cc=$cc"
 set +e
-TMPDIR="$SANDBOX_RUN_ROOT/tmp" /usr/bin/timeout --foreground -k 1s 10s \
-    /usr/bin/env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
+TMPDIR="$SANDBOX_RUN_ROOT/tmp" "$TIMEOUT_BIN" --foreground -k 1s 10s \
+    "$ENV_BIN" -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
     /usr/bin/prlimit --core=0 -- \
     "$cc" -std=c11 -Wall -Wextra -Werror -O2 \
     "$SOMA_TEST_ROOT/tests/fixtures/bootstrap_probe.c" \
@@ -100,8 +100,8 @@ TMPDIR="$SANDBOX_RUN_ROOT/tmp" /usr/bin/timeout --foreground -k 1s 10s \
     >"$SANDBOX_RUN_ROOT/evidence/probe-compile.stdout" \
     2>"$SANDBOX_RUN_ROOT/evidence/probe-compile.stderr"
 probe_status=$?
-TMPDIR="$SANDBOX_RUN_ROOT/tmp" /usr/bin/timeout --foreground -k 1s 10s \
-    /usr/bin/env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
+TMPDIR="$SANDBOX_RUN_ROOT/tmp" "$TIMEOUT_BIN" --foreground -k 1s 10s \
+    "$ENV_BIN" -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
     /usr/bin/prlimit --core=0 -- \
     "$cc" -std=c11 -Wall -Wextra -Werror -O2 -fPIC -shared \
     "$SOMA_TEST_ROOT/tests/fixtures/bootstrap_fault.c" -ldl \
@@ -135,8 +135,8 @@ if [[ $baseline_set -eq 1 ]]; then
 fi
 trace sandbox-start
 set +e
-/usr/bin/timeout --foreground -k 2s 90s \
-    /usr/bin/env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
+"$TIMEOUT_BIN" --foreground -k 2s 90s \
+    "$ENV_BIN" -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
     /usr/bin/prlimit --core=0 --as=8589934592 -- \
     "${SANDBOX_BWRAP[@]}" \
     --chdir "$SOMA_TEST_ROOT" \

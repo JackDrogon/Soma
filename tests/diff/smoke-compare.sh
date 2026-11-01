@@ -39,12 +39,13 @@ commands=(
 
 if [[ ${1:-} == --inner ]]; then
     [[ ${TMUX_TMPDIR:-} == /tmp/work/sockets && $# == 2 ]] || exit 2
+    source "$(dirname "$SCRIPT")/../lib/sandbox.sh"
     binary=$2
     work=/tmp/work
     socket="$work/server.sock"
     timed_out=0
     tm() {
-        timeout 10 "$binary" -S "$socket" "$@"
+        "$TIMEOUT_BIN" 10 "$binary" -S "$socket" "$@"
         local status=$?
         [[ $status != 124 && $status != 137 ]] || timed_out=1
         return "$status"
@@ -118,7 +119,7 @@ for side in candidate baseline; do
     work="$run_root/$side"
     mkdir -p "$work"/{home,tmp,sockets,evidence}
     sandbox_build_bwrap "$work" ""
-    if ! timeout --foreground -k 2s 40s "${SANDBOX_BWRAP[@]}" \
+    if ! "$TIMEOUT_BIN" --foreground -k 2s 40s "${SANDBOX_BWRAP[@]}" \
         --setenv TERM xterm --setenv LC_ALL C.UTF-8 --setenv RUST_BACKTRACE 1 \
         --chdir /tmp/work -- /bin/bash "$SCRIPT" --inner "$binary" \
         >"$work/runner.log" 2>&1; then

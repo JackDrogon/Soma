@@ -69,7 +69,7 @@ cc=$(command -v cc) || {
 }
 trace compile-start "cc=$cc source=$SOMA_TEST_ROOT/tests/fixtures/process_exec_probe.c"
 set +e
-TMPDIR="$SANDBOX_RUN_ROOT/tmp" /usr/bin/timeout --foreground -k 1s 10s \
+TMPDIR="$SANDBOX_RUN_ROOT/tmp" "$TIMEOUT_BIN" --foreground -k 1s 10s \
     "$cc" -std=c11 -Wall -Wextra -Werror -O2 \
     "$SOMA_TEST_ROOT/tests/fixtures/process_exec_probe.c" \
     -o "$SANDBOX_RUN_ROOT/bin/exec-probe" \
@@ -91,7 +91,7 @@ trace compile-ready "$(cat "$SANDBOX_RUN_ROOT/evidence/probe.sha256")"
 sandbox_build_bwrap "$SANDBOX_RUN_ROOT" "$library_path"
 trace sandbox-start
 set +e
-/usr/bin/timeout --foreground -k 2s 30s \
+"$TIMEOUT_BIN" --foreground -k 2s 30s \
     /usr/bin/prlimit --core=0 --as=8589934592 -- \
     "${SANDBOX_BWRAP[@]}" \
     --chdir "$SOMA_TEST_ROOT" \

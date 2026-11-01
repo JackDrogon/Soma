@@ -68,9 +68,10 @@ sandbox_build_bwrap "$SANDBOX_RUN_ROOT" "$NCURSES_PREFIX/lib"
 set +e
 # Variables in the command are expanded by the sandbox shell, not the host.
 # shellcheck disable=SC2016
-/usr/bin/timeout --foreground -k 2s 60s \
+"$TIMEOUT_BIN" --foreground -k 2s 60s \
     /usr/bin/prlimit --core=0 --as=2147483648 -- \
     "${SANDBOX_BWRAP[@]}" \
+    --setenv TIMEOUT_BIN "$TIMEOUT_BIN" \
     --setenv PROBE_SOURCE "$PROBE_SOURCE" \
     --setenv STIMULI "$STIMULI" \
     --setenv EXPECTED_TRACE "$EXPECTED_TRACE" \
@@ -88,10 +89,10 @@ set +e
             -lncursesw -o "$probe" \
             >"$evidence/compile.stdout" 2>"$evidence/compile.stderr"
 
-        /usr/bin/timeout --foreground -k 1s 10s \
+        "$TIMEOUT_BIN" --foreground -k 1s 10s \
             "$probe" "$STIMULI" \
             >"$evidence/run1.trace" 2>"$evidence/run1.stderr"
-        /usr/bin/timeout --foreground -k 1s 10s \
+        "$TIMEOUT_BIN" --foreground -k 1s 10s \
             "$probe" "$STIMULI" \
             >"$evidence/run2.trace" 2>"$evidence/run2.stderr"
 

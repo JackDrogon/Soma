@@ -69,7 +69,7 @@ diff_entry() {
         "$DIFF_TOOL" "$candidate" "$baseline" "$run_root"
 
     local status
-    if SOMA_DIFF_WORKER="$DIFF_TOOL" /usr/bin/timeout -k 2s "$DIFF_WALL" \
+    if SOMA_DIFF_WORKER="$DIFF_TOOL" "$TIMEOUT_BIN" -k 2s "$DIFF_WALL" \
         /bin/bash "$(readlink -f "$0")" --worker "$candidate" "$baseline" "$run_root" "$group" \
         >"$run_root/runner.stdout" 2>"$run_root/runner.stderr"; then
         status=0

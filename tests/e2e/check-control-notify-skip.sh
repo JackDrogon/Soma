@@ -9,6 +9,7 @@
 # client of "two".
 
 set -u
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/sandbox.sh"
 
 binary=
 socket=
@@ -28,7 +29,7 @@ trace() {
 }
 
 tmux_cmd() {
-    /usr/bin/timeout 5s "$binary" -S "$socket" -f /dev/null "$@"
+    "$TIMEOUT_BIN" 5s "$binary" -S "$socket" -f /dev/null "$@"
 }
 
 client_pids=()
@@ -37,7 +38,7 @@ cleanup() {
     exec 3>&- 4>&-
     local pid
     for pid in "${client_pids[@]}"; do
-        /usr/bin/timeout 5s tail --pid="$pid" -f /dev/null
+        "$TIMEOUT_BIN" 5s tail --pid="$pid" -f /dev/null
     done
 }
 

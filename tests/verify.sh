@@ -3,6 +3,8 @@
 set -u
 
 SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
+# Only for TIMEOUT_BIN (the faster GNU timeout when installed).
+source "$SCRIPT_DIR/lib/sandbox.sh"
 ROOT=$(readlink -f "$SCRIPT_DIR/..")
 OUTPUT_ROOT="$ROOT/_ref/tmp"
 SOURCE="$ROOT/_ref/progress/upstream-sync/tmux-source-95c1c3d7"
@@ -166,7 +168,7 @@ done
 [[ $REPORT_ONLY == false ]] && SELECTED[writeback]=1
 
 # Step 2: check the environment the selected stages need.
-for command in /usr/bin/python3 /usr/bin/sha256sum /usr/bin/timeout cargo just; do
+for command in /usr/bin/python3 /usr/bin/sha256sum "$TIMEOUT_BIN" cargo just; do
     if ! command -v "$command" >/dev/null 2>&1; then
         die "missing required command: $command"
     fi
@@ -216,7 +218,7 @@ if [[ $REPORT_ONLY == false ]]; then
     # stage: it decides nothing about the tree under test; an error means the tool cannot do its job.
     prune_log="$RUN_ROOT/logs/prune-target.log"
     [[ -e $prune_log ]] && mv -- "$prune_log" "$prune_log.prev-$(date +%s%N)"
-    /usr/bin/timeout --foreground -k 2s 60s /usr/bin/python3 "$ROOT/tests/lib/prune-target.py" "$TARGET_DIR" \
+    "$TIMEOUT_BIN" --foreground -k 2s 60s /usr/bin/python3 "$ROOT/tests/lib/prune-target.py" "$TARGET_DIR" \
         >"$prune_log" 2>&1 {TARGET_FD}<&- {RUN_ROOT_FD}<&- ||
         die "prune-target failed (exit $?), see $prune_log"
     printf 'PRUNE %s log=%s\n' "$(grep -E '^(OK|WARN) ' "$prune_log" | tail -1)" "$prune_log"
@@ -240,10 +242,10 @@ run_stage() {
     started_ns=$(date +%s%N)
     set +e
     if [[ $label == writeback ]]; then
-        /usr/bin/timeout --foreground -k 2s "${limit}s" "$@" >"$log" 2>&1
+        "$TIMEOUT_BIN" --foreground -k 2s "${limit}s" "$@" >"$log" 2>&1
     else
         # The writeback descriptors are for the writeback check alone; no stage inherits them.
-        /usr/bin/timeout --foreground -k 2s "${limit}s" "$@" >"$log" 2>&1 {TARGET_FD}<&- {RUN_ROOT_FD}<&-
+        "$TIMEOUT_BIN" --foreground -k 2s "${limit}s" "$@" >"$log" 2>&1 {TARGET_FD}<&- {RUN_ROOT_FD}<&-
     fi
     exit_code=$?
     ended_ns=$(date +%s%N)
@@ -312,7 +314,7 @@ if [[ $REPORT_ONLY == false ]]; then
         fi
         selected tool-tests && run_stage tool-tests 60 /bin/bash -c '
             for suite in "$@"; do
-                env PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest discover -s "$suite" -p "test_*.py" || exit
+                PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest discover -s "$suite" -p "test_*.py" || exit
             done' tool-tests "$ROOT/tests/source" "$ROOT/tests/lib"
         :
     ) &
