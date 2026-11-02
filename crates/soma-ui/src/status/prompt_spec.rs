@@ -1,4 +1,4 @@
-use soma_kernel::target::ResolvedTarget;
+use soma_id::resolved_target::ResolvedTarget;
 
 use crate::prompt::prompt_flags::PromptFlags;
 use crate::prompt::prompt_kind::PromptKind;

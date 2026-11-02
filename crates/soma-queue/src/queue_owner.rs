@@ -1,4 +1,4 @@
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
 
 /// Identifies a command queue without borrowing its storage.
 /// Global work and each client's work have distinct queues under one role root.

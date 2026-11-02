@@ -1,9 +1,9 @@
 //! The bindings the queue runs commands and owner continuations through.
 
 use soma_client::file::client_file::ClientFileEvent;
-use soma_kernel::error::Result;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::queue_item::{QueueFlow, QueueItemId};
+use soma_error::error::Result;
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::{QueueFlow, QueueItemId};
 use soma_language::command::Command;
 use soma_language::command_id::CommandId;
 use soma_queue::continuation::Continuation;

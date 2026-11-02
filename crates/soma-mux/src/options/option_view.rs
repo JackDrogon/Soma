@@ -2,15 +2,15 @@ use std::fmt;
 use std::rc::Rc;
 
 use bstr::BString;
+use soma_cell::cell::GRID_DEFAULT_CELL;
+use soma_cell::style::{Style, StyleLinks};
+use soma_config::format_marker;
 use soma_config::options::option_entry::OptionEntry;
 use soma_config::options::option_name::OptionName;
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::options::schema::OptionFlags;
-use soma_kernel::cell::GRID_DEFAULT_CELL;
-use soma_kernel::format_marker;
-use soma_kernel::style::{Style, StyleLinks};
 use soma_language::cmd_list::CmdList;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_log::log_bytes::LogBytes;
 use soma_text::c_string::c_string_bytes;
 
 use super::option_views::OptionViews;
@@ -124,7 +124,7 @@ impl<'a> OptionView<'a> {
     fn option_value<R>(self, name: &[u8], read: impl FnOnce(&OptionEntry) -> R) -> R {
         self.with_entry(name, |entry| {
             let Some(entry) = entry else {
-                soma_platform::fatalx!("missing option {}", LogBytes::new(c_string_bytes(name)));
+                soma_log::fatalx!("missing option {}", LogBytes::new(c_string_bytes(name)));
             };
             read(entry)
         })
@@ -203,11 +203,7 @@ impl<'a> OptionView<'a> {
             } => (value, colour_only),
         };
 
-        soma_platform::log_debug!(
-            "options_string_to_style: {} is '{}'",
-            LogBytes::new(name),
-            LogBytes::new(&value)
-        );
+        soma_log::log_debug!("options_string_to_style: {} is '{}'", LogBytes::new(name), LogBytes::new(&value));
         let cacheable = !format_marker::has_format(&value);
         let expanded = if cacheable { value } else { expand(value) };
         let mut style = Style::from(GRID_DEFAULT_CELL);
@@ -262,12 +258,12 @@ impl<'a> OptionView<'a> {
 mod tests {
     use std::rc::Rc;
 
+    use soma_cell::geometry::Size;
     use soma_config::options::option_def::OptionDef;
     use soma_config::options::schema::OptionKind;
-    use soma_kernel::geometry::Size;
-    use soma_kernel::model_key::{PaneKey, WindowKey};
-    use soma_kernel::mux_id;
-    use soma_kernel::pane_id::PaneId;
+    use soma_id::model_key::{PaneKey, WindowKey};
+    use soma_id::mux_id;
+    use soma_id::pane_id::PaneId;
 
     use super::*;
     use crate::mux_borrow::MuxBorrow;
@@ -315,8 +311,8 @@ mod tests {
 
     #[test]
     fn styles_without_uncached_formats_do_not_invoke_expansion() {
+        use soma_colour::colour::{AnsiColour, Colour};
         use soma_config::options::option_def::OptionDef;
-        use soma_kernel::colour::colour::{AnsiColour, Colour};
 
         let fixture = MuxFixture::bare();
         {
@@ -372,7 +368,7 @@ mod tests {
 
     #[test]
     fn format_styles_expand_once_per_read_outside_the_option_borrow_and_never_cache() {
-        use soma_kernel::colour::colour::{AnsiColour, Colour};
+        use soma_colour::colour::{AnsiColour, Colour};
 
         let fixture = MuxFixture::bare();
         let globals = fixture

@@ -1,7 +1,7 @@
+use soma_cell::geometry::Size;
 use soma_config::options::option_store::OptionStore;
 use soma_config::options::schema::OptionScope;
-use soma_kernel::geometry::Size;
-use soma_kernel::model_key::{SessionKey, WindowKey};
+use soma_id::model_key::{SessionKey, WindowKey};
 
 use crate::test_fixtures::UiFixture;
 

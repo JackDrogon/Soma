@@ -1,4 +1,4 @@
-use soma_kernel::cell::Cell;
+use soma_cell::cell::Cell;
 
 /// The cell printed text takes its attributes from, and the character-set
 /// state (tmux `struct input_cell`).

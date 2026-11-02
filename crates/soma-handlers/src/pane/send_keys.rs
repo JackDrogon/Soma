@@ -1,5 +1,6 @@
 use std::{ptr, str};
 
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_view::ClientView;
 use soma_command::args::args::number_and_expand;
 use soma_command::command_borrow::CommandBorrow;
@@ -9,19 +10,18 @@ use soma_command::target::find_state::FindState;
 use soma_config::key_bindings::key_table_ref::KeyTableRef;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::input::parser::pane::input_reset_pane;
+use soma_error::error::{ClientError, CommandError, Error, NumberArgument, Result, UiError};
+use soma_id::model_key::PaneKey;
+use soma_id::queue_item::{QueueFlow, QueueItemId};
 use soma_interaction::key_dispatch::{key_bindings_dispatch, server_client_handle_key};
 use soma_interaction::mode::dispatch;
 use soma_interaction::pane_input::{PaneKeyInput, send_key};
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{ClientError, CommandError, Error, NumberArgument, Result, UiError};
-use soma_kernel::key::key::{Key, KeyModifiers};
-use soma_kernel::key_event::KeyEvent;
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::queue_item::{QueueFlow, QueueItemId};
+use soma_key::key::{Key, KeyModifiers};
+use soma_key::key_event::KeyEvent;
 use soma_language::args::Args;
 use soma_language::catalogue::pane::CMD_SEND_PREFIX_ENTRY;
 use soma_language::command::Command;
-use soma_platform::text_diagnostics::WidthTableExt;
+use soma_log::text_diagnostics::WidthTableExt;
 use soma_text::c_string::c_string_bytes;
 use soma_text::utf8::utf8_char::Utf8DecodeStatus;
 use soma_ui::mode::descriptor::ModeCommandArgs;
@@ -435,16 +435,16 @@ mod tests {
         use std::rc::Rc;
         use std::time::Duration;
 
+        use soma_cell::geometry::Size;
+        use soma_colour::colour::Colour;
         use soma_command::{parser, queue};
         use soma_emulator::input;
         use soma_emulator::input::parser::input_parser::InputOwner;
         use soma_emulator::keys::{UnencodableKey, input_key_build};
         use soma_emulator::screen::screen::ScreenMode;
-        use soma_kernel::colour::colour::Colour;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::model_key;
-        use soma_kernel::model_key::ClientKey;
-        use soma_kernel::mouse::MouseEvent;
+        use soma_id::model_key;
+        use soma_id::model_key::ClientKey;
+        use soma_key::mouse::MouseEvent;
         use soma_queue::{queue_item_batch, queue_state};
         use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
         use soma_server::{pane_create, session_links};
@@ -502,8 +502,8 @@ mod tests {
             let client = clients::register_test_client_with_flags_and_session(core, name, flags, Some(session));
             let [status, message] = [(); 2].map(|()| {
                 core.mux_borrow()
-                    .deadlines()
-                    .new_deadline_order()
+                    .ranks()
+                    .next()
             });
             core.ui_borrow()
                 .with_client_view_mut(client, |view| {
@@ -936,7 +936,7 @@ mod tests {
         async fn synchronization_preserves_per_pane_bytes_and_the_eligible_target_set() {
             use std::result::Result as NumberResult;
 
-            use soma_kernel::error::NumberRefusal;
+            use soma_error::error::NumberRefusal;
             use soma_mux::layout::layout_arguments::LayoutArguments;
             use soma_mux::layout::layout_tree::{allocate_tiled_split, parse_tiled_split};
             use soma_mux::spawn::flags::SpawnFlags;

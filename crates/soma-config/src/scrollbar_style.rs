@@ -1,6 +1,6 @@
 use bstr::BString;
-use soma_kernel::style::Style;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
+use soma_cell::style::Style;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_text::utf8::utf8_char::Utf8Char;
 
 use crate::options::option_entry::OptionEntry;
@@ -25,7 +25,7 @@ pub fn scrollbar_style_source(
     characters: &LoggedCharacterTable,
 ) -> ScrollbarStyleSource {
     let Some(entry) = entry else {
-        soma_platform::fatalx!("missing pane-scrollbars-style");
+        soma_log::fatalx!("missing pane-scrollbars-style");
     };
     let definition = entry
         .definition()

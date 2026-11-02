@@ -1,9 +1,8 @@
-use soma_kernel::target::{FindFlags, TargetKind};
-
 use super::usage::CMD_TARGET_SESSION_USAGE;
 use crate::argument_parse_spec::ArgumentParseSpec;
 use crate::command_id::CommandId;
 use crate::command_spec::{CmdEntryFlags, CommandSpec, CommandTargetSpec};
+use crate::target::{FindFlags, TargetKind};
 
 /// Defines `attach-session` attachment flags; the handler resolves its session rather than the queue.
 pub static CMD_ATTACH_SESSION_ENTRY: CommandSpec = CommandSpec {

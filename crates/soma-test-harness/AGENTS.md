@@ -17,4 +17,4 @@
 - 只能作为 `dev-dependencies` 使用，不进产品二进制；工具不认识领域概念，也不依赖 Soma 的事件运行时。
 - 库不能替进程选分配器，不在本 crate 声明 `#[global_allocator]`；声明由使用陷阱或分配计数的测试二进制负责，见 README 示例。
 - `ChildTest` 的单元测试在本 crate；分配器与 fork 工具的组合用例在使用方，现有对照用例位于
-  `crates/soma-process/src/pipe_pane_spawn_data.rs` 与 `crates/soma-process/src/pane/pane_spawn_data.rs`（仓库根相对路径）。
+  `crates/soma-child/src/pipe_spawn.rs` 与 `crates/soma-child/src/pty_spawn.rs`（仓库根相对路径）。

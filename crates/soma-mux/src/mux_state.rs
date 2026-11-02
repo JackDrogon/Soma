@@ -1,27 +1,36 @@
 use std::cell::{Cell, Ref, RefCell};
 
-use soma_kernel::model_key::{PaneKey, SessionKey, WinLinkKey};
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::{PaneKey, SessionKey, WinLinkKey};
+use soma_id::resolved_target::ResolvedTarget;
 
 use crate::alerts::AlertState;
 use crate::marked_target::MarkedTarget;
 use crate::model_registry::ModelRegistry;
+use crate::mux_timer::MuxTimerTable;
 
-/// Role-owned mux models, non-retaining marked target and alert scheduling, with independent borrow scopes.
+/// Role-owned mux models, non-retaining marked target, alert scheduling and the model's timers, with independent
+/// borrow scopes.
 pub struct MuxState {
     registry: RefCell<ModelRegistry>,
     marked: Cell<MarkedTarget>,
     alerts: AlertState,
+    timers: MuxTimerTable,
 }
 
 impl MuxState {
-    /// Creates role-local empty models, the zero-initialized mark and alert scheduling without borrowing.
+    /// Creates role-local empty models, the zero-initialized mark, alert scheduling and an empty timer table.
     pub fn new() -> Self {
         Self {
             registry: RefCell::new(ModelRegistry::new()),
             marked: Cell::new(MarkedTarget::EMPTY),
             alerts: AlertState::default(),
+            timers: MuxTimerTable::default(),
         }
+    }
+
+    /// The timers of sessions, windows, panes and the alert queue.
+    pub fn timers(&self) -> &MuxTimerTable {
+        &self.timers
     }
 
     /// Lends the model cell so joint operations can acquire and release stores in order.

@@ -1,6 +1,7 @@
 # soma-format
 
-`#{...}` 格式展开、`#[...]` 样式绘制与宽度裁剪，以及跨展开存活的 format job 缓存（上游 `format.c`、`format-draw.c`）。
+`#{...}` 格式展开、`#[...]` 样式文本的宽度裁剪，以及跨展开存活的 format job 缓存（上游 `format.c` 与
+`format-draw.c` 的宽度部分；绘制在 `soma-ui`）。
 
 ## 文件布局
 
@@ -16,7 +17,7 @@
 | `pane_styles.rs` | pane 默认颜色与样式规则 |
 | `jobs/` | format job：缓存身份、任务与 registry、角色本地存储、展开中的任务调度 |
 | `format_start_request.rs`、`format_start_state.rs` | 待启动 job 的请求与 FIFO |
-| `draw/` | 样式绘制与 mouse range；列宽与左右裁剪 |
+| `width.rs` | 带 `#[...]` 样式文本的列宽、左右裁剪，以及与绘制共用的 `#` 转义扫描（绘制本身在 `soma-ui::format_draw`） |
 | `syntax.rs`、`quoting.rs` | 格式语法扫描；shell 与样式 quoting |
 | `time.rs`、`pretty_time.rs` | 本地时间、ctime 与相对时间 |
 | `fuzzy.rs`、`regsub.rs` | 模糊匹配；按字节的正则替换 |

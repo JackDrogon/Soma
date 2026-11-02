@@ -34,9 +34,9 @@ mod tests {
 
     #[test]
     fn moving_floating_pane_redraws_damage_without_untouched_rows() {
+        use soma_cell::geometry::Rect;
         use soma_emulator::input::parser::input_parser::InputOwner;
         use soma_emulator::pane_screens;
-        use soma_kernel::geometry::Rect;
         use soma_mux::layout::layout_tree;
         use soma_mux::window::layout_types::LayoutGeometry;
         use soma_mux::window::windows::Windows;
@@ -152,7 +152,7 @@ mod tests {
     }
 
     mod scrollbar {
-        use soma_kernel::client_flags::ClientFlags;
+        use soma_client::client_flags::ClientFlags;
         use soma_mux::mux_effects::MuxEffects;
         use soma_mux::window::panes::Panes;
 
@@ -165,7 +165,6 @@ mod tests {
 
             use soma_mux::window::appearance::{ScrollbarMode, ScrollbarPosition};
             use soma_runtime::runtime_startup;
-            use tokio::time;
 
             use crate::mux_effects;
             let runtime = runtime_startup::build_current_thread().unwrap();
@@ -204,16 +203,18 @@ mod tests {
                     1 | 4 => Panes::new(mux).hide_scrollbar(pane, &mut fx),
                     3 => {
                         Panes::new(mux).start_scrollbar_timer(pane);
-                        let now = time::Instant::now() + Duration::from_secs(60);
-                        let deadlines = server
+                        let now = mux
+                            .timers()
+                            .now()
+                            + Duration::from_secs(60);
+                        let records = server
                             .mux()
-                            .deadlines();
-                        let cutoff = deadlines
-                            .records()
+                            .timers()
+                            .records();
+                        let cutoff = records
                             .borrow()
                             .revision_cutoff();
-                        let due = deadlines
-                            .records()
+                        let due = records
                             .borrow_mut()
                             .pop_due(now, cutoff)
                             .unwrap();
@@ -245,9 +246,9 @@ mod tests {
         /// Only links with alert changes refresh their containing session; visits survive every pass.
         #[test]
         fn clearing_alerts_refreshes_only_changed_sessions_in_link_order() {
-            use soma_kernel::client_flags::ClientFlags;
-            use soma_kernel::geometry::Size;
-            use soma_kernel::invalidation::Invalidation;
+            use soma_cell::geometry::Size;
+            use soma_client::client_flags::ClientFlags;
+            use soma_emulator::invalidation::Invalidation;
             use soma_mux::alerts::{ALERT_RULES, Alerts};
             use soma_mux::mux_effects::{MuxEffect, MuxEffects};
             use soma_mux::session::sessions::Sessions;
@@ -364,8 +365,8 @@ mod tests {
     }
 
     mod zoom_effects {
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::geometry::{Point, Rect, Size};
+        use soma_cell::geometry::{Point, Rect, Size};
+        use soma_client::client_flags::ClientFlags;
         use soma_mux::mux_effects::MuxEffects;
         use soma_mux::window::appearance::{ScrollbarMode, ScrollbarPosition};
         use soma_mux::window::windows::Windows;

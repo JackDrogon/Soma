@@ -14,23 +14,23 @@ use soma_config::options::option_entry::OptionEntry;
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::options::option_store::OptionStore;
 use soma_config::options::schema::{OptionFlags, OptionScope};
+use soma_error::error::{Error, Message, Result};
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::syntax::format_true;
-use soma_kernel::error::{Error, Message, Result};
-use soma_kernel::model_key::{ClientKey, SessionKey};
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::{ClientKey, SessionKey};
+use soma_id::queue_item::QueueItemId;
+use soma_id::resolved_target::ResolvedTarget;
 use soma_language::cmd_list::CmdList;
 use soma_language::cmd_parse_flags::CmdParseFlags;
+use soma_log::log_bytes::LogBytes;
+use soma_log::log_debug;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_mux::target_navigator::SessionChoice;
 use soma_parser::context::{BuildReply, BuildStep, Builder, Context as ParseContext};
 use soma_parser::grammar::{GrammarState, GrammarStep, Parser};
 use soma_parser::lexer::Source;
 use soma_parser::parse_tree::ParseTree;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log_debug;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
 use soma_queue::queue_owner::QueueOwner;
 use soma_queue::queue_state::{QueueState, QueueStateFlags};
 use soma_text::c_string::c_string_bytes;
@@ -336,7 +336,7 @@ impl<'a> Hooks<'a> {
             core.monitors()
                 .monitors(),
             core.mux()
-                .deadlines(),
+                .ranks(),
             session,
             registration,
         );
@@ -846,7 +846,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) mod queue_witnesses {
-        use soma_kernel::client_flags::ClientFlags;
+        use soma_client::client_flags::ClientFlags;
 
         use super::*;
         use crate::events_borrow::EventsBorrow;
@@ -855,7 +855,7 @@ pub(crate) mod tests {
             use soma_client::client_view::ClientView;
             use soma_config::options::option_def::OptionDef;
             use soma_config::options::schema::OptionScope;
-            use soma_kernel::target::ResolvedTarget;
+            use soma_id::resolved_target::ResolvedTarget;
 
             use super::*;
             use crate::hooks::hook_options::HookOptionTarget;

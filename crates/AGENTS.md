@@ -22,17 +22,32 @@
 | 模型 | `soma-client` | server 侧 client 会话与文件传输 |
 | | `soma-tty` | 终端输出 |
 | | `soma-mux` | session、window、pane 与布局 |
+| | `soma-pane-io` | pane 的字节流：终端与 pipe-pane 的 endpoint、入口缓冲里各消费者的偏移、待发的尺寸变化 |
+| | `soma-pane-process` | pane 背后的程序：身份与退出状态（纯数据，不依赖 runtime） |
 | | `soma-emulator` | 终端输入解析与屏幕 |
+| | `soma-grid` | grid 存储、历史与超链接仓库 |
 | 数据与语言 | `soma-queue` | 命令队列的状态机数据 |
 | | `soma-parser` | 命令解析机器 |
 | | `soma-config` | 选项、按键表与 `codepoint-widths` |
 | | `soma-language` | 纯命令语言：参数、命令规格与身份、命令树 |
-| | `soma-process` | 子进程、PTY 与 job |
+| | `soma-job` | 后台 shell 命令：job 表、输出传输与背压、结束报告 |
 | | `soma-buffer` | paste buffer |
-| | `soma-deadline` | 角色定时器的领域 owner 与到期动作 |
-| 共享内核 | `soma-kernel` | 跨上下文的纯值：几何、错误、样式、按键、typed key |
-| | `soma-platform` | OS 适配、BSD compat、日志 |
+| 共享值 | `soma-sort` | 排序选择器、比较值与 glibc 一致的稳定排序 |
+| | `soma-version` | 固定的上游版本字节 |
+| | `soma-cell` | 屏幕上的格子：位置、内容与样式 |
+| | `soma-colour` | 颜色值、调色板与 theme |
+| | `soma-key` | 按键码与名字、鼠标、按键事件 |
+| | `soma-char` | key 与 grid 共用的字符身份与 UTF-8 算法 |
+| | `soma-environ` | 环境变量集合 |
+| | `soma-id` | typed key 与公开 ID |
+| | `soma-error` | 用户可见错误与固定措辞 |
+| | `soma-log` | 进程日志、fatal 与日志用的文本诊断 |
+| | `soma-json` | tmux 读写的受限 JSON |
+| | `soma-platform` | OS 适配与 BSD compat |
+| | `soma-child` | 子进程：fork 前准备、在终端/socket/pipe 上启动、回收与发信号；pid 一律 `u32` |
+| | `soma-proc` | 本进程的角色：启动与 daemon、信号处置、进程标题与日志开关 |
 | 基础库（不含领域词） | `soma-runtime` | Tokio 之上的事件与资源原语 |
+| | `soma-timer` | 定时器的纯数据记录表与同刻次序；等待由 app 的 driver 统一做 |
 | | `soma-tmux-transport` | tmux 私有协议的传输，只有两端依赖 |
 | | `soma-tmux-ipc` | tmux 私有协议的无状态规则 |
 | | `soma-terminfo` | terminfo 查找与参数展开 |

@@ -1,14 +1,14 @@
 use bstr::{BString, ByteSlice};
-use soma_emulator::grid::grid::Grid;
-use soma_emulator::grid::grid_reader::GridReader;
+use soma_cell::cell::{Cell, CellFlags};
+use soma_cell::geometry::Point;
+use soma_config::option_choices::ModeKeys;
 use soma_emulator::screen::screen::Screen;
 use soma_emulator::screen::selection::Selection;
 use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::style_options::apply_style;
-use soma_kernel::cell::{Cell, CellFlags};
-use soma_kernel::geometry::Point;
-use soma_kernel::option_choices::ModeKeys;
+use soma_grid::grid::Grid;
+use soma_grid::grid_reader::GridReader;
 
 use super::copy_cursor::{CopyCursor, window_copy_update_cursor_ctx};
 use super::copy_mode_state::CopyModeState;
@@ -846,10 +846,10 @@ pub fn window_copy_clear_selection_ctx(context: &mut ModeCtx<'_>) {
 #[cfg(test)]
 mod tests {
     use soma_config::options::option_owner::OptionOwner;
-    use soma_emulator::grid::line::LineFlags;
+    use soma_grid::line::LineFlags;
     #[test]
     fn word_unit_switch_expands_existing_and_stopped_selections() {
-        use soma_kernel::cell::Cell;
+        use soma_cell::cell::Cell;
 
         use super::super::test_fixtures;
         use super::{CopyCursorDrag, CopySelectionUnit, ModeKeys, Point, Selection};
@@ -939,10 +939,10 @@ mod tests {
     use crate::test_fixtures::standalone_grid;
 
     mod mouse_mode_target {
-        use soma_kernel::mouse::MouseEvent;
-        use soma_kernel::mux_id::WindowId;
-        use soma_kernel::pane_id::PaneId;
-        use soma_kernel::target::ResolvedTarget;
+        use soma_id::mux_id::WindowId;
+        use soma_id::pane_id::PaneId;
+        use soma_id::resolved_target::ResolvedTarget;
+        use soma_key::mouse::MouseEvent;
 
         use crate::test_fixtures::PaneFixture;
 

@@ -1,13 +1,13 @@
+use soma_cell::cell::Cell;
+use soma_colour::colour::Colour;
 use soma_config::options::option_def::OptionDef;
-use soma_emulator::grid::grid::Grid;
 use soma_emulator::input::parser::input_parser::InputOwner;
 use soma_emulator::input::parser::input_parser_handle::InputParserHandle;
 use soma_emulator::input::parser::pane::input_parse_screen;
 use soma_emulator::screen::screen::Screen;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
 use soma_emulator::screen_write::target::WriterTarget;
-use soma_kernel::cell::Cell;
-use soma_kernel::colour::colour::Colour;
+use soma_grid::grid::Grid;
 use soma_text::utf8::utf8_char::Utf8Char;
 
 use super::copy_mode_state::CopyModeState;

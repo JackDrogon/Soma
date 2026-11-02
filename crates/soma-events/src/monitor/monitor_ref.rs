@@ -6,24 +6,22 @@
 use std::time::Duration;
 
 use bstr::{BStr, BString, ByteSlice};
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
 use soma_format::format_borrow::FormatBorrow;
 use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
-use soma_kernel::model_key::{ClientKey, MonitorKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::mux_id::WindowId;
-use soma_kernel::pane_id::PaneId;
+use soma_id::model_key::{ClientKey, MonitorKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::mux_id::WindowId;
+use soma_id::pane_id::PaneId;
+use soma_log::log_debug;
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::session::sessions::Sessions;
-use soma_platform::log_debug;
 use soma_text::c_string::c_string_bytes;
-use tokio::time::Instant;
 
 use super::monitor_borrow::MonitorBorrow;
 use super::monitor_item::{MonitorItem, MonitorObservation};
 use super::monitor_set::{MonitorRecipient, MonitorSet};
 use super::monitor_targets::{MonitorTargetKey, MonitorTargets};
+use super::monitor_timer::MonitorTimer;
 use super::subscription::{MonitorNotifyFlags, MonitorSubscription, MonitorTargetKind};
 
 /// A keyed monitor view; reports never retain a borrow of its registered set.
@@ -167,9 +165,8 @@ impl<'a> MonitorRef<'a> {
         });
         if empty == Some(true) {
             self.borrow
-                .mux()
-                .deadlines()
-                .disarm(DeadlineOwner::Monitor(self.key), DeadlineKind::MonitorSubscriptions);
+                .timers()
+                .disarm(self.key, MonitorTimer::Subscriptions);
         }
     }
 
@@ -178,9 +175,8 @@ impl<'a> MonitorRef<'a> {
     /// An already removed key is inert; releasing retained targets may re-enter the registry.
     pub fn remove(self) {
         self.borrow
-            .mux()
-            .deadlines()
-            .remove_owner(DeadlineOwner::Monitor(self.key));
+            .timers()
+            .remove_owner(self.key);
         // Releasing retained targets may re-enter the registry.
         let records = self
             .borrow
@@ -288,18 +284,16 @@ impl<'a> MonitorRef<'a> {
     /// Arms the one-second timer from `monitor_add()`/`monitor_timer()` only if not already armed.
     /// Removed sets are inert; the stable dispatch rank survives disarm/rearm. Requires an entered timer runtime.
     fn arm(self) {
-        let deadlines = self
+        let timers = self
             .borrow
-            .mux()
-            .deadlines();
-        let owner = DeadlineOwner::Monitor(self.key);
-        if deadlines.is_armed(owner, DeadlineKind::MonitorSubscriptions) {
+            .timers();
+        if timers.is_armed(self.key, MonitorTimer::Subscriptions) {
             return;
         }
         let Some(order) = self.with(|monitor| monitor.deadline_order()) else {
             return;
         };
-        deadlines.arm(owner, DeadlineKind::MonitorSubscriptions, order, Instant::now() + Duration::from_secs(1));
+        timers.arm(self.key, MonitorTimer::Subscriptions, order, timers.now() + Duration::from_secs(1));
     }
 
     /// Borrows this registered set for a non-reentrant state change; a stale key yields `None`.
@@ -786,8 +780,8 @@ fn live_pane(mux: MuxBorrow<'_>, key: PaneKey) -> Option<(u32, WindowKey)> {
     mux.with_registry_and_pane_process(|registry, processes| {
         let pane = registry.pane(key)?;
         let endpoint = processes
+            .streams()
             .get(key)?
-            .io()
             .endpoint()?;
         endpoint.descriptor()?;
         let window = pane.window_key()?;
@@ -807,9 +801,7 @@ mod tests {
         use soma_mux::session::sessions::Sessions;
         use soma_runtime::runtime_startup::build_current_thread;
 
-        use super::{
-            DeadlineKind, DeadlineOwner, MonitorNotifyFlags, MonitorRef, MonitorSet, MonitorTargetKind,
-        };
+        use super::{MonitorNotifyFlags, MonitorRef, MonitorSet, MonitorTargetKind, MonitorTimer};
         use crate::test_fixtures::{EventsFixture, hook_key, register_session};
 
         // Given
@@ -833,7 +825,7 @@ mod tests {
                 .borrow()
                 .monitors()
                 .monitors(),
-            mux.deadlines(),
+            mux.ranks(),
             Some(session),
             hook_key(),
         );
@@ -858,10 +850,11 @@ mod tests {
                 .take_reclaimable_session(session)
                 .is_none()
         );
-        assert!(
-            mux.deadlines()
-                .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
-        );
+        let timers = fixture
+            .borrow()
+            .monitors()
+            .timers();
+        assert!(timers.is_armed(key, MonitorTimer::Subscriptions));
 
         // When
         monitor.remove();
@@ -885,10 +878,7 @@ mod tests {
                 .with(|_| ())
                 .is_none()
         );
-        assert!(
-            !mux.deadlines()
-                .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
-        );
+        assert!(!timers.is_armed(key, MonitorTimer::Subscriptions));
         monitor.remove();
         assert!(mux.with_registry(|models| {
             models
@@ -901,13 +891,13 @@ mod tests {
         use std::cell::RefCell;
 
         use bstr::BString;
-        use soma_kernel::model_key::MonitorKey;
+        use soma_id::model_key::MonitorKey;
         use soma_mux::session::sessions::Sessions;
         use tokio::runtime::{Builder, Runtime};
 
         use super::super::{
-            DeadlineKind, DeadlineOwner, MonitorChange, MonitorNotifyFlags, MonitorObservation, MonitorRef,
-            MonitorSet, MonitorTargetKind,
+            MonitorChange, MonitorNotifyFlags, MonitorObservation, MonitorRef, MonitorSet, MonitorTargetKind,
+            MonitorTimer,
         };
         use crate::monitor::test_fixtures::{key, walked_names};
         use crate::test_fixtures::{EventsFixture, hook_key, install_non_command_defaults};
@@ -966,7 +956,7 @@ mod tests {
                     events
                         .borrow()
                         .mux()
-                        .deadlines(),
+                        .ranks(),
                     None,
                     hook_key(),
                 );
@@ -1262,7 +1252,7 @@ mod tests {
         /// A report may rebind a link; later subscriptions resolve it again before recording history.
         #[test]
         fn all_window_reports_recheck_a_rebound_link_before_the_next_subscription() {
-            use soma_kernel::geometry::Size;
+            use soma_cell::geometry::Size;
 
             let fixture = MonitorFixture::new();
             let events = fixture
@@ -1737,12 +1727,12 @@ mod tests {
 
         /// The deadline a set arms while it has subscriptions.
         fn subscriptions_armed(fixture: &MonitorFixture) -> bool {
-            let mux = fixture
+            fixture
                 .events
                 .borrow()
-                .mux();
-            mux.deadlines()
-                .is_armed(DeadlineOwner::Monitor(fixture.key), DeadlineKind::MonitorSubscriptions)
+                .monitors()
+                .timers()
+                .is_armed(fixture.key, MonitorTimer::Subscriptions)
         }
 
         /// Given a registered set, when subscriptions are replaced and re-added, then one timer retains its rank.
@@ -1755,8 +1745,8 @@ mod tests {
             let revision = fixture
                 .events
                 .borrow()
-                .mux()
-                .deadlines()
+                .monitors()
+                .timers()
                 .records()
                 .borrow()
                 .revision_cutoff();
@@ -1767,8 +1757,8 @@ mod tests {
                 fixture
                     .events
                     .borrow()
-                    .mux()
-                    .deadlines()
+                    .monitors()
+                    .timers()
                     .records()
                     .borrow()
                     .revision_cutoff(),

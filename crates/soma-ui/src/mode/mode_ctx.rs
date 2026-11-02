@@ -2,9 +2,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_kernel::model_key::{PaneKey, WindowKey};
-use soma_kernel::root_id::RootId;
+use soma_id::model_key::{PaneKey, WindowKey};
+use soma_id::root_id::RootId;
 
 use crate::mode::id::ModeId;
 use crate::mode::kind::ModeKind;
@@ -14,6 +13,7 @@ use crate::mode::state::mode_state::ModeState;
 use crate::mode::state::mode_state_screen::ModeStateScreen;
 use crate::mode::window_mode_entry::WindowModeEntry;
 use crate::ui_borrow::UiBorrow;
+use crate::ui_timer::UiTimerOwner;
 
 /// Callback context for one mode instance, including reentrant dispatch.
 ///
@@ -81,7 +81,7 @@ impl<'a> ModeCtx<'a> {
     }
 
     /// Pairs a retained root handle with this instance's identity for deferred deadline work.
-    pub fn deadline_owner(&self) -> (RootId, DeadlineOwner) {
+    pub fn deadline_owner(&self) -> (RootId, UiTimerOwner) {
         (
             self.input
                 .root(),
@@ -220,7 +220,7 @@ pub mod test_hooks {
 
 #[cfg(test)]
 mod tests {
-    use soma_deadline::deadline_owner::ModeInstance;
+    use soma_id::mode_instance::ModeInstance;
 
     use super::*;
 

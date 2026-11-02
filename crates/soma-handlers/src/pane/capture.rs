@@ -2,26 +2,26 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::{mem, ptr};
 
+use soma_cell::cell::{CellFlags, GRID_DEFAULT_CELL};
+use soma_client::client_flags::ClientFlags;
 use soma_client::file::client_files::{ClientFiles, FileOutput};
+use soma_colour::colour::Colour;
 use soma_command::args::args::number_and_expand;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_control::control_clients::ControlClients;
-use soma_emulator::grid::grid::{Grid, GridStringFlags};
-use soma_emulator::grid::line::LineFlags;
 use soma_emulator::screen::screen::Screen;
-use soma_kernel::cell::{CellFlags, GRID_DEFAULT_CELL};
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::error::{ClientError, EmulatorError, Error, Result, UiError};
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::queue_item::QueueFlow;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_error::error::{ClientError, EmulatorError, Error, Result, UiError};
+use soma_grid::grid::{Grid, GridStringFlags};
+use soma_grid::line::LineFlags;
+use soma_id::model_key::PaneKey;
+use soma_id::queue_item::QueueFlow;
 use soma_language::args::Args;
 use soma_language::catalogue::pane::CMD_CLEAR_HISTORY_ENTRY;
 use soma_language::command::Command;
-use soma_platform::bytes::built_bytes;
-use soma_platform::text_diagnostics::WidthTableExt;
+use soma_log::text_diagnostics::WidthTableExt;
 use soma_server::pane_mode;
 use soma_server::server_actions::ServerActions;
 use soma_text::vis::VisFlags;
@@ -354,7 +354,7 @@ fn capture_history_lines(
         let line = if hyperlinks {
             capture_hyperlinks(grid, screen, row, &mut links)
         } else {
-            grid.string_cells(0, row, width, Some(&mut last_cell), flags, Some(screen))
+            grid.string_cells(0, row, width, Some(&mut last_cell), flags, screen.hyperlinks())
         };
         if hyperlinks && line.is_empty() {
             continue;
@@ -600,7 +600,7 @@ mod tests {
     }
 
     mod screen_data {
-        use soma_emulator::grid::grid::GridFlags;
+        use soma_grid::grid::GridFlags;
 
         use super::*;
         use crate::test_fixtures::root::PaneFixture;

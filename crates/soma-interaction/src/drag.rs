@@ -1,11 +1,11 @@
+use soma_cell::border::PaneBorderLines;
+use soma_cell::geometry::Rect;
 use soma_client::client_view::ClientView;
 use soma_command::command_borrow::CommandBorrow;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::border::PaneBorderLines;
-use soma_kernel::geometry::Rect;
-use soma_kernel::model_key::{ClientKey, LayoutNodeKey, PaneKey, WinLinkKey, WindowKey};
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::pane_id::PaneId;
+use soma_id::model_key::{ClientKey, LayoutNodeKey, PaneKey, WinLinkKey, WindowKey};
+use soma_id::pane_id::PaneId;
+use soma_key::mouse::MouseEvent;
 use soma_mux::mux_effects as soma_mux_mux_effects;
 use soma_mux::window::MIN_PANE_SIZE;
 use soma_mux::window::appearance::ScrollbarPosition;
@@ -65,7 +65,7 @@ pub fn dispatch(command: CommandBorrow<'_>, action: DragAction, client: ClientKe
 /// Moves a drag target by viewport/status-adjusted mouse deltas, fixes panes, and redraws borders.
 /// A lost mouse target clears the client's drag callback; unchanged coordinates do nothing.
 pub fn cmd_join_pane_mouse_move(command: CommandBorrow<'_>, client: ClientKey, mouse: &MouseEvent) {
-    use soma_kernel::geometry::Rect;
+    use soma_cell::geometry::Rect;
     let mux = command.mux();
     let target = mux.with_registry(|registry| {
         registry
@@ -152,7 +152,7 @@ pub fn cmd_join_pane_mouse_move(command: CommandBorrow<'_>, client: ClientKey, m
 /// # Panics
 /// The drag client must remain registered; a surviving floating pane must have a live window/cell.
 pub fn cmd_split_window_mouse_resize(command: CommandBorrow<'_>, client: ClientKey, mouse: &MouseEvent) {
-    use soma_kernel::geometry::Rect;
+    use soma_cell::geometry::Rect;
     // Step 1: an unset drag pane is silent; a lost or tiled target clears the drag callback.
     let mux = command.mux();
     let clients = command.clients();
@@ -623,7 +623,7 @@ fn assign_i32(value: i64) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::geometry::Point;
+    use soma_cell::geometry::Point;
 
     use super::*;
     use crate::test_fixtures::root::clients::register_test_client;
@@ -661,7 +661,7 @@ mod tests {
     }
 
     mod floating_geometry {
-        use soma_kernel::geometry::{Point, Size};
+        use soma_cell::geometry::{Point, Size};
 
         use super::*;
 

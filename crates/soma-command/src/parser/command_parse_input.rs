@@ -1,6 +1,6 @@
 use bstr::BString;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::QueueItemId;
 use soma_language::cmd_parse_flags::CmdParseFlags;
 
 use crate::target::find_state::FindState;
@@ -125,7 +125,7 @@ pub(crate) mod tests {
     use std::fs::File;
     use std::rc::Rc;
 
-    use soma_kernel::error::{Message, Result};
+    use soma_error::error::{Message, Result};
     use soma_language::arg_value::ArgValue;
     use soma_language::cmd_list::{CmdList, CmdListPrint};
     use soma_queue::queue_state::{QueueState, QueueStateFlags};
@@ -490,7 +490,7 @@ pub(crate) mod tests {
 
         use soma_config::options::option_store::OptionStore;
         use soma_config::options::table::OPTIONS_TABLE;
-        use soma_kernel::environment::environment::Environment;
+        use soma_environ::environment::Environment;
         use soma_language::arg_string::ArgString;
         use soma_test_harness::child_test;
 

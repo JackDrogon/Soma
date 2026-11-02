@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use soma_kernel::model_key::WinLinkKey;
+use soma_id::model_key::WinLinkKey;
 
 /// Session-owned links ordered by window index.
 /// Mirrors tmux's `struct winlinks` RB tree; keys refer to registry-owned links and do not pin windows.

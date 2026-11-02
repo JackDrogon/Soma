@@ -5,9 +5,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::process;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use soma_colour::colour::Colour;
 use soma_emulator::screen::default_cursor::CursorStyle;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::colour::colour::Colour;
 use soma_terminfo::tparm::Variables;
 
 use crate::client_tty::tty::Tty;
@@ -58,7 +57,7 @@ pub(super) fn tty_restore_plan(
     variables: &Variables,
     terminal: &Tty,
     clear_on_attach: bool,
-    client_flags: ClientFlags,
+    client_utf8: bool,
 ) -> Option<RestorePlan> {
     let saved_termios = terminal
         .saved_termios()
@@ -71,7 +70,7 @@ pub(super) fn tty_restore_plan(
         _ => None,
     };
     let mut controls = Vec::new();
-    if term.needs_acs(client_flags) {
+    if term.needs_acs(client_utf8) {
         push_control(&mut controls, term.string(TtyCode::TTYC_RMACS));
     }
     push_control(&mut controls, term.string(TtyCode::TTYC_SGR0));
@@ -197,7 +196,7 @@ mod tests {
                         .state()
                         .tparm_variables(),
                     true,
-                    ClientFlags::empty(),
+                    false,
                 )
             });
             // Then
@@ -217,7 +216,7 @@ mod tests {
                 "stop intent"
             );
             let tty_state = fixture.state();
-            let plan = tty_restore_plan(tty_state.tparm_variables(), &fixture.tty(), true, ClientFlags::empty())
+            let plan = tty_restore_plan(tty_state.tparm_variables(), &fixture.tty(), true, false)
                 .expect("restore plan");
             assert_eq!(plan.csr_format(), Some(b"%p1%d;%p2%d".as_slice()), "restore region");
             assert_eq!(
@@ -249,7 +248,7 @@ mod tests {
                         .state()
                         .tparm_variables(),
                     true,
-                    ClientFlags::empty(),
+                    false,
                     false,
                 );
             });
@@ -278,9 +277,8 @@ mod tests {
             let fixture = terminal(false);
             // When
             let tty_state = fixture.state();
-            let plan =
-                tty_restore_plan(tty_state.tparm_variables(), &fixture.tty(), false, ClientFlags::empty())
-                    .expect("restore plan");
+            let plan = tty_restore_plan(tty_state.tparm_variables(), &fixture.tty(), false, false)
+                .expect("restore plan");
             // Then
             let controls = plan.controls();
             assert_eq!(
@@ -304,7 +302,7 @@ mod tests {
                 .term_mut()
                 .apply(b"Dsesc@", true);
             let tty_state = fixture.state();
-            let plan = tty_restore_plan(tty_state.tparm_variables(), &fixture.tty(), true, ClientFlags::empty())
+            let plan = tty_restore_plan(tty_state.tparm_variables(), &fixture.tty(), true, false)
                 .expect("restore plan");
             assert!(
                 !plan

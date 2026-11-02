@@ -1,4 +1,4 @@
-use soma_kernel::target::{FindFlags, TargetKind};
+use soma_language::target::{FindFlags, TargetKind};
 use soma_text::c_string::c_string_bytes;
 
 /// Attachment options shared by attach-session and new-session's existing-session branch.

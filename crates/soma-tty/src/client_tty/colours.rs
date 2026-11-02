@@ -1,8 +1,8 @@
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::cell::{Cell, CellFlags};
-use soma_kernel::colour::colour::{AnsiColour, Colour, ThemeColour};
-use soma_kernel::colour::colour_palette::ColourPalette;
-use soma_kernel::colour::palette_conversions::{nearest_palette_index, palette_to_sixteen};
+use soma_cell::attributes::CellAttributes;
+use soma_cell::cell::{Cell, CellFlags};
+use soma_colour::colour::{AnsiColour, Colour, ThemeColour};
+use soma_colour::colour_palette::ColourPalette;
+use soma_colour::palette_conversions::{nearest_palette_index, palette_to_sixteen};
 
 use super::colour_writer::ColourWriter;
 use crate::term::{TermCaps, TermFlags, TtyCode};
@@ -402,7 +402,7 @@ fn write_extended_colour(
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::cell::GRID_DEFAULT_CELL;
+    use soma_cell::cell::GRID_DEFAULT_CELL;
 
     use super::*;
     use crate::term::TermCaps;

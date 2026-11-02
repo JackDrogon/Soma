@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use bstr::BString;
 use soma_command::command_borrow::CommandBorrow;
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
 use soma_language::cmd_list::CmdListPrint;
 use soma_text::c_string;
 use soma_ui::mode::customize::customize_item::{CustomizeItem, CustomizeItemKind};
@@ -227,11 +227,10 @@ mod tests {
     use std::cell::RefCell;
 
     use soma_config::options::option_owner::OptionOwner;
-    use soma_kernel::model_key::PaneKey;
+    use soma_id::model_key::PaneKey;
     use soma_language::args::Args;
     use soma_mux::target_navigator::SessionChoice;
-    use soma_process::pane::editor_file;
-    use soma_server::pane_editor;
+    use soma_server::{editor_file, pane_editor};
     use soma_ui::mode::customize::customize_item::CustomizeScope;
     use soma_ui::mode::customize::customize_owner::{CustomizeOwner, CustomizeOwnerName};
     use soma_ui::mode::customize::lifecycle::WINDOW_CUSTOMIZE_MODE;

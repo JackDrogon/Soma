@@ -11,14 +11,14 @@ use soma_config::key_bindings::key_bindings::KeyBindings;
 use soma_config::key_bindings::key_table::key_binding_order;
 use soma_config::key_bindings::key_table_ref::KeyTableRef;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::sort::{Rank, SortCriteria, SortOrder, keys_from_ranks, sort_qsort};
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::mux_state::MuxState;
 use soma_mux::options::option_views::OptionViews;
 use soma_mux::sort::{pane_sort_key, rank_keys, winlink_rank, winlink_ranks};
 use soma_slots::companion_slots::CompanionSlots;
+use soma_sort::sort::{Rank, SortCriteria, SortOrder, keys_from_ranks, sort_qsort};
 
 use crate::pane::pane_ui::PaneUi;
 use crate::pane::visible_screen::with_pane_screen;
@@ -189,12 +189,12 @@ pub fn sort_get_key_bindings(key_bindings: &KeyBindings, criteria: &SortCriteria
 #[cfg(test)]
 mod tests {
     use bstr::BString;
-    use soma_kernel::client_flags::ClientFlags;
+    use soma_client::client_flags::ClientFlags;
 
     use super::*;
 
     mod model_snapshots {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
         use soma_mux::sort::sort_get_sessions;
         use soma_mux::window::windows::Windows;
 

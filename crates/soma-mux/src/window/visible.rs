@@ -1,8 +1,8 @@
 use smallvec::{SmallVec, smallvec};
+use soma_cell::border::PaneBorderLines;
+use soma_cell::geometry::Rect;
 use soma_emulator::screen_output::clip_window_span;
-use soma_kernel::border::PaneBorderLines;
-use soma_kernel::geometry::Rect;
-use soma_kernel::model_key::PaneKey;
+use soma_id::model_key::PaneKey;
 
 use crate::mux_borrow::MuxBorrow;
 use crate::window::appearance::{ScrollbarPosition, pane_border_lines};

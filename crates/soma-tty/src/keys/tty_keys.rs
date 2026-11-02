@@ -6,16 +6,14 @@ use std::{array, time};
 
 use bstr::BString;
 use rustix::termios::{SpecialCodeIndex, Termios};
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_state::DeadlineState;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::geometry::Size;
-use soma_kernel::key::key::{C0Control, Key, KeyModifiers};
-use soma_kernel::mouse::mouse_button::{BUTTON_MASK, WHEEL_DOWN, WHEEL_UP};
-use soma_kernel::mouse::{MOUSE_PARAM_BTN_OFF, MOUSE_PARAM_POS_OFF, MouseEvent};
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::text_diagnostics::{LoggedCharacterTable, Utf8CharExt};
-use soma_platform::x11_colour::X11ColourExt;
+use soma_cell::geometry::Size;
+use soma_colour::colour::Colour;
+use soma_emulator::x11_colour::X11ColourExt;
+use soma_key::key::{C0Control, Key, KeyModifiers};
+use soma_key::mouse::mouse_button::{BUTTON_MASK, WHEEL_DOWN, WHEEL_UP};
+use soma_key::mouse::{MOUSE_PARAM_BTN_OFF, MOUSE_PARAM_POS_OFF, MouseEvent};
+use soma_log::log_bytes::LogBytes;
+use soma_log::text_diagnostics::{LoggedCharacterTable, Utf8CharExt};
 use soma_text::base64::b64_pton;
 use soma_text::c_string::c_string_bytes;
 use soma_text::number::decimal_value;
@@ -27,6 +25,7 @@ use super::parse_result::{ParseResult, Parsed, Unparsed};
 use crate::client_terminal::ClientTerminal;
 use crate::client_tty::tty::{Tty, TtyFlags};
 use crate::terminal_key_input::TerminalKeyInput;
+use crate::tty_timer::{TtyTimer, TtyTimers};
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -251,7 +250,7 @@ fn apply_window_size_report(terminal: &mut Tty, input: &[u8], client_name: &[u8]
             true
         }
         None => {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "{}: unrecognized window size sequence: {}",
                 LogBytes::new(client_name),
                 LogBytes::new(parameters),
@@ -289,7 +288,7 @@ fn tty_keys_extended_key(
     let (number, modifiers) = numbers.ok_or(Unparsed::NoMatch)?;
     let erase = erase_character(terminal.saved_termios());
     let key = extended_key(widths, characters, number, modifiers, erase).ok_or(Unparsed::NoMatch)?;
-    soma_platform::log_debug!(
+    soma_log::log_debug!(
         "{}: extended key {} is {:x} ({})",
         LogBytes::new(client_name),
         LogBytes::new(c_string_bytes(&input[..size])),
@@ -473,7 +472,7 @@ fn tty_keys_mouse(
         value,
     } = report;
     let encoding = if input[2] == b'<' { " (SGR)" } else { "" };
-    soma_platform::log_debug!(
+    soma_log::log_debug!(
         "{}: mouse input{encoding}: {}",
         LogBytes::new(client_name),
         LogBytes::new(c_string_bytes(&input[..size])),
@@ -586,7 +585,7 @@ fn tty_keys_clipboard(input: &[u8]) -> ParseResult<ReplyAction> {
         });
     };
     decoded.truncate(length);
-    soma_platform::log_debug!("tty_keys_clipboard: {}", LogBytes::new(c_string_bytes(&decoded)));
+    soma_log::log_debug!("tty_keys_clipboard: {}", LogBytes::new(c_string_bytes(&decoded)));
     Ok(Parsed {
         size,
         value: ReplyAction::Clipboard {
@@ -686,7 +685,7 @@ fn tty_keys_device_attributes(
     let numbers = device_attribute_numbers(parameters);
     if (61..=65).contains(&numbers[0]) {
         for &number in &numbers[1..] {
-            soma_platform::log_debug!("{}: DA feature: {number}", LogBytes::new(client_name));
+            soma_log::log_debug!("{}: DA feature: {number}", LogBytes::new(client_name));
             let feature = match number {
                 4 => b"sixel".as_slice(),
                 21 => b"margins",
@@ -697,7 +696,7 @@ fn tty_keys_device_attributes(
             terminal.add_terminal_features(feature, b",");
         }
     }
-    soma_platform::log_debug!(
+    soma_log::log_debug!(
         "{}: received primary DA {}",
         LogBytes::new(client_name),
         LogBytes::new(c_string_bytes(&input[..size])),
@@ -735,7 +734,7 @@ fn tty_keys_device_attributes2(
     if let Some(name) = name {
         terminal.apply_default_features(name.as_bytes(), 0);
     }
-    soma_platform::log_debug!(
+    soma_log::log_debug!(
         "{}: received secondary DA {}",
         LogBytes::new(client_name),
         LogBytes::new(c_string_bytes(&input[..size])),
@@ -785,7 +784,7 @@ fn tty_keys_extended_device_attributes(
     if let Some((_, name)) = name {
         terminal.apply_default_features(name.as_bytes(), 0);
     }
-    soma_platform::log_debug!(
+    soma_log::log_debug!(
         "{}: received extended DA {}",
         LogBytes::new(client_name),
         LogBytes::new(c_string_bytes(&input[..size])),
@@ -830,13 +829,9 @@ pub fn tty_keys_colours(
     let which = if is_foreground { "fg" } else { "bg" };
     let name = colour.to_string();
     if let Some(client_name) = client_name {
-        soma_platform::log_debug!(
-            "{} {which} is {}",
-            LogBytes::new(client_name),
-            LogBytes::new(name.as_bytes()),
-        );
+        soma_log::log_debug!("{} {which} is {}", LogBytes::new(client_name), LogBytes::new(name.as_bytes()),);
     } else {
-        soma_platform::log_debug!("{which} is {}", LogBytes::new(name.as_bytes()));
+        soma_log::log_debug!("{which} is {}", LogBytes::new(name.as_bytes()));
     }
     if is_foreground {
         *foreground = Some(colour);
@@ -963,7 +958,7 @@ fn tty_keys_sync(
     if supported {
         terminal.add_terminal_features(b"sync", b",");
     }
-    soma_platform::log_debug!(
+    soma_log::log_debug!(
         "{}: received DECRPM {}",
         LogBytes::new(client_name),
         LogBytes::new(c_string_bytes(&input[..size])),
@@ -1368,11 +1363,11 @@ fn byte_key(key: Key, erase: Option<u8>, client_name: &[u8]) -> Key {
         let name = LogBytes::new(client_name);
         let erase = Key::from(u64::from(erase));
         if key == erase {
-            soma_platform::log_debug!("{name}: key {:#x} is BSpace", u64::from(key), name = name);
+            soma_log::log_debug!("{name}: key {:#x} is BSpace", u64::from(key), name = name);
             key = Key::BSPACE;
         }
         if key == erase | KeyModifiers::META {
-            soma_platform::log_debug!("{name}: key {:#x} is M-BSpace", u64::from(key), name = name);
+            soma_log::log_debug!("{name}: key {:#x} is M-BSpace", u64::from(key), name = name);
             key = Key::BSPACE | KeyModifiers::META;
         }
     }
@@ -1398,7 +1393,7 @@ fn byte_key(key: Key, erase: Option<u8>, client_name: &[u8]) -> Key {
 /// sets `KEY_TIMER`, returning `false` so the caller retains the partial input.
 fn tty_keys_timer_expired(
     terminal: &mut Tty,
-    deadlines: &DeadlineState,
+    deadlines: TtyTimers<'_>,
     input: &[u8],
     client_name: &[u8],
     input_requests_pending: bool,
@@ -1423,7 +1418,7 @@ fn tty_keys_timer_expired(
         .contains(TtyFlags::BRACKET_PASTE)
         && is_partial_paste_end(input)
     {
-        soma_platform::log_debug!("{name}: increasing delay (partial paste end)", name = name);
+        soma_log::log_debug!("{name}: increasing delay (partial paste end)", name = name);
         delay = delay.max(500);
     }
     let flags = terminal.flags();
@@ -1432,17 +1427,17 @@ fn tty_keys_timer_expired(
         || !flags.contains(TtyFlags::ALL_REQUESTS)
         || input_requests_pending;
     if waiting {
-        soma_platform::log_debug!("{name}: increasing delay (active query)", name = name);
+        soma_log::log_debug!("{name}: increasing delay (active query)", name = name);
         delay = delay.max(500);
     }
-    terminal.arm_deadline(deadlines, DeadlineKind::TtyKey, time::Duration::from_millis(delay as u64));
+    terminal.arm_deadline(deadlines, TtyTimer::Key, time::Duration::from_millis(delay as u64));
     terminal.insert_flags(TtyFlags::KEY_TIMER);
     false
 }
 
 /// Decoder tables and deadlines; callers lend terminal data only for each local decoding step.
 pub struct TtyKeys<'a> {
-    deadlines: &'a DeadlineState,
+    deadlines: TtyTimers<'a>,
     widths: &'a WidthTable,
     characters: &'a LoggedCharacterTable,
 }
@@ -1490,11 +1485,7 @@ pub enum TerminalSequenceCommit {
 
 impl<'a> TtyKeys<'a> {
     /// Assembles live decoder inputs without borrowing terminal state.
-    pub fn new(
-        deadlines: &'a DeadlineState,
-        widths: &'a WidthTable,
-        characters: &'a LoggedCharacterTable,
-    ) -> Self {
+    pub fn new(deadlines: TtyTimers<'a>, widths: &'a WidthTable, characters: &'a LoggedCharacterTable) -> Self {
         Self {
             deadlines,
             widths,
@@ -1551,16 +1542,16 @@ impl<'a> TtyKeys<'a> {
         if input.is_empty() {
             return None;
         }
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "{}: keys are {} ({})",
             LogBytes::new(name),
             input.len(),
             LogBytes::new(c_string_bytes(input))
         );
         if !has_session {
-            soma_platform::log_debug!("{}: discard keys with no session", LogBytes::new(name));
+            soma_log::log_debug!("{}: discard keys with no session", LogBytes::new(name));
             let size = input.len();
-            tty.cancel_deadline(self.deadlines, DeadlineKind::TtyKey);
+            tty.cancel_deadline(self.deadlines, TtyTimer::Key);
             tty.remove_flags(TtyFlags::KEY_TIMER);
             return Some(PreparedTerminalKey {
                 next: NextKey::Discard {
@@ -1586,7 +1577,7 @@ impl<'a> TtyKeys<'a> {
         escape_time: i32,
     ) -> Option<PreparedTerminalKey> {
         let partial_paste = is_partial_paste_end(tty.input());
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "{}: partial key {}",
             LogBytes::new(name),
             LogBytes::new(c_string_bytes(tty.input()))
@@ -1617,14 +1608,14 @@ impl<'a> TtyKeys<'a> {
                 ..
             } => {
                 let sequence = &tty.input()[..size];
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "{}: complete key {} {:#x}",
                     LogBytes::new(name),
                     LogBytes::new(c_string_bytes(sequence)),
                     u64::from(key)
                 );
                 let event = (key != Key::UNKNOWN).then(|| TerminalKeyInput::new(key, mouse, sequence.into()));
-                tty.cancel_deadline(self.deadlines, DeadlineKind::TtyKey);
+                tty.cancel_deadline(self.deadlines, TtyTimer::Key);
                 tty.remove_flags(TtyFlags::KEY_TIMER);
                 if key.base() == Key::PASTE_START {
                     tty.insert_flags(TtyFlags::BRACKET_PASTE);
@@ -1636,13 +1627,13 @@ impl<'a> TtyKeys<'a> {
             NextKey::Discard {
                 size,
             } => {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "{}: discard key {} {:#x}",
                     LogBytes::new(name),
                     LogBytes::new(c_string_bytes(&tty.input()[..size])),
                     u64::from(Key::MOUSE)
                 );
-                tty.cancel_deadline(self.deadlines, DeadlineKind::TtyKey);
+                tty.cancel_deadline(self.deadlines, TtyTimer::Key);
                 tty.remove_flags(TtyFlags::KEY_TIMER);
                 (size, None)
             }
@@ -1760,8 +1751,8 @@ mod tests {
     }
 
     mod escape_sequences {
-        use soma_kernel::colour::colour::Colour;
-        use soma_kernel::key::key::{Key, KeyModifiers};
+        use soma_colour::colour::Colour;
+        use soma_key::key::{Key, KeyModifiers};
 
         use super::{NextKey, ReplyAction, ReplyKind, tty_keys_decode};
         use crate::client_tty::tty::{Tty, TtyFlags};
@@ -1777,7 +1768,7 @@ mod tests {
             let user_keys = globals
                 .global_options()
                 .borrow()
-                .array_items(b"user-keys");
+                .array_indexed_values(b"user-keys");
             fixture.with_tty(|tty| {
                 tty.replace_key_trie(KeyTrie::for_terminal(fixture.characters(), user_keys, &term));
             });
@@ -1854,7 +1845,7 @@ mod tests {
             let user_keys = globals
                 .global_options()
                 .borrow()
-                .array_items(b"user-keys");
+                .array_indexed_values(b"user-keys");
             tty.replace_key_trie(KeyTrie::for_terminal(emulator.characters(), user_keys, &term));
             let flags = TtyFlags::WINSIZE_QUERY | TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND;
             tty.insert_flags(flags);
@@ -1956,7 +1947,7 @@ mod tests {
             let user_keys = globals
                 .global_options()
                 .borrow()
-                .array_items(b"user-keys");
+                .array_indexed_values(b"user-keys");
             tty.replace_key_trie(KeyTrie::for_terminal(emulator.characters(), user_keys, &term));
             for (wire, size, key) in [
                 (b"\x1b\x1b".as_slice(), 2, Key::from_char('\u{1b}') | KeyModifiers::META),
@@ -1985,7 +1976,7 @@ mod tests {
             let user_keys = globals
                 .global_options()
                 .borrow()
-                .array_items(b"user-keys");
+                .array_indexed_values(b"user-keys");
             tty.replace_key_trie(KeyTrie::for_terminal(emulator.characters(), user_keys, &term));
             tty.key_decoder_parts()
                 .3
@@ -2010,7 +2001,7 @@ mod tests {
             let user_keys = globals
                 .global_options()
                 .borrow()
-                .array_items(b"user-keys");
+                .array_indexed_values(b"user-keys");
             tty.replace_key_trie(KeyTrie::for_terminal(emulator.characters(), user_keys, &term));
             tty.record_mouse(4, 7, 1);
             for report in [b"\x1b[<35;0;3M".as_slice(), b"\x1b[<64;3;3m"] {

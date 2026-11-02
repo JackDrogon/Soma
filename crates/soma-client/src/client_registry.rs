@@ -1,9 +1,9 @@
 //! Role-owned client storage, pins and active accept-order traversal.
 
-use soma_kernel::model_key::{ClientKey, ClientPin, PaneKey};
-use soma_kernel::owners::pinned_owners::{PinError, PinnedOwners};
-use soma_kernel::pane_id::PaneId;
+use soma_id::model_key::{ClientKey, ClientPin, PaneKey};
+use soma_id::pane_id::PaneId;
 use soma_mux::model_registry::ModelRegistry;
+use soma_mux::owners::pinned_owners::{PinError, PinnedOwners};
 use soma_mux::session::session::Session;
 use soma_mux::window::window::Window;
 use soma_tmux_transport::peers::PeerId;

@@ -8,7 +8,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-use soma_kernel::model_key::PaneKey;
+use soma_id::model_key::PaneKey;
 
 use crate::pane_screen_store::PaneScreenStore;
 use crate::screen::screen::Screen;

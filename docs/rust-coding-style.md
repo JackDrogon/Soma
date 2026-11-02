@@ -40,8 +40,8 @@
 - 每个 crate 是普通 Rust crate：`src/lib.rs` 就是根模块；不用 `#[path]`，不建只为包装而存在的模块。
 - **禁止重导出**：任何模块都不写 `pub use`、`pub(crate) use`、`pub(super) use`，也不在 `lib.rs`/`mod.rs` 上写供别的模块经
   `crate::…`/`super::…` 引用的 `use`。使用方按定义处的路径导入（`use soma_command::queue::cmd_ctx::CmdCtx;`）。
-- **根上不起别名、不导入**：不写 `use soma_kernel as kernel;`、`use soma_platform::{fatalx, …};` 这类根导入；依赖 crate
-  直接用 crate 名（`soma_kernel::…`）。唯一例外是 compat 模块按版本或平台选择不同实现、不同宏时的导入。
+- **根上不起别名、不导入**：不写 `use soma_mux as mux;`、`use soma_platform::{fatalx, …};` 这类根导入；依赖 crate
+  直接用 crate 名（`soma_mux::…`）。唯一例外是 compat 模块按版本或平台选择不同实现、不同宏时的导入。
 - crate 内部路径从根写起（`crate::queue::…`）。
 - 一个文件一个主要类型；只有 `mod.rs`、没有别的文件的目录不建，直接用一个文件。
 

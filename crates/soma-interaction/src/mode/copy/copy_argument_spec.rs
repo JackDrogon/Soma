@@ -1,4 +1,4 @@
-use soma_kernel::error::Result;
+use soma_error::error::Result;
 use soma_language::args::Args;
 use soma_language::argument_parse_spec::ArgumentParseSpec;
 

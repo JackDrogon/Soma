@@ -1,5 +1,5 @@
-use soma_deadline::deadline_owner::ModeInstance;
-use soma_kernel::model_key::PaneKey;
+use soma_id::mode_instance::ModeInstance;
+use soma_id::model_key::PaneKey;
 use soma_mux::window::pane::Pane;
 
 use crate::mode::descriptor::WindowModeDescriptor;
@@ -170,10 +170,10 @@ pub mod test_hooks {
 
 #[cfg(test)]
 mod tests {
+    use soma_cell::geometry::Size;
     use soma_emulator::screen::default_cursor::CursorStyle;
     use soma_emulator::screen::screen::{Screen, ScreenMode};
     use soma_format::format_tree::FormatTree;
-    use soma_kernel::geometry::Size;
     use soma_mux::window::panes::Panes;
     use soma_mux::window::{WINDOW_PANE_COPY_MODE, WINDOW_PANE_NO_MODE, WINDOW_PANE_VIEW_MODE};
 

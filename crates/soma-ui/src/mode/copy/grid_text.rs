@@ -1,15 +1,15 @@
 use std::ops;
 
 use bstr::BString;
-use soma_emulator::grid::grid::Grid;
-use soma_emulator::grid::line::{Line, LineFlags};
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::cell::CellFlags;
-use soma_kernel::error::bytes::ByteWriter;
-use soma_kernel::geometry::Point;
-use soma_platform::bytes::built_bytes;
-use soma_platform::posix_regex::PosixRegex;
+use soma_cell::attributes::CellAttributes;
+use soma_cell::cell::CellFlags;
+use soma_cell::geometry::Point;
+use soma_error::error::bytes::ByteWriter;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_grid::grid::Grid;
+use soma_grid::line::{Line, LineFlags};
 use soma_text::c_string::c_string_bytes;
+use soma_text::posix_regex::PosixRegex;
 use soma_text::utf8::utf8_char::Utf8Char;
 use soma_tty::acs::tty_acs_get;
 
@@ -513,7 +513,7 @@ mod tests {
 
     #[test]
     fn copy_line_keeps_tabs_acs_and_raw_character_bytes() {
-        use soma_kernel::cell::Cell;
+        use soma_cell::cell::Cell;
 
         use crate::mode::copy::test_fixtures::write_grid_cell;
 

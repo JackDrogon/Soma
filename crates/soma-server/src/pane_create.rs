@@ -1,5 +1,5 @@
 use soma_format::scrollbar_style::pane_scrollbar_style;
-use soma_kernel::model_key::{PaneKey, WindowKey};
+use soma_id::model_key::{PaneKey, WindowKey};
 use soma_mux::spawn::flags::SpawnFlags;
 use soma_mux::window::panes::Panes;
 

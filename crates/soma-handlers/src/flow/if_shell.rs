@@ -2,18 +2,19 @@ use soma_client::client_view::server_client_get_cwd;
 use soma_command::args::prepared_command_state::{args_make_commands_now, args_make_commands_prepare, commands};
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::pending::if_shell::IfShellState;
+use soma_command::pending::job_owner::JobOwner;
 use soma_command::pending::jobs;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::queue::queues::CommandQueues;
+use soma_error::error::{Error, Message, ProcessError, Result};
 use soma_format::expander::format_single_from_target;
-use soma_kernel::error::{Error, Message, ProcessError, Result};
-use soma_kernel::model_key::{ClientPin, IfShellKey, SessionKey};
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::model_key::{ClientPin, IfShellKey, SessionKey};
+use soma_id::queue_item::QueueFlow;
+use soma_job::job::JobNotifications;
 use soma_language::command::Command;
-use soma_process::job::{JobNotifications, JobOwner};
-use soma_process::job_launch::{JobCommand, JobSpec};
 use soma_queue::queue_item_batch::cmdq_get_command;
+use soma_server::job_launch::JobSpec;
 use soma_ui::status::status_line::status_message_plain;
 
 pub(crate) const CMD_IF_SHELL_EXEC: CmdExec = cmd_if_shell_exec;
@@ -69,7 +70,7 @@ fn cmd_if_shell_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
         client.map(|client| {
             clients
                 .with_clients_mut(|clients| clients.retain(client))
-                .unwrap_or_else(|_| soma_platform::fatalx!("failed to pin client"))
+                .unwrap_or_else(|_| soma_log::fatalx!("failed to pin client"))
         }),
         item,
     );
@@ -98,18 +99,17 @@ fn launch_if_shell_job(
     ctx: &mut CmdCtx<'_, '_>,
 ) -> Result<()> {
     let command = ctx.command_borrow();
-    let job = ctx
-        .io()
-        .run_job(
-            command.server(),
-            JobSpec {
-                owner: JobOwner::IfShell(key),
-                session,
-                cwd: Some(cwd),
-                ..JobSpec::new(JobCommand::Shell(&shell_command))
-            },
-            JobNotifications::COMPLETE,
-        );
+    let job = jobs::start(
+        command,
+        ctx.io(),
+        JobSpec {
+            session,
+            cwd: Some(cwd),
+            ..JobSpec::new(&shell_command)
+        },
+        JobOwner::IfShell(key),
+        JobNotifications::COMPLETE,
+    );
     if let Err(released) = job {
         let error = Error::from(ProcessError::JobNotStarted {
             command: shell_command,

@@ -1,5 +1,5 @@
 use bstr::BString;
-use soma_kernel::model_key::{PaneKey, WindowKey};
+use soma_id::model_key::{PaneKey, WindowKey};
 
 /// OSC 133 command lifecycle event after the pane's timing/status state is committed.
 pub enum PaneCommandNotification {

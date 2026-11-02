@@ -1,21 +1,21 @@
 use bstr::{BStr, BString};
+use soma_client::client_flags::ClientFlags;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::queue::queues::CommandQueues;
 use soma_config::key_bindings::key_binding::KeyBinding;
 use soma_config::key_bindings::key_table_ref::KeyTableRef;
 use soma_config::options::option_owner::OptionOwner;
+use soma_error::error::{CommandError, ConfigError, Error, Result, ValueError};
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{CommandError, ConfigError, Error, KernelError, Result};
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::queue_item::QueueFlow;
-use soma_kernel::sort::{SortCriteria, SortOrder};
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::QueueFlow;
+use soma_key::key::Key;
 use soma_language::cmd_list::CmdListPrint;
 use soma_language::command::Command;
-use soma_platform::text_diagnostics::{LoggedCharacterTable, WidthTableExt};
+use soma_log::text_diagnostics::{LoggedCharacterTable, WidthTableExt};
+use soma_sort::sort::{SortCriteria, SortOrder};
 use soma_text::width::width_table::WidthTable;
 use soma_ui::sort::{sort_get_key_bindings, sort_order_from_string};
 use soma_ui::status::status_line::status_message_plain;
@@ -203,7 +203,7 @@ fn list_key_filter(command: &Command, ctx: &CmdCtx<'_, '_>) -> Result<Key> {
     )
     .unwrap_or(Key::UNKNOWN);
     if key == Key::UNKNOWN {
-        let error = Error::from(KernelError::KeyInvalid {
+        let error = Error::from(ValueError::KeyInvalid {
             name: BString::from(name),
         });
         ctx.report(&error);
@@ -246,7 +246,7 @@ fn listed_bindings(
     let filter_key = (only != Key::UNKNOWN).then_some(only);
     cmd_list_keys_filter_key_list(&mut sorted_bindings, filter_notes, filter_key);
     if filter_key.is_some() && sorted_bindings.is_empty() {
-        let error = Error::from(KernelError::KeyUnknown {
+        let error = Error::from(ValueError::KeyUnknown {
             name: BString::from(key_name.expect("a key filter was requested")),
         });
         ctx.report(&error);

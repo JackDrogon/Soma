@@ -2,15 +2,15 @@ use std::mem;
 use std::rc::Rc;
 
 use bstr::{BStr, BString, ByteSlice};
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_pins::ClientPins;
 use soma_emulator::screen::screen::Screen;
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::syntax::format_true;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::ClientPin;
-use soma_kernel::sort::{SortCriteria, SortOrder};
+use soma_id::model_key::ClientPin;
+use soma_key::key::Key;
+use soma_sort::sort::{SortCriteria, SortOrder};
 
 use super::client_mode_item::ClientModeItem;
 use crate::mode::descriptor::WindowModeDescriptor;
@@ -390,8 +390,8 @@ mod tests {
     use std::task::{Context, Wake, Waker};
 
     use soma_client::client_view::ClientView;
-    use soma_kernel::deferred_free::DeferredFree;
-    use soma_kernel::model_key::{PaneKey, SessionKey};
+    use soma_id::model_key::{PaneKey, SessionKey};
+    use soma_mux::deferred_free::DeferredFree;
 
     use super::*;
     use crate::mode::id::ModeId;
@@ -528,7 +528,7 @@ mod tests {
             assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
         }
         assert_eq!(
-            ui.mux()
+            owner
                 .deferred_frees()
                 .turn_cutoff(10),
             0
@@ -548,12 +548,10 @@ mod tests {
         let new = owner.client_with(b"new", ClientFlags::ATTACHED, Some(session));
         assert!(clients.with_clients_mut(|clients| clients.detach_client(old)));
         ClientView::new(clients, old).release();
-        let deferred = ui
-            .mux()
-            .deferred_frees();
+        let deferred = owner.deferred_frees();
         // Arc is required by Wake; the waker has no shared domain state.
         let waker = Waker::from(Arc::new(HaltOnWake));
-        ui.mux()
+        owner
             .pending_work()
             .register(&Context::from_waker(&waker));
         ui.with_mode(|input| {
@@ -597,12 +595,10 @@ mod tests {
             .client();
         assert!(clients.with_clients_mut(|clients| clients.detach_client(key)));
         ClientView::new(clients, key).release();
-        let deferred = ui
-            .mux()
-            .deferred_frees();
+        let deferred = owner.deferred_frees();
         // Arc is required by Wake; the waker has no shared domain state.
         let waker = Waker::from(Arc::new(HaltOnWake));
-        ui.mux()
+        owner
             .pending_work()
             .register(&Context::from_waker(&waker));
         ui.with_mode(|input| {

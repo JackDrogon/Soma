@@ -7,6 +7,9 @@ pub(crate) mod box_drawing;
 pub mod client_view;
 /// Role-owned storage for each client's presentation state.
 pub mod client_view_store;
+/// Drawing expanded `#[...]`-styled format text onto a screen, with alignment lists and mouse ranges (tmux
+/// `format-draw.c`).
+pub mod format_draw;
 /// Pane mode state, chooser views and presentation lifecycle dispatch.
 pub mod mode;
 /// Pane presentation state, prompts, editor completions and visible-screen selection.
@@ -28,6 +31,7 @@ pub mod status;
 mod test_fixtures;
 /// Live presentation dependencies borrowed from the composition root.
 pub mod ui_borrow;
+pub mod ui_timer;
 pub mod window_ui;
 /// Role-owned storage for each window's presentation state.
 pub mod window_ui_state;

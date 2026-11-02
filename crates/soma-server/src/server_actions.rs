@@ -1,38 +1,35 @@
 use std::time::Duration;
 
 use bstr::BString;
+use soma_cell::geometry::Size;
+use soma_client::client_flags::ClientFlags;
 use soma_client::exit_reply::DetachMode;
+use soma_colour::colour::Colour;
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
 use soma_emulator::pane_screens;
 use soma_emulator::screen::screen::ScreenMode;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
+use soma_error::error::{MuxError, Result};
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
-use soma_format::draw::drawing::{FormatDrawInputs, draw_exit};
 use soma_format::jobs::format_job::format_tidy_jobs;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::error::{MuxError, Result};
-use soma_kernel::geometry::Size;
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::pane_id::PaneId;
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::pane_id::PaneId;
+use soma_log::log_bytes::LogBytes;
 use soma_mux::window::flags::PaneFlags;
 use soma_mux::window::panes::window_pane_request_server_destroy;
 use soma_mux::window::windows::Windows;
-use soma_platform::log::log_bytes::LogBytes;
 use soma_platform::osdep_linux::get_timer;
 use soma_platform::process_name::sig2name;
-use soma_process::pane::pane_io::PaneIo;
 use soma_resource_probe::recorder::imp;
 use soma_tmux_ipc::message;
-use tokio::time::Instant;
+use soma_ui::format_draw::{FormatDrawInputs, draw_exit};
 
 use super::server_borrow::ServerBorrow;
 use crate::client_loss::server_client_lost;
 use crate::client_session::set_client_session;
 use crate::server_sessions::ServerSessions;
+use crate::server_timer::{ServerTimer, ServerTimerOwner};
 use crate::window_resizes::WindowResizes;
 use crate::{
     client_terminal, event_dispatch, layout_fix, pane_selection, session_links, wait_release, window_lifecycle,
@@ -57,17 +54,14 @@ impl<'a> ServerActions<'a> {
 
     /// Schedules the next server-wide maintenance pass using its persistent deadline rank.
     pub fn arm_tidy(&self) {
-        let mux = self
+        let timers = self
             .server
-            .mux();
-        let deadlines = mux.deadlines();
-        let order = deadlines.role_deadline_order(DeadlineKind::ServerTidy);
-        deadlines.arm(
-            DeadlineOwner::Role,
-            DeadlineKind::ServerTidy,
-            order,
-            Instant::now() + Duration::from_secs(3600),
-        );
+            .timers();
+        let order = self
+            .server
+            .state()
+            .tidy_order(timers);
+        timers.arm(ServerTimerOwner::Server, ServerTimer::Tidy, order, timers.now() + Duration::from_secs(3600));
     }
 
     /// Tidies format jobs and rearms maintenance; unlike C, no allocator trim is needed.
@@ -77,7 +71,7 @@ impl<'a> ServerActions<'a> {
         let server = self.server;
         let clients = server.clients();
         format_tidy_jobs(clients.clients(), server.formats());
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "server_tidy_event: took {} milliseconds",
             // Wraps like C: a stepped-back clock subtracts modulo 2^64.
             get_timer().wrapping_sub(started),
@@ -150,7 +144,7 @@ impl<'a> ServerActions<'a> {
             is_shown.then_some((window.id(), size, pixels))
         });
         let Some((id, size, pixels)) = resize else { return };
-        soma_platform::log_debug!("server_client_check_window_resize: resizing window @{}", id.get());
+        soma_log::log_debug!("server_client_check_window_resize: resizing window @{}", id.get());
         WindowResizes::new(server).resize(window_key, size, Some(pixels.width), Some(pixels.height));
     }
 
@@ -161,26 +155,23 @@ impl<'a> ServerActions<'a> {
         let mux = self
             .server
             .mux();
-        let deadlines = mux.deadlines();
-        // The ioctl and deadline table do not re-enter the pane registry.
+        let timers = self
+            .server
+            .timers();
+        // The ioctl and timer table do not re-enter the pane registry.
         mux.with_registry_and_pane_process_mut(|registry, processes| {
             let pane = registry
                 .pane(key)
                 .expect("maintained pane disappeared");
-            let Some(record) = processes.get_mut(key) else {
+            let Some(mut record) = processes.get_mut(key) else {
                 return;
             };
             let io = record.io_mut();
-            let owner = DeadlineOwner::Pane(key);
-            let deadlines = deadlines.records();
-            if !io.has_pending_resizes()
-                || deadlines
-                    .borrow()
-                    .is_armed(owner, DeadlineKind::PaneResize)
-            {
+            let owner = ServerTimerOwner::Pane(key);
+            if !io.has_pending_resizes() || timers.is_armed(owner, ServerTimer::PaneResize) {
                 return;
             }
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "server_client_check_pane_resize: %{} needs to be resized",
                 pane.id()
                     .get()
@@ -188,7 +179,7 @@ impl<'a> ServerActions<'a> {
             for resize in io.pending_resizes() {
                 let (old_width, old_height) = resize.old_size();
                 let (width, height) = resize.size();
-                soma_platform::log_debug!("queued resize: {old_width}x{old_height} -> {width}x{height}");
+                soma_log::log_debug!("queued resize: {old_width}x{old_height} -> {width}x{height}");
             }
             let (resize, needs_follow_up) = io
                 .take_pending_resize()
@@ -204,11 +195,10 @@ impl<'a> ServerActions<'a> {
                 pixels,
             );
             let delay = Duration::from_millis(if needs_follow_up { 10 } else { 250 });
-            let order = io
+            let order = pane
                 .resize_deadline_order()
                 .expect("registered pane has no resize deadline order");
-            mux.deadlines()
-                .arm(owner, DeadlineKind::PaneResize, order, Instant::now() + delay);
+            timers.arm(owner, ServerTimer::PaneResize, order, timers.now() + delay);
         });
     }
 
@@ -274,12 +264,12 @@ impl<'a> ServerActions<'a> {
                 reads_blocked = false;
             }
             let Some(offset) = read_state.offset else { continue };
-            let new_size = input_length - PaneIo::consumed_input(base_offset, offset, input_length);
+            let new_size = input_length - offset.consumed_in(base_offset, input_length);
             client_inputs.with_clients(|clients| {
                 let client = clients
                     .client(client_key)
                     .expect("buffer client disappeared");
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "server_client_check_pane_buffer: {} has {} bytes used and {} left for %{}",
                     LogBytes::new(client.name()),
                     offset.used() - base_offset,
@@ -314,7 +304,7 @@ impl<'a> ServerActions<'a> {
         mux.with_pane_process_mut(key, |record| {
             let pane = record.io_mut();
             if minimum != 0 {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "server_client_check_pane_buffer: %{} has {} minimum (of {}) bytes used",
                     pane_id.get(),
                     minimum,
@@ -323,7 +313,7 @@ impl<'a> ServerActions<'a> {
                 pane.drain_input(minimum);
                 pane.set_base_offset(pane.base_offset() + minimum);
             }
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "server_client_check_pane_buffer: pane %{} is {}",
                 pane_id.get(),
                 if reads_blocked { "off" } else { "on" },
@@ -567,10 +557,11 @@ impl<'a> ServerActions<'a> {
                     .pane_mut(key)
                     .expect("closed pane disappeared");
                 let process = processes
+                    .processes_mut()
                     .get_mut(key)
-                    .expect("closed pane process disappeared")
-                    .process_mut();
-                pane.mark_dead(process, dead_time);
+                    .expect("closed pane process disappeared");
+                pane.mark_status_drawn();
+                process.mark_dead(dead_time);
             });
         }
         if notify {
@@ -1410,13 +1401,14 @@ mod tests {
                 .mux()
                 .with_registry_and_pane_process_mut(|registry, processes| {
                     let process = processes
+                        .processes_mut()
                         .get_mut(pane)
-                        .unwrap()
-                        .process_mut();
+                        .unwrap();
                     let pane = registry
                         .pane_mut(pane)
                         .unwrap();
-                    pane.record_exit_status(process, 7 << 8);
+                    process.record_exit_status(7 << 8);
+                    pane.mark_exit_status_ready();
                     pane.options_mut()
                         .set_number(b"remain-on-exit", 1);
                     pane.options_mut()
@@ -1457,11 +1449,11 @@ mod tests {
     /// These pin what that gives every reader: the named objects outlive dispatch on their own,
     /// and dispatch leaves no reference count different from before.
     mod dispatch_witnesses {
+        use soma_client::client_flags::ClientFlags;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::model_key::WindowKey;
+        use soma_id::model_key::WindowKey;
 
         use crate::event_dispatch::{self, SinkExecutor};
         use crate::server_actions::ServerActions;
@@ -1585,16 +1577,54 @@ mod tests {
         }
     }
 
-    use soma_kernel::error::Message;
+    use soma_error::error::Message;
     use soma_mux::session::session::SessionTime;
     use soma_mux::session::sessions::Sessions;
 
     use super::*;
     use crate::test_fixtures as S;
 
+    /// Given a turn time far from the clock, when tidy is armed, then it is due exactly one hour after the turn time.
+    #[test]
+    fn tidy_is_due_an_hour_after_the_turn_time_not_the_clock() {
+        use crate::server_timer::{ServerTimer, ServerTimerOwner};
+
+        // Given
+        let fixture = S::ServerFixture::new();
+        let server = fixture.borrow();
+        let turn_time = server
+            .mux()
+            .turn_time();
+        let turn = turn_time.now() + Duration::from_secs(7200);
+        turn_time.sample(turn);
+
+        // When
+        ServerActions::new(server).arm_tidy();
+
+        // Then
+        let records = server
+            .timers()
+            .records();
+        let cutoff = records
+            .borrow()
+            .revision_cutoff();
+        let due_at = turn + Duration::from_secs(3600);
+        assert_eq!(
+            records
+                .borrow_mut()
+                .pop_due(due_at - Duration::from_nanos(1), cutoff),
+            None
+        );
+        let due = records
+            .borrow_mut()
+            .pop_due(due_at, cutoff)
+            .expect("tidy is due one hour after the turn time");
+        assert_eq!((due.owner, due.kind), (ServerTimerOwner::Server, ServerTimer::Tidy));
+    }
+
     mod attachment_behaviour {
 
-        use soma_kernel::client_flags::ClientFlags;
+        use soma_client::client_flags::ClientFlags;
         use soma_mux::session::sessions::Sessions;
 
         use crate::server_actions::ServerActions;
@@ -1654,8 +1684,8 @@ mod tests {
 
     mod detachment {
         use bstr::BString;
+        use soma_client::client_flags::ClientFlags;
         use soma_client::exit_reply::{DetachMode, ExitReply};
-        use soma_kernel::client_flags::ClientFlags;
 
         use crate::server_actions::ServerActions;
         use crate::test_fixtures as S;
@@ -2017,13 +2047,12 @@ mod tests {
                 let pane = registry
                     .pane_mut(key)
                     .unwrap();
-                pane.record_exit_status(
-                    processes
-                        .get_mut(key)
-                        .unwrap()
-                        .process_mut(),
-                    7 << 8,
-                );
+                let process = processes
+                    .processes_mut()
+                    .get_mut(key)
+                    .unwrap();
+                process.record_exit_status(7 << 8);
+                pane.mark_exit_status_ready();
                 pane.options_mut()
                     .set_number(b"remain-on-exit", 1);
                 pane.options_mut()

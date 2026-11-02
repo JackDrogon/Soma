@@ -4,16 +4,16 @@ use bstr::BString;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::queues::CommandQueues;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::error::Message;
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::{ClientKey, WindowKey};
-use soma_kernel::mouse::mouse_button;
-use soma_kernel::sort::SortOrder;
-use soma_kernel::target::ResolvedTarget;
+use soma_error::error::Message;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_id::model_key::{ClientKey, WindowKey};
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::Key;
+use soma_key::mouse::mouse_button;
+use soma_language::command_words::template_replace;
 use soma_mux::window::flags::WindowFlags;
-use soma_platform::bytes::built_bytes;
-use soma_platform::command_words::template_replace;
 use soma_server::pane_mode::reset_pane;
+use soma_sort::sort::SortOrder;
 use soma_text::c_string::c_string_bytes;
 use soma_ui::mode::descriptor::{ModeInitArgs, ModeKeyArgs};
 use soma_ui::mode::mode_ctx::ModeCtx;
@@ -576,7 +576,7 @@ fn window_switch_select(command: CommandBorrow<'_>, context: &mut ModeCtx<'_>, c
 #[cfg(test)]
 mod tests {
     mod prompt_results {
-        use soma_kernel::target::ResolvedTarget;
+        use soma_id::resolved_target::ResolvedTarget;
         use soma_server::pane_mode::reset_pane;
         use soma_ui::mode::modes::Modes;
         use soma_ui::mode::switch::{SwitchModeState, WINDOW_SWITCH_MODE};

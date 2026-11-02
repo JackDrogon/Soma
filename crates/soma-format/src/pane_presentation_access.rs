@@ -6,11 +6,11 @@ use bstr::{BStr, BString};
 use soma_emulator::pane_screen_store::PaneScreenStore;
 use soma_emulator::pane_screens::PaneScreens;
 use soma_emulator::screen::screen::Screen;
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::pane_mode_facts::PaneModeFacts;
+use soma_id::model_key::PaneKey;
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::mux_state::MuxState;
 use soma_mux::options::option_view::OptionView;
+use soma_mux::pane_mode_facts::PaneModeFacts;
 use soma_slots::companion_slots::CompanionSlots;
 
 use crate::format_tree::FormatTree;

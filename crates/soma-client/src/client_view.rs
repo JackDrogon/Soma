@@ -1,14 +1,13 @@
 use bstr::{BStr, BString};
 use soma_config::key_bindings::key_table_ref::KeyTableRef;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::error::Error;
-use soma_kernel::model_key::{ClientKey, ClientPin, SessionKey};
-use soma_kernel::target::ResolvedTarget;
+use soma_environ::environment::Environment;
+use soma_error::error::Error;
+use soma_id::model_key::{ClientKey, ClientPin, SessionKey};
+use soma_id::resolved_target::ResolvedTarget;
+use soma_log::log_bytes::LogBytes;
 use soma_mux::target_navigator::SessionChoice;
 use soma_platform::defaults::PATH_BSHELL;
-use soma_platform::log::log_bytes::LogBytes;
 use soma_platform::shell::checkshell;
 use soma_queue::queue_item_batch::cmdq_get_error;
 use soma_text::c_string::c_string_bytes;
@@ -19,6 +18,7 @@ use super::client::Client;
 use super::client_borrow::ClientBorrow;
 use super::client_keys::ClientKeys;
 use super::client_targets::ClientTargets;
+use crate::client_flags::ClientFlags;
 
 /// A peer frame was not queued; the caller decides whether to report or ignore the rejection.
 #[derive(Debug)]
@@ -121,7 +121,7 @@ impl<'a> ClientView<'a> {
     pub fn retain(&self) {
         self.core
             .with_clients_mut(|clients| clients.pin_client(self.key))
-            .unwrap_or_else(|_| soma_platform::fatalx!("failed to pin client"));
+            .unwrap_or_else(|_| soma_log::fatalx!("failed to pin client"));
     }
 
     /// Releases a storage pin and queues reclamation only when the final owner has gone.
@@ -401,11 +401,7 @@ impl<'a> ClientView<'a> {
                 if flag.is_empty() {
                     continue;
                 }
-                soma_platform::log_debug!(
-                    "client {} set flag {}",
-                    LogBytes::new(client.name()),
-                    LogBytes::new(name)
-                );
+                soma_log::log_debug!("client {} set flag {}", LogBytes::new(client.name()), LogBytes::new(name));
                 if remove {
                     if client
                         .flags()
@@ -525,14 +521,14 @@ mod tests {
     }
 
     use bstr::BString;
-    use soma_kernel::client_flags::ClientFlags;
 
     use super::ClientView;
     use crate::client::Client;
+    use crate::client_flags::ClientFlags;
     use crate::test_fixtures::ClientFixture;
 
     mod references {
-        use soma_kernel::model_key::ClientKey;
+        use soma_id::model_key::ClientKey;
 
         use super::{Client, ClientFixture, ClientFlags};
 
@@ -591,7 +587,6 @@ mod tests {
             );
             assert_eq!(
                 fixture
-                    .mux()
                     .deferred_frees()
                     .turn_cutoff(64),
                 0,
@@ -622,7 +617,7 @@ mod tests {
     }
 
     mod nesting {
-        use soma_kernel::model_key::ClientKey;
+        use soma_id::model_key::ClientKey;
 
         use super::{BString, ClientFixture, ClientView};
         use crate::client_borrow::ClientBorrow;
@@ -886,7 +881,7 @@ mod tests {
             use std::rc::Rc;
 
             use soma_config::key_bindings::key_table_ref::KeyTableRef;
-            use soma_kernel::key::key::Key;
+            use soma_key::key::Key;
             use soma_language::cmd_list::CmdList;
 
             let fixture = ClientFixture::new();

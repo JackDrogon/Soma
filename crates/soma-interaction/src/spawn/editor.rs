@@ -9,12 +9,12 @@ use bstr::{BStr, BString};
 use rustix::io as rustix_io;
 use soma_command::command_borrow::CommandBorrow;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
 use soma_mux::layout::layout_tree::layout_floating_pane;
 use soma_mux::spawn::flags::SpawnFlags;
 use soma_mux::window::layout_types::LayoutGeometry;
 use soma_platform::defaults::PATH_TMP;
-use soma_process::pane::editor_file::EditorFile;
+use soma_server::editor_file::EditorFile;
 use soma_server::pane_editor::EditorDelivery;
 use soma_server::window_zoom;
 use soma_text::c_string::c_string_bytes;
@@ -193,10 +193,10 @@ fn editor_argv(command: CommandBorrow<'_>, editor_command: Option<&BStr>, editor
     BString::from(command)
 }
 
-/// Keeps the editor pane after exit and transfers file ownership to its process, returning the pid.
-/// A replaced editor file is dropped (unlinked) only after the registry borrow ends.
+/// Keeps the editor pane after exit and hands file ownership to the server's editor table, returning the pid.
+/// A replaced editor file is dropped (unlinked) only after the table borrow ends.
 fn install_editor_file(command: CommandBorrow<'_>, pane_key: PaneKey, mut editor_file: Box<EditorFile>) -> u32 {
-    let (pid, replaced) = command
+    let pid = command
         .mux()
         .with_registry_and_pane_process_mut(|registry, processes| {
             let pane = registry
@@ -204,16 +204,19 @@ fn install_editor_file(command: CommandBorrow<'_>, pane_key: PaneKey, mut editor
                 .expect("editor pane is live");
             pane.options_mut()
                 .set_number(b"remain-on-exit", 0);
-            let process = processes
-                .get_mut(pane_key)
+            processes
+                .processes()
+                .get(pane_key)
                 .expect("editor pane process is live")
-                .process_mut();
-            let pid = process
                 .pid()
-                .expect("the editor pane just spawned its child");
-            editor_file.set_pid(Some(pid));
-            (pid, process.install_editor(editor_file))
+                .expect("the editor pane just spawned its child")
         });
+    editor_file.set_pid(Some(pid));
+    let replaced = command
+        .server()
+        .state()
+        .pane_editors()
+        .install(pane_key, editor_file);
     drop(replaced);
     pid
 }

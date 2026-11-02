@@ -1,10 +1,11 @@
+use soma_cell::attributes::CellAttributes;
+use soma_cell::border::BoxLines;
+use soma_cell::cell::Cell;
+use soma_cell::geometry::Point;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
-use soma_format::draw::drawing::{FormatDrawInputs, format_draw};
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::border::BoxLines;
-use soma_kernel::cell::Cell;
-use soma_kernel::geometry::Point;
 use soma_text::c_string::c_string_bytes;
+
+use crate::format_draw::{FormatDrawInputs, format_draw};
 
 /// Box drawing workflow combining emulator borders with a borrowed styled title.
 pub(crate) struct BoxDrawing;
@@ -43,18 +44,18 @@ impl BoxDrawing {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::cell::{CellFlags, GRID_DEFAULT_CELL};
-    use soma_kernel::colour::colour::Colour;
+    use soma_cell::cell::{CellFlags, GRID_DEFAULT_CELL};
+    use soma_colour::colour::Colour;
 
     use super::*;
 
     mod boxes {
         use soma_config::options::option_def::OptionDef;
         use soma_emulator::screen::screen::Screen;
-        use soma_format::draw::drawing::FormatDrawInputs;
 
         use super::*;
         use crate::box_drawing::BoxDrawing;
+        use crate::format_draw::FormatDrawInputs;
         use crate::test_fixtures::{UiFixture, row_bytes};
 
         fn render(sx: u32, sy: u32, write: impl FnOnce(&UiFixture, &mut ScreenWriter<'_>)) -> Vec<Vec<Cell>> {

@@ -46,6 +46,11 @@ pub(crate) fn format_skip_bytes(
     None
 }
 
+/// Port of `format_skip()` for callers outside an expansion, such as style drawing, which have no time budget.
+pub fn format_skip(input: &[u8], offset: usize, end: &[u8]) -> Option<usize> {
+    format_skip_bytes(None, input, offset, end)
+}
+
 /// Tests the byte value using tmux's format truth rule.
 /// Port of `format_true()`: only empty bytes or exactly `0` before the first NUL are false.
 pub fn format_true(value: &[u8]) -> bool {

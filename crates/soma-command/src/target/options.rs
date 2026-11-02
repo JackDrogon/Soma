@@ -10,9 +10,7 @@ use soma_config::options::option_store::OptionStore;
 use soma_config::options::schema::{OptionKind, OptionScope};
 use soma_config::options::value::array_key::ArrayKey;
 use soma_config::options::value::option_value::OptionValue;
-use soma_kernel::error::{
-    CommandError, ConfigError, Error, OptionName as ErrorOptionName, Result, TargetObject,
-};
+use soma_error::error::{CommandError, ConfigError, Error, OptionName as ErrorOptionName, Result, TargetObject};
 use soma_language::args::Args;
 use soma_language::cmd_list::CmdList;
 use soma_mux::mux_state::MuxState;
@@ -341,7 +339,7 @@ pub fn scope_from_flags<'a>(
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::error::Message;
+    use soma_error::error::Message;
 
     use super::*;
 
@@ -505,6 +503,9 @@ mod tests {
         use std::io::Write as _;
 
         use bstr::BString;
+        use soma_cell::cell::GRID_DEFAULT_CELL;
+        use soma_cell::geometry::Size;
+        use soma_cell::style::Style;
         use soma_config::options::option_def::OptionDef;
         use soma_config::options::option_entry::OptionEntry;
         use soma_config::options::option_name::OptionName;
@@ -514,10 +515,7 @@ mod tests {
         use soma_config::options::table::OPTIONS_TABLE;
         use soma_config::options::value::array_key::ArrayKey;
         use soma_config::options::value::option_value::OptionValue;
-        use soma_kernel::cell::GRID_DEFAULT_CELL;
-        use soma_kernel::error::{Code, ConfigError, Message, Result};
-        use soma_kernel::geometry::Size;
-        use soma_kernel::style::Style;
+        use soma_error::error::{Code, ConfigError, Message, Result};
         use soma_server::pane_create;
         use soma_text::c_string::c_string_bytes;
 

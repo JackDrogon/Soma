@@ -286,3 +286,20 @@ config），OLD fixture 只把这一行导入改为当时的 command 测试专�
 调用处添加 `.as_raw()`；lexer、九张表、parse skeleton、归约、日志与计时接线均不变。
 适配前 SHA-256 为 `1f15e44648a148e917f712c60ea6085963c62cfa2e9575aaa755ab2f4b9f86b3`，
 适配后（rustfmt 后）为 `02dc25a7be4eec56fcd8e95e4af993e23188ba38eb8c7289afc275e8b15d771c`。
+
+2026-11-01 kernel 拆成 `soma-error`、`soma-id` 等独立 crate（`plans/crate-decoupling.md` A2）后，OLD fixture 只把四行导入的
+crate 前缀从 `soma_kernel` 改为 `soma_error`、`soma_id`，rustfmt 随之调整导入次序；lexer、九张表、parse skeleton、归约、
+日志与计时接线均不变。适配前为上段记录的 `02dc25a7…`，适配后（rustfmt 后）为
+`9194a13269da33bb52ef1424cdad3424d6082f97527e112d8632e36583f59eae`。
+
+同日日志从 `soma-platform` 拆成独立的 `soma-log`（A3）后，OLD fixture 只把 `LogBytes` 导入与日志、fatal 宏的 crate 前缀从
+`soma_platform` 改为 `soma_log`，rustfmt 随之调整导入次序；记录内容、lexer、九张表、parse skeleton、归约与计时接线均不变。
+适配前为 `9194a132…`，适配后（rustfmt 后）为 `76510c01a95884ca3f38fdc2feb4f7ec9a3e7458574e1ae325eb1219b123d750`。
+
+同日 `soma-kernel` 删除（C 阶段）后，OLD fixture 只把 `ResolvedTarget` 的 crate 前缀从 `soma_kernel` 改为 `soma_language`，
+rustfmt 随之调整导入次序；其余均不变。适配前为 `76510c01…`，适配后（rustfmt 后）为
+`ecd4c4bfc7ddf967e48445d3ca3c61ab51cf24fc7ba099863dd946604cb16b61`。
+
+同日 `ResolvedTarget` 从 `soma-language` 移到 `soma-id`（D 阶段）后，OLD fixture 只把它的导入路径从
+`soma_language::target` 改为 `soma_id::resolved_target`，rustfmt 随之调整导入次序；其余均不变。适配前为 `ecd4c4bf…`，
+适配后（rustfmt 后）为 `ee0a79f9efd86b59305521fd8cfe8087cb5de8f0cb4fc79eed4a50cbf685affe`。

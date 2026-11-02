@@ -1,21 +1,23 @@
 //! Lifecycle of window model objects: creation, reference release, destruction and storage reclamation.
 
-use soma_deadline::deadline_owner::DeadlineOwner;
 use soma_events::hooks;
 use soma_events::payload::window_notifications::{prepare_window_closed, prepare_window_link_closed};
-use soma_kernel::deferred_free::DeferredFree;
-use soma_kernel::model_key::{PaneKey, WinLinkKey, WindowKey};
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::{PaneKey, WinLinkKey, WindowKey};
+use soma_id::resolved_target::ResolvedTarget;
+use soma_log::log_bytes::LogBytes;
+use soma_mux::deferred_free::DeferredFree;
+use soma_mux::mux_timer::MuxTimerOwner;
 use soma_mux::target_navigator::SessionChoice;
 use soma_mux::window::links::WinLinkMap;
 use soma_mux::window::pane_close_set::PaneCloseAction;
 use soma_mux::window::panes::Panes;
 use soma_mux::window::windows::Windows;
-use soma_platform::log::log_bytes::LogBytes;
 use soma_ui::overlay::menu::take_menu;
+use soma_ui::ui_timer::UiTimerOwner;
 
 use crate::pane_prompt::clear_prompt;
 use crate::server_borrow::ServerBorrow;
+use crate::server_timer::ServerTimerOwner;
 use crate::{event_dispatch, pane_editor, pane_mode, pane_wait};
 
 /// Port of `window_create()`: pairs the indexed model with UI before queuing initial activity.
@@ -80,7 +82,18 @@ pub fn reclaim_pane(server: ServerBorrow<'_>, pane: PaneKey) {
             .cache_expanded(None);
     }
     drop(ui);
+    // The pane's exit work goes with its process record: an editor file still held here is unlinked now.
+    let state = server.state();
+    state
+        .pane_waits()
+        .set(pane, None);
+    let editor = state
+        .pane_editors()
+        .take(pane);
+    // The process record goes before the streams, so the endpoints close after nothing names the child.
     drop(retired.process);
+    drop(retired.io);
+    drop(editor);
     for monitor in retired
         .owner
         .options_mut()
@@ -134,7 +147,7 @@ pub fn release_window(server: ServerBorrow<'_>, window: WindowKey, source: &[u8]
             .expect("failed to unpin window");
     });
     let (_, remaining) = windows.reference_state(window);
-    soma_platform::log_debug!("window_remove_ref: @{} {}, now {}", id.get(), LogBytes::new(source), remaining);
+    soma_log::log_debug!("window_remove_ref: @{} {}, now {}", id.get(), LogBytes::new(source), remaining);
     if remaining == 0 {
         destroy_window(server, window);
     }
@@ -168,14 +181,14 @@ fn release_link(server: ServerBorrow<'_>, window: WindowKey, source: &[u8]) {
             let usage = registry.window_usage(window)?;
             Some(usage.links + usage.pins)
         })
-        .unwrap_or_else(|| soma_platform::fatalx!("failed to release window link"));
+        .unwrap_or_else(|| soma_log::fatalx!("failed to release window link"));
     let id = mux.with_registry(|registry| {
         registry
             .window(window)
             .expect("released window disappeared")
             .id()
     });
-    soma_platform::log_debug!("window_release_link: @{} {}, now {}", id.get(), LogBytes::new(source), remaining);
+    soma_log::log_debug!("window_release_link: @{} {}, now {}", id.get(), LogBytes::new(source), remaining);
     if remaining == 0 {
         destroy_window(server, window);
     }
@@ -255,8 +268,12 @@ fn destroy_window(server: ServerBorrow<'_>, window: WindowKey) {
     take_menu(server.ui(), window);
     destroy_panes(server, window);
     // Step 3: retire timers and mark the parent before attempting storage reclamation.
-    mux.deadlines()
-        .remove_owner(DeadlineOwner::Window(window));
+    server
+        .ui()
+        .timers()
+        .remove_owner(UiTimerOwner::Window(window));
+    mux.timers()
+        .remove_owner(MuxTimerOwner::Window(window));
     mux.with_registry_mut(|registry| {
         registry
             .window_mut(window)
@@ -308,8 +325,11 @@ pub(crate) fn destroy_pane(server: ServerBorrow<'_>, pane: PaneKey) {
     if let Some(parser) = parser {
         server.with_input(Some(pane), |input| parser.release(input));
     }
-    mux.deadlines()
-        .remove_owner(DeadlineOwner::Pane(pane));
+    server
+        .timers()
+        .remove_owner(ServerTimerOwner::Pane(pane));
+    mux.timers()
+        .remove_owner(MuxTimerOwner::Pane(pane));
     mux.with_pane_process_mut(pane, |record| {
         record
             .io_mut()
@@ -342,13 +362,13 @@ pub(crate) fn free_pane_modes(server: ServerBorrow<'_>, pane: PaneKey) {
 #[cfg(test)]
 mod tests {
     mod selection_release {
+        use soma_cell::geometry::Size;
+        use soma_client::client_flags::ClientFlags;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::model_key::{ClientKey, PaneKey, WindowKey};
-        use soma_kernel::target::ResolvedTarget;
+        use soma_id::model_key::{ClientKey, PaneKey, WindowKey};
+        use soma_id::resolved_target::ResolvedTarget;
         use soma_mux::window::flags::WindowFlags;
         use soma_queue::prepared_command::PreparedCommand;
         use soma_runtime::runtime_startup;
@@ -585,8 +605,8 @@ mod tests {
                     screen.set_cursor_x(7);
                     let order = server
                         .mux()
-                        .deadlines()
-                        .new_deadline_order();
+                        .ranks()
+                        .next();
                     context.install_state(
                         ClockMode::new(
                             Some(Box::new(screen)),
@@ -642,8 +662,8 @@ mod tests {
 
     use std::rc::Weak;
 
-    use soma_kernel::geometry::Size;
-    use soma_kernel::model_key::{PaneKey, SessionKey, WinLinkKey, WindowKey};
+    use soma_cell::geometry::Size;
+    use soma_id::model_key::{PaneKey, SessionKey, WinLinkKey, WindowKey};
     use soma_language::cmd_list::CmdList;
     use soma_mux::window::windows::Windows;
 
@@ -709,9 +729,9 @@ mod tests {
         use soma_config::options::option_def::OptionDef;
         use soma_language::cmd_list::CmdList;
         use soma_mux::window::panes::Panes;
-        use soma_process::pane::editor_file::EditorFile;
         use soma_test_harness::child_run;
 
+        use crate::editor_file::EditorFile;
         use crate::pane_create;
         let fixture = S::ServerFixture::new();
         S::install_non_command_defaults(
@@ -762,20 +782,22 @@ mod tests {
         let root = child_run::new_run_root("reclaim-order");
         let path = root.join("process-owner");
         fs::write(&path, b"editor").unwrap();
-        mux.with_pane_process_mut(last, |record| {
-            assert!(
-                record
-                    .process_mut()
-                    .install_editor(Box::new(EditorFile::new(
+        assert!(
+            server
+                .state()
+                .pane_editors()
+                .install(
+                    last,
+                    Box::new(EditorFile::new(
                         Some(BString::from(
                             path.as_os_str()
                                 .as_bytes()
                         )),
                         Some(42),
-                    )))
-                    .is_none()
-            );
-        });
+                    ))
+                )
+                .is_none()
+        );
         let ui = server.ui();
         let prompt_lifetime = install_prompt_capture(server, last);
         Windows::new(mux).prepare_destroy(window);
@@ -960,6 +982,45 @@ mod tests {
                     );
                 }
             });
+    }
+
+    /// Destroying a window retires the model timers of the window and of every pane it held.
+    #[test]
+    fn destroying_a_window_retires_its_and_its_panes_model_timers() {
+        use soma_mux::mux_timer::{MuxTimer, MuxTimerOwner};
+        use soma_runtime::runtime_startup;
+        use soma_ui::ui_timer::{UiTimer, UiTimerOwner};
+
+        let runtime = runtime_startup::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let fixture = S::ServerFixture::new();
+        let (window, left, right) = S::split_window(fixture.borrow(), 81, 24);
+        let timers = fixture
+            .borrow()
+            .mux()
+            .timers();
+        let armed = [
+            (MuxTimerOwner::Window(window), MuxTimer::WindowSilenceAlert),
+            (MuxTimerOwner::Window(window), MuxTimer::WindowName),
+            (MuxTimerOwner::Pane(left), MuxTimer::PaneScrollbar),
+            (MuxTimerOwner::Pane(right), MuxTimer::PaneScrollbar),
+        ];
+        for (owner, kind) in armed {
+            timers.arm(owner, kind, timers.new_order(), timers.now());
+        }
+        let ui_timers = fixture
+            .borrow()
+            .ui()
+            .timers();
+        let offset = UiTimerOwner::Window(window);
+        ui_timers.arm(offset, UiTimer::WindowOffset, ui_timers.new_order(), ui_timers.now());
+
+        release_window(fixture.borrow(), window, b"timer teardown");
+
+        for (owner, kind) in armed {
+            assert!(!timers.is_armed(owner, kind), "{kind:?} outlived {owner:?}");
+        }
+        assert!(!ui_timers.is_armed(offset, UiTimer::WindowOffset), "offset timer outlived its window");
     }
 
     mod teardown_order {
@@ -1213,14 +1274,43 @@ mod tests {
                     assert_eq!(registry.pane_key_by_id(owner.id()), None);
                 });
         }
+
+        /// Destroying a pane in synchronized output retires the emulator's flush timer with its other timers.
+        #[test]
+        fn destroying_a_synchronized_pane_retires_its_flush_timer() {
+            use soma_emulator::emulator_timer::{EmulatorTimer, EmulatorTimerOwner};
+            use soma_runtime::runtime_startup;
+
+            use crate::{test_fixtures as S, window_lifecycle};
+            // Given
+            let runtime = runtime_startup::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = S::PaneFixture::new(0);
+            let server = fixture
+                .fixture()
+                .borrow();
+            let timers = server
+                .ui()
+                .emulator()
+                .timers();
+            let owner = EmulatorTimerOwner::Pane(fixture.pane());
+            fixture.parse(b"\x1b[?2026h");
+            assert!(timers.is_armed(owner, EmulatorTimer::SynchronizedOutput));
+
+            // When
+            window_lifecycle::destroy_pane(server, fixture.pane());
+
+            // Then
+            assert!(!timers.is_armed(owner, EmulatorTimer::SynchronizedOutput), "flush timer outlived its pane");
+        }
     }
 
     mod creation {
         /// Given inherited window options, when created, then identity, geometry and timers are initialized.
         #[test]
         fn creation_initializes_owned_state_and_registration() {
+            use soma_cell::geometry::Size;
             use soma_config::options::option_def::OptionDef;
-            use soma_kernel::geometry::Size;
             use soma_mux::window::appearance::{ScrollbarMode, ScrollbarPosition};
             use soma_runtime::runtime_startup;
 
@@ -1327,11 +1417,11 @@ mod tests {
     mod menu_lifecycle {
         #[test]
         fn destroying_a_window_cancels_its_menu_after_layout_clear_and_before_pane_teardown() {
+            use soma_cell::border::BoxLines;
+            use soma_cell::geometry::Point;
             use soma_events::event_registry::SinkKind;
             use soma_events::events::Events;
             use soma_events::payload::notification::Notification;
-            use soma_kernel::border::BoxLines;
-            use soma_kernel::geometry::Point;
             use soma_mux::window::flags::PaneFlags;
             use soma_mux::window::windows::Windows;
             use soma_runtime::runtime_startup;

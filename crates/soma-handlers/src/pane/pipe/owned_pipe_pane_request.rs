@@ -1,27 +1,21 @@
-#![allow(unsafe_code, reason = "audited OS boundary; every unsafe block carries `// SAFETY:`")]
-#![allow(
-    clippy::multiple_unsafe_ops_per_block,
-    reason = "fork and exec sequences share one async-signal-safety argument per block"
-)]
-
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 
 use nix::sys::signal::{SigSet, SigmaskHow};
-use nix::unistd::{ForkResult, fork};
-use rustix::process::Pid;
+use soma_child::pipe_spawn::{PipeSpawnData, fork_pipe};
+use soma_child::prepared_argv::PreparedArgv;
+use soma_child::prepared_exec::{ChildExec, PreparedExec};
+use soma_child::process_environment::ProcessEnvironment;
+#[cfg(feature = "usdt-probes")]
+use soma_child::spawn_probe;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::executor::CmdResult;
 use soma_command::queue::queues::CommandQueues;
-use soma_kernel::error::{Error, ProcessError, Result};
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::queue_item::QueueFlow;
+use soma_error::error::{Error, ProcessError, Result};
+use soma_id::model_key::PaneKey;
+use soma_id::queue_item::QueueFlow;
 use soma_mux::window::pipe_command_request::PipeCommandRequest;
 use soma_platform::defaults::PATH_BSHELL;
-use soma_process::pipe_pane_spawn_data::{PipePaneSpawnData, pipe_pane_child_exec};
-use soma_process::prepared_argv::PreparedArgv;
-use soma_process::prepared_exec::{ChildExec, PreparedExec};
-use soma_process::process_environment::ProcessEnvironment;
 use soma_runtime::io_context::IoContext;
 use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
 #[cfg(feature = "usdt-probes")]
@@ -65,26 +59,15 @@ pub(super) fn run_pipe_pane_request(
             PreparedExec::prepare(argv_view, environment_view, &prepared_path, PATH_BSHELL.as_bytes());
         let oldset = SigSet::all()
             .thread_swap_mask(SigmaskHow::SIG_BLOCK)
-            .unwrap_or_else(|error| soma_platform::fatal!(error, "sigprocmask"));
-        let spawn_data = PipePaneSpawnData::prepare(
+            .unwrap_or_else(|error| soma_log::fatal!(error, "sigprocmask"));
+        let spawn_data = PipeSpawnData::prepare(
             ChildExec::borrowed(&prepared_exec),
             oldset,
             [parent.as_fd(), child.as_fd()],
             request.pipe_to_stdin(),
             request.pipe_from_stdout(),
         );
-        // SAFETY: prepared exec views and masks stay live in both fork branches.
-        // Only the parent resumes Rust; the child immediately execs or _exits without allocation or Drop.
-        let fork_result = unsafe {
-            match fork() {
-                Ok(ForkResult::Child) => pipe_pane_child_exec(&spawn_data),
-                Ok(ForkResult::Parent {
-                    child,
-                }) => Ok(Pid::from_raw(child.as_raw()).expect("fork returned a positive child pid")),
-                Err(error) => Err(error),
-            }
-        }
-        .map_err(io::Error::from);
+        let fork_result = fork_pipe(&spawn_data);
         record_pipe_fork(command, request, fork_result, &oldset)?;
         drop(child);
         parent
@@ -118,14 +101,14 @@ fn open_pipe_socket(command: CommandBorrow<'_>, request: &PipeCommandRequest) ->
     use std::os::unix::net::UnixStream;
 
     #[cfg(feature = "usdt-probes")]
-    trace::spawn_start(|| soma_process::SPAWN_PIPE_PANE);
+    trace::spawn_start(|| spawn_probe::PIPE_PANE);
     match UnixStream::pair() {
         Ok((parent, child)) => Ok((parent.into(), child.into())),
         Err(error) => {
             #[cfg(feature = "usdt-probes")]
             trace::spawn_parent(|| {
                 (
-                    soma_process::SPAWN_PIPE_PANE,
+                    spawn_probe::PIPE_PANE,
                     -1,
                     error
                         .raw_os_error()
@@ -152,7 +135,7 @@ fn open_pipe_socket(command: CommandBorrow<'_>, request: &PipeCommandRequest) ->
 fn record_pipe_fork(
     command: CommandBorrow<'_>,
     request: &PipeCommandRequest,
-    fork_result: io::Result<Pid>,
+    fork_result: io::Result<u32>,
     oldset: &SigSet,
 ) -> Result<()> {
     let mux = command.mux();
@@ -167,7 +150,7 @@ fn record_pipe_fork(
             #[cfg(feature = "usdt-probes")]
             trace::spawn_parent(|| {
                 (
-                    soma_process::SPAWN_PIPE_PANE,
+                    spawn_probe::PIPE_PANE,
                     -1,
                     error
                         .raw_os_error()
@@ -191,7 +174,7 @@ fn record_pipe_fork(
             })
             .expect("pipe pane process disappeared");
             #[cfg(feature = "usdt-probes")]
-            trace::spawn_parent(|| (soma_process::SPAWN_PIPE_PANE, pipe_pid.as_raw_pid(), 0));
+            trace::spawn_parent(|| (spawn_probe::PIPE_PANE, pipe_pid.cast_signed(), 0));
             let _ = oldset.thread_set_mask();
             Ok(())
         }
@@ -272,10 +255,10 @@ pub(crate) mod tests {
         use std::os::unix::net::UnixStream;
         use std::rc::Rc;
 
+        use soma_cell::geometry::Size;
         use soma_command::queue::cmd_ctx::CmdCtx;
         use soma_command::queue::executor::Executor;
         use soma_command::queue::queues::cmdq_next;
-        use soma_kernel::geometry::Size;
         use soma_language::command::Command;
         use soma_language::command_id::CommandId;
         use soma_queue::queue_item_batch::cmdq_get_command;
@@ -387,13 +370,14 @@ pub(crate) mod tests {
                 session_links::set_current(core.server_borrow(), session, Some(link));
                 let id = mux.with_registry_and_pane_process_mut(|registry, processes| {
                     let process = processes
+                        .processes_mut()
                         .get_mut(pane)
-                        .unwrap()
-                        .process_mut();
+                        .unwrap();
                     let pane = registry
                         .pane_mut(pane)
                         .unwrap();
-                    pane.record_exit_status(process, 0);
+                    process.record_exit_status(0);
+                    pane.mark_exit_status_ready();
                     pane.id()
                 });
                 let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
@@ -429,9 +413,9 @@ pub(crate) mod tests {
                     );
                     mux.with_registry_and_pane_process(|registry, processes| {
                         let process = processes
+                            .processes()
                             .get(pane)
-                            .unwrap()
-                            .process();
+                            .unwrap();
                         let pane = registry
                             .pane(pane)
                             .unwrap();
@@ -464,7 +448,7 @@ pub(crate) mod tests {
         #[test]
         fn close_only_command_retires_pipe_before_queue_continuation_and_keeps_pty_open() {
             use soma_command::parser;
-            use soma_kernel::target;
+            use soma_id::resolved_target::ResolvedTarget;
             use soma_queue::queue_owner::QueueOwner;
             use soma_server::{pane_create, pane_selection, session_links};
 
@@ -520,9 +504,9 @@ pub(crate) mod tests {
                         .open(resources, ready);
                 });
                 let log = Rc::new(QueueState::default());
-                log.set_current(target::ResolvedTarget {
+                log.set_current(ResolvedTarget {
                     pane: Some(pane),
-                    ..target::ResolvedTarget::EMPTY
+                    ..ResolvedTarget::EMPTY
                 });
                 let command = format!("pipe-pane -t %{}", id.get());
                 let list = parser::entry::parse(core.command_borrow(), command.as_bytes(), None).unwrap();
@@ -601,7 +585,7 @@ pub(crate) mod tests {
 
             use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
             use soma_command::parser;
-            use soma_kernel::target;
+            use soma_id::resolved_target::ResolvedTarget;
             use soma_queue::queue_owner::QueueOwner;
             use soma_server::{pane_create, pane_selection, session_links};
             use soma_test_harness::child_test;
@@ -667,9 +651,9 @@ pub(crate) mod tests {
                         .open(resources, ready);
                 });
                 let log = Rc::new(QueueState::default());
-                log.set_current(target::ResolvedTarget {
+                log.set_current(ResolvedTarget {
                     pane: Some(pane),
-                    ..target::ResolvedTarget::EMPTY
+                    ..ResolvedTarget::EMPTY
                 });
                 let command = format!("pipe-pane -t %{} 'printf must-not-fork'", id.get());
                 let list = parser::entry::parse(core.command_borrow(), command.as_bytes(), None).unwrap();
@@ -760,7 +744,8 @@ pub(crate) mod tests {
         /// Given a pane cursor and pipe PID, when pipe ownership is installed then opened, then its snapshot is stable and no Job is registered.
         #[test]
         fn start_pipe_snapshots_offset_before_open_and_pipe_pid_is_not_a_job() {
-            use soma_process::job_registry;
+            use soma_child::wait_status::WaitStatus;
+            use soma_job::job_registry;
             use soma_server::pane_create;
 
             use crate::test_fixtures;
@@ -780,7 +765,7 @@ pub(crate) mod tests {
                 );
                 let pane = pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
                 let (pipe, _peer) = UnixStream::pair().unwrap();
-                let pid = Pid::from_raw(4242).unwrap();
+                let pid = 4242;
                 let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
 
                 // When
@@ -859,8 +844,8 @@ pub(crate) mod tests {
                         .io_context()
                         .process_io()
                         .jobs_mut(),
-                    pid.as_raw_pid(),
-                    0,
+                    pid,
+                    WaitStatus::from_raw(0),
                 );
                 let mut io = driver.io_context();
                 assert!(
@@ -890,6 +875,7 @@ pub(crate) mod tests {
         use std::os::unix::net::UnixStream;
         use std::rc::Rc;
 
+        use soma_client::client_flags::ClientFlags;
         use soma_command::parser::entry;
         use soma_command::queue::cmd_ctx::CmdCtx;
         use soma_command::queue::executor::{CmdResult, Executor};
@@ -899,11 +885,10 @@ pub(crate) mod tests {
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::deferred_free::DeferredFree;
-        use soma_kernel::queue_item::QueueFlow;
+        use soma_id::queue_item::QueueFlow;
         use soma_language::command::Command;
         use soma_language::command_id::CommandId;
+        use soma_mux::deferred_free::DeferredFree;
         use soma_mux::window::pane_close_set::PaneCloseAction;
         use soma_mux::window::panes::Panes;
         use soma_mux::window::pipe_command_request::PipeCommandRequest;
@@ -1239,7 +1224,7 @@ pub(crate) mod tests {
     mod endpoint_routing {
         use std::os::unix::net;
 
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
         use soma_server::pane_create;
 
         use super::*;

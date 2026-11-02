@@ -2,20 +2,19 @@
 
 use std::cell::RefCell;
 
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::geometry::{Point, Size};
+use soma_colour::colour::Colour;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::screen::screen::{Screen, ScreenMode};
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
-use soma_format::draw::drawing::FormatDrawInputs;
 use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::style_options::apply_style;
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::geometry::{Point, Size};
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::{LayoutNodeKey, PaneKey, SessionKey, WindowKey};
-use soma_kernel::pane_id::PaneId;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::{LayoutNodeKey, PaneKey, SessionKey, WindowKey};
+use soma_id::pane_id::PaneId;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::Key;
 use soma_mux::window::flags::WindowFlags;
 use soma_queue::prepared_command::PreparedCommand;
 
@@ -25,6 +24,7 @@ use super::panes_view::{
     is_preview_pane_floating, pane_digit_origin, window_panes_clip_floating_pane,
     window_panes_get_floating_borders, window_panes_get_geometry,
 };
+use crate::format_draw::FormatDrawInputs;
 use crate::mode::descriptor::WindowModeDescriptor;
 use crate::mode::kind::ModeKind;
 use crate::mode::list::pane_identity::ModePane;
@@ -956,10 +956,9 @@ pub(crate) fn window_panes_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32
 pub(crate) fn window_panes_mode_teardown(context: &mut ModeCtx<'_>) -> ModeFreed {
     // Step 1: cancel the timer before taking the selection out of the retained state.
     let (_, owner) = context.deadline_owner();
-    let mux = context
+    context
         .ui()
-        .mux();
-    mux.deadlines()
+        .timers()
         .remove_owner(owner);
     let state = context.state::<DisplayPanesModeState>();
     let mut data = state.borrow_mut();
@@ -989,12 +988,12 @@ pub(crate) fn window_panes_mode_teardown(context: &mut ModeCtx<'_>) -> ModeFreed
 #[cfg(test)]
 mod tests {
     mod layers {
+        use soma_cell::attributes::CellAttributes;
+        use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+        use soma_cell::geometry::Size;
+        use soma_colour::colour::Colour;
         use soma_emulator::screen_write::screen_writer::ScreenWriter;
-        use soma_kernel::attributes::CellAttributes;
-        use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-        use soma_kernel::colour::colour::Colour;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::pane_id::PaneId;
+        use soma_id::pane_id::PaneId;
         use soma_mux::window::layout_types::LayoutGeometry;
         use soma_text::utf8::utf8_char::Utf8Char;
 
@@ -1218,13 +1217,13 @@ mod tests {
     }
 
     mod prepared_pane_number {
-        use soma_format::draw::drawing::FormatDrawInputs;
-        use soma_kernel::attributes::CellAttributes;
-        use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-        use soma_kernel::colour::colour::Colour;
+        use soma_cell::attributes::CellAttributes;
+        use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+        use soma_colour::colour::Colour;
         use soma_text::utf8::utf8_char::Utf8Char;
 
         use super::super::{PreparedPaneNumber, pane_digit_origin};
+        use crate::format_draw::FormatDrawInputs;
         use crate::test_fixtures::render;
 
         /// Every block digit preserves its five-row mask, background style and pane-relative offset.
@@ -1382,10 +1381,10 @@ mod tests {
     }
 
     mod geometry {
-        use soma_kernel::attributes::CellAttributes;
-        use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-        use soma_kernel::colour::colour::Colour;
-        use soma_kernel::geometry::{Point, Rect, Size};
+        use soma_cell::attributes::CellAttributes;
+        use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+        use soma_cell::geometry::{Point, Rect, Size};
+        use soma_colour::colour::Colour;
         use soma_mux::spawn::flags::SpawnFlags;
         use soma_mux::window::appearance::PaneStatus;
         use soma_mux::window::windows::Windows;
@@ -1588,7 +1587,7 @@ mod tests {
     }
 
     mod preview {
-        use soma_kernel::geometry::{Point, Size};
+        use soma_cell::geometry::{Point, Size};
 
         use super::super::DisplayPanesModeState;
         use crate::mode::list::pane_identity::ModePane;

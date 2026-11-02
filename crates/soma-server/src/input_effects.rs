@@ -1,15 +1,15 @@
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::input_effects::{InputEffect, InputEffects};
 use soma_emulator::input_notifications::InputNotice;
+use soma_emulator::invalidation::Invalidation;
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
 use soma_events::payload::window_notifications::{
     prepare_input_activity, prepare_input_bell, prepare_input_command, prepare_input_set_clipboard,
     prepare_input_shell_prompt, prepare_input_title_changed,
 };
-use soma_kernel::invalidation::Invalidation;
-use soma_kernel::model_key::{PaneKey, WindowKey};
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::{PaneKey, WindowKey};
+use soma_id::resolved_target::ResolvedTarget;
 use soma_mux::alerts::{AlertFlags, Alerts};
 use soma_mux::target_navigator::SessionChoice;
 
@@ -147,10 +147,7 @@ pub(super) fn invalidate(server: ServerBorrow<'_>, invalidation: Invalidation) {
         Invalidation::WindowBorders(window) => actions.redraw_window_borders(window),
         Invalidation::StatusWindow(window) => actions.status_window(window),
         Invalidation::StatusSession(session) => actions.status_session(session),
-        Invalidation::Window {
-            window,
-            flags,
-        } => actions.refresh_window(window, flags),
+        Invalidation::WindowRedraw(window) => actions.redraw_window(window),
     }
 }
 

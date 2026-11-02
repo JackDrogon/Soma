@@ -1,17 +1,17 @@
-use soma_kernel::model_key::PaneKey;
+use soma_id::model_key::PaneKey;
 use soma_mux::model_registry::ModelRegistry;
-use soma_process::pane::pane_process_registry::PaneProcessRegistry;
+use soma_mux::pane_companions::PaneCompanions;
 
 /// Child-pid matching in indexed window order within one registry borrow.
 #[derive(Clone, Copy)]
 pub struct ServerChildren<'a> {
     registry: &'a ModelRegistry,
-    processes: &'a PaneProcessRegistry,
+    processes: PaneCompanions<'a>,
 }
 
 impl<'a> ServerChildren<'a> {
     /// Borrows the registry for child-state selection.
-    pub fn new(registry: &'a ModelRegistry, processes: &'a PaneProcessRegistry) -> Self {
+    pub fn new(registry: &'a ModelRegistry, processes: PaneCompanions<'a>) -> Self {
         Self {
             registry,
             processes,
@@ -59,8 +59,8 @@ impl<'a> ServerChildren<'a> {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::geometry::Size;
-    use soma_kernel::model_key::WindowKey;
+    use soma_cell::geometry::Size;
+    use soma_id::model_key::WindowKey;
     use soma_mux::window::windows::Windows;
 
     use super::*;
@@ -105,9 +105,9 @@ mod tests {
                     owner.insert_pane_at(1, 1, first);
                     for key in [first, second] {
                         processes
+                            .processes_mut()
                             .get_mut(key)
                             .unwrap()
-                            .process_mut()
                             .set_pid(Some(42));
                     }
                 });
@@ -211,9 +211,9 @@ mod tests {
                     .with_registry_and_pane_process_mut(|_registry, processes| {
                         for (pane, pid) in [(first, 42), (second, 7), (third, 42)] {
                             processes
+                                .processes_mut()
                                 .get_mut(pane)
                                 .unwrap()
-                                .process_mut()
                                 .set_pid(Some(pid));
                             panes.push(pane);
                         }

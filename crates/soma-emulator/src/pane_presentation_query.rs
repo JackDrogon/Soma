@@ -1,6 +1,6 @@
-use soma_kernel::cell::Cell;
-use soma_kernel::model_key::{ClientKey, PaneKey};
-use soma_kernel::theme::ClientTheme;
+use soma_cell::cell::Cell;
+use soma_colour::theme::ClientTheme;
+use soma_id::model_key::{ClientKey, PaneKey};
 
 use super::input::parser::input_request::InputRequestId;
 use super::screen_write::writer_screen::WriterScreen;

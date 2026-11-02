@@ -8,8 +8,8 @@ use soma_command::command_borrow::CommandBorrow;
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
 use soma_format::pane_presentation_access::WINDOW_BUFFER_DEFAULT_FORMAT;
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
+use soma_key::key::Key;
 use soma_server::event_dispatch;
 use soma_server::pane_mode::reset_pane;
 use soma_ui::mode::buffer::buffer_mode_item::BufferModeItem;
@@ -362,10 +362,9 @@ fn fire_buffer_notice(command: CommandBorrow<'_>, notice: BufferNotice) {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::model_key::PaneKey;
+    use soma_id::model_key::PaneKey;
     use soma_mux::target_navigator::SessionChoice;
-    use soma_process::pane::editor_file;
-    use soma_server::pane_editor;
+    use soma_server::{editor_file, pane_editor};
     use soma_ui::mode::buffer::buffer_mode_state::WINDOW_BUFFER_MODE;
     use soma_ui::mode::id::ModeId;
     use soma_ui::mode::modes::Modes;

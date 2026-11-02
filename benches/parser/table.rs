@@ -1,7 +1,7 @@
 //! Adapter for the frozen table parser; lexer, tables and reductions remain unchanged.
 
 use soma_command::parser::command_parse_input::CommandParseInput;
-use soma_kernel::error::Result;
+use soma_error::error::Result;
 
 use super::{CoreState, ParseArgument, ParseCommand, ParseContext, ParseSource, ParserInput};
 use crate::support::ParserNode as Node;

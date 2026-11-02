@@ -3,8 +3,8 @@ use std::cell::{Cell, RefCell};
 use std::cell::{Ref, RefMut};
 use std::collections::BTreeMap;
 
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::QueueItemId;
 use soma_language::list_group_issuer::ListGroupIssuer;
 
 use super::queue_item::QueueItem;

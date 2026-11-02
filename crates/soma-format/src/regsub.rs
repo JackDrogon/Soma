@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use bstr::BString;
-use soma_platform::posix_regex::PosixRegex;
 use soma_text::c_string::c_string_bytes;
+use soma_text::posix_regex::PosixRegex;
 
 /// Keeps compilation failure and byte matching at the same regex boundary as substitution.
 pub(super) fn regex_matches(pattern: &[u8], text: &[u8], case_insensitive: bool) -> bool {

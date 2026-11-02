@@ -136,7 +136,7 @@ fn window_customize_reset_key(command: CommandBorrow<'_>, data: &CustomizeModeSt
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::target::ResolvedTarget;
+    use soma_id::resolved_target::ResolvedTarget;
     use soma_ui::prompt::prompt_flags::PromptFlags;
 
     use super::*;

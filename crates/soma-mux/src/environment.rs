@@ -3,10 +3,10 @@ use std::process;
 
 use bstr::BString;
 use soma_config::config_globals::ConfigGlobals;
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::error::bytes::build_bytes;
-use soma_kernel::model_key::SessionKey;
-use soma_kernel::version::getversion;
+use soma_environ::environment::Environment;
+use soma_error::error::bytes::build_bytes;
+use soma_id::model_key::SessionKey;
+use soma_version::version::getversion;
 
 use crate::mux_state::MuxState;
 
@@ -53,7 +53,7 @@ pub fn child_environment(
                 .global_options()
                 .borrow();
             let Some(entry) = options.get_only(b"default-terminal") else {
-                soma_platform::fatalx!("missing option default-terminal");
+                soma_log::fatalx!("missing option default-terminal");
             };
             BString::from(entry.required_string(b"default-terminal"))
         };
@@ -78,8 +78,8 @@ pub fn child_environment(
 #[cfg(test)]
 mod tests {
     use bstr::BString;
-    use soma_kernel::environment::environment::Environment;
-    use soma_kernel::version::getversion;
+    use soma_environ::environment::Environment;
+    use soma_version::version::getversion;
 
     use super::child_environment;
 

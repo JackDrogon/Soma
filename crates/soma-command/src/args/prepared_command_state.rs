@@ -1,15 +1,15 @@
 use std::rc::Rc;
 
 use bstr::{BStr, BString};
+use soma_error::error::Result;
 use soma_format::expander;
-use soma_kernel::error::Result;
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::queue_item::QueueItemId;
 use soma_language::arg_value::ArgValue;
 use soma_language::cmd_list::CmdList;
 use soma_language::command::Command;
-use soma_platform::command_words::template_replace;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log::logger::log_argv_bytes;
+use soma_language::command_words::template_replace;
+use soma_log::log_bytes::LogBytes;
+use soma_log::logger::log_argv_bytes;
 use soma_queue::prepared_command::PreparedCommand;
 use soma_text::c_string::c_string_bytes;
 
@@ -45,7 +45,7 @@ fn prepare(
         Some(value) => value.text(),
         None => match default_command {
             Some(default) => BStr::new(default),
-            None => soma_platform::fatalx!("argument out of range"),
+            None => soma_log::fatalx!("argument out of range"),
         },
     };
     // Step 2: expand now, then retain the saved target client for later parsing.
@@ -55,7 +55,7 @@ fn prepare(
     } else {
         BString::from(text)
     });
-    soma_platform::log_debug!("args_make_commands_prepare: {}", LogBytes::new(state.command()));
+    soma_log::log_debug!("args_make_commands_prepare: {}", LogBytes::new(state.command()));
     state
         .origin_mut()
         .item = wait.then_some(item);
@@ -148,7 +148,7 @@ pub fn commands(
         ));
     }
     // Step 2: substitute the template before reconstructing command-layer parser input.
-    soma_platform::log_debug!("args_make_commands: {}", LogBytes::new(prepared.command()));
+    soma_log::log_debug!("args_make_commands: {}", LogBytes::new(prepared.command()));
     log_argv_bytes(
         words
             .iter()
@@ -163,14 +163,9 @@ pub fn commands(
         if text.contains(&b'%') {
             text = template_replace(&text, word, index);
         }
-        soma_platform::log_debug!(
-            "args_make_commands: %{} {}: {}",
-            index,
-            LogBytes::new(word),
-            LogBytes::new(&text)
-        );
+        soma_log::log_debug!("args_make_commands: %{} {}: {}", index, LogBytes::new(word), LogBytes::new(&text));
     }
-    soma_platform::log_debug!("args_make_commands: {}", LogBytes::new(&text));
+    soma_log::log_debug!("args_make_commands: {}", LogBytes::new(&text));
     // Step 3: persist parser progress even on failure, as the original retained input did.
     let origin = prepared.origin_mut();
     let mut input = CommandParseInput {
@@ -232,7 +227,7 @@ pub(crate) mod tests {
     pub(crate) mod preparation {
         use std::rc;
 
-        use soma_kernel::queue_item::QueueFlow;
+        use soma_id::queue_item::QueueFlow;
         use soma_language::arg_value::ArgValue;
         use soma_language::catalogue::registration;
         use soma_language::cmd_list::CmdList;
@@ -471,7 +466,7 @@ pub(crate) mod tests {
     /// Repeated parsing retains flags, raw source bytes and line progress, including after errors.
     #[test]
     fn repeated_instantiation_preserves_parser_progress_on_success_and_failure() {
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
         use soma_language::cmd_list::CmdListPrint;
         use soma_language::cmd_parse_flags::CmdParseFlags;
 

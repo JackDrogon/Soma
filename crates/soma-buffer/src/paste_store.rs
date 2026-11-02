@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use bstr::BString;
 use jiff::Timestamp;
-use soma_kernel::error::{PasteBufferLookup, Result, ServerError};
-use soma_platform::text_diagnostics::clean_name;
+use soma_error::error::{PasteBufferLookup, Result, ServerError};
+use soma_log::text_diagnostics::clean_name;
 use soma_text::c_string::c_string_bytes;
 use soma_text::width::width_table::WidthTable;
 
@@ -530,7 +530,7 @@ mod tests {
     use super::{PasteBuffer, PasteStore, Timestamp, created_now};
 
     mod errors {
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
         use soma_text::width::width_table::WidthTable;
 
         use super::super::BufferState;

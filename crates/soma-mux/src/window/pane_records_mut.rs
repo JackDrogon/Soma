@@ -1,6 +1,5 @@
-use soma_kernel::model_key::{PaneKey, WindowKey};
-use soma_process::pane::pane_io::PaneIo;
-use soma_process::pane::pane_process_registry::PaneProcessRegistry;
+use soma_id::model_key::{PaneKey, WindowKey};
+use soma_pane_io::pane_streams::PaneStreams;
 
 use super::flags::PaneFlags;
 use super::pane::Pane;
@@ -10,6 +9,7 @@ use super::window_close_set::WindowCloseSet;
 use super::window_pending_lifecycle::WindowQueuedAction;
 use crate::model_registry::ModelRegistry;
 use crate::spawn::flags::SpawnFlags;
+use crate::window::pane_stream_facts::PaneStreamFacts;
 
 /// Pane identity, membership and lifecycle commits under an exclusive registry borrow.
 /// Owns no pane itself; reentrant cleanup and notifications must follow release of the view.
@@ -68,7 +68,7 @@ impl<'a> PaneRecordsMut<'a> {
             .panes()
             .is_empty()
         {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "window_add_pane: @{} at start",
                 window
                     .id()
@@ -76,7 +76,7 @@ impl<'a> PaneRecordsMut<'a> {
             );
             0
         } else {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "window_add_pane: @{} {} %{}",
                 window
                     .id()
@@ -190,7 +190,7 @@ impl<'a> PaneRecordsMut<'a> {
     pub(super) fn enqueue_pane_lifecycle(
         &mut self,
         key: PaneKey,
-        io: &PaneIo,
+        facts: PaneStreamFacts,
         action: PaneCloseAction,
     ) -> PaneLifecycleResult {
         let registry = &mut *self.registry;
@@ -213,7 +213,7 @@ impl<'a> PaneRecordsMut<'a> {
         registry
             .pane_mut(key)
             .expect("lifecycle pane disappeared")
-            .enqueue_lifecycle(io, action)
+            .enqueue_lifecycle(facts, action)
     }
 
     /// Takes a retained barrier or builds one for the window's current respawn request.
@@ -225,7 +225,7 @@ impl<'a> PaneRecordsMut<'a> {
     pub(super) fn take_window_respawn_close(
         &mut self,
         key: WindowKey,
-        processes: &PaneProcessRegistry,
+        streams: &PaneStreams,
     ) -> Option<WindowCloseSet> {
         let registry = &mut *self.registry;
         let pending = registry
@@ -243,14 +243,18 @@ impl<'a> PaneRecordsMut<'a> {
         if let Some(close) = pending.take_close() {
             return Some(close);
         }
-        Some(PaneRecords::new(registry).window_close_set(key, processes))
+        Some(PaneRecords::new(registry).window_close_set(key, |key| {
+            streams
+                .get(key)
+                .map_or_else(PaneStreamFacts::default, PaneStreamFacts::of)
+        }))
     }
 }
 
 /// Test hooks other crates' tests use as well, so they sit outside `mod tests`; nothing here is widened for them.
 #[cfg(test)]
 pub mod test_hooks {
-    use soma_kernel::model_key::{PaneKey, WindowKey};
+    use soma_id::model_key::{PaneKey, WindowKey};
 
     use super::PaneRecordsMut;
     use crate::model_registry::ModelRegistry;

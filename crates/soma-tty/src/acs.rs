@@ -160,7 +160,6 @@ mod tests {
     }
 
     mod terminal_mapping {
-        use soma_kernel::client_flags::ClientFlags;
         use soma_terminfo::tparm::Variables;
 
         use super::*;
@@ -171,16 +170,16 @@ mod tests {
         fn utf8_clients_use_unicode_drawings_without_terminal_acs() {
             let mut tty = Tty::new();
             tty.install_term(Box::new(TermCaps::new(b"test", None)));
-            let flags = ClientFlags::UTF8;
+            let client_utf8 = true;
 
             assert_eq!(
-                tty.acs_drawing(flags, b'q')
+                tty.acs_drawing(client_utf8, b'q')
                     .unwrap()
                     .as_ref(),
                 "─".as_bytes()
             );
             assert!(
-                tty.acs_drawing(flags, b'Z')
+                tty.acs_drawing(client_utf8, b'Z')
                     .is_none()
             );
         }
@@ -203,10 +202,10 @@ mod tests {
             // When / Then
             assert!(
                 tty.term()
-                    .needs_acs(ClientFlags::UTF8)
+                    .needs_acs(true)
             );
             assert_eq!(
-                tty.acs_drawing(ClientFlags::UTF8, b'q')
+                tty.acs_drawing(true, b'q')
                     .expect("terminal mapping")
                     .as_ref(),
                 b"x"
@@ -220,7 +219,7 @@ mod tests {
             let mut tty = terminal();
             // When
             let drawing = tty
-                .acs_drawing(ClientFlags::empty(), b'q')
+                .acs_drawing(false, b'q')
                 .expect("q is mapped by the terminal");
             drop(tty.take_term());
             // Then
@@ -234,7 +233,7 @@ mod tests {
             let tty = terminal();
             // When / Then
             assert!(
-                tty.acs_drawing(ClientFlags::empty(), b'a')
+                tty.acs_drawing(false, b'a')
                     .is_none(),
                 "an absent terminal mapping is not UTF-8 fallback"
             );

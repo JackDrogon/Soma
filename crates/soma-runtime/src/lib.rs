@@ -16,9 +16,8 @@
 //!   one barrier.
 //! - **Flow control** ([`flow`]) — bounded write acknowledgements, terminal fences and payload accounting between
 //!   transport tasks and their owner; bounded owner channels ([`channel`]).
-//! - **Timers and signals** — [`Deadlines`] is one table of timers keyed by an owner and a [`TimerKind`], ordered by
-//!   due time and owner-assigned rank, popped in bounded turns; [`SignalReceivers`] counts signals in handlers and
-//!   wakes the loop through one socket; [`BootstrapSignals`] carries the signal mask across daemon fork.
+//! - **Signals** — [`SignalReceivers`] counts signals in handlers and wakes the loop through one socket;
+//!   [`BootstrapSignals`] carries the signal mask across daemon fork. Timer records are plain data in `soma-timer`.
 //! - **Turn plumbing** — [`TurnClock`], [`pending_work::PendingWork`], [`turn_queue::TurnQueue`],
 //!   [`deferred_frees::DeferredFrees`] and the byte [`buffer`].
 //!
@@ -39,8 +38,6 @@
 //! [`NativeEndpoint::begin_close_set`]: native_endpoint::native_endpoint::NativeEndpoint::begin_close_set
 //! [`NativeEndpoint::poll_close_set`]: native_endpoint::native_endpoint::NativeEndpoint::poll_close_set
 //! [`EndpointReadyQueue`]: native_endpoint::endpoint_ready_queue::EndpointReadyQueue
-//! [`Deadlines`]: deadlines::Deadlines
-//! [`TimerKind`]: deadlines::TimerKind
 //! [`SignalReceivers`]: signal::SignalReceivers
 //! [`BootstrapSignals`]: bootstrap_signals::BootstrapSignals
 //! [`TurnClock`]: turn_clock::TurnClock
@@ -57,8 +54,6 @@ pub mod buffer;
 pub mod census;
 /// Bounded owner channels that report their own slots and queued payload.
 pub mod channel;
-/// Deadline records keyed by owner and timer kind, popped in due order with owner-assigned ranks.
-pub mod deadlines;
 /// Safe-point reclamation queue: values freed only at a turn boundary, never inside a callback.
 pub mod deferred_frees;
 /// Descriptor classification: pollable descriptors go through the reactor, immediate ones (regular files, memory

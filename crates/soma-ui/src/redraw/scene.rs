@@ -1,6 +1,6 @@
-use soma_kernel::cell::Cell;
-use soma_kernel::geometry::Rect;
-use soma_kernel::model_key::{ClientKey, WindowKey};
+use soma_cell::cell::Cell;
+use soma_cell::geometry::Rect;
+use soma_id::model_key::{ClientKey, WindowKey};
 
 use super::screen_redraw::{REDRAW_SPAN_TYPES, RedrawSpanContent};
 

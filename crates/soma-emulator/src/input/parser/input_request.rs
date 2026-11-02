@@ -1,9 +1,9 @@
 use bstr::BString;
-use soma_deadline::deadline_owner::InputDeadlineOwner;
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
 use soma_platform::osdep_linux::get_timer;
 
 use super::input_terminator::InputTerminator;
+use crate::emulator_timer::InputDeadlineOwner;
 
 /// Terminal palette query, clipboard query or deferred-reply identity from tmux `input_request_type`.
 /// Associated constants define the supported values; only queued replies own a reply payload.

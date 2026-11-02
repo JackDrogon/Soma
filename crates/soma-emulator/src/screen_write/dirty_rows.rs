@@ -1,4 +1,4 @@
-use soma_kernel::colour::colour::Colour;
+use soma_colour::colour::Colour;
 
 /// Pane-owned rows and scrolling held until synchronized output ends.
 #[derive(Debug, Default)]
@@ -178,7 +178,7 @@ mod tests {
 
     #[test]
     fn accumulated_scroll_aligns_dirty_rows_and_is_taken_once() {
-        use soma_kernel::colour::colour::Colour;
+        use soma_colour::colour::Colour;
         let mut dirty = DirtyRows::default();
         dirty.mark(6, 3, 1);
         dirty.scroll(6, 1, 5, 1, Colour::Default);
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn resize_or_region_change_discards_deferred_scroll() {
-        use soma_kernel::colour::colour::Colour;
+        use soma_colour::colour::Colour;
         let mut dirty = DirtyRows::default();
         dirty.scroll(6, 1, 5, 1, Colour::Default);
         dirty.mark(4, 0, 1);

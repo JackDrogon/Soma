@@ -1,8 +1,12 @@
-use soma_deadline::deadline_state::DeadlineState;
-use soma_kernel::model_key::PaneKey;
+use std::time::Instant;
+
+use soma_grid::history_clock::HistoryClock;
+use soma_id::model_key::PaneKey;
+use soma_timer::deadlines::DispatchOrders;
+use soma_timer::timer_table::Timers;
 
 use super::emulator_state::EmulatorState;
-use super::grid::history_clock::HistoryClock;
+use super::emulator_timer::EmulatorTimers;
 use super::pane_facts::PaneFacts;
 use super::pane_screen_store::PaneScreenStore;
 use super::pane_screens::ScreenFlags;
@@ -14,18 +18,21 @@ use super::screen_output::ScreenOutput;
 pub struct WriterBorrow<'a> {
     screens: &'a PaneScreenStore,
     emulator: &'a EmulatorState,
-    deadlines: &'a DeadlineState,
+    ranks: &'a DispatchOrders,
+    now: Instant,
     output: &'a dyn ScreenOutput,
     history: HistoryClock,
     pane: Option<PaneFacts>,
 }
 
 impl<'a> WriterBorrow<'a> {
-    /// Assembles writer resources with facts sampled for this write scope.
+    /// Assembles writer resources with facts sampled for this write scope; `ranks` is the role's one issuer of
+    /// equal-time timer ranks and `now` the turn's monotonic time that timers are armed from.
     pub fn new(
         screens: &'a PaneScreenStore,
         emulator: &'a EmulatorState,
-        deadlines: &'a DeadlineState,
+        ranks: &'a DispatchOrders,
+        now: Instant,
         output: &'a dyn ScreenOutput,
         history: HistoryClock,
         pane: Option<PaneFacts>,
@@ -33,7 +40,8 @@ impl<'a> WriterBorrow<'a> {
         Self {
             screens,
             emulator,
-            deadlines,
+            ranks,
+            now,
             output,
             history,
             pane,
@@ -50,9 +58,19 @@ impl<'a> WriterBorrow<'a> {
         self.emulator
     }
 
-    /// Returns the shared deadline state.
-    pub fn deadlines(self) -> &'a DeadlineState {
-        self.deadlines
+    /// Returns the role's issuer of equal-time timer ranks.
+    pub fn ranks(self) -> &'a DispatchOrders {
+        self.ranks
+    }
+
+    /// The emulator's timer table with the role's rank issuer and the turn's time.
+    pub fn timers(self) -> EmulatorTimers<'a> {
+        Timers::new(
+            self.emulator
+                .timers(),
+            self.ranks,
+            self.now,
+        )
     }
 
     /// Returns the output boundary borrowed for this write scope.

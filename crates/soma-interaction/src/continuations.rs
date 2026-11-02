@@ -4,8 +4,8 @@
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::executor::CmdResult;
 use soma_command::queue::queues::CommandQueues;
-use soma_kernel::key::key::Key;
-use soma_kernel::queue_item::{QueueFlow, QueueItemId};
+use soma_id::queue_item::{QueueFlow, QueueItemId};
+use soma_key::key::Key;
 use soma_queue::continuation::Continuation;
 use soma_server::server_io::ServerIo;
 

@@ -1,6 +1,6 @@
-use soma_kernel::error::Error;
-use soma_kernel::key_event::KeyEvent;
-use soma_kernel::model_key::{ClientKey, CopyJobKey, SourceFileKey, TreeContinuationKey};
+use soma_error::error::Error;
+use soma_id::model_key::{ClientKey, CopyJobKey, SourceFileKey, TreeContinuationKey};
+use soma_key::key_event::KeyEvent;
 
 /// Closed, once-only work reached in queue order, corresponding to tmux's queue callbacks.
 /// Resource-bearing work names an owner in its domain; execution and cancellation release it explicitly.

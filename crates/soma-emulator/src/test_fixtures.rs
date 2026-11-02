@@ -4,26 +4,28 @@
 pub(crate) mod fixture {
     use std::cell::RefCell;
     use std::rc::Rc;
+    use std::time::Instant;
 
     use soma_buffer::paste_store::BufferState;
-    use soma_deadline::deadline_state::DeadlineState;
-    use soma_kernel::geometry::Point;
-    use soma_kernel::key::key::Key;
-    use soma_kernel::model_key::PaneKey;
-    use soma_kernel::option_choices::{
-        AllowPassthrough, CursorStyleChoice, ExtendedKeys, ExtendedKeysFormat, GetClipboard, SetClipboard,
-    };
-    use soma_platform::text_diagnostics::LoggedCharacterTable;
-    use soma_process::process_state::ProcessState;
+    use soma_cell::geometry::Point;
+    use soma_grid::history_clock::HistoryClock;
+    use soma_grid::hyperlinks::HyperlinkStore;
+    use soma_id::model_key::PaneKey;
+    use soma_key::key::Key;
+    use soma_log::text_diagnostics::LoggedCharacterTable;
     use soma_slots::slot_map::SlotMap;
     use soma_text::width::width_table::WidthTable;
+    use soma_timer::deadlines::DispatchOrders;
+    use soma_timer::timer_table::Timers;
 
     use crate::drawing_context::DrawingContext;
     use crate::emulator_settings::EmulatorSettings;
     use crate::emulator_state::EmulatorState;
-    use crate::grid::history_clock::HistoryClock;
-    use crate::hyperlinks::HyperlinkStore;
+    use crate::emulator_timer::EmulatorTimers;
     use crate::input_borrow::InputBorrow;
+    use crate::option_choices::{
+        AllowPassthrough, CursorStyleChoice, ExtendedKeys, ExtendedKeysFormat, GetClipboard, SetClipboard,
+    };
     use crate::pane_screen_store::PaneScreenStore;
     use crate::pane_screens::PaneScreens;
     use crate::pane_settings::PaneSettings;
@@ -64,8 +66,9 @@ pub(crate) mod fixture {
         style_links: StyleHyperlinkStore,
         screens: PaneScreenStore,
         emulator: EmulatorState,
-        deadlines: DeadlineState,
-        process: ProcessState,
+        ranks: DispatchOrders,
+        // The fixed turn time every timer is armed from, so tests compute due times without reading the clock.
+        now: Instant,
         buffers: BufferState,
         panes: RefCell<SlotMap<PaneKey, ()>>,
     }
@@ -82,11 +85,16 @@ pub(crate) mod fixture {
                 hyperlink_store,
                 screens: PaneScreenStore::default(),
                 emulator: EmulatorState::new(default_settings()),
-                deadlines: DeadlineState::new(),
-                process: ProcessState::new(),
+                ranks: DispatchOrders::default(),
+                now: Instant::now(),
                 buffers: BufferState::default(),
                 panes: RefCell::default(),
             }
+        }
+
+        /// The fixed turn time timers are armed from.
+        pub(crate) fn now(&self) -> Instant {
+            self.now
         }
 
         /// Borrows the fixture-owned parser registry and emulator settings.
@@ -99,9 +107,14 @@ pub(crate) mod fixture {
             &self.screens
         }
 
-        /// Borrows the fixture's timer state for scheduling and expiry assertions.
-        pub(crate) fn deadlines(&self) -> &DeadlineState {
-            &self.deadlines
+        /// Borrows the emulator's timers for scheduling and expiry assertions.
+        pub(crate) fn timers(&self) -> EmulatorTimers<'_> {
+            Timers::new(
+                self.emulator
+                    .timers(),
+                &self.ranks,
+                self.now,
+            )
         }
 
         /// Borrows paste-buffer storage used by clipboard input sequences.
@@ -184,7 +197,8 @@ pub(crate) mod fixture {
             write(WriterBorrow::new(
                 &self.screens,
                 &self.emulator,
-                &self.deadlines,
+                &self.ranks,
+                self.now,
                 output,
                 self.history_clock(),
                 None,
@@ -203,7 +217,7 @@ pub(crate) mod fixture {
             parse: impl FnOnce(InputBorrow<'_>) -> R,
         ) -> R {
             self.with_writer_output(output, |writer| {
-                parse(InputBorrow::paneless(&self.emulator, writer, &self.process, &self.buffers))
+                parse(InputBorrow::paneless(&self.emulator, writer, &self.buffers))
             })
         }
     }
@@ -305,9 +319,8 @@ pub(crate) mod fixture {
 
 /// Parser fixtures for capturing terminal replies.
 pub(crate) mod input {
-    use soma_deadline::deadline_owner;
-
     use crate::emulator_state;
+    use crate::emulator_timer::InputDeadlineOwner;
 
     /// Redirects parser replies into an in-memory test sink instead of the terminal.
     pub(crate) trait ReplyCapture {
@@ -324,7 +337,7 @@ pub(crate) mod input {
         (1..next)
             .filter(|&id| {
                 emulator
-                    .with_input_parser(deadline_owner::InputDeadlineOwner::new(id).unwrap(), |_| ())
+                    .with_input_parser(InputDeadlineOwner::new(id).unwrap(), |_| ())
                     .is_some()
             })
             .count()
@@ -553,14 +566,14 @@ pub(crate) mod input {
 
 /// Detached writer fixtures for this crate's rendering tests.
 pub(crate) mod screen_write {
-    use soma_kernel::cell::{Cell, CellFlags};
+    use soma_cell::cell::{Cell, CellFlags};
 
     use crate::screen::screen::Screen;
     use crate::screen_write::screen_writer::ScreenWriter;
 
     #[cfg(test)]
     pub(crate) fn default_cell() -> &'static Cell {
-        use soma_kernel::cell;
+        use soma_cell::cell;
         &cell::GRID_DEFAULT_CELL
     }
 
@@ -624,17 +637,5 @@ pub(crate) mod screen_write {
                         != b" "
             })
             .collect()
-    }
-}
-
-/// Isolated grids used by this crate's storage and reader tests.
-pub(crate) mod grid {
-    use std::rc::Rc;
-
-    use crate::grid::grid::Grid;
-
-    /// Creates an isolated grid through the production constructor without a role root.
-    pub(crate) fn standalone_grid(width: u32, height: u32, history_limit: u32) -> Grid {
-        Grid::new(Rc::default(), Rc::default(), width, height, history_limit)
     }
 }

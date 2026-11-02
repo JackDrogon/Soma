@@ -1,32 +1,26 @@
 use std::os::unix::ffi::OsStrExt;
 use std::{net, time as std_time};
 
+use soma_cell::border::PaneBorderLines;
+use soma_cell::style::Style;
+use soma_colour::colour_palette::ColourPalette;
+use soma_colour::theme::ClientTheme;
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::palette::{PANE_COLOURS, update_palette};
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DueDeadline;
+use soma_emulator::invalidation::Invalidation;
 use soma_emulator::pane_screens;
 use soma_emulator::pane_screens::PaneScreens;
 use soma_emulator::screen::screen::ScreenMode;
 use soma_emulator::screen_resources::ScreenResources;
 use soma_emulator::screen_write::synchronized_output::screen_write_stop_sync;
 use soma_emulator::writer_borrow::WriterBorrow;
-use soma_kernel::border::PaneBorderLines;
-use soma_kernel::colour::colour_palette::ColourPalette;
-use soma_kernel::deferred_free::DeferredFree;
-use soma_kernel::invalidation::Invalidation;
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::{PaneKey, WindowKey};
-use soma_kernel::pane_id::PaneId;
-use soma_kernel::pane_mode_facts::PaneModeFacts;
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::style::Style;
-use soma_kernel::theme::ClientTheme;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_id::model_key::{PaneKey, WindowKey};
+use soma_id::pane_id::PaneId;
+use soma_key::key::Key;
+use soma_log::log_bytes::LogBytes;
+use soma_pane_io::pane_resizes::PaneResize;
 use soma_runtime::io_resources::io_resources::IoResources;
 use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
-use tokio::time;
 
 use super::appearance::PaneStatus;
 use super::flags::PaneFlags;
@@ -35,11 +29,15 @@ use super::pane_close_set::{PaneCloseAction, PaneCloseSet, PaneLifecycleResult};
 use super::pane_records::PaneRecords;
 use super::pane_records_mut::PaneRecordsMut;
 use super::pipe_command_request::PipeCommandRequest;
+use crate::deferred_free::DeferredFree;
 use crate::emulator_settings;
 use crate::mux_borrow::MuxBorrow;
 use crate::mux_effects::{MuxEffect, MuxEffects};
+use crate::mux_timer::{MuxDue, MuxTimer, MuxTimerOwner};
 use crate::options::option_views::OptionViews;
+use crate::pane_mode_facts::PaneModeFacts;
 use crate::spawn::owned_respawn_request::OwnedRespawnRequest;
+use crate::window::pane_stream_facts::PaneStreamFacts;
 
 /// Owned barrier outcome and continuation detached for execution outside registry borrows.
 /// The pane still retains the remaining FIFO; release selected endpoint fields before executing
@@ -73,8 +71,10 @@ pub struct PaneResizeFacts {
 pub struct ReclaimedPane {
     /// Detached model owner retained until the caller completes ordered cleanup.
     pub owner: Pane,
-    /// Detached child-process and endpoint companion, when one was registered.
-    pub process: Option<PaneProcessRecord>,
+    /// Detached process companion, when one was registered; released before the streams.
+    pub process: Option<PaneProcess>,
+    /// Detached stream companion whose endpoints close only after the process record is released.
+    pub io: Option<PaneIo>,
     /// Detached screen companion whose screens must be freed before final release.
     pub screens: Option<PaneScreens>,
 }
@@ -117,14 +117,11 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rustix::process::Signal;
 use smallvec::SmallVec;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::geometry::Size;
-use soma_platform::log::logger::log_enabled;
-use soma_process::pane::editor_file::EditorFile;
-use soma_process::pane::pane_io::PaneIo;
-use soma_process::pane::pane_process_registry::PaneProcessRecord;
+use soma_cell::geometry::Size;
+use soma_log::logger::log_enabled;
+use soma_pane_io::pane_io::PaneIo;
+use soma_pane_process::pane_process::PaneProcess;
 
 use crate::spawn::flags::SpawnFlags;
 
@@ -171,7 +168,9 @@ impl<'a> Panes<'a> {
                 let ingress = io
                     .endpoint_mut()
                     .map_or_else(Vec::new, |endpoint| endpoint.take_ingress());
-                let consumed = PaneIo::consumed_input(io.base_offset(), *io.output_offset(), ingress.len());
+                let consumed = io
+                    .output_offset()
+                    .consumed_in(io.base_offset(), ingress.len());
                 if consumed != ingress.len() {
                     let elapsed = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
@@ -210,11 +209,10 @@ impl<'a> Panes<'a> {
             let pane = registry
                 .pane(pane)
                 .expect("input pane is registered");
-            let record = processes
+            processes
+                .streams_mut()
                 .get_mut(pane.model_key())
-                .expect("input pane has no process record");
-            record
-                .io_mut()
+                .expect("input pane has no stream record")
                 .bump_output_generation();
             (
                 pane.window_key()
@@ -238,22 +236,6 @@ impl<'a> Panes<'a> {
             notify
         });
         (id, notify)
-    }
-
-    /// Port of `spawn_editor_finish()`: process-side take; the caller delivers before dropping the file.
-    /// Returns the original flags and wait status, or `None` when no editor remains.
-    pub fn finish_editor(&self, pane_key: PaneKey) -> Option<(Box<EditorFile>, PaneFlags, i32)> {
-        self.input
-            .with_registry_and_pane_process_mut(|registry, processes| {
-                let pane = registry
-                    .pane_mut(pane_key)
-                    .expect("editor pane must be live");
-                let process = processes
-                    .get_mut(pane_key)?
-                    .process_mut();
-                let file = process.take_editor()?;
-                Some((file, pane.flags(), process.exit_status()))
-            })
     }
 
     /// First half of `window_add_pane()`/`window_pane_create()`: resolves the placement anchor
@@ -281,20 +263,12 @@ impl<'a> Panes<'a> {
             height,
         } = size;
         let settings = emulator_settings::resolve_pane_settings(options.at(OptionOwner::Window(window)));
-        let (pane, screens, resize_order, _) = Pane::new(self.input, window, width, height, settings);
+        let (pane, screens, _) = Pane::new(self.input, window, width, height, settings);
         let key = input.with_registry_and_pane_process_and_screens_mut(|registry, processes, records| {
             let key = PaneRecordsMut::new(registry).create_pane(pane);
-            let mut record = PaneProcessRecord::default();
-            record
-                .io_mut()
-                .set_resize_deadline_order(resize_order);
-            // Production panes have no command result until OSC 133 D, unlike empty fixtures.
-            record
-                .process_mut()
-                .set_command_status(None);
             processes
-                .register(key, record)
-                .expect("pane process record already registered");
+                .register(key, PaneProcess::default(), PaneIo::default())
+                .expect("pane process or stream record already registered");
             records
                 .register(key, screens)
                 .expect("pane screens already registered");
@@ -558,10 +532,11 @@ impl<'a> Panes<'a> {
                     })
                 {
                     // This only queues endpoint bytes; no pane or mode callback is dispatched.
-                    if let Some(record) = processes.get_mut(key) {
-                        record
-                            .io_mut()
-                            .write(if focused { b"\x1B[I" } else { b"\x1B[O" });
+                    if let Some(io) = processes
+                        .streams_mut()
+                        .get_mut(key)
+                    {
+                        io.write(if focused { b"\x1B[I" } else { b"\x1B[O" });
                     }
                 }
             });
@@ -587,19 +562,22 @@ impl<'a> Panes<'a> {
                 .expect("theme pane disappeared");
             let mut empty = PaneIo::default();
             let io = processes
+                .streams_mut()
                 .get_mut(key)
-                .map_or(&mut empty, |record| record.io_mut());
+                .unwrap_or(&mut empty);
             input
                 .screens()
                 .remove_flags(key, pane_screens::ScreenFlags::THEMECHANGED);
-            pane.send_theme_update(io, theme);
+            if let Some(bytes) = pane.theme_report(theme) {
+                io.write(bytes);
+            }
         });
     }
 
     /// Applies only this pane's scrollbar expiry, clearing hover before hiding it.
     /// Port of `window_pane_scrollbar_timer()`; unrelated owner/kind events are ignored and removed keys are safe.
-    pub fn handle_scrollbar_due(&self, key: PaneKey, due: DueDeadline, fx: &mut MuxEffects) {
-        if due.owner != DeadlineOwner::Pane(key) || due.kind != DeadlineKind::PaneScrollbar {
+    pub fn handle_scrollbar_due(&self, key: PaneKey, due: MuxDue, fx: &mut MuxEffects) {
+        if due.owner != MuxTimerOwner::Pane(key) || due.kind != MuxTimer::PaneScrollbar {
             return;
         }
         self.set_scrollbar_hover(key, false);
@@ -670,11 +648,8 @@ impl<'a> Panes<'a> {
             window.bump_redraw_scene_generation();
             window_key
         });
-        // Step 2: preserve server_redraw_window's exact client flag mask.
-        fx.push(MuxEffect::Invalidate(Invalidation::Window {
-            window: window_key,
-            flags: ClientFlags::ALL_REDRAW,
-        }));
+        // Step 2: server_redraw_window() redraws the whole window for its viewers.
+        fx.push(MuxEffect::Invalidate(Invalidation::WindowRedraw(window_key)));
     }
 
     /// Arms the inherited timeout only for a currently visible auto-hidden scrollbar.
@@ -707,10 +682,9 @@ impl<'a> Panes<'a> {
         let delay_milliseconds = options
             .at(window_owner)
             .number(b"pane-scrollbars-timeout") as u32;
-        let deadline = time::Instant::now() + std_time::Duration::from_millis(u64::from(delay_milliseconds));
-        input
-            .deadlines()
-            .arm(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar, deadline_order, deadline);
+        let timers = input.timers();
+        let deadline = timers.now() + std_time::Duration::from_millis(u64::from(delay_milliseconds));
+        timers.arm(MuxTimerOwner::Pane(key), MuxTimer::PaneScrollbar, deadline_order, deadline);
     }
 
     /// Shows an eligible auto-hidden scrollbar and optionally restarts its timeout.
@@ -743,8 +717,8 @@ impl<'a> Panes<'a> {
         }
         let changed = self.set_scrollbar_visible(key, true);
         self.input
-            .deadlines()
-            .disarm(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar);
+            .timers()
+            .disarm(MuxTimerOwner::Pane(key), MuxTimer::PaneScrollbar);
         if start_timer {
             self.start_scrollbar_timer(key);
         }
@@ -757,8 +731,8 @@ impl<'a> Panes<'a> {
     /// Port of `window_pane_scrollbar_hide()`; removed panes are ignored, and hiding clears hover state.
     pub fn hide_scrollbar(&self, key: PaneKey, fx: &mut MuxEffects) {
         self.input
-            .deadlines()
-            .disarm(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar);
+            .timers()
+            .disarm(MuxTimerOwner::Pane(key), MuxTimer::PaneScrollbar);
         let changed = self.set_scrollbar_visible(key, false);
         if !changed {
             return;
@@ -807,7 +781,7 @@ impl<'a> Panes<'a> {
                 references,
             )
         };
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "window_pane_remove_ref: %{} {}, now {}",
             id.get(),
             LogBytes::new(source),
@@ -836,36 +810,6 @@ impl<'a> Panes<'a> {
         self.release_pane(key, b"window_pane_destroy");
     }
 
-    /// Port of `window_pane_wait_finish()`: detaches the wait item and computes its shell-compatible status.
-    /// Missing status yields 128 plus SIGHUP; command/client completion belongs to the caller.
-    pub fn take_wait_completion(&self, key: PaneKey) -> Option<(QueueItemId, i32)> {
-        self.input
-            .with_registry_and_pane_process_mut(|registry, processes| {
-                let pane = registry
-                    .pane_mut(key)
-                    .expect("waiting pane disappeared");
-                let process = processes
-                    .get_mut(key)?
-                    .process_mut();
-                let item_id = process.take_wait_item()?;
-                let signal = process.exit_status() & 0x7f;
-                let killed = 128 + Signal::HUP.as_raw();
-                let retval = if !pane
-                    .flags()
-                    .contains(PaneFlags::STATUSREADY)
-                {
-                    killed
-                } else if signal == 0 {
-                    (process.exit_status() & 0xff00) >> 8
-                } else if signal < 127 {
-                    signal + 128
-                } else {
-                    killed
-                };
-                Some((item_id, retval))
-            })
-    }
-
     /// Port of `window_pane_free()`: take step, requiring completed semantic cleanup/closure.
     /// Nonzero pins defer removal. At zero, returns owners for explicit cross-store release by the caller.
     ///
@@ -885,22 +829,29 @@ impl<'a> Panes<'a> {
                     .expect("pane disappeared before reclaim"),
             )
         });
-        soma_platform::log_debug!("pane %{} freed ({} references)", pane_id.get(), references);
+        soma_log::log_debug!("pane %{} freed ({} references)", pane_id.get(), references);
         if references != 0 {
             return None;
         }
         // Step 2: detach model, process and screens in one ordered borrow.
-        let Some((owner, process, screens)) =
+        let Some((owner, process, io, screens)) =
             input.with_registry_and_pane_process_and_screens_mut(|registry, processes, screens| {
                 let owner = registry.remove_pane(key)?;
-                Some((owner, processes.take(key), screens.take(key)))
+                let process = processes
+                    .processes_mut()
+                    .take(key);
+                let io = processes
+                    .streams_mut()
+                    .take(key);
+                Some((owner, process, io, screens.take(key)))
             })
         else {
-            soma_platform::fatalx!("failed to remove pane root");
+            soma_log::fatalx!("failed to remove pane root");
         };
         Some(ReclaimedPane {
             owner,
             process,
+            io,
             screens,
         })
     }
@@ -913,11 +864,11 @@ impl<'a> Panes<'a> {
         action: PaneCloseAction,
     ) -> PaneLifecycleResult {
         input.with_registry_and_pane_process_mut(|registry, processes| {
-            let empty = PaneIo::default();
-            let io = processes
+            let facts = processes
+                .streams()
                 .get(key)
-                .map_or(&empty, |record| record.io());
-            PaneRecordsMut::new(registry).enqueue_pane_lifecycle(key, io, action)
+                .map_or_else(PaneStreamFacts::default, PaneStreamFacts::of);
+            PaneRecordsMut::new(registry).enqueue_pane_lifecycle(key, facts, action)
         })
     }
 
@@ -953,8 +904,12 @@ impl<'a> Panes<'a> {
                 if !should_open {
                     return;
                 }
-                let Some(record) = processes.get_mut(key) else { return };
-                let io_state = record.io_mut();
+                let Some(io_state) = processes
+                    .streams_mut()
+                    .get_mut(key)
+                else {
+                    return;
+                };
                 if let Some(endpoint) = io_state.endpoint_mut() {
                     endpoint.open(resources, ready);
                 }
@@ -964,20 +919,29 @@ impl<'a> Panes<'a> {
             });
     }
 
-    /// Tests pane exit readiness using current process state, including panes without a process record.
-    /// Missing pane storage is not ready; buffered output and waiting commands keep the pane alive.
-    pub fn is_destroy_ready(&self, key: PaneKey) -> bool {
+    /// Tests pane exit readiness using current stream state, including panes without a process record.
+    /// Missing pane storage is not ready; buffered output, or a caller still awaiting the exit status
+    /// (`awaits_status`), keeps the pane alive.
+    pub fn is_destroy_ready(&self, key: PaneKey, awaits_status: bool) -> bool {
         self.input
             .with_registry_and_pane_process(|registry, processes| {
-                let record = processes.get(key);
                 let empty = PaneIo::default();
-                let io = record.map_or(&empty, |record| record.io());
-                let process = record.map(|record| record.process());
-                let wait_item = process.and_then(|process| process.wait_item());
-                let editor_pending = process.is_some_and(|process| process.editor_pending());
+                let io = processes
+                    .streams()
+                    .get(key)
+                    .unwrap_or(&empty);
                 registry
                     .pane(key)
-                    .is_some_and(|pane| pane.is_destroy_ready(io, wait_item, editor_pending))
+                    .is_some_and(|pane| {
+                        pane.is_destroy_ready(
+                            PaneStreamFacts::for_destroy_check(
+                                pane.id()
+                                    .get(),
+                                io,
+                            ),
+                            awaits_status,
+                        )
+                    })
             })
     }
 
@@ -995,9 +959,10 @@ impl<'a> Panes<'a> {
                 if !destroyed {
                     let empty = PaneIo::default();
                     let io = processes
+                        .streams()
                         .get(key)
-                        .map_or(&empty, |record| record.io());
-                    pane.advance_lifecycle(io);
+                        .unwrap_or(&empty);
+                    pane.advance_lifecycle(PaneStreamFacts::of(io));
                 }
                 Some(destroyed)
             })
@@ -1020,11 +985,12 @@ impl<'a> Panes<'a> {
                     .expect("pipe pane disappeared");
                 let empty = PaneIo::default();
                 let io = processes
+                    .streams()
                     .get(key)
-                    .map_or(&empty, |record| record.io());
+                    .unwrap_or(&empty);
                 match pane.pending_lifecycle() {
                     Some(_) => PaneLifecycleResult::Pending,
-                    None => pane.enqueue_lifecycle(io, PaneCloseAction::PipeClose),
+                    None => pane.enqueue_lifecycle(PaneStreamFacts::of(io), PaneCloseAction::PipeClose),
                 }
             })
     }
@@ -1040,7 +1006,11 @@ impl<'a> Panes<'a> {
     pub fn respawn_needs_close(&self, key: PaneKey) -> bool {
         self.input
             .with_registry_and_pane_process(|registry, processes| {
-                PaneRecords::new(registry).pane_respawn_needs_close(key, processes)
+                let facts = processes
+                    .streams()
+                    .get(key)
+                    .map_or_else(PaneStreamFacts::default, PaneStreamFacts::of);
+                PaneRecords::new(registry).pane_respawn_needs_close(key, facts)
             })
     }
 
@@ -1053,8 +1023,9 @@ impl<'a> Panes<'a> {
                 .expect("closing pane disappeared");
             let mut empty = PaneIo::default();
             let io = processes
+                .streams_mut()
                 .get_mut(close.pane())
-                .map_or(&mut empty, |record| record.io_mut());
+                .unwrap_or(&mut empty);
             close.take_closed_endpoints(pane, io)
         });
         drop(endpoints);
@@ -1081,7 +1052,7 @@ impl<'a> Panes<'a> {
             self.input
                 .mux(),
             self.input
-                .process(),
+                .streams(),
             resources,
         );
         let outcome = match step {
@@ -1170,7 +1141,7 @@ fn log_window_pane_input(operation: &str, bytes: &[u8]) {
         .iter()
         .position(|&byte| byte == 0)
         .unwrap_or(bytes.len());
-    soma_platform::log_debug!("{}: {}", operation, LogBytes::new(&bytes[..visible_length]));
+    soma_log::log_debug!("{}: {}", operation, LogBytes::new(&bytes[..visible_length]));
 }
 
 /// Queues server destruction of a registered pane after endpoint closure, retaining notification intent.
@@ -1220,11 +1191,13 @@ pub fn commit_pane_resize(
             .pane_mut(key)
             .expect("resized pane disappeared");
         let io = processes
+            .streams_mut()
             .get_mut(key)
-            .expect("resized pane has no process record")
-            .io_mut();
-        let resize = pane.queue_resize(io, width, height);
-        soma_platform::log_debug!(
+            .expect("resized pane has no process record");
+        let old = pane.commit_size(width, height);
+        let resize = PaneResize::new(width, height, old.width, old.height);
+        io.queue_resize(resize);
+        soma_log::log_debug!(
             "window_pane_resize: %{} resize {}x{}",
             pane.id()
                 .get(),
@@ -1263,25 +1236,7 @@ pub fn commit_pane_resize(
 
 #[cfg(test)]
 mod tests {
-    mod io {
-        use soma_kernel::pane_buffer_offset::PaneBufferOffset;
-        use soma_process::pane::pane_io::PaneIo;
-
-        #[test]
-        fn new_data_consumption_stays_clamped_to_the_input_length() {
-            let offset = PaneBufferOffset::new(14);
-            assert_eq!(PaneIo::consumed_input(10, offset, 3), 3);
-        }
-
-        #[test]
-        fn advancing_an_offset_clamps_the_size_and_preserves_wrapping() {
-            let mut offset = PaneBufferOffset::new(usize::MAX - 1);
-            offset.advance(3, usize::MAX);
-            assert_eq!(offset.used(), 1);
-        }
-    }
-
-    use soma_kernel::pane_id::PaneId;
+    use soma_id::pane_id::PaneId;
 
     use super::*;
     use crate::test_fixtures::MuxFixture;
@@ -1568,24 +1523,24 @@ mod tests {
                         .set_number(b"pane-scrollbars-timeout", 250);
                     window
                 });
-                let owner = DeadlineOwner::Pane(pane);
+                let owner = MuxTimerOwner::Pane(pane);
 
                 // When / Then
                 for _ in 0..2 {
                     Panes::new(mux).start_scrollbar_timer(pane);
                     assert!(
-                        mux.deadlines()
-                            .is_armed(owner, DeadlineKind::PaneScrollbar),
+                        mux.timers()
+                            .is_armed(owner, MuxTimer::PaneScrollbar),
                         "visible scrollbar timer"
                     );
                 }
-                mux.deadlines()
-                    .disarm(owner, DeadlineKind::PaneScrollbar);
+                mux.timers()
+                    .disarm(owner, MuxTimer::PaneScrollbar);
                 Panes::new(mux).set_scrollbar_visible(pane, false);
                 Panes::new(mux).start_scrollbar_timer(pane);
                 assert!(
-                    !mux.deadlines()
-                        .is_armed(owner, DeadlineKind::PaneScrollbar),
+                    !mux.timers()
+                        .is_armed(owner, MuxTimer::PaneScrollbar),
                     "hidden scrollbar has no timer"
                 );
                 Panes::new(mux).set_scrollbar_visible(pane, true);
@@ -1597,8 +1552,8 @@ mod tests {
                 });
                 Panes::new(mux).start_scrollbar_timer(pane);
                 assert!(
-                    !mux.deadlines()
-                        .is_armed(owner, DeadlineKind::PaneScrollbar),
+                    !mux.timers()
+                        .is_armed(owner, MuxTimer::PaneScrollbar),
                     "reserved scrollbar has no timer"
                 );
             }
@@ -1606,7 +1561,7 @@ mod tests {
     }
 
     mod title {
-        use soma_platform::text_diagnostics::clean_name;
+        use soma_log::text_diagnostics::clean_name;
 
         use crate::test_fixtures::MuxFixture;
 

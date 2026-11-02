@@ -3,8 +3,8 @@ use std::ptr;
 use bstr::BString;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
-use soma_kernel::error::{CommandError, Error, PasteBufferLookup, ServerError};
-use soma_kernel::queue_item::QueueFlow;
+use soma_error::error::{CommandError, Error, PasteBufferLookup, ServerError};
+use soma_id::queue_item::QueueFlow;
 use soma_language::catalogue::buffer::CMD_DELETE_BUFFER_ENTRY;
 use soma_language::command::Command;
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
@@ -100,9 +100,9 @@ mod tests {
     mod errors {
         use std::rc::Rc;
 
+        use soma_client::client_flags::ClientFlags;
         use soma_command::queue::queues::cmdq_next;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_queue::queue_state::{QueueState, QueueStateFlags};
         use soma_test_harness::local_runtime::run_local as run_role;

@@ -1,11 +1,12 @@
 use std::rc::Rc;
 
 use bstr::BString;
-use soma_kernel::model_key::{ClientKey, ClientPin};
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::target::{FindFlags, ResolvedTarget};
+use soma_id::model_key::{ClientKey, ClientPin};
+use soma_id::queue_item::QueueItemId;
+use soma_id::resolved_target::ResolvedTarget;
 use soma_language::cmd_list::CmdList;
 use soma_language::cmd_parse_flags::CmdParseFlags;
+use soma_language::target::FindFlags;
 
 /// A deferred command argument and its retained client, mirroring `args_command_state`.
 /// Owners explicitly return the pin at their free boundary; dropping this data runs no release effects.

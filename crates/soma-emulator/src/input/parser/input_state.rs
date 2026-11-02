@@ -3,21 +3,17 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bstr::BString;
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::invalidation::Invalidation;
-use soma_kernel::model_key;
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::option_choices::{AllowPassthrough, ExtendedKeys};
-use soma_kernel::version::getversion;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log_debug;
-use soma_platform::text_diagnostics::WidthTableExt;
-use soma_process::pane::pane_process::PaneProcess;
+use soma_cell::attributes::CellAttributes;
+use soma_colour::colour::Colour;
+use soma_id::model_key;
+use soma_id::model_key::PaneKey;
+use soma_log::log_bytes::LogBytes;
+use soma_log::log_debug;
+use soma_log::text_diagnostics::WidthTableExt;
 use soma_text::c_string::c_string_bytes;
 use soma_text::strtonum;
 use soma_text::utf8::utf8_char::Utf8Char;
+use soma_version::version::getversion;
 
 use super::clipboard_requests::ClipboardRequests;
 use super::colour_requests::{ColourRequests, reset_cursor_colour};
@@ -29,11 +25,14 @@ use super::sequence::{CSI_TABLE, CsiCommand, ESC_TABLE, EscCommand, dispatch_loo
 use crate::input_borrow::InputBorrow;
 use crate::input_effects::{InputEffect, InputEffects};
 use crate::input_notifications::{InputCommandFacts, InputNotice, PaneCommandNotification};
+use crate::invalidation::Invalidation;
+use crate::option_choices::{AllowPassthrough, ExtendedKeys};
 use crate::pane_facts::PaneFacts;
 use crate::screen::default_cursor::{CursorStyle, screen_set_cursor_style};
 use crate::screen::progress::ProgressBarState;
 use crate::screen::screen::ScreenMode;
 use crate::screen_write::screen_writer::ScreenWriter;
+use crate::shell_marks::ShellMarks;
 
 /// The handler a transition runs on the current byte (tmux's `handler`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -293,7 +292,7 @@ impl<'a> OscDispatch<'a> {
         } else {
             "BEL"
         };
-        soma_platform::log_debug!("input_exit_osc: \"{}\" (end {end})", LogBytes::new(bytes));
+        soma_log::log_debug!("input_exit_osc: \"{}\" (end {end})", LogBytes::new(bytes));
 
         // Step 2: decode the selector with C's wrapping arithmetic and validate its separator.
         let digits = bytes
@@ -333,7 +332,7 @@ impl<'a> OscDispatch<'a> {
             111 => ColourRequests::new(self.input, self.parser).osc_111(writer, argument),
             112 => reset_cursor_colour(writer, argument),
             133 => self.osc_133(writer, argument),
-            _ => soma_platform::log_debug!("input_exit_osc: unknown '{option}'"),
+            _ => soma_log::log_debug!("input_exit_osc: unknown '{option}'"),
         }
     }
 
@@ -394,7 +393,7 @@ impl<'a> OscDispatch<'a> {
             .cell;
         let (id, uri) = match parse_osc_8(payload) {
             None => {
-                soma_platform::log_debug!("bad OSC 8 {}", LogBytes::new(payload));
+                soma_log::log_debug!("bad OSC 8 {}", LogBytes::new(payload));
                 return;
             }
             Some(HyperlinkRequest::End) => {
@@ -416,9 +415,9 @@ impl<'a> OscDispatch<'a> {
             .link
             .map_or(0, u32::from);
         match id {
-            None => soma_platform::log_debug!("hyperlink (anonymous) {} = {logged_link}", LogBytes::new(uri)),
+            None => soma_log::log_debug!("hyperlink (anonymous) {} = {logged_link}", LogBytes::new(uri)),
             Some(id) => {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "hyperlink (id={}) {} = {logged_link}",
                     LogBytes::new(id),
                     LogBytes::new(uri),
@@ -433,7 +432,7 @@ impl<'a> OscDispatch<'a> {
             ProgressRequest::Set(state, progress) => (state, progress),
             ProgressRequest::Ignored => return,
             ProgressRequest::Malformed => {
-                soma_platform::log_debug!("bad OSC 9;4 {}", LogBytes::new(payload));
+                soma_log::log_debug!("bad OSC 9;4 {}", LogBytes::new(payload));
                 return;
             }
         };
@@ -451,7 +450,7 @@ impl<'a> OscDispatch<'a> {
     /// Port of `input_osc_133()`; start marks precede notice sampling, while the end mark follows it.
     ///
     /// # Panics
-    /// Panics if a pane parser has lost its registered process or command state.
+    /// Panics if a pane parser has lost its registered screens or command facts.
     fn osc_133(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
         // Step 1: capture the absolute grid row and C's 16-bit column before committing lifecycle state.
         let pane = self
@@ -534,17 +533,10 @@ impl<'a> OscDispatch<'a> {
     /// Port of the A/N cases in `input_osc_133()`; the notice executes at the batch boundary.
     ///
     /// # Panics
-    /// Panics if the pane parser's process state is no longer registered.
+    /// Panics if the pane parser's screens are no longer registered.
     fn mark_prompt(&mut self, pane: PaneKey) {
         let now = wall_clock_seconds();
-        let input = self.input;
-        input
-            .with_pane_process_mut(pane, |record| {
-                record
-                    .process_mut()
-                    .mark_prompt(now)
-            })
-            .expect("prompt pane process is registered");
+        self.update_shell_marks(pane, |marks| marks.mark_prompt(now));
         self.effects
             .push(InputEffect::Notice(InputNotice::ShellPrompt(pane)));
     }
@@ -553,34 +545,38 @@ impl<'a> OscDispatch<'a> {
     /// Port of the C case in `input_osc_133()`; command state stays synchronous within the batch.
     fn start_command(&mut self, pane: PaneKey) {
         let now = wall_clock_seconds();
-        let input = self.input;
         let facts = self
             .facts
             .expect("command pane facts are sampled");
-        input
-            .with_pane_process_mut(pane, |record| {
-                let process = record.process_mut();
-                process.start_command(now);
-                record_command_event(self.effects, pane, facts, PaneCommandNotification::Started, process);
-            })
-            .expect("command pane process is registered");
+        let marks = self.update_shell_marks(pane, |marks| marks.start_command(now));
+        record_command_event(self.effects, pane, facts, PaneCommandNotification::Started, marks);
     }
 
     /// Completes command timing and samples notice facts before the caller installs the output-end mark.
     /// Port of the D case in `input_osc_133()`; execution later must not reread command state.
     fn finish_command(&mut self, pane: PaneKey, exit_code: u8) {
         let now = wall_clock_seconds();
-        let input = self.input;
         let facts = self
             .facts
             .expect("command pane facts are sampled");
-        input
-            .with_pane_process_mut(pane, |record| {
-                let process = record.process_mut();
-                process.finish_command(now, exit_code);
-                record_command_event(self.effects, pane, facts, PaneCommandNotification::Finished, process);
+        let marks = self.update_shell_marks(pane, |marks| marks.finish_command(now, exit_code));
+        record_command_event(self.effects, pane, facts, PaneCommandNotification::Finished, marks);
+    }
+
+    /// Applies one OSC 133 mark to the pane's shell state and returns the state it leaves.
+    ///
+    /// # Panics
+    /// Panics if the pane parser's screens are no longer registered.
+    fn update_shell_marks(&self, pane: PaneKey, mark: impl FnOnce(&mut ShellMarks)) -> ShellMarks {
+        self.input
+            .writer()
+            .screens()
+            .with_pane_mut(pane, |screens| {
+                let marks = screens.shell_marks_mut();
+                mark(marks);
+                *marks
             })
-            .expect("command pane process is registered");
+            .expect("shell-mark pane screens are registered")
     }
 }
 
@@ -711,22 +707,22 @@ fn osc_133_is_secondary_prompt(payload: &[u8]) -> bool {
         .is_some_and(|start| matches!(payload.get(start + KIND.len()), None | Some(b';')))
 }
 
-/// Records OSC 133 state immediately after its process commit; execution must not read later command state.
+/// Records OSC 133 state immediately after its commit; execution must not read later command state.
 /// Port of `input_fire_command_event()`; target resolution and payload construction belong to the executor.
 fn record_command_event(
     effects: &mut InputEffects,
     pane: PaneKey,
     pane_facts: PaneFacts,
     kind: PaneCommandNotification,
-    process: &PaneProcess,
+    marks: ShellMarks,
 ) {
     let facts = InputCommandFacts {
         pane,
         window: pane_facts.window,
-        running: process.command_running(),
-        start_time: process.command_start_time(),
-        end_time: process.command_end_time(),
-        status: process.command_status(),
+        running: marks.command_running(),
+        start_time: marks.command_start_time(),
+        end_time: marks.command_end_time(),
+        status: marks.command_status(),
     };
     effects.push(InputEffect::Notice(InputNotice::Command {
         kind,
@@ -769,7 +765,7 @@ impl<'a> C0Dispatch<'a> {
     fn c0_dispatch(&mut self, writer: &mut ScreenWriter<'_>) {
         self.parser
             .stop_utf8(writer);
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "input_c0_dispatch: '{}'",
             self.parser
                 .current_byte_for_log()
@@ -923,7 +919,7 @@ impl<'a> EscDispatch<'a> {
         {
             return;
         }
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "input_esc_dispatch: '{}', {}",
             self.parser
                 .current_byte_for_log(),
@@ -1624,10 +1620,7 @@ impl<'a> CsiDispatch<'a> {
                 title: title.into(),
             }));
         self.effects
-            .push(InputEffect::Invalidate(Invalidation::Window {
-                window,
-                flags: ClientFlags::REDRAW_BORDERS,
-            }));
+            .push(InputEffect::Invalidate(Invalidation::WindowBorders(window)));
         self.effects
             .push(InputEffect::Invalidate(Invalidation::StatusWindow(window)));
     }
@@ -1702,7 +1695,7 @@ impl<'a> DcsDispatch<'a> {
             .bits();
         // C's `%#x` prints zero without the prefix.
         let mode_prefix = if mode == 0 { "" } else { "0x" };
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "input_handle_decrqss: DECRQSS cursor -> Ps={style} (cstyle={} mode={mode_prefix}{mode:x})",
             screen.cursor_style() as i32,
         );
@@ -1718,7 +1711,7 @@ impl<'a> DcsDispatch<'a> {
             .flags()
             .contains(InputFlags::DISCARD)
         {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "input_dcs_dispatch: {} bytes (discard)",
                 self.parser
                     .string_buffer()
@@ -1755,7 +1748,7 @@ impl<'a> DcsDispatch<'a> {
             .parser
             .string_buffer()
             .as_bytes();
-        soma_platform::log_debug!("input_dcs_dispatch: \"{}\"", LogBytes::new(c_string_bytes(payload)));
+        soma_log::log_debug!("input_dcs_dispatch: \"{}\"", LogBytes::new(c_string_bytes(payload)));
         if let Some(passthrough) = payload.strip_prefix(b"tmux;") {
             // C narrows the passthrough length to u32 before sending it to the terminals.
             let length = passthrough.len() as u32 as usize;
@@ -1803,7 +1796,7 @@ impl<'a> ApcDispatch<'a> {
                 .string_buffer()
                 .text_bytes(),
         );
-        soma_platform::log_debug!("input_exit_apc: \"{}\"", LogBytes::new(&title));
+        soma_log::log_debug!("input_exit_apc: \"{}\"", LogBytes::new(&title));
         OscDispatch::new(self.input, self.parser, self.facts, self.effects).set_title(writer, &title);
     }
 
@@ -1839,7 +1832,7 @@ impl<'a> ApcDispatch<'a> {
                 .string_buffer()
                 .text_bytes(),
         );
-        soma_platform::log_debug!("input_exit_rename: \"{}\"", LogBytes::new(&name));
+        soma_log::log_debug!("input_exit_rename: \"{}\"", LogBytes::new(&name));
         let grid = writer
             .screen()
             .grid();
@@ -2350,7 +2343,6 @@ mod tests {
         }
 
         mod screen_state {
-            use soma_runtime::runtime_startup::build_current_thread;
 
             use crate::test_fixtures::input::fixtures::ReplyFixture;
 
@@ -2359,8 +2351,6 @@ mod tests {
             fn progress_states_keep_percentages_and_ignore_unknown_numbers() {
                 use crate::screen::progress::ProgressBarState as State;
 
-                let runtime = build_current_thread().unwrap();
-                let _entered = runtime.enter();
                 for end in [b"\x07".as_slice(), b"\x1B\\"] {
                     let mut fixture = ReplyFixture::new();
                     for (payload, state, percentage) in [
@@ -2422,7 +2412,6 @@ mod tests {
 
     mod csi_dispatch {
         mod last_character {
-            use soma_runtime::runtime_startup::build_current_thread;
 
             use super::super::super::InputFlags;
             use crate::test_fixtures::input::fixtures::ReplyFixture;
@@ -2431,8 +2420,7 @@ mod tests {
             #[test]
             fn parameter_rejected_commands_still_clear_last() {
                 // Given
-                let runtime = build_current_thread().unwrap();
-                let _entered = runtime.enter();
+
                 let mut fixture = ReplyFixture::new();
                 for sequence in [
                     b"\x1B[1:2;1H".as_slice(),
@@ -2489,8 +2477,7 @@ mod tests {
             #[test]
             fn split_and_lookup_failures_preserve_last() {
                 // Given
-                let runtime = build_current_thread().unwrap();
-                let _entered = runtime.enter();
+
                 for sequence in
                     [b"\x1B[2147483648H".as_slice(), b"\x1B[;;;;;;;;;;;;;;;;;;;;;;;H", b"\x1B[?1H", b"\x1B[1 p"]
                 {
@@ -2527,8 +2514,7 @@ mod tests {
         }
 
         mod screen_state {
-            use soma_kernel::geometry::Point;
-            use soma_runtime::runtime_startup::build_current_thread;
+            use soma_cell::geometry::Point;
 
             use crate::screen::default_cursor::CursorStyle;
             use crate::screen::screen::ScreenMode;
@@ -2538,8 +2524,7 @@ mod tests {
             #[test]
             fn tabs_follow_set_and_clear_sequences() {
                 // Given
-                let runtime = build_current_thread().expect("failed to build test runtime");
-                let _entered = runtime.enter();
+
                 let mut fixture = ReplyFixture::new();
                 fixture.parse(b"\x1B[3g\x1B[1;5H\x1BH\x1B[1;10H\x1BH\x1B[H");
 
@@ -2586,8 +2571,7 @@ mod tests {
             #[test]
             fn cursor_styles_preserve_other_modes_and_default_clears_override() {
                 // Given
-                let runtime = build_current_thread().expect("failed to build test runtime");
-                let _entered = runtime.enter();
+
                 let mut fixture = ReplyFixture::new();
                 fixture.parse(b"\x1B[4h\x1B[?12h");
 
@@ -2632,17 +2616,15 @@ mod tests {
         }
 
         mod parameters {
-            use soma_kernel::geometry::Point;
+            use soma_cell::geometry::Point;
 
             use crate::test_fixtures::input::fixtures::ReplyFixture;
 
             /// Given a moved cursor, when CUP receives missing, zero, large or colon fields, then tmux's defaults apply.
             #[test]
             fn cursor_parameters_keep_defaults_limits_and_invalid_fields() {
-                use soma_runtime::runtime_startup;
                 // Given
-                let runtime = runtime_startup::build_current_thread().unwrap();
-                let _entered = runtime.enter();
+
                 let mut fixture = ReplyFixture::new();
                 for (sequence, point) in [
                     (
@@ -2741,10 +2723,8 @@ mod tests {
             /// Given a scroll region, when bounds are missing, zero or invalid, then defaults reset and invalid fields do not.
             #[test]
             fn scroll_region_parameters_keep_defaults_and_reject_sub_parameters() {
-                use soma_runtime::runtime_startup;
                 // Given
-                let runtime = runtime_startup::build_current_thread().unwrap();
-                let _entered = runtime.enter();
+
                 let mut fixture = ReplyFixture::new();
                 for (sequence, region) in [
                     (b"\x1b[r".as_slice(), (0, 23)),
@@ -2772,10 +2752,8 @@ mod tests {
             /// Given window and device queries, when an argument is invalid or missing, then only complete queries reply.
             #[test]
             fn query_parameters_keep_reply_bytes_and_stop_at_missing_arguments() {
-                use soma_runtime::runtime_startup;
                 // Given
-                let runtime = runtime_startup::build_current_thread().unwrap();
-                let _entered = runtime.enter();
+
                 let mut fixture = ReplyFixture::new();
                 for (sequence, reply) in [
                     (b"\x1b[c".as_slice(), b"\x1b[?1;2c".as_slice()),
@@ -2803,8 +2781,7 @@ mod tests {
 
     mod esc_dispatch {
         mod screen_state {
-            use soma_kernel::geometry::Point;
-            use soma_runtime::runtime_startup::build_current_thread;
+            use soma_cell::geometry::Point;
 
             use crate::screen::screen::ScreenMode;
             use crate::test_fixtures::input::fixtures::ReplyFixture;
@@ -2813,8 +2790,7 @@ mod tests {
             #[test]
             fn saved_cursor_restores_origin_and_absolute_reply_coordinates() {
                 // Given
-                let runtime = build_current_thread().expect("failed to build test runtime");
-                let _entered = runtime.enter();
+
                 let mut fixture = ReplyFixture::new();
                 fixture.parse(b"\x1B[3;10r\x1B[?6h\x1B[2;5H\x1B7");
 

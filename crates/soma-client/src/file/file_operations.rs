@@ -10,9 +10,8 @@ use nix::unistd;
 use rustix::fs::OFlags;
 use rustix::io as rustix_io;
 use rustix::io::{read as fd_read, read, write};
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::model_key::ClientFileKey;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_id::model_key::ClientFileKey;
+use soma_log::log_bytes::LogBytes;
 use soma_runtime::channel;
 use soma_runtime::fd::FdClass;
 use soma_runtime::flow::core_flow_state::IoTaskExit;
@@ -41,6 +40,7 @@ use super::file_protocol::{STDERR_FD, STDIN_FD, STDOUT_FD, file_append};
 use super::file_stream::FileStream;
 use super::file_transport::{FileDriverEvent, FileEventSender, FileOutputSender};
 use crate::client_borrow::ClientBorrow;
+use crate::client_flags::ClientFlags;
 
 const FILE_OUTPUT_CAPACITY: usize = 32;
 const FILE_READ_QUANTUM: usize = 16 * 1024;
@@ -756,14 +756,14 @@ pub fn file_write_open(
     spawn: impl FnOnce(&mut IoContext<'_>, TaskMetadata, FileTransport) -> Result<(), TrackTaskError>,
 ) {
     let Ok(open) = message::file::WriteOpen::decode(message.payload()) else {
-        soma_platform::fatalx!("bad MSG_WRITE_OPEN size");
+        soma_log::fatalx!("bad MSG_WRITE_OPEN size");
     };
     let stream = FileStream::new(open.stream);
     let target = FileOpenTarget::from(open.fd);
     let flags = OFlags::from_bits_retain(open.flags as u32);
     let path = open.path();
     let files = core.files();
-    soma_platform::log_debug!("open write file {stream} {}", LogBytes::new(path));
+    soma_log::log_debug!("open write file {stream} {}", LogBytes::new(path));
     let error = if ClientFiles::new(core)
         .key_for_stream(FileScope::Role, stream)
         .is_some()
@@ -802,14 +802,14 @@ pub fn file_write_open(
 pub fn file_write_data(core: ClientBorrow<'_>, io: &mut IoContext<'_>, message: &PeerMessage) {
     let files = core.files();
     let Ok(data) = message::file::WriteData::decode(message.payload()) else {
-        soma_platform::fatalx!("bad MSG_WRITE size");
+        soma_log::fatalx!("bad MSG_WRITE size");
     };
     let stream = FileStream::new(data.stream);
     let bytes = data.data;
     let Some(key) = ClientFiles::new(core).key_for_stream(FileScope::Role, stream) else {
-        soma_platform::fatalx!("unknown stream number");
+        soma_log::fatalx!("unknown stream number");
     };
-    soma_platform::log_debug!("write {} to file {stream}", bytes.len());
+    soma_log::log_debug!("write {} to file {stream}", bytes.len());
     let immediate = files
         .with_client_file(key, |file| {
             match file
@@ -850,13 +850,13 @@ pub fn file_write_data(core: ClientBorrow<'_>, io: &mut IoContext<'_>, message: 
 pub fn file_write_close(core: ClientBorrow<'_>, io: &mut IoContext<'_>, message: &PeerMessage) {
     let files = core.files();
     let Ok(close) = message::file::WriteClose::decode(message.payload()) else {
-        soma_platform::fatalx!("bad MSG_WRITE_CLOSE size");
+        soma_log::fatalx!("bad MSG_WRITE_CLOSE size");
     };
     let stream = FileStream::new(close.stream);
     let Some(key) = ClientFiles::new(core).key_for_stream(FileScope::Role, stream) else {
-        soma_platform::fatalx!("unknown stream number");
+        soma_log::fatalx!("unknown stream number");
     };
-    soma_platform::log_debug!("close file {stream}");
+    soma_log::log_debug!("close file {stream}");
     let finish = files
         .with_client_file(key, |file| {
             file.state_mut()
@@ -919,13 +919,13 @@ pub fn file_read_open(
 ) {
     // Step 1: decode and admit the role stream before opening its descriptor.
     let Ok(open) = message::file::ReadOpen::decode(message.payload()) else {
-        soma_platform::fatalx!("bad MSG_READ_OPEN size");
+        soma_log::fatalx!("bad MSG_READ_OPEN size");
     };
     let stream = FileStream::new(open.stream);
     let target = FileOpenTarget::from(open.fd);
     let path = open.path();
     let files = core.files();
-    soma_platform::log_debug!("open read file {stream} {}", LogBytes::new(path));
+    soma_log::log_debug!("open read file {stream} {}", LogBytes::new(path));
     let mut key = None;
     let error = if ClientFiles::new(core)
         .key_for_stream(FileScope::Role, stream)
@@ -1048,13 +1048,13 @@ fn file_start_immediate_read(
 pub fn file_read_cancel(core: ClientBorrow<'_>, io: &mut IoContext<'_>, message: &PeerMessage) {
     let files = core.files();
     let Ok(cancel) = message::file::ReadCancel::decode(message.payload()) else {
-        soma_platform::fatalx!("bad MSG_READ_CANCEL size");
+        soma_log::fatalx!("bad MSG_READ_CANCEL size");
     };
     let stream = FileStream::new(cancel.stream);
     let Some(key) = ClientFiles::new(core).key_for_stream(FileScope::Role, stream) else {
-        soma_platform::fatalx!("unknown stream number");
+        soma_log::fatalx!("unknown stream number");
     };
-    soma_platform::log_debug!("cancel file {stream}");
+    soma_log::log_debug!("cancel file {stream}");
     let cancel = files
         .with_client_file(key, |file| {
             match file
@@ -1111,7 +1111,7 @@ pub fn file_write_done(core: ClientBorrow<'_>, scope: FileScope, stream: i32, re
     {
         return;
     }
-    soma_platform::log_debug!("file {stream} write done");
+    soma_log::log_debug!("file {stream} write done");
     ClientFiles::new(core).request_completion(key, result, FileTerminalCallback::Done);
 }
 /// Port of `file_read_data()`: appends MSG_READ bytes and returns the scoped
@@ -1124,7 +1124,7 @@ pub fn file_read_data(
 ) -> Option<ClientFileKey> {
     let stream = FileStream::new(stream);
     let key = ClientFiles::new(core).key_for_stream(scope, stream)?;
-    soma_platform::log_debug!("file {stream} read {} bytes", bytes.len());
+    soma_log::log_debug!("file {stream} read {} bytes", bytes.len());
     let appended = core
         .files()
         .with_client_file(key, |file| {
@@ -1162,7 +1162,7 @@ pub fn file_read_done(core: ClientBorrow<'_>, scope: FileScope, stream: i32, res
     let Some(key) = ClientFiles::new(core).key_for_stream(scope, stream) else {
         return;
     };
-    soma_platform::log_debug!("file {stream} read done");
+    soma_log::log_debug!("file {stream} read done");
     ClientFiles::new(core).request_completion(key, result, FileTerminalCallback::Done);
 }
 
@@ -1637,7 +1637,7 @@ mod tests {
     mod errors {
         use bstr::BString;
         use rustix::io::Errno;
-        use soma_kernel::error::{ClientError, Error, Message};
+        use soma_error::error::{ClientError, Error, Message};
 
         /// Given file failures and raw paths, when formatted, then libc wording and path bytes survive.
         #[test]

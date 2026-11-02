@@ -1,15 +1,15 @@
 //! Queue error delivery at the command or hook origin (tmux `cmd-queue.c`).
 
 use bstr::BString;
+use soma_client::client_flags::ClientFlags;
 use soma_client::file::client_files::{ClientFiles, FileOutput};
 use soma_control::control_clients::ControlClients;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::bytes::{ByteWriter, build_bytes};
-use soma_kernel::model_key::ClientKey;
+use soma_error::error::bytes::{ByteWriter, build_bytes};
+use soma_error::error::sink_bytes::built_bytes;
+use soma_id::model_key::ClientKey;
 use soma_language::command::Command;
-use soma_platform::bytes::built_bytes;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::text_diagnostics::WidthTableExt;
+use soma_log::log_bytes::LogBytes;
+use soma_log::text_diagnostics::WidthTableExt;
 use soma_text::c_string::c_string_bytes;
 use soma_ui::status::status_line::status_message_plain;
 
@@ -25,7 +25,7 @@ pub fn report_error(
     // Step 1: finish the original byte message before sampling its recipient.
     let message = built_bytes(build);
     let text = message.as_slice();
-    soma_platform::log_debug!("cmdq_error: {}", LogBytes::new(text));
+    soma_log::log_debug!("cmdq_error: {}", LogBytes::new(text));
     let direct_output = server
         .clients()
         .with_registry_and_clients(|models, clients| {

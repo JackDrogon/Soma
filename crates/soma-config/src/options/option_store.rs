@@ -3,13 +3,13 @@ use std::collections::btree_map::Entry;
 use std::rc::Rc;
 
 use bstr::BString;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::error::{ConfigError, KernelError, Result};
-use soma_kernel::key::key::Key;
-use soma_kernel::style::StyleLinks;
+use soma_cell::style::StyleLinks;
+use soma_colour::colour::Colour;
+use soma_error::error::{ConfigError, Result, ValueError};
+use soma_key::key::Key;
 use soma_language::cmd_list::CmdList;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
+use soma_log::log_bytes::LogBytes;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_text::c_string::c_string_bytes;
 use soma_text::strtonum;
 use soma_text::strtonum::StrtonumError;
@@ -111,6 +111,25 @@ impl OptionStore {
             .unwrap_or_default()
     }
 
+    /// Snapshots only the values of an array option in key order, for consumers that ignore the keys.
+    pub fn array_values(&self, name: &[u8]) -> Vec<BString> {
+        self.array_items(name)
+            .into_iter()
+            .map(|(_, value)| value)
+            .collect()
+    }
+
+    /// Snapshots the numerically keyed items of an array option in key order; named items are skipped.
+    pub fn array_indexed_values(&self, name: &[u8]) -> Vec<(u32, BString)> {
+        let mut indexed = Vec::new();
+        for (key, value) in self.array_items(name) {
+            if let ArrayKey::Index(index) = key {
+                indexed.push((index, value));
+            }
+        }
+        indexed
+    }
+
     /// Sets a string from raw bytes, preserving the existing append and cache path.
     /// Port of `options_set_string()`; names and values stop at NUL and every update invalidates style cache.
     /// User options are created as strings; unknown schema names or wrong kinds are fatal.
@@ -161,7 +180,7 @@ impl OptionStore {
     /// Only strings can be user options; setting one to anything else is a bug.
     fn refuse_user_option(name: &[u8]) {
         if OptionName::is_user(name) {
-            soma_platform::fatalx!("user option {} must be a string", LogBytes::new(name));
+            soma_log::fatalx!("user option {} must be a string", LogBytes::new(name));
         }
     }
 
@@ -217,14 +236,14 @@ impl OptionStore {
     /// Port of `options_parent_table_entry()`; no scope or a mismatched definition is fatal.
     fn parent_definition(&self, name: &[u8]) -> &'static OptionDef {
         let Some(scope) = self.inherits else {
-            soma_platform::fatalx!("no parent options for {}", LogBytes::new(name));
+            soma_log::fatalx!("no parent options for {}", LogBytes::new(name));
         };
         let Some(definition) = OptionDef::find(name).filter(|definition| {
             definition
                 .scope
                 .contains(scope)
         }) else {
-            soma_platform::fatalx!("{} not in parent options", LogBytes::new(name));
+            soma_log::fatalx!("{} not in parent options", LogBytes::new(name));
         };
         definition
     }
@@ -358,7 +377,7 @@ impl OptionStore {
                 self.set_key_from_text(widths, characters, name, value)?;
             }
             OptionKind::Colour => {
-                let colour = Colour::parse_option(value).map_err(|_| KernelError::ColourOptionInvalid {
+                let colour = Colour::parse_option(value).map_err(|_| ValueError::ColourOptionInvalid {
                     value: value.into(),
                 })?;
                 self.set_number(name, colour);
@@ -454,7 +473,7 @@ impl OptionStore {
         let key = match Key::from_name(widths, characters, value) {
             Some(key) if key != Key::UNKNOWN => key,
             _ => {
-                return Err(KernelError::KeyOptionInvalid {
+                return Err(ValueError::KeyOptionInvalid {
                     value: value.into(),
                 }
                 .into());
@@ -548,7 +567,7 @@ pub fn command_alias(aliases: Vec<(ArrayKey, BString)>, name: &[u8]) -> Option<B
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::error::Message;
+    use soma_error::error::Message;
     use soma_slots::slot_map::SlotMap;
 
     use super::*;
@@ -556,7 +575,7 @@ mod tests {
 
     #[test]
     fn owner_monitors_are_taken_once_in_option_name_order() {
-        use soma_kernel::model_key::HookMonitorKey;
+        use soma_id::model_key::HookMonitorKey;
         let mut store = OptionStore::new(None);
         let mut monitors = SlotMap::<HookMonitorKey, _>::new();
         let first = monitors.insert(());
@@ -586,7 +605,7 @@ mod tests {
 
     #[test]
     fn global_default_reset_returns_the_replaced_entries_monitor() {
-        use soma_kernel::model_key::HookMonitorKey;
+        use soma_id::model_key::HookMonitorKey;
         let mut store = OptionStore::new_global();
         let definition = OptionDef::find(b"status-left").unwrap();
         let key = SlotMap::<HookMonitorKey, _>::new().insert(());
@@ -688,7 +707,7 @@ mod tests {
     }
 
     mod defaults_and_errors {
-        use soma_platform::text_diagnostics::LoggedCharacterTable;
+        use soma_log::text_diagnostics::LoggedCharacterTable;
 
         use super::*;
 
@@ -879,7 +898,7 @@ mod tests {
     }
 
     mod byte_api {
-        use soma_kernel::style::Style;
+        use soma_cell::style::Style;
 
         use super::super::*;
         use crate::config_globals::ConfigGlobals;

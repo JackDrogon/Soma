@@ -5,8 +5,8 @@ use bstr::BString;
 use soma_client::client_borrow::ClientBorrow;
 use soma_client::file::client_file::ClientFileEvent;
 use soma_client::file::client_files::{ClientFiles, FileAdmission, FileCompletionEvent};
-use soma_kernel::model_key::{ClientFileKey, ClientKey, ClientPin};
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::model_key::{ClientFileKey, ClientKey, ClientPin};
+use soma_id::queue_item::QueueItemId;
 use soma_slots::companion_slots::CompanionSlots;
 
 use crate::command_borrow::CommandBorrow;

@@ -1,6 +1,6 @@
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::mux_id::WindowId;
-use soma_kernel::pane_id::PaneId;
+use soma_id::model_key::ClientKey;
+use soma_id::mux_id::WindowId;
+use soma_id::pane_id::PaneId;
 
 /// Namespace for format-job caching by owner, tag, and command bytes.
 /// A client scope is a non-owning generational identity; role jobs have no client owner.

@@ -6,21 +6,21 @@ use std::rc::Rc;
 use bstr::BString;
 use soma_config::options::option_def::OptionDef;
 use soma_config::options::option_store::command_alias as cmd_get_alias;
+use soma_error::error::Result;
 use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::syntax::format_true;
-use soma_kernel::error::Result;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::target::FindFlags;
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::QueueItemId;
 use soma_language::arg_value::ArgValue;
 use soma_language::cmd_list::CmdList;
 use soma_language::cmd_parse_flags::CmdParseFlags;
+use soma_language::target::FindFlags;
+use soma_log::log_bytes::LogBytes;
 use soma_parser::context::{BuildReply, BuildStep, Builder, Context as ParseContext};
 use soma_parser::grammar::{GrammarState, GrammarStep, Parser};
 use soma_parser::lexer::{CharacterSource, FileInput, Source};
 use soma_parser::parse_tree::ParseTree;
-use soma_platform::log::log_bytes::LogBytes;
 use soma_text::c_string::c_string_bytes;
 
 use super::command_parse_input::CommandParseInput;
@@ -248,7 +248,7 @@ impl<'a> Context<'a> {
         let Some(alias) = cmd_get_alias(aliases, name) else {
             return Ok(None);
         };
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "cmd_parse_expand_alias: {} alias {} = {}",
             self.state
                 .line(),
@@ -300,7 +300,7 @@ impl<'a> Context<'a> {
 mod tests {
     // Language behaviour seen through the command parse entry: these cases build their input from command text.
     mod args_refusals {
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
 
         /// Given invalid command arguments, when parsed, then the reported bytes retain their command context.
         #[test]
@@ -344,7 +344,7 @@ mod tests {
         use std::result;
 
         use bstr::{BStr, BString};
-        use soma_kernel::error::{Code, CommandError, Message, NumberRefusal, Result};
+        use soma_error::error::{Code, CommandError, Message, NumberRefusal, Result};
         use soma_language::arg_string::ArgString;
         use soma_language::arg_value::ArgValue;
         use soma_language::args::Args;
@@ -772,7 +772,7 @@ mod tests {
 
     mod cmd_list_sources {
         use bstr::{BStr, BString};
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
 
         /// Given a raw source name with a NUL, when its text is parsed, then each command keeps the name up to the NUL.
         #[test]
@@ -820,7 +820,7 @@ mod tests {
         use bstr::BString;
         use soma_config::options::option_store::OptionStore;
         use soma_config::options::table::OPTIONS_TABLE;
-        use soma_kernel::error::{Message, Result};
+        use soma_error::error::{Message, Result};
         use soma_language::arg_string::ArgString;
         use soma_language::arg_value::ArgValue;
         use soma_language::catalogue::registration;
@@ -1277,7 +1277,7 @@ mod tests {
 
         use bstr::BString;
         use soma_language::cmd_list::CmdListPrint;
-        use soma_platform::log::logger::{log_add_level, log_close, log_open};
+        use soma_log::logger::{log_add_level, log_close, log_open};
         use soma_test_harness::child_test;
         use soma_test_harness::child_test::ChildTest;
         use soma_text::vis::{VisFlags, strvisx_into};
@@ -1605,7 +1605,7 @@ mod tests {
         fn verbose_queue() {
             use std::{env, fs};
 
-            use soma_platform::log::logger::{log_add_level, log_close, log_open};
+            use soma_log::logger::{log_add_level, log_close, log_open};
             use soma_test_harness::child_run::{child_log, new_run_root, run_child};
 
             use crate::test_fixtures;
@@ -1719,8 +1719,8 @@ mod tests {
     mod debug_log {
         use std::time::Duration;
 
-        use soma_kernel::error::Message;
-        use soma_platform::log::logger::{log_add_level, log_close, log_open};
+        use soma_error::error::Message;
+        use soma_log::logger::{log_add_level, log_close, log_open};
         use soma_test_harness::child_test::ChildTest;
 
         use super::super::*;

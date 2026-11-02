@@ -5,8 +5,8 @@ use std::{io, net, process};
 
 use bstr::{BString, ByteSlice};
 use rustix::process::getuid;
-use soma_kernel::version::getversion;
 use soma_platform::account::user_name;
+use soma_version::version::getversion;
 
 use crate::format_tree::FormatTree;
 use crate::joined_value::JoinedValue;

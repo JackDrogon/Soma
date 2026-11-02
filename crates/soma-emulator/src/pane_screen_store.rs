@@ -1,8 +1,8 @@
 use std::cell::{Ref, RefCell, RefMut};
 
-use soma_kernel::cell::Cell;
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::pane_id::PaneId;
+use soma_cell::cell::Cell;
+use soma_id::model_key::PaneKey;
+use soma_id::pane_id::PaneId;
 use soma_slots::companion_slots::CompanionSlots;
 
 use super::pane_screens::{PaneScreens, ScreenFlags};

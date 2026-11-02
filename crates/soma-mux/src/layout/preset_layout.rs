@@ -1,7 +1,7 @@
+use soma_cell::geometry::Size;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::geometry::Size;
-use soma_kernel::model_key::{LayoutNodeKey, WindowKey};
-use soma_kernel::number::parse_percentage;
+use soma_id::model_key::{LayoutNodeKey, WindowKey};
+use soma_language::number::parse_percentage;
 use soma_text::c_string::c_string_bytes;
 
 use crate::layout::layout_resize_rules::LayoutResizeRules;

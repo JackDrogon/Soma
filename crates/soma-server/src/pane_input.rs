@@ -1,17 +1,16 @@
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
 use soma_emulator::input::parser::input_parser::Suspend;
 use soma_emulator::input::parser::pane::input_parse_buffer;
 use soma_emulator::input_effects::{InputEffect, InputEffects};
 use soma_emulator::input_notifications::InputNotice;
 use soma_emulator::pane_facts::PaneFacts;
-use soma_kernel::model_key::PaneKey;
+use soma_id::model_key::PaneKey;
 use soma_mux::window::panes::Panes;
 
 use super::server_borrow::ServerBorrow;
 use crate::input_effects;
 use crate::layout_fix::fix_panes;
 use crate::server_actions::ServerActions;
+use crate::server_timer::{ServerTimer, ServerTimerOwner};
 
 /// Parses new endpoint ingress after pipe/control forwarding, then restores and advances the buffer.
 /// This is the server use case corresponding to `input_parse_pane()`; no store borrow crosses parsing.
@@ -90,8 +89,10 @@ fn prepare_alternate_on(server: ServerBorrow<'_>, key: PaneKey) -> PaneFacts {
         let pane = registry
             .pane_mut(key)
             .expect("writer pane is registered");
-        let pending = if let Some(record) = processes.get_mut(key) {
-            let io = record.io_mut();
+        let pending = if let Some(io) = processes
+            .streams_mut()
+            .get_mut(key)
+        {
             let pending = io.has_pending_resizes();
             io.clear_pending_resizes();
             pending
@@ -104,8 +105,9 @@ fn prepare_alternate_on(server: ServerBorrow<'_>, key: PaneKey) -> PaneFacts {
             pending,
         )
     });
-    mux.deadlines()
-        .disarm(DeadlineOwner::Pane(key), DeadlineKind::PaneResize);
+    server
+        .timers()
+        .disarm(ServerTimerOwner::Pane(key), ServerTimer::PaneResize);
     fix_panes(server, window, None);
     mux.with_registry_and_pane_process(|registry, processes| {
         let pane = registry
@@ -156,6 +158,7 @@ fn repair_alternate_off(server: ServerBorrow<'_>, key: PaneKey) -> PaneFacts {
 
 #[cfg(test)]
 mod tests {
+    use soma_emulator::emulator_timer::{EmulatorTimer, EmulatorTimerOwner};
     use soma_emulator::screen::screen::ScreenMode;
 
     use super::*;
@@ -181,9 +184,10 @@ mod tests {
             });
         assert!(
             !server
-                .mux()
-                .deadlines()
-                .is_armed(DeadlineOwner::Pane(fixture.pane()), DeadlineKind::PaneSynchronizedOutput),
+                .ui()
+                .emulator()
+                .timers()
+                .is_armed(EmulatorTimerOwner::Pane(fixture.pane()), EmulatorTimer::SynchronizedOutput),
             "sync deadline retained"
         );
     }
@@ -260,11 +264,11 @@ mod tests {
     }
 
     mod refresh {
+        use soma_cell::cell::Cell;
+        use soma_colour::colour::Colour;
         use soma_emulator::pane_screens::ScreenFlags;
         use soma_format::pane_styles::PaneStyles;
-        use soma_kernel::cell::Cell;
-        use soma_kernel::colour::colour::Colour;
-        use soma_kernel::model_key::PaneKey;
+        use soma_id::model_key::PaneKey;
 
         use crate::server_borrow::ServerBorrow;
 
@@ -398,7 +402,7 @@ mod tests {
         /// Given a cursor-dependent background, when theme updates are enabled, then the saved theme is live.
         #[test]
         fn theme_updates_follow_live_style() {
-            use soma_kernel::theme::ClientTheme;
+            use soma_colour::theme::ClientTheme;
             use soma_runtime::runtime_startup;
 
             use crate::test_fixtures::PaneFixture;
@@ -449,11 +453,12 @@ mod tests {
         /// Theme queries commit presentation before clearing the pending flag and emitting the exact reply.
         #[test]
         fn theme_query_records_state_clears_pending_and_preserves_reply_bytes() {
+            use soma_colour::theme::ClientTheme;
             use soma_emulator::pane_screens::ScreenFlags;
-            use soma_kernel::theme::ClientTheme;
             use soma_runtime::runtime_startup;
 
             use crate::test_fixtures::PaneFixture;
+
             let runtime = runtime_startup::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(0);
@@ -500,7 +505,7 @@ mod tests {
     mod screen_writer {
         #[test]
         fn obscured_collected_text_redraws_only_the_clipped_span() {
-            use soma_kernel::geometry::Point;
+            use soma_cell::geometry::Point;
             use soma_runtime::runtime_startup;
 
             use crate::test_fixtures::PaneFixture;
@@ -529,7 +534,7 @@ mod tests {
 
         #[test]
         fn insert_mode_redraws_visible_spans_without_shifting_an_obscuring_pane() {
-            use soma_kernel::geometry::{Point, Size};
+            use soma_cell::geometry::{Point, Size};
             use soma_mux::layout::layout_tree;
             use soma_mux::spawn::flags::SpawnFlags;
             use soma_mux::window::layout_types::LayoutGeometry;
@@ -654,13 +659,12 @@ mod tests {
         #[test]
         fn alternate_entry_delivers_preexisting_pending_resize() {
             use rustix::termios::{Winsize, tcgetwinsize};
-            use soma_deadline::deadline_kind::DeadlineKind;
-            use soma_deadline::deadline_owner::DeadlineOwner;
+            use soma_pane_io::pane_resizes::PaneResize;
             use soma_platform::pty;
-            use soma_process::pane::pane_resizes::PaneResize;
             use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
             use soma_runtime::runtime_startup;
 
+            use crate::server_timer::{ServerTimer, ServerTimerOwner};
             use crate::test_fixtures::PaneFixture;
 
             let runtime = runtime_startup::build_current_thread().unwrap();
@@ -703,14 +707,15 @@ mod tests {
                 Some(false)
             );
             assert!(
-                !mux.deadlines()
-                    .is_armed(DeadlineOwner::Pane(fixture.pane()), DeadlineKind::PaneResize)
+                !server
+                    .timers()
+                    .is_armed(ServerTimerOwner::Pane(fixture.pane()), ServerTimer::PaneResize)
             );
         }
 
         mod flush_state {
             mod collected_columns {
-                use soma_kernel::geometry::Point;
+                use soma_cell::geometry::Point;
 
                 use crate::test_fixtures::PaneFixture;
 
@@ -790,9 +795,9 @@ mod tests {
         }
 
         mod pane_boundaries {
+            use soma_client::client_flags::ClientFlags;
+            use soma_colour::colour::Colour;
             use soma_emulator::pane_screens::ScreenFlags;
-            use soma_kernel::client_flags::ClientFlags;
-            use soma_kernel::colour::colour::Colour;
 
             use crate::test_fixtures::PaneFixture;
             use crate::test_fixtures::client_tty::tty_bytes;
@@ -989,8 +994,7 @@ mod tests {
     }
 
     mod synchronized_output {
-        use soma_deadline::deadline_kind::DeadlineKind;
-        use soma_deadline::deadline_owner::DeadlineOwner;
+        use soma_emulator::emulator_timer::{EmulatorTimer, EmulatorTimerOwner};
         use soma_emulator::screen::screen::ScreenMode;
 
         mod starting {
@@ -1009,16 +1013,17 @@ mod tests {
                     .fixture()
                     .borrow();
                 let mux = server.mux();
-                let owner = DeadlineOwner::Pane(fixture.pane());
+                let timers = server
+                    .ui()
+                    .emulator()
+                    .timers();
+                let owner = EmulatorTimerOwner::Pane(fixture.pane());
 
                 // When
                 fixture.parse(b"\x1b[?2026hA\r\nB");
 
                 // Then
-                assert!(
-                    mux.deadlines()
-                        .is_armed(owner, DeadlineKind::PaneSynchronizedOutput)
-                );
+                assert!(timers.is_armed(owner, EmulatorTimer::SynchronizedOutput));
                 assert!(
                     fixture
                         .tty_bytes(0)
@@ -1053,10 +1058,7 @@ mod tests {
                     );
                 });
                 fixture.parse(b"\x1b[?2026l");
-                assert!(
-                    !mux.deadlines()
-                        .is_armed(owner, DeadlineKind::PaneSynchronizedOutput)
-                );
+                assert!(!timers.is_armed(owner, EmulatorTimer::SynchronizedOutput));
                 assert!(
                     !fixture
                         .tty_bytes(0)
@@ -1234,11 +1236,9 @@ mod tests {
             fn deadline_redraws_like_explicit_end() {
                 use std::time::Duration;
 
-                use soma_deadline::deadline_kind::DeadlineKind;
-                use soma_deadline::deadline_owner::DeadlineOwner;
+                use soma_emulator::emulator_timer::{EmulatorTimer, EmulatorTimerOwner};
                 use soma_emulator::screen_write::synchronized_output::screen_write_handle_synchronized_output_due;
                 use soma_runtime::runtime_startup;
-                use tokio::time::Instant;
 
                 use crate::pane_input::tests::assert_sync_ended;
                 use crate::test_fixtures::PaneFixture;
@@ -1259,30 +1259,33 @@ mod tests {
                     );
 
                     // When
-                    let now = Instant::now() + Duration::from_secs(2);
-                    let deadlines = server
-                        .mux()
-                        .deadlines();
-                    let due = loop {
-                        let cutoff = deadlines
-                            .records()
+                    let now = server
+                        .timers()
+                        .now()
+                        + Duration::from_secs(2);
+                    let records = server
+                        .ui()
+                        .emulator()
+                        .timers()
+                        .records();
+                    loop {
+                        let cutoff = records
                             .borrow()
                             .revision_cutoff();
-                        let due = deadlines
-                            .records()
+                        let due = records
                             .borrow_mut()
                             .pop_due(now, cutoff)
                             .expect("synchronized-output deadline was not due");
-                        if due.owner == DeadlineOwner::Pane(fixture.pane())
-                            && due.kind == DeadlineKind::PaneSynchronizedOutput
+                        if due.owner == EmulatorTimerOwner::Pane(fixture.pane())
+                            && due.kind == EmulatorTimer::SynchronizedOutput
                         {
-                            break due;
+                            break;
                         }
-                    };
+                    }
                     server
                         .ui()
                         .with_pane_writer(fixture.pane(), |borrow| {
-                            screen_write_handle_synchronized_output_due(borrow, fixture.pane(), due)
+                            screen_write_handle_synchronized_output_due(borrow, fixture.pane())
                         });
 
                     // Then
@@ -1373,11 +1376,11 @@ mod tests {
     }
 
     mod batch_effects {
+        use soma_client::client_flags::ClientFlags;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::model_key::WindowKey;
+        use soma_id::model_key::WindowKey;
         use soma_mux::window::flags::WindowFlags;
 
         use crate::event_dispatch;
@@ -1987,8 +1990,8 @@ mod tests {
     }
 
     mod hot_path {
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
+        use soma_client::client_flags::ClientFlags;
         use soma_mux::window::windows::Windows;
         use soma_runtime::runtime_startup;
         use soma_test_harness::allocator;
@@ -2064,9 +2067,9 @@ mod tests {
                         "workload changed pane size"
                     );
                     let io = processes
+                        .streams()
                         .get(fixture.pane())
-                        .unwrap()
-                        .io();
+                        .unwrap();
                     assert_eq!(io.output_generation(), 2, "workload was not parsed twice");
                 });
         }
@@ -2121,8 +2124,7 @@ mod tests {
 
     mod pane_boundaries {
         use jiff::Timestamp;
-        use soma_deadline::deadline_kind::DeadlineKind;
-        use soma_deadline::deadline_owner::DeadlineOwner;
+        use soma_emulator::emulator_timer::{EmulatorTimer, EmulatorTimerOwner};
         use soma_emulator::pane_screens::ScreenFlags;
         use soma_emulator::screen::screen::ScreenMode;
         use soma_mux::window::flags::PaneFlags;
@@ -2130,6 +2132,7 @@ mod tests {
         use soma_tty::client_tty::tty::TtyFlags;
 
         use crate::option_changes::OptionChanges;
+        use crate::server_timer::{ServerTimer, ServerTimerOwner};
         use crate::test_fixtures::PaneFixture;
 
         /// A 20x5 pane whose always-visible scrollbar reserves columns through option changes.
@@ -2237,7 +2240,7 @@ mod tests {
         /// Later writes and geometry replies in one read must use each repaired scrollbar reservation.
         #[test]
         fn alternate_repairs_geometry_before_later_same_batch_writes() {
-            use soma_kernel::client_flags;
+            use soma_client::client_flags;
             use soma_runtime::runtime_startup;
             let runtime = runtime_startup::build_current_thread().unwrap();
             let _entered = runtime.enter();
@@ -2345,11 +2348,10 @@ mod tests {
             use std::time as std_time;
 
             use rustix::termios::{Winsize, tcgetwinsize, tcsetwinsize};
+            use soma_pane_io::pane_resizes::PaneResize;
             use soma_platform::pty;
-            use soma_process::pane::pane_resizes::PaneResize;
             use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
             use soma_runtime::runtime_startup;
-            use tokio::time;
 
             let runtime = runtime_startup::build_current_thread().unwrap();
             let _entered = runtime.enter();
@@ -2382,14 +2384,13 @@ mod tests {
                     .try_clone()
                     .unwrap(),
             );
-            mux.deadlines()
-                .arm(
-                    DeadlineOwner::Pane(fixture.pane()),
-                    DeadlineKind::PaneResize,
-                    mux.deadlines()
-                        .new_deadline_order(),
-                    time::Instant::now() + std_time::Duration::from_secs(60),
-                );
+            let timers = server.timers();
+            timers.arm(
+                ServerTimerOwner::Pane(fixture.pane()),
+                ServerTimer::PaneResize,
+                timers.new_order(),
+                timers.now() + std_time::Duration::from_secs(60),
+            );
             fixture.parse(b"\x1b[?1049hX\x1b[6n");
             let size = tcgetwinsize(&slave).unwrap();
             assert_eq!((size.ws_col, size.ws_row), (20, 5));
@@ -2400,10 +2401,7 @@ mod tests {
                     .has_pending_resizes()),
                 Some(false)
             );
-            assert!(
-                !mux.deadlines()
-                    .is_armed(DeadlineOwner::Pane(fixture.pane()), DeadlineKind::PaneResize)
-            );
+            assert!(!timers.is_armed(ServerTimerOwner::Pane(fixture.pane()), ServerTimer::PaneResize));
 
             // An external size change makes a duplicate ioctl observable without instrumenting production IO.
             tcsetwinsize(
@@ -2424,7 +2422,7 @@ mod tests {
         /// A scroll followed by a title in one read leaves both scrollbar and window/status damage pending.
         #[test]
         fn writer_scrollbar_and_window_damage_precede_batch_completion() {
-            use soma_kernel::client_flags;
+            use soma_client::client_flags;
             use soma_runtime::runtime_startup;
             let runtime = runtime_startup::build_current_thread().unwrap();
             let _entered = runtime.enter();
@@ -2461,7 +2459,7 @@ mod tests {
                 .clients()
                 .with_clients(|clients| {
                     for key in clients.client_keys() {
-                        use soma_kernel::client_flags::ClientFlags;
+                        use soma_client::client_flags::ClientFlags;
                         assert_eq!(
                             clients
                                 .client(key)
@@ -2626,8 +2624,13 @@ mod tests {
                 );
             });
             assert!(
-                !mux.deadlines()
-                    .is_armed(DeadlineOwner::Pane(fixture.pane()), DeadlineKind::PaneSynchronizedOutput),
+                !fixture
+                    .fixture()
+                    .borrow()
+                    .ui()
+                    .emulator()
+                    .timers()
+                    .is_armed(EmulatorTimerOwner::Pane(fixture.pane()), EmulatorTimer::SynchronizedOutput),
                 "sync deadline retained"
             );
             assert_eq!(fixture.tty_bytes(0), GOLDEN_SYNC_END, "sync end TTY changed");
@@ -2879,9 +2882,9 @@ mod tests {
             /// Given a visible mode, when OSC 52 sets the clipboard, then selection output uses that screen.
             #[test]
             fn mode_screen_takes_the_selection() {
+                use soma_client::client_flags::ClientFlags;
                 use soma_emulator::pane_screens::ScreenFlags;
                 use soma_emulator::screen::screen::Screen;
-                use soma_kernel::client_flags::ClientFlags;
                 use soma_runtime::runtime_startup;
                 use soma_ui::mode::clock::clock_mode::{ClockMode, WINDOW_CLOCK_MODE};
                 use soma_ui::mode::descriptor::ModeInitArgs;
@@ -2912,8 +2915,8 @@ mod tests {
                         );
                         let order = server
                             .mux()
-                            .deadlines()
-                            .new_deadline_order();
+                            .ranks()
+                            .next();
                         context.install_state(
                             ClockMode::new(
                                 Some(Box::new(screen)),
@@ -3006,7 +3009,20 @@ mod tests {
     mod input_state {
         mod osc_dispatch {
             mod shell_integration {
+                use soma_emulator::shell_marks::ShellMarks;
+
                 use crate::test_fixtures::PaneFixture;
+
+                /// The pane's OSC 133 marks as its screens hold them after parsing.
+                fn shell_marks(fixture: &PaneFixture) -> ShellMarks {
+                    fixture
+                        .fixture()
+                        .borrow()
+                        .mux()
+                        .screens()
+                        .with_pane(fixture.pane(), |screens| screens.shell_marks())
+                        .unwrap()
+                }
 
                 /// Given a finished command, when output starts again, then its end time and status are reset.
                 #[test]
@@ -3017,38 +3033,20 @@ mod tests {
                     let _entered = runtime.enter();
                     let fixture = PaneFixture::new(0);
                     fixture.parse(b"\x1b]133;C\x07\x1b]133;D;42\x07");
-                    fixture
-                        .fixture()
-                        .borrow()
-                        .mux()
-                        .with_registry_and_pane_process(|_, processes| {
-                            let process = processes
-                                .get(fixture.pane())
-                                .unwrap()
-                                .process();
-                            assert_eq!(process.command_status(), Some(42), "finished status");
-                            assert!(process.command_end_time() > 0, "finished timestamp");
-                            assert!(!process.command_running(), "finished flag");
-                        });
+                    let marks = shell_marks(&fixture);
+                    assert_eq!(marks.command_status(), Some(42), "finished status");
+                    assert!(marks.command_end_time() > 0, "finished timestamp");
+                    assert!(!marks.command_running(), "finished flag");
 
                     // When
                     fixture.parse(b"\x1b]133;C\x07");
 
                     // Then
-                    fixture
-                        .fixture()
-                        .borrow()
-                        .mux()
-                        .with_registry_and_pane_process(|_, processes| {
-                            let process = processes
-                                .get(fixture.pane())
-                                .unwrap()
-                                .process();
-                            assert!(process.command_start_time() > 0, "started timestamp");
-                            assert_eq!(process.command_end_time(), 0, "previous end time");
-                            assert_eq!(process.command_status(), None, "previous status");
-                            assert!(process.command_running(), "running flag");
-                        });
+                    let marks = shell_marks(&fixture);
+                    assert!(marks.command_start_time() > 0, "started timestamp");
+                    assert_eq!(marks.command_end_time(), 0, "previous end time");
+                    assert_eq!(marks.command_status(), None, "previous status");
+                    assert!(marks.command_running(), "running flag");
                 }
 
                 /// Given a running command, when an invalid status arrives, then it finishes with status 255.
@@ -3065,19 +3063,10 @@ mod tests {
                     fixture.parse(b"\x1b]133;D;256\x07");
 
                     // Then
-                    fixture
-                        .fixture()
-                        .borrow()
-                        .mux()
-                        .with_registry_and_pane_process(|_, processes| {
-                            let process = processes
-                                .get(fixture.pane())
-                                .unwrap()
-                                .process();
-                            assert_eq!(process.command_status(), Some(255), "malformed status");
-                            assert!(process.command_end_time() > 0, "finished timestamp");
-                            assert!(!process.command_running(), "finished flag");
-                        });
+                    let marks = shell_marks(&fixture);
+                    assert_eq!(marks.command_status(), Some(255), "malformed status");
+                    assert!(marks.command_end_time() > 0, "finished timestamp");
+                    assert!(!marks.command_running(), "finished flag");
                 }
 
                 /// Given a new pane, when a prompt mark arrives, then only its prompt timestamp changes.
@@ -3093,19 +3082,10 @@ mod tests {
                     fixture.parse(b"\x1b]133;A\x07");
 
                     // Then
-                    fixture
-                        .fixture()
-                        .borrow()
-                        .mux()
-                        .with_registry_and_pane_process(|_, processes| {
-                            let process = processes
-                                .get(fixture.pane())
-                                .unwrap()
-                                .process();
-                            assert!(process.last_prompt_time() > 0, "prompt timestamp");
-                            assert_eq!(process.command_start_time(), 0, "command timestamp");
-                            assert!(!process.command_running(), "command flag");
-                        });
+                    let marks = shell_marks(&fixture);
+                    assert!(marks.last_prompt_time() > 0, "prompt timestamp");
+                    assert_eq!(marks.command_start_time(), 0, "command timestamp");
+                    assert!(!marks.command_running(), "command flag");
                 }
             }
         }

@@ -3,9 +3,9 @@ use soma_client::client_view::remove_key_table;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_config::key_bindings::key_table_ref::KeyTableRef;
-use soma_kernel::error::{ConfigError, Error, KernelError, Result};
-use soma_kernel::key::key::Key;
-use soma_kernel::queue_item::QueueFlow;
+use soma_error::error::{ConfigError, Error, Result, ValueError};
+use soma_id::queue_item::QueueFlow;
+use soma_key::key::Key;
 use soma_language::command::Command;
 pub(crate) const CMD_UNBIND_KEY_EXEC: CmdExec = cmd_unbind_key_exec;
 /// Executes `unbind-key`, port of `cmd_unbind_key_exec()` in `cmd-unbind-key.c`.
@@ -56,7 +56,7 @@ fn cmd_unbind_key_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult
     )
     .unwrap_or(Key::UNKNOWN);
     if key == Key::NONE || key == Key::UNKNOWN {
-        let error = Error::from(KernelError::KeyUnknown {
+        let error = Error::from(ValueError::KeyUnknown {
             name: BString::from(key_name),
         });
         if !quiet {

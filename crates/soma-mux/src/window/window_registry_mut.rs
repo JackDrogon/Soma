@@ -1,6 +1,6 @@
 use std::mem;
 
-use soma_kernel::model_key::{PaneKey, WindowKey};
+use soma_id::model_key::{PaneKey, WindowKey};
 
 use super::flags::PaneFlags;
 use super::window::Window;
@@ -169,8 +169,8 @@ impl<'a> WindowRegistryMut<'a> {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::mux_id::WindowId;
-    use soma_kernel::pane_id::PaneId;
+    use soma_id::mux_id::WindowId;
+    use soma_id::pane_id::PaneId;
 
     use super::*;
     use crate::test_fixtures;
@@ -179,7 +179,7 @@ mod tests {
     use crate::window::pane_records_mut::PaneRecordsMut;
 
     mod registration {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
 
         use super::*;
 

@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use soma_kernel::option_choices::ExtendedKeys;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
+use soma_grid::hyperlinks::HyperlinkStore;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_text::width::width_table::WidthTable;
 
-use crate::hyperlinks::HyperlinkStore;
+use crate::option_choices::ExtendedKeys;
 
 /// Role-local resources and the current key policy for one screen initialization.
 /// Shares the role resources and copies its maintained emulator key policy.

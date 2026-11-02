@@ -1,9 +1,9 @@
 use bstr::BStr;
-use soma_emulator::grid::grid::Grid;
-use soma_emulator::grid::grid_reader::GridReader;
-use soma_emulator::grid::line::LineFlags;
-use soma_kernel::geometry::Point;
-use soma_kernel::option_choices::ModeKeys;
+use soma_cell::geometry::Point;
+use soma_config::option_choices::ModeKeys;
+use soma_grid::grid::Grid;
+use soma_grid::grid_reader::GridReader;
+use soma_grid::line::LineFlags;
 
 use super::copy_mode_state::CopyModeState;
 use super::copy_render_state::{
@@ -798,7 +798,7 @@ pub fn window_copy_update_cursor_ctx(context: &mut ModeCtx<'_>, cursor_x: u32, c
 #[cfg(test)]
 mod tests {
     use bstr::ByteSlice;
-    use soma_kernel::cell::Cell;
+    use soma_cell::cell::Cell;
     use soma_text::utf8::utf8_char::Utf8Char;
 
     use super::super::interaction::CopyLineSelection;

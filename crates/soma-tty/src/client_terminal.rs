@@ -3,7 +3,7 @@
 //! resource registration, terminal close, and cross-component orchestration outside it.
 
 use bstr::{BStr, BString};
-use soma_kernel::geometry::Size;
+use soma_cell::geometry::Size;
 
 use crate::client_tty::tty::{Tty, TtyFlags};
 use crate::features::{TerminalFeatures, default_features, tty_parse_features};

@@ -5,11 +5,11 @@ use std::borrow::Cow;
 use bstr::{BStr, BString, ByteSlice};
 use soma_client::client_state::ClientState;
 use soma_client::queue_admission::QueueAdmission;
+use soma_error::error::bytes::{ByteWriter, build_bytes};
 use soma_format::format_tree::FormatTree;
-use soma_kernel::error::bytes::{ByteWriter, build_bytes};
-use soma_kernel::model_key::{ClientKey, HookMonitorKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::{ClientKey, HookMonitorKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::queue_item::QueueItemId;
+use soma_id::resolved_target::ResolvedTarget;
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::target_navigator::SessionChoice;
@@ -435,7 +435,7 @@ impl NotificationData {
             .client(key)
             .is_none();
         if missing {
-            soma_platform::fatalx!("event client is not registered");
+            soma_log::fatalx!("event client is not registered");
         }
         self.set_value(name, PayloadValue::Client(key));
     }
@@ -456,7 +456,7 @@ impl NotificationData {
                 .session(key)
                 .is_none()
         }) {
-            soma_platform::fatalx!("event session is not registered");
+            soma_log::fatalx!("event session is not registered");
         }
         self.set_value(name, PayloadValue::Session(key));
     }
@@ -477,7 +477,7 @@ impl NotificationData {
                 .window_storage(key)
                 .is_none()
         }) {
-            soma_platform::fatalx!("event window is not registered");
+            soma_log::fatalx!("event window is not registered");
         }
         self.set_value(name, PayloadValue::Window(key));
     }
@@ -498,7 +498,7 @@ impl NotificationData {
                 .pane(key)
                 .is_none()
         }) {
-            soma_platform::fatalx!("event pane is not registered");
+            soma_log::fatalx!("event pane is not registered");
         }
         self.set_value(name, PayloadValue::Pane(key));
     }
@@ -820,11 +820,11 @@ mod tests {
     //! known pins proves a payload does not retain them.
 
     use bstr::{BString, ByteSlice};
+    use soma_cell::geometry::Size;
     use soma_client::client_view::ClientView;
     use soma_format::format_tree::FormatFlags;
     use soma_format::jobs::cache_identity::FormatTag;
-    use soma_kernel::geometry::Size;
-    use soma_kernel::model_key::SessionKey;
+    use soma_id::model_key::SessionKey;
     use soma_mux::mux_borrow::MuxBorrow;
     use soma_mux::session::sessions::Sessions;
     use soma_mux::window::panes::Panes;
@@ -1244,7 +1244,7 @@ mod tests {
     }
 
     mod constructors {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
 
         use super::{
             BString, EventsFixture, FormatFlags, FormatTag, FormatTree, NotificationData, ResolvedTarget,

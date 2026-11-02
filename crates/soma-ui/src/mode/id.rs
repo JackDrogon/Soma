@@ -1,9 +1,11 @@
-use soma_deadline::deadline_owner::{DeadlineOwner, ModeInstance};
-use soma_kernel::model_key::PaneKey;
+use soma_id::mode_instance::ModeInstance;
+use soma_id::model_key::PaneKey;
+
+use crate::ui_timer::UiTimerOwner;
 
 /// Non-owning identity of a pane's mode instance, distinct from the reusable mode descriptor.
 /// The instance component keeps deadlines for an old entry separate from later entries in the same pane.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ModeId {
     pane: PaneKey,
     instance: ModeInstance,
@@ -28,11 +30,8 @@ impl ModeId {
         self.instance
     }
 
-    /// Names this exact entry as a deadline owner without extending its lifetime.
-    pub fn deadline_owner(self) -> DeadlineOwner {
-        DeadlineOwner::UiMode {
-            pane: self.pane,
-            instance: self.instance,
-        }
+    /// Names this exact entry as a timer owner without extending its lifetime.
+    pub fn deadline_owner(self) -> UiTimerOwner {
+        UiTimerOwner::Mode(self)
     }
 }

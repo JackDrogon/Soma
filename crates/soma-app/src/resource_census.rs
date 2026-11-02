@@ -5,7 +5,7 @@ use soma_client::file::client_files::ClientFiles;
 #[cfg(soma_internal_resource_probe)]
 use soma_control::control_clients::ControlClients;
 #[cfg(soma_internal_resource_probe)]
-use soma_process::job_registry::JobRegistry;
+use soma_job::job_registry::JobRegistry;
 #[cfg(soma_internal_resource_probe)]
 use soma_runtime::census::native_resource_snapshot::NativeResourceSnapshot;
 #[cfg(soma_internal_resource_probe)]
@@ -108,7 +108,9 @@ pub(crate) fn visit_owned_endpoints(
         .with_registry_and_pane_process_mut(|registry, processes| {
             for pane in registry.panes_mut() {
                 let key = pane.model_key();
-                let Some(record) = processes.get_mut(key) else { continue };
+                let Some(mut record) = processes.get_mut(key) else {
+                    continue;
+                };
                 let io = record.io_mut();
                 if let Some(endpoint) = io.endpoint_mut()
                     && visit(EndpointOwner::Pane(key), endpoint)
@@ -319,7 +321,7 @@ mod tests {
             use std::mem;
             use std::os::unix::net::UnixStream;
 
-            use soma_kernel::geometry::Size;
+            use soma_cell::geometry::Size;
             use soma_runtime::io_resources::io_resources::UnregisteredResource;
             use soma_runtime::runtime_startup;
             use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
@@ -683,9 +685,9 @@ mod tests {
     fn shared_endpoint_is_visited_once() {
         use std::os::unix::net::UnixStream;
 
+        use soma_client::client_flags::ClientFlags;
         use soma_client::client_messages::ClientIdentify;
         use soma_control::control_clients::ControlClients;
-        use soma_kernel::client_flags::ClientFlags;
         use soma_runtime::witness::descriptor::Descriptor;
 
         use crate::core::test_support::test_core;

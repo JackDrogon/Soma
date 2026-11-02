@@ -1,4 +1,4 @@
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
 use soma_tty::driver::tty_transport::{TtyDriverEvent, TtyTerminalCause};
 
 use super::client_state::ClientState;

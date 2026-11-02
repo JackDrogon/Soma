@@ -1,21 +1,17 @@
 use std::time::Duration;
 
 use jiff::Timestamp;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::{DeadlineState, DueDeadline};
+use soma_cell::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
+use soma_colour::colour::Colour;
 use soma_emulator::screen::screen::Screen;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
 use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::style_options::apply_style;
-use soma_kernel::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
-use soma_kernel::colour::colour::Colour;
-use soma_runtime::deadlines::DeadlineDispatchOrder;
 use soma_time::calendar::Calendar;
 use soma_time::conversion::{gmtime, localtime};
 use soma_time::time_locale::TimeLocale;
-use tokio::time::Instant;
+use soma_timer::deadlines::DeadlineDispatchOrder;
 
 use super::glyphs::WINDOW_CLOCK_TABLE;
 use crate::mode::descriptor::WindowModeDescriptor;
@@ -25,6 +21,7 @@ use crate::mode::mode_ctx::ModeCtx;
 use crate::mode::panes::flags::WindowPanesFlags;
 use crate::mode::state::mode_state_screen::ModeStateScreen;
 use crate::ui_borrow::UiBorrow;
+use crate::ui_timer::{UiDue, UiTimer, UiTimerOwner, UiTimers};
 /// Cursorless clock screen and the deadline identity owned by one installed mode.
 /// Mirrors `struct window_clock_mode_data`; teardown removes all deadlines for its
 /// owner before freeing the screen, whose slot is empty only during writer transfer.
@@ -36,7 +33,7 @@ pub struct ClockMode {
     /// Dispatch order fixed at initialization and reused by every rearm.
     timer_deadline_order: DeadlineDispatchOrder,
     /// Deadline owner whose registrations teardown removes.
-    owner: DeadlineOwner,
+    owner: UiTimerOwner,
 }
 impl ModeStateScreen for ClockMode {
     /// Lends the present clock screen; the reader must not re-enter mode state.
@@ -59,7 +56,7 @@ impl ClockMode {
         screen: Option<Box<Screen>>,
         tim: i64,
         timer_deadline_order: DeadlineDispatchOrder,
-        owner: DeadlineOwner,
+        owner: UiTimerOwner,
     ) -> Self {
         Self {
             screen,
@@ -84,7 +81,7 @@ impl ClockMode {
     /// Arms this mode's deadline for the next wall-clock second using a monotonic delay.
     /// Port of `window_clock_start_timer()`; the supplied subsecond nanoseconds
     /// determine the microsecond delay, with nonpositive delays clamped to one second.
-    pub fn arm_timer(deadlines: &DeadlineState, order: DeadlineDispatchOrder, id: ModeId, nanoseconds: i64) {
+    pub fn arm_timer(timers: UiTimers<'_>, order: DeadlineDispatchOrder, id: ModeId, nanoseconds: i64) {
         // Nanoseconds until the next second, in microseconds. A clock stepped backwards yields a
         // non-positive delay, which C clamps to one second.
         let mut delay = 1_000_000 - nanoseconds / 1000;
@@ -92,11 +89,8 @@ impl ClockMode {
             delay = 1_000_000;
         }
         let delay_micros = delay as u64;
-        let at = Instant::now() + Duration::from_micros(delay_micros);
-        deadlines
-            .records()
-            .borrow_mut()
-            .register(id.deadline_owner(), DeadlineKind::WindowClock, order, at);
+        let at = timers.now() + Duration::from_micros(delay_micros);
+        timers.arm(id.deadline_owner(), UiTimer::WindowClock, order, at);
     }
 }
 /// Identifies the clock display mode and its pane flags for mode dispatch.
@@ -104,8 +98,8 @@ pub static WINDOW_CLOCK_MODE: WindowModeDescriptor =
     WindowModeDescriptor::new(ModeKind::Clock, "clock-mode", WindowPanesFlags::empty());
 /// Routes a clock deadline only when its kind and owner match this exact mode identity.
 /// Removed modes and mismatched deadlines are ignored without touching a replacement mode.
-pub fn window_clock_handle_deadline(ui: UiBorrow<'_>, id: ModeId, due: DueDeadline) {
-    if due.owner != id.deadline_owner() || due.kind != DeadlineKind::WindowClock {
+pub fn window_clock_handle_deadline(ui: UiBorrow<'_>, id: ModeId, due: UiDue) {
+    if due.owner != id.deadline_owner() || due.kind != UiTimer::WindowClock {
         return;
     }
     crate::mode::modes::Modes::new(ui).with_mode(id, window_clock_dispatch_deadline);
@@ -137,8 +131,7 @@ fn window_clock_dispatch_deadline(context: &mut ModeCtx<'_>) {
     ClockMode::arm_timer(
         context
             .ui()
-            .mux()
-            .deadlines(),
+            .timers(),
         data.timer_deadline_order,
         context.id(),
         i64::from(time.subsec_nanosecond()),
@@ -149,10 +142,9 @@ fn window_clock_dispatch_deadline(context: &mut ModeCtx<'_>) {
 pub(crate) fn window_clock_teardown(context: &mut ModeCtx<'_>) {
     let state = context.state::<ClockMode>();
     let mut data = state.borrow_mut();
-    let mux = context
+    context
         .ui()
-        .mux();
-    mux.deadlines()
+        .timers()
         .remove_owner(data.owner);
     data.screen_mut()
         .free();
@@ -296,25 +288,18 @@ pub mod test_hooks {
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
+    use std::time::Instant;
 
-    use soma_deadline::deadline_owner::ModeInstance;
     use soma_emulator::screen::screen::ScreenMode;
-    use soma_kernel::model_key::PaneKey;
+    use soma_id::mode_instance::ModeInstance;
+    use soma_id::model_key::PaneKey;
     use soma_slots::slot_map::SlotMap;
-    use tokio::runtime::{Builder, Runtime};
+    use soma_timer::deadlines::DispatchOrders;
+    use soma_timer::timer_table::Timers;
 
     use super::*;
     use crate::test_fixtures::UiFixture;
-
-    fn paused_runtime() -> Runtime {
-        let mut builder = Builder::new_current_thread();
-        builder
-            .enable_time()
-            .start_paused(true);
-        builder
-            .build()
-            .unwrap()
-    }
+    use crate::ui_timer::UiTimerTable;
 
     fn mode(instance: u64) -> ModeId {
         ModeId::new(SlotMap::<PaneKey, ()>::new().insert(()), ModeInstance::new(instance).unwrap())
@@ -322,7 +307,7 @@ mod tests {
 
     #[test]
     fn glyphs_pin_blank_slots_colon_pixels_and_palette_bypass() {
-        use soma_kernel::colour::colour::AnsiColour;
+        use soma_colour::colour::AnsiColour;
 
         use crate::test_fixtures::{render, row_bytes};
 
@@ -381,7 +366,7 @@ mod tests {
 
     #[test]
     fn prepared_render_pins_text_centering_and_glyph_fit_thresholds() {
-        use soma_kernel::colour::colour::AnsiColour;
+        use soma_colour::colour::AnsiColour;
 
         use crate::test_fixtures::{render, row_bytes};
 
@@ -415,7 +400,7 @@ mod tests {
     #[test]
     fn screen_initialization_reads_extended_keys_after_borrow_admission() {
         use soma_config::options;
-        use soma_kernel::option_choices::ExtendedKeys;
+        use soma_emulator::option_choices::ExtendedKeys;
         let fixture = UiFixture::new();
         let ui = fixture.borrow();
         let mux = ui.mux();
@@ -478,18 +463,17 @@ mod tests {
 
     #[test]
     fn timer_keeps_the_sampled_subsecond_offset_and_microsecond_clamp() {
-        let runtime = paused_runtime();
-        let _entered = runtime.enter();
-        let deadlines = DeadlineState::new();
-        let order = deadlines.new_deadline_order();
-        let id = mode(1);
+        let (table, orders) = (UiTimerTable::default(), DispatchOrders::default());
         let now = Instant::now();
+        let timers = Timers::new(&table, &orders, now);
+        let order = timers.new_order();
+        let id = mode(1);
 
         for (nanoseconds, delay_micros) in
             [(0, 1_000_000), (123_456_789, 876_544), (999_999_999, 1), (1_000_000_000, 1_000_000)]
         {
-            ClockMode::arm_timer(&deadlines, order, id, nanoseconds);
-            let mut records = deadlines
+            ClockMode::arm_timer(timers, order, id, nanoseconds);
+            let mut records = timers
                 .records()
                 .borrow_mut();
             let cutoff = records.revision_cutoff();
@@ -499,31 +483,31 @@ mod tests {
                 .pop_due(at, cutoff)
                 .expect("clock timer due at its original offset");
             assert_eq!(due.owner, id.deadline_owner());
-            assert_eq!(due.kind, DeadlineKind::WindowClock);
+            assert_eq!(due.kind, UiTimer::WindowClock);
             assert_eq!(records.pop_due(at, cutoff), None);
         }
     }
 
     #[test]
     fn equal_time_rearming_keeps_the_supplied_order_and_mode_identity() {
-        let runtime = paused_runtime();
-        let _entered = runtime.enter();
-        let deadlines = DeadlineState::new();
-        let first_order = deadlines.new_deadline_order();
-        let second_order = deadlines.new_deadline_order();
+        let (table, orders) = (UiTimerTable::default(), DispatchOrders::default());
+        let now = Instant::now();
+        let timers = Timers::new(&table, &orders, now);
+        let first_order = timers.new_order();
+        let second_order = timers.new_order();
         let first = mode(1);
         let second = mode(2);
-        let at = Instant::now() + Duration::from_secs(1);
+        let at = now + Duration::from_secs(1);
 
-        ClockMode::arm_timer(&deadlines, second_order, second, 0);
-        let second_revision = deadlines
+        ClockMode::arm_timer(timers, second_order, second, 0);
+        let second_revision = timers
             .records()
             .borrow()
             .revision_cutoff();
-        ClockMode::arm_timer(&deadlines, first_order, first, 0);
-        ClockMode::arm_timer(&deadlines, first_order, first, 0);
+        ClockMode::arm_timer(timers, first_order, first, 0);
+        ClockMode::arm_timer(timers, first_order, first, 0);
 
-        let mut records = deadlines
+        let mut records = timers
             .records()
             .borrow_mut();
         let cutoff = records.revision_cutoff();

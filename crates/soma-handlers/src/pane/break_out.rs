@@ -1,32 +1,33 @@
 use std::mem;
 
 use bstr::BString;
+use soma_cell::border::PaneBorderLines;
+use soma_char::name::check_name;
+use soma_colour::colour_palette::ColourPalette;
 use soma_command::args::args::CommandLayoutArguments;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::target;
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::palette;
+use soma_error::error;
+use soma_error::error::{Error, MuxError, WinLinkIndexFormat};
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
 use soma_events::payload::window_notifications::pane_moved_notification;
 use soma_format::format_tree::FormatTree;
-use soma_kernel::border::PaneBorderLines;
-use soma_kernel::error::{Error, MuxError, WinLinkIndexFormat};
-use soma_kernel::model_key::{LayoutNodeKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::name::check_name;
-use soma_kernel::queue_item::QueueFlow;
-use soma_kernel::target::FindFlags;
-use soma_kernel::{colour, error};
+use soma_id::model_key::{LayoutNodeKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::queue_item::QueueFlow;
 use soma_language::args::Args;
 use soma_language::command::Command;
+use soma_language::target::FindFlags;
+use soma_log::text_diagnostics::clean_name;
 use soma_mux::layout::layout_tree::{layout_floating_args_parse, layout_remove_tile};
 use soma_mux::window;
 use soma_mux::window::flags::WindowFlags;
 use soma_mux::window::layout_types::LayoutGeometry;
 use soma_mux::window::panes::Panes;
 use soma_mux::window::windows::Windows;
-use soma_platform::text_diagnostics::clean_name;
 use soma_server::layout_fix::{self, fix_panes};
 use soma_server::server_actions::ServerActions;
 use soma_server::{event_dispatch, pane_selection, session_links, window_lifecycle, window_name};
@@ -616,7 +617,7 @@ fn select_broken_window(
 ///
 /// # Panics
 /// The moved pane and its screen companion must remain registered.
-fn take_moved_palette(ctx: &CmdCtx<'_, '_>, key: PaneKey) -> colour::colour_palette::ColourPalette {
+fn take_moved_palette(ctx: &CmdCtx<'_, '_>, key: PaneKey) -> ColourPalette {
     let command = ctx.command_borrow();
     command
         .mux()

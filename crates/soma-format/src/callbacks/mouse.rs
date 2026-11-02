@@ -1,9 +1,9 @@
 use bstr::BString;
+use soma_cell::geometry::Point;
+use soma_cell::style::RangeType;
 use soma_client::client::Client;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::geometry::Point;
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::style::RangeType;
+use soma_id::model_key::PaneKey;
 use soma_mux::model_registry::ModelRegistry;
 
 use crate::format_tree::FormatTree;
@@ -228,9 +228,9 @@ fn mouse_pane_position(tree: &mut FormatTree<'_>) -> Option<Point> {
 mod tests {
     use std::rc::Rc;
 
-    use soma_kernel::key_event::KeyEvent;
-    use soma_kernel::model_key::PaneKey;
-    use soma_kernel::mouse::MouseEvent;
+    use soma_id::model_key::PaneKey;
+    use soma_key::key_event::KeyEvent;
+    use soma_key::mouse::MouseEvent;
     use soma_mux::window::panes::Panes;
     use soma_queue::queue_item_batch::cmdq_get_command;
     use soma_queue::queue_state::{QueueState, QueueStateFlags};

@@ -2,13 +2,13 @@ use std::ptr;
 
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
-use soma_kernel::error::{CommandError, Error};
-use soma_kernel::queue_item::QueueFlow;
-use soma_kernel::target::FindFlags;
+use soma_error::error::{CommandError, Error};
+use soma_id::queue_item::QueueFlow;
 use soma_language::catalogue::window::{
     CMD_LAST_WINDOW_ENTRY, CMD_NEXT_WINDOW_ENTRY, CMD_PREVIOUS_WINDOW_ENTRY,
 };
 use soma_language::command::Command;
+use soma_language::target::FindFlags;
 use soma_mux::session::sessions::WindowSelection;
 use soma_server::server_actions::ServerActions;
 use soma_server::session_links;

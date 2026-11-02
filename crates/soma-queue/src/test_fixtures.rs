@@ -2,7 +2,7 @@
 
 use std::array;
 
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::queue_item::QueueItemId;
 
 use crate::queue_item::allocate_queue_item_id;
 

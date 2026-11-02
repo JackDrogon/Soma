@@ -1,8 +1,7 @@
-use soma_kernel::option_choices::{CursorStyleChoice, ExtendedKeys};
-
 use super::input_parser::Suspend;
 use crate::input::parser::input_parser::InputParser;
 use crate::input_borrow::InputBorrow;
+use crate::option_choices::{CursorStyleChoice, ExtendedKeys};
 use crate::screen::default_cursor::CursorStyle;
 use crate::screen::screen::ScreenMode;
 use crate::screen_write::screen_writer::ScreenWriter;
@@ -372,19 +371,16 @@ impl<'a> InputModes<'a> {
 #[cfg(test)]
 mod tests {
     mod reports {
-        use soma_kernel::option_choices::CursorStyleChoice;
-
         use crate::emulator_settings::EmulatorSettings;
+        use crate::option_choices::CursorStyleChoice;
         use crate::pane_settings::PaneSettings;
         use crate::test_fixtures::input::fixtures::ReplyFixture;
 
         /// Given ANSI and private modes, when set, reset and queried, then DECRQM keeps its wire state values.
         #[test]
         fn mode_reports_keep_set_reset_permanent_and_unknown_wire_values() {
-            use soma_runtime::runtime_startup;
             // Given
-            let runtime = runtime_startup::build_current_thread().unwrap();
-            let _entered = runtime.enter();
+
             let mut fixture = ReplyFixture::new();
             for private in [false, true] {
                 let prefix = if private { "?" } else { "" };
@@ -427,10 +423,8 @@ mod tests {
         /// Given a cursor-style option, when no application override exists, then mode 12 follows the option.
         #[test]
         fn blinking_report_uses_option_until_application_overrides_it() {
-            use soma_runtime::runtime_startup;
             // Given
-            let runtime = runtime_startup::build_current_thread().unwrap();
-            let _entered = runtime.enter();
+
             let mut fixture = ReplyFixture::new();
             for (style, state) in [(1, 1), (2, 2), (3, 1), (4, 2), (5, 1), (6, 2)] {
                 let emulator = fixture

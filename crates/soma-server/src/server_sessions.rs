@@ -1,5 +1,5 @@
 use soma_client::client_registry::ClientRegistry;
-use soma_kernel::model_key::{ClientKey, SessionKey};
+use soma_id::model_key::{ClientKey, SessionKey};
 use soma_mux::model_registry::ModelRegistry;
 
 /// Server session queries within one registry borrow.
@@ -53,7 +53,7 @@ impl<'a> ServerSessions<'a> {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::client_flags::ClientFlags;
+    use soma_client::client_flags::ClientFlags;
 
     use super::*;
     use crate::test_fixtures as S;

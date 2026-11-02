@@ -6,10 +6,13 @@ use std::num::NonZeroU64;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use bstr::{BStr, BString};
 use jiff::Timestamp;
 use soma_buffer::paste_store::BufferState;
+use soma_cell::geometry::Size;
+use soma_cell::style::Style;
 use soma_client::client_borrow::{ClientBorrow, ClientBorrowInit};
 use soma_client::client_messages::ClientIdentify;
 use soma_client::client_state::ClientState;
@@ -21,8 +24,7 @@ use soma_config::key_bindings::key_bindings::KeyBindings;
 use soma_config::options::option_store::OptionStore;
 use soma_config::options::schema::OptionScope;
 use soma_config::options::table::OPTIONS_TABLE;
-use soma_deadline::deadline_state::DeadlineState;
-use soma_emulator::hyperlinks::HyperlinkStore;
+use soma_emulator::option_choices::ExtendedKeys;
 use soma_emulator::pane_screen_store::PaneScreenStore;
 use soma_emulator::pane_screens::PaneScreens;
 use soma_emulator::screen::screen::Screen;
@@ -35,35 +37,32 @@ use soma_format::jobs::format_job_store::FormatJobStore;
 use soma_format::pane_presentation_access::{
     PaneModeKind, PaneModeSummary, PaneModeValue, PanePresentationAccess,
 };
-use soma_kernel::deferred_free::DeferredFree;
-use soma_kernel::geometry::Size;
-use soma_kernel::model_key::{
-    ClientKey, HookMonitorKey, MonitorKey, PaneKey, SessionKey, WinLinkKey, WindowKey,
-};
-use soma_kernel::option_choices::ExtendedKeys;
-use soma_kernel::pane_mode_facts::PaneModeFacts;
-use soma_kernel::root_id::RootId;
-use soma_kernel::style::Style;
+use soma_grid::hyperlinks::HyperlinkStore;
+use soma_id::model_key::{ClientKey, HookMonitorKey, MonitorKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::root_id::RootId;
+use soma_job::job_io::JobIo;
+use soma_job::job_registry::JobRegistry;
+use soma_job::job_requests::JobRequests;
+use soma_job::job_transport::job_event_channel;
 use soma_language::arg_value::ArgValue;
 use soma_language::catalogue::registration;
 use soma_language::cmd_list::CmdList;
 use soma_language::cmd_parse_flags::CmdParseFlags;
 use soma_language::list_group_issuer::ListGroupIssuer;
+use soma_log::text_diagnostics::LoggedCharacterTable;
+use soma_mux::deferred_free::{DeferredFree, DeferredFreeQueue};
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::mux_borrow::{MuxBorrow, MuxBorrowInit};
 use soma_mux::mux_state::MuxState;
 use soma_mux::options::option_view::OptionView;
+use soma_mux::pane_mode_facts::PaneModeFacts;
 use soma_mux::session::sessions::{SessionInit, Sessions};
 use soma_mux::spawn::flags::SpawnFlags;
 use soma_mux::window::panes::Panes;
 use soma_mux::window::windows::Windows;
+use soma_pane_io::pane_streams::PaneStreamState;
+use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
-use soma_process::job_registry::JobRegistry;
-use soma_process::job_transport::job_event_channel;
-use soma_process::process::Process;
-use soma_process::process_io::ProcessIo;
-use soma_process::process_state::ProcessState;
 use soma_queue::queue_store::QueueStore;
 use soma_runtime::deferred_frees::DeferredFrees;
 use soma_runtime::flow::data_entry_receiver::data_entry;
@@ -76,6 +75,8 @@ use soma_slots::companion_slots::CompanionSlots;
 use soma_slots::slot_map::SlotMap;
 use soma_text::width::width_table::WidthTable;
 use soma_time::time_locale::TimeLocale;
+use soma_timer::deadlines::DispatchOrders;
+use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peers::Peers;
 use soma_tty::tty_state::TtyState;
 use tokio::task::JoinSet;
@@ -90,8 +91,9 @@ use crate::monitor::monitor_set::MonitorSet;
 /// Owns the stores lent to event operations; presentation is injected without depending on UI or foreign fixtures.
 pub(crate) struct EventsFixture {
     mux: MuxState,
-    process: ProcessState,
-    deadlines: DeadlineState,
+    process: PaneProcessState,
+    streams: PaneStreamState,
+    ranks: DispatchOrders,
     globals: ConfigGlobals,
     screens: PaneScreenStore,
     widths: Rc<WidthTable>,
@@ -107,9 +109,11 @@ pub(crate) struct EventsFixture {
     config: ConfigState,
     tty: TtyState,
     clock: TurnClock,
+    turn_time: TurnTime,
     home: HomeDirectory,
     jobs: FormatJobStore,
     starts: FormatStartState,
+    job_requests: JobRequests,
     buffers: BufferState,
     start_time: Cell<Timestamp>,
     socket_path: RefCell<BString>,
@@ -119,6 +123,13 @@ pub(crate) struct EventsFixture {
     hook_monitors: HookMonitorRegistry,
 }
 
+impl DeferredFreeQueue for EventsFixture {
+    fn defer_free(&self, deferred: DeferredFree) {
+        self.deferred_frees
+            .push(deferred, &self.pending_work);
+    }
+}
+
 impl EventsFixture {
     /// Fresh stores without option defaults or hook events, as an empty role root starts them.
     pub(crate) fn new() -> Self {
@@ -126,8 +137,9 @@ impl EventsFixture {
         let hyperlinks = Rc::new(RefCell::new(HyperlinkStore::new(Rc::clone(&widths))));
         Self {
             mux: MuxState::new(),
-            process: ProcessState::new(),
-            deadlines: DeadlineState::new(),
+            process: PaneProcessState::new(),
+            streams: PaneStreamState::new(),
+            ranks: DispatchOrders::default(),
             globals: ConfigGlobals::new(),
             screens: PaneScreenStore::default(),
             widths,
@@ -143,9 +155,11 @@ impl EventsFixture {
             config: ConfigState::new(),
             tty: TtyState::new(),
             clock: TurnClock::default(),
+            turn_time: TurnTime::new(Instant::now()),
             home: HomeDirectory::default(),
             jobs: FormatJobStore::new(),
             starts: FormatStartState::new(),
+            job_requests: JobRequests::new(),
             buffers: BufferState::default(),
             start_time: Cell::new(Timestamp::UNIX_EPOCH),
             socket_path: RefCell::default(),
@@ -161,12 +175,13 @@ impl EventsFixture {
         let mux = MuxBorrow::new(MuxBorrowInit {
             mux: &self.mux,
             process: &self.process,
-            deadlines: &self.deadlines,
+            streams: &self.streams,
+            ranks: &self.ranks,
+            turn_time: &self.turn_time,
             globals: &self.globals,
             screens: &self.screens,
             widths: &self.widths,
-            deferred_frees: &self.deferred_frees,
-            pending_work: &self.pending_work,
+            deferred_frees: self,
         });
         let clients = ClientBorrow::new(ClientBorrowInit {
             mux,
@@ -177,6 +192,7 @@ impl EventsFixture {
             characters: &self.characters,
             config: &self.config,
             tty: &self.tty,
+            pending_work: &self.pending_work,
             clock: &self.clock,
             home: &self.home,
             root: RootId::from_raw(NonZeroU64::MIN),
@@ -185,6 +201,7 @@ impl EventsFixture {
             clients,
             jobs: &self.jobs,
             starts: &self.starts,
+            job_requests: &self.job_requests,
             buffers: &self.buffers,
             time_locale: &TimeLocale::POSIX,
             start_time: &self.start_time,
@@ -217,10 +234,10 @@ impl EventsFixture {
         let ready = Arc::default();
         let mut turn_requested = false;
         let runtime_io = IoContext::new(&mut resources, &mut tasks, &data, &ready, &mut turn_requested);
-        let mut process = Process::default();
+
         let mut jobs = JobRegistry::default();
         let (job_events, _job_receiver) = job_event_channel();
-        let mut io = ProcessIo::new(runtime_io, &mut process, &mut jobs, &job_events);
+        let mut io = JobIo::new(runtime_io, &mut jobs, &job_events);
         let mut peers = Peers::new(Arc::clone(&ready));
         let (socket, _peer) = UnixStream::pair().unwrap();
         let clients = self

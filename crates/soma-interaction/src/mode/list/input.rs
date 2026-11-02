@@ -2,17 +2,17 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use bstr::BString;
+use soma_cell::border::BoxLines;
+use soma_cell::geometry::Point;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::queues::CommandQueues;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::border::BoxLines;
-use soma_kernel::error::Message;
-use soma_kernel::geometry::Point;
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::{ClientKey, PaneKey};
-use soma_kernel::mouse::{MouseEvent, mouse_button};
-use soma_kernel::target::ResolvedTarget;
-use soma_platform::command_words::template_replace;
+use soma_error::error::Message;
+use soma_id::model_key::{ClientKey, PaneKey};
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::Key;
+use soma_key::mouse::{MouseEvent, mouse_button};
+use soma_language::command_words::template_replace;
 use soma_server::window_menu::display_menu as menu_display;
 use soma_text::c_string::c_string_bytes;
 use soma_ui::mode::descriptor::ModeKeyArgs;
@@ -751,8 +751,8 @@ pub(crate) fn run_command(
 #[cfg(test)]
 pub(crate) mod tests {
     use soma_config::options;
-    use soma_kernel::key::key::KeyModifiers;
-    use soma_kernel::model_key;
+    use soma_id::model_key;
+    use soma_key::key::KeyModifiers;
     use soma_server::session_lifecycle;
     use soma_ui::mode::list::nodes::ObjectTag;
     use soma_ui::mode::modes::Modes;
@@ -836,7 +836,7 @@ pub(crate) mod tests {
     }
 
     mod selection {
-        use soma_kernel::target::ResolvedTarget;
+        use soma_id::resolved_target::ResolvedTarget;
         use soma_ui::mode::tree::window_tree_mode_state::{WINDOW_TREE_MODE, WindowTreeModeState};
 
         use super::*;
@@ -1539,9 +1539,9 @@ pub(crate) mod tests {
     #[test]
     fn mouse_coordinates_selection_and_preview_forwarding() {
         use bstr::BStr;
-        use soma_kernel::sort::SortCriteria;
         use soma_language::arg_value::ArgValue;
         use soma_language::args::Args;
+        use soma_sort::sort::SortCriteria;
         use soma_ui::mode::buffer::buffer_mode_state::BufferModeState;
         use soma_ui::mode::list::tree_mode::TreeMode;
         use soma_ui::mode::mode_ctx::ModeCtx;

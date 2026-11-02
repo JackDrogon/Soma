@@ -1,10 +1,10 @@
 use std::cmp::Reverse;
 
 use bstr::BString;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::sort::{Primary, Rank, SortCriteria, SortOrder};
+use soma_id::model_key::ClientKey;
+use soma_sort::sort::{Primary, Rank, SortCriteria, SortOrder};
 
+use crate::client_flags::ClientFlags;
 use crate::client_registry::ClientRegistry;
 
 /// Snapshots ranks only for active attached clients without UNATTACHED flags.

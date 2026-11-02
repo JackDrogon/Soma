@@ -3,18 +3,18 @@
 use bstr::BString;
 use soma_client::client::Client;
 use soma_client::client_borrow::ClientBorrow;
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_view::ClientView;
 use soma_client::file::client_file_registry::FileScope;
 use soma_client::file::file_operations::{file_read_data, file_read_done, file_write_done, file_write_ready};
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::pending::file_operation;
 use soma_command::queue::queues::CommandQueues;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{ClientError, Error, Result};
-use soma_kernel::log_key::LogKey;
-use soma_kernel::model_key::ClientKey;
-use soma_platform::log::logger::log_argv_bytes;
-use soma_process::process_io::ProcessIo;
+use soma_error::error::{ClientError, Error, Result};
+use soma_id::log_key::LogKey;
+use soma_id::model_key::ClientKey;
+use soma_job::job_io::JobIo;
+use soma_log::logger::log_argv_bytes;
 use soma_server::{client_loss, client_requests};
 use soma_tmux_ipc::message;
 use soma_tmux_ipc::message_type::MessageType;
@@ -28,7 +28,7 @@ pub(crate) fn dispatch(
     key: ClientKey,
     frame: Option<&mut PeerMessage>,
     peers: &mut Peers,
-    io: &mut ProcessIo<'_>,
+    io: &mut JobIo<'_>,
 ) {
     let server = command.server();
     let client = ClientView::new(command.clients(), key);
@@ -55,11 +55,7 @@ pub(crate) fn dispatch(
 /// Port of C's `bad:` path: log the invalid frame, then kill the peer (queued output still drains).
 fn reject(client: &ClientView<'_>, kind: MessageType, peers: &mut Peers) {
     let peer_id = client.read(|client| {
-        soma_platform::log_debug!(
-            "client {} invalid message type {}",
-            LogKey::new(client.key()),
-            u32::from(kind)
-        );
+        soma_log::log_debug!("client {} invalid message type {}", LogKey::new(client.key()), u32::from(kind));
         client
             .peer_id()
             .expect("live client is missing its peer")
@@ -75,7 +71,7 @@ fn dispatch_message(
     kind: MessageType,
     message: &mut PeerMessage,
     peers: &mut Peers,
-    io: &mut ProcessIo<'_>,
+    io: &mut JobIo<'_>,
 ) -> Result<()> {
     let clients = command.clients();
     let server = command.server();
@@ -242,10 +238,10 @@ mod tests {
 
     use bstr::{BStr, BString};
     use soma_client::client::Client;
+    use soma_client::client_flags::ClientFlags;
     use soma_client::client_view::ClientView;
     use soma_command::queue::queues::cmdq_next;
     use soma_config::options::option_owner::OptionOwner;
-    use soma_kernel::client_flags::ClientFlags;
     use soma_tmux_ipc::frame::{FrameHeader, WIRE_HEADER_LEN};
     use soma_tmux_ipc::message;
     use soma_tmux_ipc::message_type::{MessageType, PROTOCOL_VERSION};
@@ -851,7 +847,7 @@ mod tests {
     /// C server-client.c:2602-2612 skips control clients and marks ordinary clients after TTY resizing.
     #[test]
     fn resize_preserves_control_geometry_and_redraws_an_ordinary_client() {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
         use soma_runtime::runtime_startup;
 
         use crate::core::test_support as core_test_support;
@@ -1026,13 +1022,13 @@ mod tests {
         use std::os::unix::net::UnixStream;
 
         use rustix::termios;
+        use soma_cell::geometry::Size;
         use soma_client::client_messages::ClientIdentify;
         use soma_config::options::option_owner::OptionOwner;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
         use soma_handlers::table;
-        use soma_kernel::geometry::Size;
         use soma_platform::pty;
         use soma_runtime::runtime_startup;
         use soma_runtime::witness::descriptor::Descriptor;

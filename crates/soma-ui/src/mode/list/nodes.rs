@@ -1,4 +1,4 @@
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey};
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey};
 
 /// Identity of a tree row's object across rebuilds: its typed key, or a mode-specific value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]

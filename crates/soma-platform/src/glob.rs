@@ -7,9 +7,8 @@ use std::os::unix::ffi::OsStrExt;
 
 use bstr::BString;
 use rustix::io;
-use soma_kernel::error::{ConfigError, Result};
-
-use crate::fnmatch;
+use soma_error::error::{ConfigError, Result};
+use soma_text::fnmatch;
 
 /// Expands path segments with glob flags=0 semantics, but orders the resulting paths by bytes.
 /// `path` is the original source-file argument, before quoting or joining the cwd.
@@ -157,7 +156,7 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
 
     use bstr::BString;
-    use soma_kernel::error::Result;
+    use soma_error::error::Result;
 
     use super::glob_matches;
 

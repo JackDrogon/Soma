@@ -1,5 +1,6 @@
 //! Port of C `server_client_dispatch_identify()`: commit fields, then finish the selected transport.
 
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_messages::{
     ClientIdentify, IdentifiedClient, InstalledTerminal, finish_identified_client, install_identified_terminal,
 };
@@ -7,11 +8,10 @@ use soma_client::client_view::ClientView;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::configuration;
 use soma_control::control_clients::ControlClients;
+use soma_error::error::{ClientError, Error, Result};
 use soma_events::payload::notification::Notification;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{ClientError, Error, Result};
-use soma_kernel::model_key::ClientKey;
-use soma_process::process_io::ProcessIo;
+use soma_id::model_key::ClientKey;
+use soma_job::job_io::JobIo;
 use soma_runtime::io_context::IoContext;
 use soma_server::client_requests::client_notification;
 use soma_server::server_borrow::ServerBorrow;
@@ -26,7 +26,7 @@ pub(super) fn message(
     key: ClientKey,
     kind: MessageType,
     message: &mut PeerMessage,
-    io: &mut ProcessIo<'_>,
+    io: &mut JobIo<'_>,
 ) -> Result<()> {
     let identify = ClientIdentify::new(command.clients(), key);
     if identify.is_identified() {
@@ -143,12 +143,12 @@ mod tests {
     use std::os::fd;
     use std::os::unix::net::UnixStream;
 
+    use soma_cell::geometry::Size;
     use soma_client::client::Client;
+    use soma_client::client_flags::ClientFlags;
     use soma_client::client_messages::ClientIdentify;
     use soma_client::client_view::ClientView;
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::geometry::Size;
-    use soma_kernel::model_key;
+    use soma_id::model_key;
     use soma_platform::pty;
     use soma_runtime::runtime_startup;
     use soma_runtime::witness::descriptor::Descriptor;
@@ -401,9 +401,9 @@ mod tests {
 
     // Moved from `command::session::new`: its Given identifies the client through the connection's frames.
     mod terminal_capture {
+        use soma_client::client_flags::ClientFlags;
         use soma_command::queue::queues::cmdq_next;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
         use soma_mux::session::sessions::Sessions;
         use soma_queue::queue_item_batch::cmdq_get_command;
 

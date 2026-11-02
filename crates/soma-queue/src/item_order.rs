@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::queue_item::QueueItemId;
 
 /// Front-to-back ordering for a client or global command queue.
 /// Mirrors tmux's `struct cmdq_list`; item ownership stays with the caller,
@@ -77,7 +77,7 @@ impl Drop for ItemOrder {
             .items
             .is_empty()
         {
-            soma_platform::fatalx!("queue not empty");
+            soma_log::fatalx!("queue not empty");
         }
     }
 }

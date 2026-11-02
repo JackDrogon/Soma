@@ -1,15 +1,12 @@
 use bstr::BString;
-use soma_config::options::value::array_key::ArrayKey;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{Result, TtyError};
-use soma_platform::fnmatch;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_error::error::{Result, TtyError};
+use soma_log::log_bytes::LogBytes;
 use soma_terminfo::database::{LoadError, load};
 use soma_terminfo::tparm;
 use soma_terminfo::tparm::{Param, Variables};
 use soma_text::decoder::strunvis;
-use soma_text::strtonum;
 use soma_text::vis::{VisFlags, strnvis};
+use soma_text::{fnmatch, strtonum};
 
 use crate::client_terminal::ClientTerminal;
 use crate::features::{TERM_FEATURES, TerminalFeatures, feature_bit, tty_get_features};
@@ -345,9 +342,9 @@ pub struct TermDiscoveryInput<'a> {
     /// Optional raw `COLORTERM` hint used to infer colour support.
     pub colorterm: Option<&'a [u8]>,
     /// Ordered `terminal-features` option entries to match against the terminal name.
-    pub configured_features: Vec<(ArrayKey, BString)>,
+    pub configured_features: Vec<BString>,
     /// Ordered `terminal-overrides` option entries applied after feature discovery.
-    pub overrides: Vec<(ArrayKey, BString)>,
+    pub overrides: Vec<BString>,
 }
 
 /// Discovery retains terminal feature mutations even on error; UTF-8 belongs to the client caller.
@@ -482,8 +479,8 @@ impl TermCaps {
     }
 
     /// U8=0 requires the terminal's ACS mapping even for a UTF-8 client.
-    pub(crate) fn needs_acs(&self, flags: ClientFlags) -> bool {
-        self.number(TtyCode::TTYC_U8) == Some(0) || !flags.contains(ClientFlags::UTF8)
+    pub(crate) fn needs_acs(&self, client_utf8: bool) -> bool {
+        self.number(TtyCode::TTYC_U8) == Some(0) || !client_utf8
     }
 
     /// Applies new feature capabilities and flags, returning (changed, newly enabled UTF-8).
@@ -492,7 +489,7 @@ impl TermCaps {
         if features.is_empty() {
             return (false, false);
         }
-        soma_platform::log_debug!("applying terminal features: {}", LogBytes::new(&tty_get_features(features)));
+        soma_log::log_debug!("applying terminal features: {}", LogBytes::new(&tty_get_features(features)));
         let pending = features.difference(self.applied_features);
         if pending.is_empty() {
             return (false, false);
@@ -508,9 +505,9 @@ impl TermCaps {
             let name = feature
                 .name()
                 .as_bytes();
-            soma_platform::log_debug!("applying terminal feature: {}", LogBytes::new(name));
+            soma_log::log_debug!("applying terminal feature: {}", LogBytes::new(name));
             for capability in feature.capabilities() {
-                soma_platform::log_debug!("adding capability: {}", LogBytes::new(capability.as_bytes()));
+                soma_log::log_debug!("adding capability: {}", LogBytes::new(capability.as_bytes()));
                 self.apply_capabilities(capability.as_bytes(), true, feature.flags());
             }
             self.flags |= feature
@@ -545,7 +542,7 @@ impl TermCaps {
         match self.capability(code) {
             TermCapValue::Missing => b"",
             TermCapValue::String(value) => value,
-            _ => soma_platform::fatalx!("not a string: {}", code.index()),
+            _ => soma_log::fatalx!("not a string: {}", code.index()),
         }
     }
 
@@ -555,7 +552,7 @@ impl TermCaps {
         match self.capability(code) {
             TermCapValue::Missing => None,
             TermCapValue::Number(number) => Some(*number),
-            _ => soma_platform::fatalx!("not a number: {}", code.index()),
+            _ => soma_log::fatalx!("not a number: {}", code.index()),
         }
     }
 
@@ -565,7 +562,7 @@ impl TermCaps {
         match self.capability(code) {
             TermCapValue::Missing => false,
             TermCapValue::Flag(flag) => *flag,
-            _ => soma_platform::fatalx!("not a flag: {}", code.index()),
+            _ => soma_log::fatalx!("not a flag: {}", code.index()),
         }
     }
 
@@ -588,21 +585,21 @@ impl TermCaps {
                 );
                 match &change {
                     Override::Remove => {
-                        soma_platform::log_debug!(
+                        soma_log::log_debug!(
                             "{term_name} override: {}@",
                             LogBytes::new(name),
                             term_name = term_name
                         )
                     }
                     Override::Set(value) if value.is_empty() => {
-                        soma_platform::log_debug!(
+                        soma_log::log_debug!(
                             "{term_name} override: {}",
                             LogBytes::new(name),
                             term_name = term_name
                         );
                     }
                     Override::Set(value) => {
-                        soma_platform::log_debug!(
+                        soma_log::log_debug!(
                             "{term_name} override: {}={}",
                             LogBytes::new(name),
                             LogBytes::new(value),
@@ -639,11 +636,7 @@ impl TermCaps {
     }
 
     /// Applies matching overrides from an ordered option snapshot, then recomputes flags, ACS and `Ms`.
-    pub(crate) fn apply_configured_overrides(
-        &mut self,
-        variables: &Variables,
-        entries: Vec<(ArrayKey, BString)>,
-    ) {
+    pub(crate) fn apply_configured_overrides(&mut self, variables: &Variables, entries: Vec<BString>) {
         let entries = entries_for_terminal(entries, &self.name);
         self.apply_overrides(variables, &entries);
     }
@@ -656,7 +649,7 @@ impl TermCaps {
         }
 
         let log_flag = |label: &str, flags: TermFlags, flag: TermFlags| {
-            soma_platform::log_debug!("{label} flag is {}", i32::from(flags.contains(flag)));
+            soma_log::log_debug!("{label} flag is {}", i32::from(flags.contains(flag)));
         };
         log_flag("SIXEL", term.flags, TermFlags::SIXEL);
         let rgb = term.has(TtyCode::TTYC_SETRGBF) && term.has(TtyCode::TTYC_SETRGBB);
@@ -704,7 +697,7 @@ impl TermCaps {
                 .remove(TermFlags::INVALID_MS);
             return;
         }
-        soma_platform::log_debug!("removing invalid Ms capability");
+        soma_log::log_debug!("removing invalid Ms capability");
         term.flags
             .insert(TermFlags::INVALID_MS);
         term.capabilities[TtyCode::TTYC_MS.index()] = TermCapValue::Missing;
@@ -763,7 +756,7 @@ impl TermCaps {
         output: &mut Vec<u8>,
     ) {
         if tparm::expand_into(variables, self.string(code), params, output).is_none() {
-            soma_platform::log_debug!("could not expand {}", LogBytes::new(capability_name(code)));
+            soma_log::log_debug!("could not expand {}", LogBytes::new(capability_name(code)));
         }
     }
 
@@ -807,7 +800,7 @@ impl TermCaps {
 impl Drop for TermCaps {
     /// Logs local capability destruction without accessing another store.
     fn drop(&mut self) {
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "removing term {}",
             LogBytes::new(
                 self.name
@@ -1263,9 +1256,9 @@ fn parse_override(field: &[u8]) -> (&[u8], Override) {
 }
 
 /// The rest of every entry in an ordered option snapshot whose first field matches terminal `term_name`.
-pub fn entries_for_terminal(entries: Vec<(ArrayKey, BString)>, term_name: &[u8]) -> Vec<Vec<u8>> {
+pub fn entries_for_terminal(entries: Vec<BString>, term_name: &[u8]) -> Vec<Vec<u8>> {
     let mut matching = Vec::new();
-    for (_, entry) in entries {
+    for entry in entries {
         if let Some(rest) = entry_for_terminal(&entry, term_name) {
             matching.push(rest.to_vec());
         }
@@ -1284,7 +1277,7 @@ impl TermCapDefinition {
             TermCapKind::Number => match strtonum::strtonum(value, 0, i64::from(i32::MAX)) {
                 Ok(number) => TermCapValue::Number(number as i32),
                 Err(error) => {
-                    soma_platform::log_debug!(
+                    soma_log::log_debug!(
                         "{}: {}",
                         LogBytes::new(
                             self.name
@@ -1322,7 +1315,7 @@ pub fn tty_term_create(
         configured_features,
         overrides,
     } = input;
-    soma_platform::log_debug!("adding term {}", LogBytes::new(name));
+    soma_log::log_debug!("adding term {}", LogBytes::new(name));
     let mut term = Box::new(TermCaps::new(name, Some(tty.register_term())));
 
     // Step 1: the client's snapshot. An entry without `=` names nothing, as
@@ -1363,7 +1356,7 @@ pub fn tty_term_create(
         term.apply_configured_overrides(tty.tparm_variables(), overrides);
     }
     for code in TtyCode::all() {
-        soma_platform::log_debug!("{}{}", LogBytes::new(name), LogBytes::new(&term.describe(code)));
+        soma_log::log_debug!("{}{}", LogBytes::new(name), LogBytes::new(&term.describe(code)));
     }
     TermDiscovery {
         term: Ok(term),
@@ -1374,7 +1367,7 @@ pub fn tty_term_create(
 /// COLORTERM-discovery phase of `tty_term_create()`, logging the raw hint before classifying it.
 /// Exact truecolour aliases win over a contained `256`; unknown values add no feature.
 fn colorterm_feature(client_name: &[u8], colorterm: &[u8]) -> Option<&'static [u8]> {
-    soma_platform::log_debug!("{} COLORTERM={}", LogBytes::new(client_name), LogBytes::new(colorterm));
+    soma_log::log_debug!("{} COLORTERM={}", LogBytes::new(client_name), LogBytes::new(colorterm));
     if colorterm.eq_ignore_ascii_case(b"truecolor") || colorterm.eq_ignore_ascii_case(b"24bit") {
         return Some(b"RGB");
     }
@@ -1392,7 +1385,6 @@ const DESCRIBED_STRING_SIZE: usize = 128;
 #[cfg(test)]
 pub mod test_hooks {
     use bstr::BString;
-    use soma_config::options::value::array_key::ArrayKey;
     use soma_terminfo::tparm::{Param, Variables};
 
     use super::{TermCaps, TtyCode};
@@ -1413,11 +1405,7 @@ pub mod test_hooks {
     }
 
     /// `TermCaps::apply_configured_overrides`: the overrides matching this description, applied in order.
-    pub fn apply_configured_overrides(
-        term: &mut TermCaps,
-        variables: &Variables,
-        entries: Vec<(ArrayKey, BString)>,
-    ) {
+    pub fn apply_configured_overrides(term: &mut TermCaps, variables: &Variables, entries: Vec<BString>) {
         term.apply_configured_overrides(variables, entries);
     }
 
@@ -1552,19 +1540,17 @@ mod tests {
 
     #[test]
     fn application_escape_feature_installs_overridable_capabilities() {
-        use soma_kernel::client_flags::ClientFlags;
-
         use super::TermCaps;
         use crate::features::{TerminalFeatures, tty_feature_present, tty_parse_features};
 
         let mut term = TermCaps::new(b"appesc", None);
-        assert!(!tty_feature_present(&term, ClientFlags::empty(), b"appesc"));
+        assert!(!tty_feature_present(&term, false, b"appesc"));
         let mut features = TerminalFeatures::empty();
         tty_parse_features(b"appesc", b",", &mut features, None);
         assert_eq!(term.apply_features(features), (true, false));
         assert_eq!(term.string(TtyCode::TTYC_ENESC), b"\x1b[?7727h");
         assert_eq!(term.string(TtyCode::TTYC_DSESC), b"\x1b[?7727l");
-        assert!(tty_feature_present(&term, ClientFlags::empty(), b"appesc"));
+        assert!(tty_feature_present(&term, false, b"appesc"));
         assert!(
             term.flags()
                 .is_empty()
@@ -1845,17 +1831,17 @@ mod tests {
             let mut term = TermCaps::new(b"test", None);
             // When / Then
             assert_eq!(term.number(TtyCode::TTYC_U8), None, "missing U8 became a number");
-            assert!(!term.needs_acs(ClientFlags::UTF8), "missing U8 forced ACS");
-            assert!(term.needs_acs(ClientFlags::empty()), "non-UTF-8 client skipped ACS");
+            assert!(!term.needs_acs(true), "missing U8 forced ACS");
+            assert!(term.needs_acs(false), "non-UTF-8 client skipped ACS");
             term.apply(b"U8=0", true);
             assert_eq!(term.number(TtyCode::TTYC_U8), Some(0), "explicit zero became absent");
-            assert!(term.needs_acs(ClientFlags::UTF8), "explicit zero did not force ACS");
+            assert!(term.needs_acs(true), "explicit zero did not force ACS");
             term.apply(b"U8=1", true);
             assert_eq!(term.number(TtyCode::TTYC_U8), Some(1), "nonzero U8 changed");
-            assert!(!term.needs_acs(ClientFlags::UTF8), "nonzero U8 forced ACS");
+            assert!(!term.needs_acs(true), "nonzero U8 forced ACS");
             term.apply(b"U8@", true);
             assert_eq!(term.number(TtyCode::TTYC_U8), None, "removed U8 stayed numeric");
-            assert!(!term.needs_acs(ClientFlags::UTF8), "removed U8 forced ACS");
+            assert!(!term.needs_acs(true), "removed U8 forced ACS");
         }
 
         /// Given terminal capabilities, when overrides are applied, then flags and ACS reflect those bytes.
@@ -1893,10 +1879,10 @@ mod tests {
         #[test]
         fn entries_preserve_order_and_terminal_bytes() {
             let entries = vec![
-                (ArrayKey::Index(1), BString::from(b"snap-*:colors=8")),
-                (ArrayKey::Index(7), BString::from(b"other:colors=16")),
-                (ArrayKey::Index(9), BString::from(b"snap-\xff:smso=a::b:colors=88")),
-                (ArrayKey::Name(b"last".into()), BString::from(b"snap-\xff:")),
+                BString::from(b"snap-*:colors=8"),
+                BString::from(b"other:colors=16"),
+                BString::from(b"snap-\xff:smso=a::b:colors=88"),
+                BString::from(b"snap-\xff:"),
             ];
             assert_eq!(
                 entries_for_terminal(entries, b"snap-\xff"),
@@ -1910,8 +1896,8 @@ mod tests {
         fn sampled_overrides_use_live_role_variables_without_options_access() {
             let fixture = TtyFixture::new();
             let entries = vec![
-                (ArrayKey::Index(1), BString::from(b"sample:colors=8")),
-                (ArrayKey::Index(9), BString::from(b"sample:colors=88:Ms=%{73}%PA%p1%s%p2%s")),
+                BString::from(b"sample:colors=8"),
+                BString::from(b"sample:colors=88:Ms=%{73}%PA%p1%s%p2%s"),
             ];
             let mut term = TermCaps::new(b"sample", None);
             let tty = fixture.state();
@@ -1964,7 +1950,7 @@ mod tests {
     }
 
     mod identify_capabilities {
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
 
         use super::super::*;
 

@@ -4,6 +4,10 @@ use std::ptr;
 use std::rc::{Rc, Weak};
 
 use bstr::{BStr, BString};
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::geometry::{Point, Size};
+use soma_cell::style::Style;
+use soma_colour::colour::{Colour, ThemeColour};
 use soma_config::config_globals::ConfigGlobals;
 use soma_config::key_bindings::key_binding::KeyBinding;
 use soma_config::key_bindings::key_bindings::KeyBindings;
@@ -15,23 +19,18 @@ use soma_emulator::screen::screen::Screen;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
 use soma_emulator::style_links::StyleHyperlinkStore;
 use soma_emulator::writer_borrow::WriterBorrow;
-use soma_format::draw::drawing::FormatDrawInputs;
+use soma_error::error::bytes::ByteWriter;
+use soma_error::error::sink_bytes::built_bytes;
 use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::pretty_time::PrettyTime;
 use soma_format::syntax::format_true;
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::colour::colour::{Colour, ThemeColour};
-use soma_kernel::error::bytes::ByteWriter;
-use soma_kernel::geometry::{Point, Size};
-use soma_kernel::key::key::Key;
-use soma_kernel::sort::SortCriteria;
-use soma_kernel::style::Style;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::Key;
 use soma_language::cmd_list::CmdListPrint;
 use soma_mux::mux_state::MuxState;
 use soma_mux::target_navigator::SessionChoice;
-use soma_platform::bytes::built_bytes;
+use soma_sort::sort::SortCriteria;
 use soma_time::time_locale::TimeLocale;
 
 use super::customize_environment::window_customize_write_environment_value;
@@ -46,6 +45,7 @@ use super::customize_presentation::CustomizePresentation;
 use super::lifecycle::{WINDOW_CUSTOMIZE_HELP_LINES, WINDOW_CUSTOMIZE_MENU_ITEMS};
 use super::option_snapshot::CustomizeOptionSnapshot;
 use super::scope_owner::CustomizeScopeOwner;
+use crate::format_draw::FormatDrawInputs;
 use crate::mode::list::mode_tree::ModeTree;
 use crate::mode::list::nodes::{ObjectTag, TreeNodeId};
 use crate::mode::list::pane_identity::ModePane;
@@ -2027,7 +2027,7 @@ mod tests {
     use super::*;
 
     mod preview_goldens {
-        use soma_emulator::grid::grid::GridStringFlags;
+        use soma_grid::grid::GridStringFlags;
 
         use super::*;
 

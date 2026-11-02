@@ -1,10 +1,10 @@
 use bstr::{BString, ByteSlice};
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
+use soma_environ::environment::Environment;
+use soma_error::error::{CommandError, Error, Result, TargetObject, ValueError};
 use soma_format::expander::format_single_from_target;
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::error::{CommandError, Error, KernelError, Result, TargetObject};
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::queue_item::QueueFlow;
 use soma_language::command::Command;
 
 pub(crate) const CMD_SET_ENVIRONMENT_EXEC: CmdExec = cmd_set_environment_exec;
@@ -91,12 +91,12 @@ fn cmd_set_environment_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdR
 /// Reports an empty name before checking for an equals sign, retaining the original refusal order.
 fn validate_environment_name(ctx: &CmdCtx<'_, '_>, name: &[u8]) -> Result<()> {
     if name.is_empty() {
-        let error = Error::from(KernelError::EnvironmentNameEmpty);
+        let error = Error::from(ValueError::EnvironmentNameEmpty);
         ctx.report(&error);
         return Err(error);
     }
     if name.contains(&b'=') {
-        let error = Error::from(KernelError::EnvironmentNameEquals);
+        let error = Error::from(ValueError::EnvironmentNameEquals);
         ctx.report(&error);
         return Err(error);
     }
@@ -135,7 +135,7 @@ mod tests {
     use soma_command::queue::queues::cmdq_next;
     use soma_config::options::schema::OptionScope;
     use soma_config::options::table::OPTIONS_TABLE;
-    use soma_kernel::model_key::ClientKey;
+    use soma_id::model_key::ClientKey;
     use soma_language::arg_string::ArgString;
     use soma_language::arg_value::ArgValue;
     use soma_language::catalogue::registration;
@@ -385,8 +385,8 @@ mod tests {
     }
 
     mod sending {
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::model_key::PaneKey;
+        use soma_client::client_flags::ClientFlags;
+        use soma_id::model_key::PaneKey;
         use soma_mux::session::sessions::Sessions;
         use soma_server::session_links;
         use soma_ui::mode::clock::clock_mode::WINDOW_CLOCK_MODE;

@@ -1,5 +1,5 @@
 use bstr::BString;
-use soma_kernel::model_key::{SessionKey, WinLinkKey, WindowKey};
+use soma_id::model_key::{SessionKey, WinLinkKey, WindowKey};
 
 use super::flags::{WinLinkFlags, WindowFlags};
 use super::links::WinLinkStack;

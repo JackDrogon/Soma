@@ -1,5 +1,5 @@
 use bstr::BString;
-use soma_kernel::error::bytes::ByteWriter;
+use soma_error::error::bytes::ByteWriter;
 
 use super::buffer::{
     format_cb_buffer_created, format_cb_buffer_full, format_cb_buffer_mode_format, format_cb_buffer_name,
@@ -495,9 +495,9 @@ mod tests {
 
         use core::cell::Cell;
 
-        use soma_kernel::error::bytes::{ByteWriter, build_bytes};
-        use soma_platform::bytes::built_bytes;
-        use soma_platform::log::logger::log_get_level;
+        use soma_error::error::bytes::{ByteWriter, build_bytes};
+        use soma_error::error::sink_bytes::built_bytes;
+        use soma_log::logger::log_get_level;
         use soma_text::c_string::c_string_bytes;
 
         use super::super::append_fixed_float;

@@ -5,34 +5,32 @@ use bstr::BString;
 use soma_client::client_view::server_client_get_cwd;
 use soma_command::args::prepared_command_state::{args_make_commands_prepare, commands, release_prepared};
 use soma_command::command_borrow::CommandBorrow;
+use soma_command::pending::job_owner::JobOwner;
 use soma_command::pending::jobs;
 use soma_command::pending::run_shell::{RunShellInit, RunShellState};
+use soma_command::pending::run_shell_timer::{RunShellDue, RunShellTimer};
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::queue::queues::CommandQueues;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DueDeadline;
+use soma_error::error::{CommandError, Error, Message, ProcessError, Result};
 use soma_format::format_tree::FormatTree;
+use soma_id::model_key::{ClientKey, RunShellKey, SessionKey};
+use soma_id::queue_item::{QueueFlow, QueueItemId};
 use soma_interaction::mode::entry::ModeEntry;
-use soma_kernel::error::{CommandError, Error, Message, ProcessError, Result};
-use soma_kernel::model_key::{ClientKey, RunShellKey, SessionKey};
-use soma_kernel::queue_item::{QueueFlow, QueueItemId};
+use soma_job::job::{JobFlags, JobNotifications};
 use soma_language::args::Args;
 use soma_language::command::Command;
 use soma_mux::session::sessions::Sessions;
 use soma_mux::target_navigator::SessionChoice;
-use soma_process::job::{JobFlags, JobNotifications, JobOwner, JobReleased};
-use soma_process::job_launch::{JobCommand, JobSpec};
 use soma_queue::prepared_command::PreparedCommand;
 use soma_queue::queue_item_batch::cmdq_get_command;
+use soma_server::job_launch::JobSpec;
 use soma_server::server_io::ServerIo;
 use soma_text::c_string::c_string_bytes;
 use soma_text::float::parse_c_float;
 use soma_ui::mode::copy::mode::{WINDOW_VIEW_MODE, window_copy_add};
 use soma_ui::mode::modes::Modes;
 use soma_ui::status::status_line::status_message_plain;
-use tokio::time::Instant;
 
 pub(crate) const CMD_RUN_SHELL_EXEC: CmdExec = cmd_run_shell_exec;
 /// Ports `cmd_run_shell_print()` from `cmd-run-shell.c`.
@@ -100,9 +98,9 @@ fn cmd_run_shell_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult 
     } else if arguments.count() == 0 {
         return Ok(QueueFlow::Normal);
     }
-    let deadline_order = mux
-        .deadlines()
-        .new_deadline_order();
+    let deadline_order = command_pack
+        .run_shell_timers()
+        .new_order();
     let mut shell_command = None;
     let mut prepared = None;
     // Step 2: prepare shell text or tmux commands before selecting and retaining their destinations.
@@ -127,7 +125,7 @@ fn cmd_run_shell_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult 
     let client = client.map(|client| {
         clients
             .with_clients_mut(|clients| clients.retain(client))
-            .unwrap_or_else(|_| soma_platform::fatalx!("failed to pin client"))
+            .unwrap_or_else(|_| soma_log::fatalx!("failed to pin client"))
     });
     let cwd = if let Some(cwd) = arguments.get(b'c') {
         FormatTree::from_target(command_pack.formats(), ctx.item_id()).expand(cwd)
@@ -160,8 +158,8 @@ fn cmd_run_shell_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult 
     let key = command_pack
         .run_shells()
         .with_registry_mut(|run_shells| run_shells.insert(owner));
-    mux.deadlines()
-        .arm(DeadlineOwner::RunShell(key), DeadlineKind::RunShell, deadline_order, Instant::now() + start_delay);
+    let timers = command_pack.run_shell_timers();
+    timers.arm(key, RunShellTimer::Start, deadline_order, timers.now() + start_delay);
     Ok(if wait { QueueFlow::Wait } else { QueueFlow::Normal })
 }
 
@@ -202,18 +200,16 @@ fn run_shell_delay(seconds_fraction: f64) -> Duration {
     let seconds = seconds_fraction as i64;
     let microseconds = ((seconds_fraction - seconds as f64) * f64::from(1_000_000u32)) as i64;
     let total_microseconds = (i128::from(seconds) * 1_000_000 + i128::from(microseconds)).max(0);
-    let total_microseconds = u64::try_from(total_microseconds)
-        .unwrap_or_else(|_| soma_platform::fatalx!("run-shell delay too large"));
+    let total_microseconds =
+        u64::try_from(total_microseconds).unwrap_or_else(|_| soma_log::fatalx!("run-shell delay too large"));
     Duration::from_micros(total_microseconds)
 }
 
 /// Starts a still-registered run-shell request when its matching deadline is dispatched.
 /// Unrelated deadlines and requests already removed from the registry have no effect.
-pub fn cmd_run_shell_handle_deadline(command: CommandBorrow<'_>, io: &mut ServerIo<'_>, due: DueDeadline) {
-    let DeadlineOwner::RunShell(key) = due.owner else {
-        return;
-    };
-    if due.kind != DeadlineKind::RunShell {
+pub fn cmd_run_shell_handle_deadline(command: CommandBorrow<'_>, io: &mut ServerIo<'_>, due: RunShellDue) {
+    let key = due.owner;
+    if due.kind != RunShellTimer::Start {
         return;
     }
     let exists = command
@@ -234,7 +230,6 @@ pub fn cmd_run_shell_handle_deadline(command: CommandBorrow<'_>, io: &mut Server
 fn cmd_run_shell_start(command: CommandBorrow<'_>, key: RunShellKey, io: &mut ServerIo<'_>) {
     // Step 1: take prepared commands out of storage before parsing or job callbacks can reenter it.
     let clients = command.clients();
-    let mux = command.mux();
     let store = clients.queue();
     let (client, shell_command, item, mut prepared, target, cwd, flags) = command
         .run_shells()
@@ -262,7 +257,7 @@ fn cmd_run_shell_start(command: CommandBorrow<'_>, key: RunShellKey, io: &mut Se
             if let Some(item) = item {
                 store.continue_item(item);
             }
-            RunShellState::remove(mux.deadlines(), command, key);
+            RunShellState::remove(command, key);
             return;
         };
         if let Err(released) =
@@ -297,7 +292,6 @@ fn finish_prepared_run_shell(
     mut prepared: Box<PreparedCommand>,
 ) {
     let clients = command.clients();
-    let mux = command.mux();
     let admission = clients.admission();
     match commands(command, &mut prepared, &[]) {
         Err(error) => {
@@ -328,7 +322,7 @@ fn finish_prepared_run_shell(
             .queue()
             .continue_item(item);
     }
-    RunShellState::remove(mux.deadlines(), command, key);
+    RunShellState::remove(command, key);
     release_prepared(command, prepared);
 }
 
@@ -342,16 +336,17 @@ fn launch_run_shell_job(
     cwd: &[u8],
     flags: JobFlags,
     io: &mut ServerIo<'_>,
-) -> result::Result<(), JobReleased> {
-    io.run_job(
-        command.server(),
+) -> result::Result<(), JobOwner> {
+    jobs::start(
+        command,
+        io,
         JobSpec {
-            owner: JobOwner::RunShell(key),
             session,
             cwd: Some(cwd),
             flags,
-            ..JobSpec::new(JobCommand::Shell(shell_command))
+            ..JobSpec::new(shell_command)
         },
+        JobOwner::RunShell(key),
         JobNotifications::COMPLETE,
     )
     .map(|_| ())
@@ -452,10 +447,10 @@ mod tests {
         use soma_client::client_view::ClientView;
         use soma_command::queue::queues::cmdq_next;
         use soma_command::target::find_state::FindState;
-        use soma_kernel::deferred_free::DeferredFree;
-        use soma_kernel::target::ResolvedTarget;
-        use soma_process::job_registry;
-        use soma_process::job_registry::JobRequest;
+        use soma_id::resolved_target::ResolvedTarget;
+        use soma_job::job_registry;
+        use soma_job::job_registry::JobRequest;
+        use soma_mux::deferred_free::DeferredFree;
         use soma_queue::queue_owner::QueueOwner;
         use soma_queue::queue_state::QueueState;
         use soma_test_harness::local_runtime;
@@ -574,15 +569,15 @@ mod tests {
                                 .jobs_mut(),
                         );
                     }
-                    let deadlines = mux.deadlines();
-                    deadlines.arm(
-                        DeadlineOwner::RunShell(key),
-                        DeadlineKind::RunShell,
-                        deadlines.new_deadline_order(),
-                        Instant::now(),
-                    );
-                    let due = core
-                        .pop_due(Instant::now(), core.deadline_revision_cutoff())
+                    let timers = command.run_shell_timers();
+                    timers.arm(key, RunShellTimer::Start, timers.new_order(), timers.now());
+                    let records = timers.records();
+                    let cutoff = records
+                        .borrow()
+                        .revision_cutoff();
+                    let due = records
+                        .borrow_mut()
+                        .pop_due(timers.now(), cutoff)
                         .unwrap();
                     cmd_run_shell_handle_deadline(command, &mut driver.io_context(), due);
                     if !matches!(path, ReleasePath::FailedLaunch) {

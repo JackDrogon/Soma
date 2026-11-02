@@ -3,19 +3,17 @@ use std::fs::File;
 use std::io::Write;
 use std::time::Duration;
 
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::colour::colour::{Colour, ThemeColour};
-use soma_kernel::theme::ClientTheme;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_colour::colour::{Colour, ThemeColour};
+use soma_colour::theme::ClientTheme;
+use soma_log::log_bytes::LogBytes;
 use soma_terminfo::tparm::Variables;
-use tokio::time::Instant;
 
 use super::tty_output::TtyOutput;
 use super::tty_output_options::TtyOutputOptions;
 use crate::tty_state::TtyState;
 
 /// How long output stays blocked after the terminal falls behind (C `TTY_BLOCK_INTERVAL`).
-const TTY_BLOCK_INTERVAL: Duration = Duration::from_micros(100_000);
+pub(super) const TTY_BLOCK_INTERVAL: Duration = Duration::from_micros(100_000);
 
 /// Effects are applied in their original order after the output projection ends.
 #[derive(Clone, Copy, Debug, Default)]
@@ -24,14 +22,14 @@ pub struct TtyEffects {
     pub redraw: bool,
     /// Latest target redraw interval as a zero-based starting row and row count.
     pub target_redraw: Option<(u32, u32)>,
-    /// Absolute instant at which the terminal's blocked-output policy should be rechecked.
-    pub block_deadline: Option<Instant>,
+    /// Requests that the terminal's blocked-output policy be rechecked one block interval after the turn's time.
+    pub rearm_block: bool,
 }
 
 /// Disjoint client fields used by output. No root, client borrow, or callback may enter a leaf.
 pub struct TtyOutputContext<'a> {
     name: &'a [u8],
-    flags: ClientFlags,
+    client_utf8: bool,
     theme: ClientTheme,
     theme_colours: &'a [Colour; ThemeColour::COUNT],
     written: &'a mut usize,
@@ -45,10 +43,11 @@ pub struct TtyOutputContext<'a> {
 impl<'a> TtyOutputContext<'a> {
     /// Borrows disjoint output fields and role-owned logging/expansion state for synchronous emission.
     /// Counters are `(written, discarded)`; effects start empty and must be applied after this borrow ends.
+    /// `client_utf8` is the client's UTF-8 flag, which selects Unicode drawings over the terminal's ACS.
     pub fn new(
         tty: &'a TtyState,
         name: &'a [u8],
-        flags: ClientFlags,
+        client_utf8: bool,
         theme: ClientTheme,
         theme_colours: &'a [Colour; ThemeColour::COUNT],
         counters: (&'a mut usize, &'a mut usize),
@@ -56,7 +55,7 @@ impl<'a> TtyOutputContext<'a> {
     ) -> Self {
         Self {
             name,
-            flags,
+            client_utf8,
             theme,
             theme_colours,
             written: counters.0,
@@ -86,7 +85,7 @@ impl<'a> TtyOutputContext<'a> {
             .split(|&byte| byte == 0)
             .next()
             .unwrap_or_default();
-        soma_platform::log_debug!("{}: {}", LogBytes::new(self.name), LogBytes::new(debug_bytes));
+        soma_log::log_debug!("{}: {}", LogBytes::new(self.name), LogBytes::new(debug_bytes));
         *self.written += bytes.len();
         if let Some(log) = self
             .log
@@ -98,9 +97,9 @@ impl<'a> TtyOutputContext<'a> {
         }
     }
 
-    /// Client policy bits sampled when this synchronous output projection was created.
-    pub(crate) fn flags(&self) -> ClientFlags {
-        self.flags
+    /// The client's UTF-8 flag sampled when this synchronous output projection was created.
+    pub(crate) fn client_utf8(&self) -> bool {
+        self.client_utf8
     }
     /// Borrows the raw client name used to prefix output diagnostics for this projection.
     pub(super) fn name(&self) -> &[u8] {
@@ -137,10 +136,10 @@ impl<'a> TtyOutputContext<'a> {
         self.effects
             .target_redraw = Some((row, count));
     }
-    /// Samples a new block retry deadline now; the caller installs it after releasing output fields.
+    /// Requests a new block retry deadline; the caller arms it after releasing output fields.
     pub(super) fn rearm_block(&mut self) {
         self.effects
-            .block_deadline = Some(Instant::now() + TTY_BLOCK_INTERVAL);
+            .rearm_block = true;
     }
     /// Copies deferred effects without clearing them; apply them only after this projection ends.
     pub fn effects(&self) -> TtyEffects {

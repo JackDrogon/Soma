@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use bstr::{BStr, BString};
-use soma_kernel::key::key::Key;
+use soma_key::key::Key;
 use soma_language::cmd_list::CmdList;
 use soma_text::c_string::c_string_bytes;
 

@@ -5,11 +5,11 @@ use soma_command::command_borrow::CommandBorrow;
 use soma_command::parser::entry::parse;
 use soma_config::key_bindings::key_binding::KeyBinding;
 use soma_config::key_bindings::key_bindings::KeyBindings;
-use soma_kernel::error::{Error, KernelError, Message, UiError};
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::ClientKey;
+use soma_error::error::{Error, Message, UiError, ValueError};
+use soma_id::model_key::ClientKey;
+use soma_key::key::Key;
 use soma_language::cmd_list::CmdList;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_ui::mode::customize::customize_item::CustomizeItem;
 use soma_ui::mode::mode_ctx::ModeCtx;
 use soma_ui::prompt::prompt::PromptResult;
@@ -252,7 +252,7 @@ fn parse_binding_input<'a>(
         None => Key::UNKNOWN,
     };
     if key == Key::NONE || key == Key::UNKNOWN {
-        let error = Error::from(KernelError::KeyUnknown {
+        let error = Error::from(ValueError::KeyUnknown {
             name: BString::from(key_name),
         });
         let message = error.capitalized_message();

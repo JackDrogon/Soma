@@ -1,5 +1,5 @@
-use soma_kernel::environment::environment::Environment;
-use soma_platform::fnmatch;
+use soma_environ::environment::Environment;
+use soma_text::fnmatch;
 
 use crate::options::option_entry::OptionEntry;
 
@@ -36,7 +36,7 @@ pub fn update_environment(target: &mut Environment, entry: Option<&OptionEntry>,
 #[cfg(test)]
 mod tests {
     use bstr::BString;
-    use soma_kernel::environment::environment::Environment;
+    use soma_environ::environment::Environment;
 
     use super::{UPDATE_ENVIRONMENT, update_environment};
 

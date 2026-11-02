@@ -1,6 +1,6 @@
 //! Window-menu installation and close use cases in tmux's `menu.c` order.
 
-use soma_kernel::model_key::{ClientKey, WindowKey};
+use soma_id::model_key::{ClientKey, WindowKey};
 use soma_mux::layout::layout_tree::layout_invalidate_scene;
 use soma_ui::overlay::menu::{Menu, MenuDisplayOptions, install_menu, prepare_window_menu, take_menu};
 
@@ -65,15 +65,15 @@ pub fn display_menu(
 
 #[cfg(test)]
 mod tests {
+    use soma_cell::border::BoxLines;
+    use soma_cell::geometry::{Point, Size};
+    use soma_client::client_flags::ClientFlags;
     use soma_emulator::screen::screen::ScreenMode;
     use soma_events::event_registry::SinkKind;
     use soma_events::events::Events;
     use soma_events::payload::notification::Notification;
-    use soma_kernel::border::BoxLines;
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::geometry::{Point, Size};
-    use soma_kernel::key::key::Key;
-    use soma_kernel::model_key::ClientKey;
+    use soma_id::model_key::ClientKey;
+    use soma_key::key::Key;
     use soma_ui::overlay::menu::{self, Menu, MenuDisplayOptions, MenuFlags, MenuItemSpec};
 
     use super::{close_menu as menu_close, display_menu as menu_display};
@@ -408,7 +408,7 @@ mod tests {
     fn install_menu_borrow_mutate_and_take_round_trip() {
         use std::ptr;
 
-        use soma_kernel::target::ResolvedTarget;
+        use soma_id::resolved_target::ResolvedTarget;
 
         let fixture = S::ServerFixture::new();
         let server = fixture.borrow();
@@ -513,7 +513,7 @@ mod tests {
 
     #[test]
     fn menu_area_projects_installed_bounds_resize_and_removal() {
-        use soma_kernel::geometry::Rect;
+        use soma_cell::geometry::Rect;
         use soma_ui::overlay::menu;
 
         use crate::test_fixtures::PaneFixture;
@@ -609,8 +609,8 @@ mod tests {
         /// Menu geometry is returned by value; resizing cannot rewrite an earlier projection.
         #[test]
         fn menu_and_fill_cells_remain_scene_snapshots() {
-            use soma_kernel::border::BoxLines;
-            use soma_kernel::geometry::{Point, Size};
+            use soma_cell::border::BoxLines;
+            use soma_cell::geometry::{Point, Size};
             use soma_runtime::runtime_startup;
             use soma_ui::overlay::menu::{self, Menu, MenuDisplayOptions, MenuFlags};
 

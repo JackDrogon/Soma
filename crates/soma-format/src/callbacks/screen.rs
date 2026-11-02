@@ -1,10 +1,10 @@
 use bstr::{BString, ByteSlice};
-use soma_emulator::grid::grid::{HISTORY_CELL_BYTES, HISTORY_EXTENDED_CELL_BYTES, HISTORY_LINE_BYTES};
+use soma_cell::cell::CellFlags;
+use soma_colour::colour::Colour;
 use soma_emulator::screen::default_cursor::CursorStyle;
 use soma_emulator::screen::progress::ProgressBarState;
 use soma_emulator::screen::screen::{Screen, ScreenMode};
-use soma_kernel::cell::CellFlags;
-use soma_kernel::colour::colour::Colour;
+use soma_grid::grid::{HISTORY_CELL_BYTES, HISTORY_EXTENDED_CELL_BYTES, HISTORY_LINE_BYTES};
 
 use crate::format_tree::FormatTree;
 use crate::value::{append_decimal, bounded_value, composed_value, literal_value, nonempty_value, number_value};

@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
-use soma_kernel::link::LinkId;
-use soma_kernel::style::{StyleLinkSnapshot, StyleLinks};
+use soma_cell::link::LinkId;
+use soma_cell::style::{StyleLinkSnapshot, StyleLinks};
 use soma_language::cmd_list::CmdList;
 use soma_language::list_group_issuer::ListGroupIssuer;
 use soma_text::width::width_table::WidthTable;

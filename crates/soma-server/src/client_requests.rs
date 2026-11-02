@@ -1,10 +1,10 @@
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_messages::{redraw_resized_client, resume_client};
 use soma_client::client_view::ClientView;
 use soma_control::control_clients::ControlClients;
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
 use soma_mux::session::sessions::Sessions;
 use soma_runtime::io_resources::io_resources::IoResources;
 
@@ -122,13 +122,13 @@ mod tests {
     /// and the subscriber can re-enter the registry without a live sender borrow.
     #[test]
     fn resize_payload_keeps_sizes_and_allows_subscriber_reentry() {
+        use soma_cell::geometry::Size;
+        use soma_client::client_flags::ClientFlags;
         use soma_client::client_view::ClientView;
         use soma_config::options::option_owner::OptionOwner;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::geometry::Size;
 
         use crate::client_requests::fire_resized;
         use crate::event_dispatch::SinkExecutor;

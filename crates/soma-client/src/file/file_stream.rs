@@ -48,7 +48,7 @@ impl FileStream {
     pub(super) fn send_read(self, peer: Option<&PeerSender>, bytes: &[u8]) {
         // Each MSG_READ must fit in one imsg, including its stream identity.
         for chunk in bytes.chunks(message::file::MAX_DATA_LEN) {
-            soma_platform::log_debug!("read {} from file {self}", chunk.len());
+            soma_log::log_debug!("read {} from file {self}", chunk.len());
             let message = message::file::ReadData {
                 stream: self.0,
                 data: chunk,

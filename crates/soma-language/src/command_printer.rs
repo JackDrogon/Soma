@@ -1,12 +1,12 @@
 use std::slice;
 
-use soma_platform::command_words::args_escape_into;
 use soma_text::width::width_table::WidthTable;
 
 use super::arg_value::ArgValue;
 use super::args::{ArgEntry, Args};
 use super::cmd_list::{CmdList, CmdListPrint};
 use super::command::Command;
+use crate::command_words::args_escape_into;
 
 /// One Args scope owns its C-string boundary, never the bytes of a nested list.
 /// A resumable `args_print()` walk borrowing values and tracking only its own output's first NUL.

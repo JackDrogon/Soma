@@ -1,10 +1,10 @@
 use soma_client::client::Client;
 use soma_client::client_view::ClientView;
+use soma_config::option_choices::WindowSizePolicy;
 use soma_config::options::option_owner::OptionOwner;
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
-use soma_kernel::model_key::{ClientKey, SessionKey, WindowKey};
-use soma_kernel::option_choices::WindowSizePolicy;
+use soma_id::model_key::{ClientKey, SessionKey, WindowKey};
 use soma_mux::session::sessions::Sessions;
 use soma_mux::window::windows::Windows;
 use soma_ui::status::view::StatusView;
@@ -226,7 +226,7 @@ pub fn update_latest_client(server: ServerBorrow<'_>, key: ClientKey) {
 /// Panics on conflicting registry borrows or if an enumerated active client is not registered.
 pub(crate) fn replace_lost_latest_client(server: ServerBorrow<'_>, lost: ClientKey) {
     let clients = server.clients();
-    soma_platform::log_debug!("lost attached client {:?}", lost);
+    soma_log::log_debug!("lost attached client {:?}", lost);
     for window_key in Windows::new(server.mux()).keys() {
         let newest = clients.with_registry_and_clients(|models, clients| {
             let window = models.window(window_key)?;
@@ -262,7 +262,7 @@ pub(crate) fn replace_lost_latest_client(server: ServerBorrow<'_>, lost: ClientK
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::client_flags::ClientFlags;
+    use soma_client::client_flags::ClientFlags;
 
     use super::*;
     use crate::{session_links, test_fixtures as S};
@@ -456,7 +456,7 @@ mod tests {
 
     mod latest {
         use jiff::Timestamp;
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
 
         use super::*;
 

@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use soma_kernel::pane_id::PaneId;
+use soma_id::pane_id::PaneId;
 
 /// Owned `%output %pane value` or `%extended-output %pane age : value` bytes,
 /// without the final newline. The age is buffered time in milliseconds;

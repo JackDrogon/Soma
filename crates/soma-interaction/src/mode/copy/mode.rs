@@ -1,7 +1,5 @@
 use soma_command::command_borrow::CommandBorrow;
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_state::DueDeadline;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
 use soma_ui::mode::copy::copy_mode_state::CopyModeState;
 use soma_ui::mode::copy::copy_render_state::window_copy_write_mode_line_ctx;
@@ -11,24 +9,24 @@ use soma_ui::mode::descriptor::ModeInitArgs;
 use soma_ui::mode::id::ModeId;
 use soma_ui::mode::mode_ctx::ModeCtx;
 use soma_ui::mode::modes::Modes;
-use tokio::time::Instant;
+use soma_ui::ui_timer::{UiDue, UiTimer};
 
 use super::commands::{WINDOW_COPY_DRAG_REPEAT_TIME, WINDOW_COPY_REFRESH_INTERVAL};
 use super::copy_selection::window_copy_handle_drag_deadline;
 use super::scroll::window_copy_handle_refresh_deadline;
 
 /// Arms an instance's independently ordered drag or refresh deadline.
-pub(super) fn window_copy_arm_deadline_ctx(context: &mut ModeCtx<'_>, kind: DeadlineKind) {
+pub(super) fn window_copy_arm_deadline_ctx(context: &mut ModeCtx<'_>, kind: UiTimer) {
     let state = context.state::<CopyModeState>();
     let (order, interval) = {
         let data = state.borrow();
         match kind {
-            DeadlineKind::CopyDrag => (
+            UiTimer::CopyDrag => (
                 data.drag_deadline_order()
                     .expect("copy mode has no drag deadline order"),
                 WINDOW_COPY_DRAG_REPEAT_TIME,
             ),
-            DeadlineKind::CopyRefresh => (
+            UiTimer::CopyRefresh => (
                 data.refresh_deadline_order()
                     .expect("copy mode has no refresh deadline order"),
                 WINDOW_COPY_REFRESH_INTERVAL,
@@ -40,9 +38,8 @@ pub(super) fn window_copy_arm_deadline_ctx(context: &mut ModeCtx<'_>, kind: Dead
     let owner = context
         .id()
         .deadline_owner();
-    ui.mux()
-        .deadlines()
-        .arm(owner, kind, order, Instant::now() + interval);
+    let timers = ui.timers();
+    timers.arm(owner, kind, order, timers.now() + interval);
 }
 
 /// Synchronizes a same-pane copy backing without committing the refresh counters.
@@ -63,13 +60,13 @@ pub(super) fn window_copy_sync_backing_ctx(context: &mut ModeCtx<'_>) -> bool {
 }
 
 /// Routes a due copy deadline only to its owning live mode instance.
-pub fn window_copy_handle_deadline(command: CommandBorrow<'_>, id: ModeId, due: DueDeadline) {
+pub fn window_copy_handle_deadline(command: CommandBorrow<'_>, id: ModeId, due: UiDue) {
     if due.owner != id.deadline_owner() {
         return;
     }
     Modes::new(command.ui()).with_mode(id, |context| match due.kind {
-        DeadlineKind::CopyDrag => window_copy_handle_drag_deadline(command, context),
-        DeadlineKind::CopyRefresh => window_copy_handle_refresh_deadline(context),
+        UiTimer::CopyDrag => window_copy_handle_drag_deadline(command, context),
+        UiTimer::CopyRefresh => window_copy_handle_refresh_deadline(context),
         _ => {}
     });
 }
@@ -161,7 +158,7 @@ pub(crate) fn window_copy_init(
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::colour::colour::{AnsiColour, Colour};
+    use soma_colour::colour::{AnsiColour, Colour};
     use soma_ui::mode::copy::mode::{WINDOW_VIEW_MODE, window_copy_add, window_copy_with_current_mode};
 
     use super::*;
@@ -201,40 +198,20 @@ mod tests {
                         .expect("refresh rank not allocated");
                     assert_ne!(drag, refresh, "copy timers share a rank");
                 }
-                window_copy_arm_deadline_ctx(context, DeadlineKind::CopyDrag);
-                window_copy_arm_deadline_ctx(context, DeadlineKind::CopyRefresh);
+                window_copy_arm_deadline_ctx(context, UiTimer::CopyDrag);
+                window_copy_arm_deadline_ctx(context, UiTimer::CopyRefresh);
                 context
                     .id()
                     .deadline_owner()
             })
             .expect("copy mode remains live");
-            assert!(
-                core.mux_borrow()
-                    .deadlines()
-                    .is_armed(owner, DeadlineKind::CopyDrag),
-                "drag timer not registered"
-            );
-            assert!(
-                core.mux_borrow()
-                    .deadlines()
-                    .is_armed(owner, DeadlineKind::CopyRefresh),
-                "refresh timer not registered"
-            );
+            let ui = core.ui_borrow();
+            let timers = ui.timers();
+            assert!(timers.is_armed(owner, UiTimer::CopyDrag), "drag timer not registered");
+            assert!(timers.is_armed(owner, UiTimer::CopyRefresh), "refresh timer not registered");
             pane_mode::reset_pane(core.server_borrow(), pane);
-            assert!(
-                !core
-                    .mux_borrow()
-                    .deadlines()
-                    .is_armed(owner, DeadlineKind::CopyDrag),
-                "drag timer survived reset"
-            );
-            assert!(
-                !core
-                    .mux_borrow()
-                    .deadlines()
-                    .is_armed(owner, DeadlineKind::CopyRefresh),
-                "refresh timer survived reset"
-            );
+            assert!(!timers.is_armed(owner, UiTimer::CopyDrag), "drag timer survived reset");
+            assert!(!timers.is_armed(owner, UiTimer::CopyRefresh), "refresh timer survived reset");
         }
     }
 

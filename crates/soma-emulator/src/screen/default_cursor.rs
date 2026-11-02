@@ -1,4 +1,4 @@
-use soma_kernel::colour::colour::Colour;
+use soma_colour::colour::Colour;
 
 use super::screen::ScreenMode;
 

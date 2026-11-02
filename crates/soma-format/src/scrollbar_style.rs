@@ -1,11 +1,11 @@
+use soma_cell::cell::GRID_DEFAULT_CELL;
+use soma_cell::style::Style;
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::scrollbar_style::{
     PANE_SCROLLBARS_STYLE, ScrollbarStyleSource, finish_scrollbar_style, scrollbar_style_source,
 };
 use soma_emulator::style_links::StyleHyperlinkStore;
-use soma_kernel::cell::GRID_DEFAULT_CELL;
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::style::Style;
+use soma_id::model_key::PaneKey;
 
 use crate::format_borrow::FormatBorrow;
 use crate::format_tree::FormatTree;
@@ -34,7 +34,7 @@ pub fn expand_scrollbar_style(
         .parse(links, GRID_DEFAULT_CELL, &default_text)
         .is_err()
     {
-        soma_platform::fatalx!("bad pane-scrollbars-style default");
+        soma_log::fatalx!("bad pane-scrollbars-style default");
     }
 
     // Do not evaluate the value before validating the default, or undo its failed parse's link puts.
@@ -53,7 +53,7 @@ mod tests {
     use soma_config::options::option_def::OptionDef;
     use soma_config::options::option_owner::OptionOwner;
     use soma_config::scrollbar_style::{PANE_SCROLLBARS_STYLE, scrollbar_style_source};
-    use soma_platform::text_diagnostics::LoggedCharacterTable;
+    use soma_log::text_diagnostics::LoggedCharacterTable;
 
     use super::*;
     use crate::test_fixtures::FormatFixture;
@@ -106,8 +106,8 @@ mod tests {
         use std::{env, fs};
         const CHILD_ENV: &str = "SOMA_SCROLLBAR_EXPANSION_CHILD";
         if env::var_os(CHILD_ENV).is_some() {
-            use soma_kernel::colour::colour::{AnsiColour, Colour};
-            use soma_platform::log::logger::{log_add_level, log_close, log_open};
+            use soma_colour::colour::{AnsiColour, Colour};
+            use soma_log::logger::{log_add_level, log_close, log_open};
 
             let fixture = FormatFixture::new();
             let globals = fixture
@@ -216,7 +216,7 @@ mod tests {
         assert_eq!(style.width, default.width);
         assert_eq!(style.pad, default.pad);
         {
-            use soma_kernel::style::{StyleLinkSnapshot, StyleLinks};
+            use soma_cell::style::{StyleLinkSnapshot, StyleLinks};
             let kept = style_links
                 .put(b"kept")
                 .unwrap();

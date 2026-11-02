@@ -7,8 +7,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use bstr::BString;
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::error::{CommandError, Error, Result};
+use soma_environ::environment::Environment;
+use soma_error::error::{CommandError, Error, Result};
 use soma_language::arg_string::ArgString;
 use soma_language::arg_value::ArgValue;
 use soma_language::catalogue::registration;
@@ -16,7 +16,7 @@ use soma_language::cmd_list::{CmdList, CmdListPrint};
 use soma_language::cmd_parse_flags::CmdParseFlags;
 use soma_language::command::Command;
 use soma_language::list_group_issuer::ListGroupIssuer;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_log::log_bytes::LogBytes;
 use soma_text::c_string::c_string_bytes;
 use soma_text::width::width_table::WidthTable;
 
@@ -422,7 +422,7 @@ impl ListBuilder {
             .line
             .is_some()
         {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "cmd_parse_build_commands: {}",
                 LogBytes::new(c_string_bytes(&result.print(CmdListPrint::empty())))
             );
@@ -595,7 +595,7 @@ impl<'a> Context<'a> {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::error::Message;
+    use soma_error::error::Message;
     use soma_language::arg_string::ArgString;
 
     use super::*;

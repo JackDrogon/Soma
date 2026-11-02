@@ -9,15 +9,15 @@ use soma_config::palette::{PANE_COLOURS, update_palette};
 use soma_config::widths::update_widths;
 use soma_emulator::input::parser::input_parser::input_set_buffer_size;
 use soma_format::scrollbar_style::pane_scrollbar_style;
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
+use soma_log::log_bytes::LogBytes;
+use soma_log::log_debug;
 use soma_mux::alerts::Alerts;
 use soma_mux::session::sessions::Sessions;
 use soma_mux::window::appearance::{ScrollbarMode, ScrollbarPosition};
 use soma_mux::window::flags::PaneFlags;
 use soma_mux::window::panes::Panes;
 use soma_mux::{emulator_settings, mux_effects as soma_mux_mux_effects};
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log_debug;
 use soma_text::c_string::c_string_bytes;
 use soma_ui::redraw::screen_redraw::ScreenRedraw;
 use soma_ui::redraw::window_border::WindowBorder;
@@ -523,21 +523,21 @@ mod tests {
         }
     }
 
-    use soma_kernel::geometry::Size;
+    use soma_cell::geometry::Size;
 
     use super::*;
     use crate::test_fixtures as S;
 
     mod propagation_order {
-        use soma_deadline::deadline_kind::DeadlineKind;
-        use soma_deadline::deadline_owner::DeadlineOwner;
+        use soma_cell::geometry::Size;
+        use soma_client::client_flags::ClientFlags;
+        use soma_client::client_timer::ClientTimer;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
+        use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
         use soma_mux::mux_effects::MuxEffects;
+        use soma_mux::mux_timer::{MuxTimer, MuxTimerOwner};
         use soma_mux::window::appearance::{ScrollbarMode, ScrollbarPosition};
         use soma_mux::window::panes::Panes;
 
@@ -647,13 +647,15 @@ mod tests {
                     .with_clients(|clients| clients.client_keys()[1]);
                 let mux = server.mux();
                 assert_eq!(
-                    mux.deadlines()
-                        .is_armed(DeadlineOwner::Client(client), DeadlineKind::ClientStatus),
+                    server
+                        .clients()
+                        .timers()
+                        .is_armed(client, ClientTimer::Status),
                     name == b"status"
                 );
                 assert_eq!(
-                    mux.deadlines()
-                        .is_armed(DeadlineOwner::Window(window), DeadlineKind::WindowSilenceAlert),
+                    mux.timers()
+                        .is_armed(MuxTimerOwner::Window(window), MuxTimer::WindowSilenceAlert),
                     name == b"monitor-silence"
                 );
                 mux.with_registry(|registry| {
@@ -999,7 +1001,7 @@ mod tests {
         mod fixture {
             use soma_config::options::option_owner::OptionOwner;
             use soma_emulator::pane_settings::PaneSettings;
-            use soma_kernel::model_key::PaneKey;
+            use soma_id::model_key::PaneKey;
             use soma_mux::options::option_view::OptionView;
 
             use crate::server_borrow::ServerBorrow;
@@ -1320,7 +1322,7 @@ mod tests {
     }
 
     mod iteration {
-        use soma_kernel::client_flags::ClientFlags;
+        use soma_client::client_flags::ClientFlags;
 
         use super::*;
 

@@ -1,14 +1,14 @@
+use soma_cell::border::PaneBorderLines;
 use soma_config::config_globals::ConfigGlobals;
 use soma_config::cursor_colour::{CURSOR_COLOUR, CURSOR_STYLE, default_cursor_values};
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::screen::default_cursor::DefaultCursor;
-use soma_kernel::border::PaneBorderLines;
-use soma_kernel::model_key::{PaneKey, WindowKey};
-use soma_kernel::pane_mode_facts::PaneModeFacts;
+use soma_id::model_key::{PaneKey, WindowKey};
 
 use super::flags::PaneFlags;
 use crate::mux_state::MuxState;
 use crate::options::option_views::OptionViews;
+use crate::pane_mode_facts::PaneModeFacts;
 
 /// Port of `window_pane_default_cursor()`: resolves inherited defaults without choosing or mutating a screen.
 pub fn default_cursor_value(options: OptionViews<'_>, pane: PaneKey) -> DefaultCursor {
@@ -189,14 +189,14 @@ impl ScrollbarPosition {
 
 #[cfg(test)]
 mod tests {
+    use soma_cell::attributes::CellAttributes;
+    use soma_cell::border::PaneBorderLines;
+    use soma_cell::cell::GRID_DEFAULT_CELL;
+    use soma_colour::colour::{AnsiColour, Colour};
     use soma_config::options::option_def::OptionDef;
     use soma_emulator::screen::default_cursor::CursorStyle;
     use soma_emulator::screen::screen::{Screen, ScreenMode};
     use soma_emulator::screen_write::border::BorderCellType;
-    use soma_kernel::attributes::CellAttributes;
-    use soma_kernel::border::PaneBorderLines;
-    use soma_kernel::cell::GRID_DEFAULT_CELL;
-    use soma_kernel::colour::colour::{AnsiColour, Colour};
 
     use super::*;
     use crate::test_fixtures::MuxFixture;

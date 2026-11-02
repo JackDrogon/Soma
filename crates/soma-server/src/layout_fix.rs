@@ -5,10 +5,10 @@
 //! each pane's notice is dispatched right after its own resize, before the next pane is projected.
 //! Each layout function is a mux tree step, then [`fix_panes`], then `window-layout-changed` where C fires it.
 
+use soma_cell::geometry::Size;
 use soma_events::payload::window_notifications::{prepare_layout_changed, prepare_pane_resized};
-use soma_kernel::geometry::Size;
-use soma_kernel::model_key::{LayoutNodeKey, PaneKey, WindowKey};
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::{LayoutNodeKey, PaneKey, WindowKey};
+use soma_id::resolved_target::ResolvedTarget;
 use soma_mux::layout::layout_tree::{
     PaneFixPolicy, layout_invalidate_scene, layout_resize_pane_to_change, step_layout_assign_pane,
     step_layout_close_pane, step_layout_init, step_layout_resize, step_layout_resize_layout,
@@ -211,15 +211,15 @@ pub(crate) fn layout_changed(server: ServerBorrow<'_>, window: WindowKey) {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::border::PaneBorderLines;
+    use soma_cell::border::PaneBorderLines;
     use soma_mux::window::visible::window_visible_ranges;
 
     use crate::test_fixtures::{self as S, PaneFixture};
     use crate::{custom_layout, pane_create, session_links};
 
     fn display_menu(fixture: &PaneFixture) {
-        use soma_kernel::border::BoxLines;
-        use soma_kernel::geometry::Point;
+        use soma_cell::border::BoxLines;
+        use soma_cell::geometry::Point;
         use soma_ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
 
         use crate::window_menu::display_menu as menu_display;
@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn borrowed_input_reads_latest_menu_and_border_policy() {
-        use soma_kernel::geometry::{Point, Size};
+        use soma_cell::geometry::{Point, Size};
         use soma_mux::layout::layout_tree;
         use soma_mux::spawn::flags::SpawnFlags;
         use soma_mux::window::layout_types::LayoutGeometry;
@@ -358,8 +358,8 @@ mod tests {
 
     #[test]
     fn menu_overlap_obscures_but_touching_edges_do_not() {
-        use soma_kernel::border::BoxLines;
-        use soma_kernel::geometry::{Point, Size};
+        use soma_cell::border::BoxLines;
+        use soma_cell::geometry::{Point, Size};
         use soma_runtime::runtime_startup;
         use soma_ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
 
@@ -467,12 +467,12 @@ mod tests {
         assert!(!obscured());
     }
 
+    use soma_cell::geometry::Size;
+    use soma_client::client_flags::ClientFlags;
     use soma_events::event_registry::SinkKind;
     use soma_events::events::Events;
     use soma_events::payload::notification::Notification;
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::geometry::Size;
-    use soma_kernel::model_key::{PaneKey, SessionKey, WindowKey};
+    use soma_id::model_key::{PaneKey, SessionKey, WindowKey};
     use soma_mux::window::appearance::{ScrollbarMode, ScrollbarPosition};
     use soma_test_harness::local_runtime::run_local;
 
@@ -594,8 +594,7 @@ mod tests {
     }
 
     mod io {
-        use soma_deadline::deadline_kind::DeadlineKind;
-        use soma_deadline::deadline_owner::DeadlineOwner;
+        use soma_emulator::emulator_timer::{EmulatorTimer, EmulatorTimerOwner};
         use soma_emulator::screen::screen::ScreenMode;
 
         use crate::layout_fix::resize_pane;
@@ -612,6 +611,10 @@ mod tests {
                 .fixture()
                 .borrow();
             let mux = server.mux();
+            let timers = server
+                .ui()
+                .emulator()
+                .timers();
             let key = fixture.pane();
             fixture.parse(b"\x1b[?2026h");
             let size = mux.with_registry(|registry| {
@@ -620,10 +623,7 @@ mod tests {
                     .unwrap()
                     .size()
             });
-            assert!(
-                mux.deadlines()
-                    .is_armed(DeadlineOwner::Pane(key), DeadlineKind::PaneSynchronizedOutput)
-            );
+            assert!(timers.is_armed(EmulatorTimerOwner::Pane(key), EmulatorTimer::SynchronizedOutput));
             resize_pane(server, key, size);
             mux.with_registry_and_screens(|_, screens| {
                 assert!(
@@ -635,10 +635,7 @@ mod tests {
                         .contains(ScreenMode::SYNC)
                 );
             });
-            assert!(
-                mux.deadlines()
-                    .is_armed(DeadlineOwner::Pane(key), DeadlineKind::PaneSynchronizedOutput)
-            );
+            assert!(timers.is_armed(EmulatorTimerOwner::Pane(key), EmulatorTimer::SynchronizedOutput));
             assert_eq!(
                 mux.with_pane_process(key, |record| record
                     .io()
@@ -663,7 +660,7 @@ mod tests {
     /// The hiding mode restores the zoomed pane's full cell instead of reserving a status row.
     #[test]
     fn fix_panes_keeps_zoomed_hiding_mode_geometry() {
-        use soma_kernel::geometry::Point;
+        use soma_cell::geometry::Point;
         use soma_mux::window::flags::PaneFlags;
         use soma_runtime::runtime_startup;
         use soma_ui::mode::descriptor::ModeInitArgs;
@@ -1113,8 +1110,8 @@ mod tests {
     }
 
     mod selection_and_zoom {
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
+        use soma_client::client_flags::ClientFlags;
         use soma_mux::window::windows::Windows;
 
         use super::{Fixture, Observation, TALL, Witness, observe, size};

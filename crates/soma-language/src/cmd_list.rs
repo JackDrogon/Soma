@@ -4,8 +4,8 @@ use std::{mem, slice};
 
 use bstr::{BStr, BString};
 use smallvec::SmallVec;
-use soma_kernel::error::Result;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_error::error::Result;
+use soma_log::log_bytes::LogBytes;
 use soma_text::width::width_table::WidthTable;
 
 use super::arg_value::ArgValue;
@@ -29,7 +29,7 @@ impl<'a> ListCopy<'a> {
     /// Starts a unique list copy with capacity for the source, retaining its command iterator and
     /// initial group marker so later copying allocates fresh groups at the original boundaries.
     fn new(groups: &ListGroupIssuer, widths: &Rc<WidthTable>, source: &'a CmdList) -> Self {
-        soma_platform::log_debug!("cmd_list_copy: {}", LogBytes::new(&source.print(CmdListPrint::empty())));
+        soma_log::log_debug!("cmd_list_copy: {}", LogBytes::new(&source.print(CmdListPrint::empty())));
         let mut copy = Rc::new(CmdList::new(groups, widths));
         let destination = Rc::get_mut(&mut copy).expect("a new list copy has one owner");
         destination
@@ -172,10 +172,7 @@ impl<'a> TemplateCopier<'a> {
                 .pop()
                 .expect("active list just finished")
                 .copy;
-            soma_platform::log_debug!(
-                "cmd_list_copy: {}",
-                LogBytes::new(&finished.print(CmdListPrint::empty()))
-            );
+            soma_log::log_debug!("cmd_list_copy: {}", LogBytes::new(&finished.print(CmdListPrint::empty())));
             let Some(parent) = self
                 .commands
                 .last_mut()
@@ -418,8 +415,8 @@ pub(crate) mod tests {
     use std::{fs, process};
 
     use bstr::{BStr, BString};
-    use soma_kernel::error::Message;
-    use soma_platform::log::logger::{log_add_level, log_argv_bytes, log_open};
+    use soma_error::error::Message;
+    use soma_log::logger::{log_add_level, log_argv_bytes, log_open};
     use soma_test_harness::child_test;
     use soma_test_harness::child_test::ChildTest;
     use soma_text::vis::{VisFlags, strvisx_into};
@@ -459,7 +456,7 @@ pub(crate) mod tests {
     /// Given cached target lists, when parsing fails at any stage, then commands, groups and cache stay intact.
     #[test]
     fn parse_errors() {
-        use soma_kernel::error::{Code, CommandError};
+        use soma_error::error::{Code, CommandError};
 
         use super::{CmdList, Rc};
         use crate::arg_value::ArgValue;
@@ -695,7 +692,7 @@ pub(crate) mod tests {
     }
 
     mod deep_stack {
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
         use soma_test_harness::child_test::run_deep_stack;
 
         use super::super::*;
@@ -1195,7 +1192,7 @@ pub(crate) mod tests {
     /// against the C-shaped `cmd_template_replace`, `cmd_find` and
     /// `cmd_pack_argv`/`cmd_unpack_argv`/`cmd_stringify_argv`.
     mod replaced_algorithms {
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
 
         use super::cmd_find;
 

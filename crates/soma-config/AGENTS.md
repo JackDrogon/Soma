@@ -18,6 +18,7 @@
 | `option_monitor.rs` | hook 监视租约 `OptionMonitor` |
 | `palette.rs`、`environment.rs`、`cursor_colour.rs`、`scrollbar_style.rs` | 选项解释叶子：只收已取出的值，不依赖 mux |
 | `widths.rs` | `codepoint-widths` 的默认策略、解析与就地刷新 |
+| `option_choices.rs`、`input_limit.rs`、`format_marker.rs` | 选项的枚举取值；`input-buffer-size` 的默认与下限；判断值是否含 `#{` |
 
 ## 设计约束
 

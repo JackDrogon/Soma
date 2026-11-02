@@ -53,7 +53,7 @@ pub fn update_widths(widths: &WidthTable, options: &OptionStore) {
             continue;
         };
         for codepoint in codepoints {
-            soma_platform::log_debug!("Unicode width cache: {:08X}={}", codepoint, width);
+            soma_log::log_debug!("Unicode width cache: {:08X}={}", codepoint, width);
             overrides.insert(codepoint, width);
         }
     }

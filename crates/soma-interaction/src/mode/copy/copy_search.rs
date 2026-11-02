@@ -1,13 +1,13 @@
 use std::cell::RefCell;
 
 use bstr::{BString, ByteSlice};
+use soma_cell::cell::GRID_DEFAULT_CELL;
 use soma_command::command_borrow::CommandBorrow;
+use soma_config::option_choices::ModeKeys;
 use soma_emulator::screen::screen::Screen;
 use soma_emulator::screen_write::message_units::screen_write_strlen;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
-use soma_kernel::cell::GRID_DEFAULT_CELL;
-use soma_kernel::option_choices::ModeKeys;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_log::log_bytes::LogBytes;
 use soma_text::c_string::c_string_bytes;
 use soma_ui::mode::copy::copy_mode_state::CopyModeState;
 use soma_ui::mode::copy::copy_render_state::window_copy_redraw_screen_ctx;
@@ -99,7 +99,7 @@ fn run_incremental_search(
     } else {
         "window_copy_cmd_search_backward_incremental"
     };
-    soma_platform::log_debug!("{name}: {}", LogBytes::new(argument));
+    soma_log::log_debug!("{name}: {}", LogBytes::new(argument));
     let vi_mode = ModeKeys::from(
         context
             .input()

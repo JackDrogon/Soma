@@ -4,12 +4,12 @@ use std::mem;
 use std::rc::{Rc, Weak};
 
 use bstr::{BStr, BString, ByteSlice};
+use soma_cell::style::Align;
 use soma_emulator::screen::screen::Screen;
-use soma_kernel::key::key::{Key, KeyModifiers};
-use soma_kernel::sort::SortCriteria;
-use soma_kernel::style::Align;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
+use soma_key::key::{Key, KeyModifiers};
+use soma_log::log_bytes::LogBytes;
+use soma_log::text_diagnostics::LoggedCharacterTable;
+use soma_sort::sort::SortCriteria;
 use soma_text::c_string::c_string_bytes;
 
 use super::nodes::{ObjectTag, TreeNodeId};
@@ -1278,7 +1278,7 @@ impl TreeItems {
             Some(text) => c_string_bytes(text),
             None => b"",
         };
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "mode_tree_add: {object_id:?}, {} {}",
             LogBytes::new(c_string_bytes(name)),
             LogBytes::new(text_log)
@@ -1623,8 +1623,8 @@ mod tests {
     /// Saved row state follows model identities while each owner table grows.
     #[test]
     fn expanded_and_tagged_rows_survive_owner_table_growth() {
-        use soma_kernel::geometry::Size;
-        use soma_kernel::target::ResolvedTarget;
+        use soma_cell::geometry::Size;
+        use soma_id::resolved_target::ResolvedTarget;
         use soma_mux::session::sessions::Sessions;
 
         use crate::mode::list::mode_tree::{ModeTree, TreeKeys};
@@ -1834,7 +1834,7 @@ mod tests {
         /// object with the same slot and generation is a different row; only the same key gets its state back.
         #[test]
         fn saved_state_follows_the_whole_typed_key() {
-            use soma_kernel::model_key::{PaneKey, SessionKey};
+            use soma_id::model_key::{PaneKey, SessionKey};
             use soma_slots::slot_map::SlotMap;
             let mut panes = SlotMap::<PaneKey, ()>::new();
             let retired = panes.insert(());
@@ -2050,7 +2050,7 @@ mod tests {
     /// Given a selected last row, when that row disappears, then selection falls back to its predecessor.
     #[test]
     fn missing_tag_keeps_selection_within_the_remaining_rows() {
-        use soma_kernel::sort;
+        use soma_sort::sort;
         let model = TreeModel::new(
             ModeTreeState::new(
                 ModePane::default(),

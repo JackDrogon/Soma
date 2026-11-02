@@ -5,24 +5,21 @@ use bstr::BString;
 use rustix::termios::Termios;
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::options::option_store::OptionStore;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DueDeadline;
 use soma_emulator::pane_screens;
-use soma_kernel::deferred_free::DeferredFree;
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::error::{MuxError, Result, WinLinkIndexFormat};
-use soma_kernel::model_key::{SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::mux_id;
-use soma_kernel::sort::SortCriteria;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log::logger::log_enabled;
+use soma_environ::environment::Environment;
+use soma_error::error::{MuxError, Result, WinLinkIndexFormat};
+use soma_id::model_key::{SessionKey, WinLinkKey, WindowKey};
+use soma_id::mux_id;
+use soma_log::log_bytes::LogBytes;
+use soma_log::logger::log_enabled;
+use soma_sort::sort::SortCriteria;
 use soma_text::c_string::c_string_bytes;
-use tokio::time::Instant;
 
 use super::session::{Session, SessionTime};
+use crate::deferred_free::DeferredFree;
 use crate::model_registry::ModelRegistry;
 use crate::mux_borrow::MuxBorrow;
+use crate::mux_timer::{MuxDue, MuxTimer, MuxTimerOwner};
 use crate::options::option_views::OptionViews;
 use crate::sort::sort_get_sessions;
 use crate::window::flags::WinLinkFlags;
@@ -91,10 +88,10 @@ impl<'a> Sessions<'a> {
     /// then arms only for attached sessions and a nonzero delay using their stable order.
     pub(crate) fn sync_lock(&self, key: SessionKey, lock_after_seconds: u64) {
         let input = self.input;
-        let owner = DeadlineOwner::Session(key);
+        let owner = MuxTimerOwner::Session(key);
         input
-            .deadlines()
-            .disarm(owner, DeadlineKind::SessionLock);
+            .timers()
+            .disarm(owner, MuxTimer::SessionLock);
         let (attached, order) = input.with_registry(|registry| {
             let session = registry
                 .session(key)
@@ -105,14 +102,8 @@ impl<'a> Sessions<'a> {
             return;
         }
         let order = order.expect("registered session has no deadline order");
-        input
-            .deadlines()
-            .arm(
-                owner,
-                DeadlineKind::SessionLock,
-                order,
-                Instant::now() + Duration::from_secs(lock_after_seconds),
-            );
+        let timers = input.timers();
+        timers.arm(owner, MuxTimer::SessionLock, order, timers.now() + Duration::from_secs(lock_after_seconds));
     }
     /// Registers session storage and issues its key before status initialization and public indexing.
     /// Port of `session_create()`; explicit names must be checked for uniqueness by
@@ -122,8 +113,8 @@ impl<'a> Sessions<'a> {
     pub fn register_session(&self, init: SessionInit<'_>) -> SessionKey {
         let input = self.input;
         let lock_order = input
-            .deadlines()
-            .new_deadline_order();
+            .timers()
+            .new_order();
         // Step 1: preserve the ID allocation and generated-name collision order.
         let (id, name) = if let Some(name) = init.name {
             let name = BString::from(c_string_bytes(name));
@@ -173,7 +164,7 @@ impl<'a> Sessions<'a> {
             let session = registry
                 .session(key)
                 .expect("newly registered session disappeared");
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "new session {} ${}",
                 LogBytes::new(session.name()),
                 session
@@ -203,14 +194,14 @@ impl<'a> Sessions<'a> {
                 .borrow_mut();
             registry.pin_session(key)
         }
-        .unwrap_or_else(|_| soma_platform::fatalx!("failed to pin session"));
+        .unwrap_or_else(|_| soma_log::fatalx!("failed to pin session"));
         let registry = input
             .mux()
             .borrow_registry();
         let session = registry
             .session(key)
             .expect("pinned session disappeared");
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "session_add_ref: {} {}, now {}",
             LogBytes::new(session.name()),
             LogBytes::new(source),
@@ -230,7 +221,7 @@ impl<'a> Sessions<'a> {
                 .borrow_mut();
             registry.unpin_session(key)
         }
-        .unwrap_or_else(|_| soma_platform::fatalx!("failed to unpin session"));
+        .unwrap_or_else(|_| soma_log::fatalx!("failed to unpin session"));
         {
             let registry = input
                 .mux()
@@ -238,7 +229,7 @@ impl<'a> Sessions<'a> {
             let session = registry
                 .session(key)
                 .expect("unpinned session disappeared");
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "session_remove_ref: {} {}, now {}",
                 LogBytes::new(session.name()),
                 LogBytes::new(source),
@@ -274,7 +265,7 @@ impl<'a> Sessions<'a> {
             });
         let (references, name) = entry?;
         if let Some(name) = name {
-            soma_platform::log_debug!("session {} freed ({} references)", LogBytes::new(&name), references);
+            soma_log::log_debug!("session {} freed ({} references)", LogBytes::new(&name), references);
         }
         if references != 0 {
             return None;
@@ -295,7 +286,7 @@ impl<'a> Sessions<'a> {
             let session = registry
                 .session(key)
                 .expect("destroyed session disappeared");
-            soma_platform::log_debug!("session {} destroyed ({})", LogBytes::new(session.name()), source);
+            soma_log::log_debug!("session {} destroyed ({})", LogBytes::new(session.name()), source);
             session
                 .current_key()
                 .is_some()
@@ -304,8 +295,8 @@ impl<'a> Sessions<'a> {
             return false;
         }
         input
-            .deadlines()
-            .remove_owner(DeadlineOwner::Session(key));
+            .timers()
+            .remove_owner(MuxTimerOwner::Session(key));
         input.with_registry_mut(|registry| {
             registry
                 .session_mut(key)
@@ -366,11 +357,11 @@ impl<'a> Sessions<'a> {
     }
     /// Resolves and logs a live, attached session due for locking, without locking clients or resizing.
     /// Unrelated deadlines, stale keys and unattached sessions produce no lock target.
-    pub fn due_lock_session(&self, due: DueDeadline) -> Option<SessionKey> {
-        let DeadlineOwner::Session(key) = due.owner else {
+    pub fn due_lock_session(&self, due: MuxDue) -> Option<SessionKey> {
+        let MuxTimerOwner::Session(key) = due.owner else {
             return None;
         };
-        if due.kind != DeadlineKind::SessionLock {
+        if due.kind != MuxTimer::SessionLock {
             return None;
         }
         self.input
@@ -379,7 +370,7 @@ impl<'a> Sessions<'a> {
                 if session.attached() == 0 {
                     return None;
                 }
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "session {} locked, activity time {}",
                     LogBytes::new(session.name()),
                     session
@@ -504,7 +495,7 @@ impl<'a> Sessions<'a> {
                     grid.set_history_limit(history_limit);
                     grid.collect_history(true);
                     if grid.history_size() != old_history_size {
-                        soma_platform::log_debug!(
+                        soma_log::log_debug!(
                             "session_update_history: %{} {} -> {}",
                             pane_id,
                             old_history_size,
@@ -675,7 +666,7 @@ impl<'a> Sessions<'a> {
             }
         });
         if let Some((id, name)) = log_data {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "session ${} {} activity {}.{:06}",
                 id.get(),
                 LogBytes::new(&name),
@@ -717,7 +708,7 @@ pub fn session_adjacent(
             let session = registry
                 .session(key)
                 .expect("indexed session disappeared");
-            soma_platform::fatalx!("session {} not found in sorted list", LogBytes::new(session.name()));
+            soma_log::fatalx!("session {} not found in sorted list", LogBytes::new(session.name()));
         }),
     };
     let adjacent = if forward {
@@ -734,15 +725,13 @@ pub fn session_adjacent(
 mod tests {
     use bstr::BString;
     use soma_config::options::option_store::OptionStore;
-    use soma_deadline::deadline_kind::DeadlineKind;
-    use soma_deadline::deadline_owner::DeadlineOwner;
-    use soma_kernel::mux_id::SessionId;
+    use soma_id::mux_id::SessionId;
 
     use super::*;
     use crate::test_fixtures::{MuxFixture, insert_session, register_session, session_init};
 
     mod sorted_neighbors {
-        use soma_kernel::sort::SortOrder;
+        use soma_sort::sort::SortOrder;
 
         use super::*;
 
@@ -845,7 +834,7 @@ mod tests {
 
     #[test]
     fn keyed_queries_preserve_index_order_alert_wrap_and_detached_current() {
-        use soma_kernel::mux_id;
+        use soma_id::mux_id;
 
         use crate::test_fixtures;
         let fixture = MuxFixture::bare();
@@ -1133,7 +1122,7 @@ mod tests {
     }
 
     mod history_limit {
-        use soma_emulator::grid::grid::{GridFlags, GridStringFlags};
+        use soma_grid::grid::{GridFlags, GridStringFlags};
 
         use crate::session::sessions::Sessions;
         use crate::test_fixtures::MuxFixture;
@@ -1218,8 +1207,8 @@ mod tests {
             });
             assert_eq!(activity, sample, "activity {activity:?} differs from sample {sample:?}");
             assert!(
-                !mux.deadlines()
-                    .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock),
+                !mux.timers()
+                    .is_armed(MuxTimerOwner::Session(key), MuxTimer::SessionLock),
                 "disabled lock left an armed deadline for {key:?}"
             );
         }
@@ -1245,8 +1234,8 @@ mod tests {
         let supplied = SessionTime::new(123, 456_000).unwrap();
         Sessions::new(mux).update_activity(key, Some(supplied));
         assert!(
-            mux.deadlines()
-                .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock)
+            mux.timers()
+                .is_armed(MuxTimerOwner::Session(key), MuxTimer::SessionLock)
         );
         mux.with_registry(|registry| {
             assert_eq!(
@@ -1275,8 +1264,8 @@ mod tests {
             assert!(before <= session.activity_time() && session.activity_time() <= after);
         });
         assert!(
-            !mux.deadlines()
-                .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock)
+            !mux.timers()
+                .is_armed(MuxTimerOwner::Session(key), MuxTimer::SessionLock)
         );
     }
 
@@ -1296,13 +1285,13 @@ mod tests {
         });
         Sessions::new(mux).sync_lock(key, 30);
         assert!(
-            mux.deadlines()
-                .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock)
+            mux.timers()
+                .is_armed(MuxTimerOwner::Session(key), MuxTimer::SessionLock)
         );
         Sessions::new(mux).sync_lock(key, 60);
         assert!(
-            mux.deadlines()
-                .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock)
+            mux.timers()
+                .is_armed(MuxTimerOwner::Session(key), MuxTimer::SessionLock)
         );
         mux.with_registry(|registry| {
             assert_eq!(
@@ -1314,8 +1303,8 @@ mod tests {
             )
         });
         assert_eq!(
-            mux.deadlines()
-                .remove_owner(DeadlineOwner::Session(key)),
+            mux.timers()
+                .remove_owner(MuxTimerOwner::Session(key)),
             1
         );
     }
@@ -1338,8 +1327,8 @@ mod tests {
         });
         Sessions::new(mux).sync_lock(key, 30);
         assert!(
-            !mux.deadlines()
-                .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock)
+            !mux.timers()
+                .is_armed(MuxTimerOwner::Session(key), MuxTimer::SessionLock)
         );
 
         mux.with_registry_mut(|registry| {
@@ -1351,8 +1340,8 @@ mod tests {
         Sessions::new(mux).sync_lock(key, 30);
         Sessions::new(mux).sync_lock(key, 0);
         assert!(
-            !mux.deadlines()
-                .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock)
+            !mux.timers()
+                .is_armed(MuxTimerOwner::Session(key), MuxTimer::SessionLock)
         );
     }
 
@@ -1368,15 +1357,15 @@ mod tests {
         assert!(
             fixture
                 .mux()
-                .deadlines()
-                .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock)
+                .timers()
+                .is_armed(MuxTimerOwner::Session(key), MuxTimer::SessionLock)
         );
         let mux = fixture.mux();
-        mux.deadlines()
-            .remove_owner(DeadlineOwner::Session(key));
+        mux.timers()
+            .remove_owner(MuxTimerOwner::Session(key));
         assert!(
-            !mux.deadlines()
-                .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock)
+            !mux.timers()
+                .is_armed(MuxTimerOwner::Session(key), MuxTimer::SessionLock)
         );
     }
 
@@ -1405,19 +1394,11 @@ mod tests {
         );
 
         sessions.unpin(key, b"test");
-        let mut cutoff = mux
-            .deferred_frees()
-            .turn_cutoff(64);
-        assert_eq!(cutoff, 1);
         assert_eq!(
-            mux.deferred_frees()
-                .pop(&mut cutoff),
-            Some(DeferredFree::Session(key))
-        );
-        assert_eq!(
-            mux.deferred_frees()
-                .pop(&mut cutoff),
-            None
+            fixture
+                .deferred_frees()
+                .take(),
+            [DeferredFree::Session(key)]
         );
         drop(sessions.take_reclaimable_session(key));
         assert!(

@@ -1,4 +1,4 @@
-use soma_kernel::model_key::{ClientKey, PaneKey};
+use soma_id::model_key::{ClientKey, PaneKey};
 
 /// Registry identity of the owner whose endpoint was serviced.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

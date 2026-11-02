@@ -1,0 +1,1004 @@
+use std::cell::Cell;
+use std::fmt::Debug;
+use std::num::NonZeroU64;
+use std::time::Instant;
+
+/// Nonzero owner-assigned rank used to order records with identical due times.
+/// Owners supply their stable rank on every arm; vector position does not define this order.
+///
+/// # Examples
+///
+/// ```
+/// use soma_timer::deadlines::DeadlineDispatchOrder;
+///
+/// let first = DeadlineDispatchOrder::new(1).unwrap();
+/// let second = DeadlineDispatchOrder::new(2).unwrap();
+/// assert!(first < second);
+/// ```
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[repr(transparent)]
+pub struct DeadlineDispatchOrder(NonZeroU64);
+
+impl DeadlineDispatchOrder {
+    /// Validate a dispatch rank, rejecting zero rather than assigning an implicit order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_timer::deadlines::DeadlineDispatchOrder;
+    ///
+    /// assert!(DeadlineDispatchOrder::new(0).is_none());
+    /// assert!(DeadlineDispatchOrder::new(7).is_some());
+    /// ```
+    pub const fn new(rank: u64) -> Option<Self> {
+        match NonZeroU64::new(rank) {
+            Some(rank) => Some(Self(rank)),
+            None => None,
+        }
+    }
+}
+
+/// The role's one issuer of dispatch ranks, shared by every timer table so equal due times keep one order
+/// across tables. Ranks are a u64 sequence from 1 that cannot run out within a process.
+///
+/// # Examples
+///
+/// ```
+/// use soma_timer::deadlines::{DeadlineDispatchOrder, DispatchOrders};
+///
+/// let orders = DispatchOrders::default();
+/// assert_eq!(orders.next(), DeadlineDispatchOrder::new(1).unwrap());
+/// assert_eq!(orders.next(), DeadlineDispatchOrder::new(2).unwrap());
+/// ```
+#[derive(Debug)]
+pub struct DispatchOrders {
+    next: Cell<u64>,
+}
+
+impl Default for DispatchOrders {
+    fn default() -> Self {
+        Self {
+            next: Cell::new(1),
+        }
+    }
+}
+
+impl DispatchOrders {
+    /// Allocates a rank an owner keeps across disarm and rearm.
+    pub fn next(&self) -> DeadlineDispatchOrder {
+        let rank = self
+            .next
+            .get();
+        self.next
+            .set(rank + 1);
+        DeadlineDispatchOrder::new(rank).expect("dispatch ranks start at 1")
+    }
+}
+
+/// An operation to dispatch when an owner's timer expires.
+/// The table stores kinds and owner identities, not callbacks or owning references.
+///
+/// # Examples
+///
+/// Each kind names the owners it may be armed for:
+///
+/// ```
+/// use soma_timer::deadlines::TimerKind;
+///
+/// #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// enum Owner {
+///     Reader(u32),
+///     Writer(u32),
+/// }
+///
+/// #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// enum Kind {
+///     ReadIdle,
+///     WriteFlush,
+/// }
+///
+/// impl TimerKind for Kind {
+///     type Owner = Owner;
+///
+///     fn belongs_to(self, owner: Owner) -> bool {
+///         matches!(
+///             (self, owner),
+///             (Kind::ReadIdle, Owner::Reader(_)) | (Kind::WriteFlush, Owner::Writer(_))
+///         )
+///     }
+/// }
+///
+/// assert!(Kind::ReadIdle.belongs_to(Owner::Reader(1)));
+/// assert!(!Kind::ReadIdle.belongs_to(Owner::Writer(1)));
+/// ```
+pub trait TimerKind: Copy + Eq + Debug {
+    /// Non-owning identity used to route a due timer to its owner.
+    type Owner: Copy + Eq + Debug;
+
+    /// The pairing rule checked when registering or transferring a timer to an owner.
+    ///
+    /// # Examples
+    ///
+    /// Arming a kind for an owner it does not belong to is a programming error:
+    ///
+    /// ```should_panic
+    /// use std::time::Instant;
+    ///
+    /// use soma_timer::deadlines::{DeadlineDispatchOrder, Deadlines, TimerKind};
+    ///
+    /// #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// struct Owner(u32);
+    ///
+    /// #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// struct EvenOnly;
+    ///
+    /// impl TimerKind for EvenOnly {
+    ///     type Owner = Owner;
+    ///
+    ///     fn belongs_to(self, owner: Owner) -> bool {
+    ///         owner.0 % 2 == 0
+    ///     }
+    /// }
+    ///
+    /// let mut deadlines = Deadlines::default();
+    /// let rank = DeadlineDispatchOrder::new(1).unwrap();
+    /// deadlines.register(Owner(3), EvenOnly, rank, Instant::now());
+    /// ```
+    fn belongs_to(self, owner: Self::Owner) -> bool;
+}
+
+/// Registration sequence within one deadline table, incremented on every arm or reset.
+/// A turn's cutoff excludes deadlines rearmed during that turn, even if already due.
+///
+/// # Examples
+///
+/// ```
+/// # use soma_timer::deadlines::DeadlineDispatchOrder;
+/// # use soma_timer::deadlines::Deadlines;
+/// # use soma_timer::deadlines::TimerKind;
+/// # use std::time::Instant;
+/// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// # struct Owner(u32);
+/// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// # enum Kind { Blink }
+/// # impl TimerKind for Kind {
+/// #     type Owner = Owner;
+/// #     fn belongs_to(self, _: Owner) -> bool { true }
+/// # }
+/// # let rank = DeadlineDispatchOrder::new(1).unwrap();
+/// let mut deadlines = Deadlines::default();
+/// let first = deadlines.register(Owner(1), Kind::Blink, rank, Instant::now());
+/// // Resetting the same pair is a new arm with a later revision.
+/// let reset = deadlines.register(Owner(1), Kind::Blink, rank, Instant::now());
+/// assert!(first < reset);
+/// assert_eq!(deadlines.revision_cutoff(), reset);
+/// ```
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct DeadlineRevision(u64);
+
+impl DeadlineRevision {
+    /// Table-local arm sequence used to freeze a turn's cutoff; zero precedes the first registration.
+    pub(crate) const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// A removed, due record handed to the caller for synchronous domain dispatch.
+/// The revision identifies the arm that fired; this value does not keep its owner alive.
+///
+/// # Examples
+///
+/// ```
+/// # use soma_timer::deadlines::DeadlineDispatchOrder;
+/// # use soma_timer::deadlines::Deadlines;
+/// # use soma_timer::deadlines::TimerKind;
+/// # use std::time::Instant;
+/// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// # struct Owner(u32);
+/// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// # enum Kind { Blink }
+/// # impl TimerKind for Kind {
+/// #     type Owner = Owner;
+/// #     fn belongs_to(self, _: Owner) -> bool { true }
+/// # }
+/// # let rank = DeadlineDispatchOrder::new(1).unwrap();
+/// let mut deadlines = Deadlines::default();
+/// let now = Instant::now();
+/// let revision = deadlines.register(Owner(4), Kind::Blink, rank, now);
+///
+/// let due = deadlines
+///     .pop_due(now, deadlines.revision_cutoff())
+///     .unwrap();
+/// assert_eq!((due.owner, due.kind, due.revision), (Owner(4), Kind::Blink, revision));
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DueDeadline<K: TimerKind> {
+    /// Non-owning identity to which the caller routes this expired timer.
+    pub owner: K::Owner,
+    /// Operation selected when the timer was armed, for the caller to dispatch synchronously.
+    pub kind: K,
+    /// Arm or reset sequence that produced this expiry, unchanged by an owner transfer.
+    pub revision: DeadlineRevision,
+}
+
+/// One armed owner/kind pair, with its current due time, revision, and equal-time rank.
+/// Reset replaces this record in place rather than retaining stale arms.
+#[derive(Clone, Copy, Debug)]
+struct DeadlineRecord<K: TimerKind> {
+    deadline: Instant,
+    owner: K::Owner,
+    revision: DeadlineRevision,
+    kind: K,
+    // The domain owner retains its own stable rank and supplies it on every
+    // arm, so disarm/rearm does not invent a new equal-deadline order.
+    dispatch_order: DeadlineDispatchOrder,
+}
+
+/// Owned deadline records for one family of the role's synchronous timers; pure data, no clock and no sleep.
+///
+/// There is at most one record per owner/kind pair. The role driver waits for the earliest
+/// [`Deadlines::next_due`] across its tables; domain owners, not this table, control lifetime and rearming.
+///
+/// # Examples
+///
+/// One dispatch turn pops what is due, in due-time then rank order, and leaves rearms for the next turn:
+///
+/// ```
+/// use std::time::Instant;
+///
+/// use soma_timer::deadlines::{DeadlineDispatchOrder, Deadlines, TimerKind};
+///
+/// #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// struct Owner(u32);
+///
+/// #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// enum Kind {
+///     Blink,
+/// }
+///
+/// impl TimerKind for Kind {
+///     type Owner = Owner;
+///
+///     fn belongs_to(self, _owner: Owner) -> bool {
+///         true
+///     }
+/// }
+///
+/// let mut deadlines = Deadlines::default();
+/// let now = Instant::now();
+/// deadlines.register(Owner(1), Kind::Blink, DeadlineDispatchOrder::new(2).unwrap(), now);
+/// deadlines.register(Owner(2), Kind::Blink, DeadlineDispatchOrder::new(1).unwrap(), now);
+///
+/// let cutoff = deadlines.revision_cutoff();
+/// let mut fired = Vec::new();
+/// while let Some(due) = deadlines.pop_due(now, cutoff) {
+///     fired.push(due.owner);
+///     // A rearm during dispatch is newer than the cutoff, so this loop does not see it again.
+///     deadlines.register(due.owner, due.kind, DeadlineDispatchOrder::new(3).unwrap(), now);
+/// }
+/// assert_eq!(fired, [Owner(2), Owner(1)]);
+/// assert!(deadlines.is_armed(Owner(1), Kind::Blink));
+/// ```
+pub struct Deadlines<K: TimerKind> {
+    records: Vec<DeadlineRecord<K>>,
+    last_revision: u64,
+}
+
+impl<K: TimerKind> Default for Deadlines<K> {
+    fn default() -> Self {
+        Self {
+            records: Vec::new(),
+            last_revision: 0,
+        }
+    }
+}
+
+impl<K: TimerKind> Deadlines<K> {
+    /// Arms or resets the `kind` deadline of `owner`. Every caller names a fixed kind for its own owner type, so
+    /// a mismatch is a programming error; revisions are a u64 sequence that cannot run out.
+    ///
+    /// Replaces an existing record without growing the table and assigns a new revision;
+    /// new records use ordinary allocation rather than a recoverable allocation result.
+    ///
+    /// # Panics
+    /// Panics when `kind` does not belong to `owner`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use soma_timer::deadlines::DeadlineDispatchOrder;
+    /// # use soma_timer::deadlines::Deadlines;
+    /// # use soma_timer::deadlines::TimerKind;
+    /// # use std::time::Duration;
+    /// # use std::time::Instant;
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # struct Owner(u32);
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # enum Kind { Blink }
+    /// # impl TimerKind for Kind {
+    /// #     type Owner = Owner;
+    /// #     fn belongs_to(self, _: Owner) -> bool { true }
+    /// # }
+    /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
+    /// let mut deadlines = Deadlines::default();
+    /// let now = Instant::now();
+    /// deadlines.register(Owner(1), Kind::Blink, rank, now + Duration::from_secs(60));
+    /// // Resetting moves the one record for this pair; it does not add a second.
+    /// deadlines.register(Owner(1), Kind::Blink, rank, now);
+    /// let cutoff = deadlines.revision_cutoff();
+    /// assert!(
+    ///     deadlines
+    ///         .pop_due(now, cutoff)
+    ///         .is_some()
+    /// );
+    /// assert!(
+    ///     deadlines
+    ///         .pop_due(now, cutoff)
+    ///         .is_none()
+    /// );
+    /// ```
+    pub fn register(
+        &mut self,
+        owner: K::Owner,
+        kind: K,
+        dispatch_order: DeadlineDispatchOrder,
+        deadline: Instant,
+    ) -> DeadlineRevision {
+        assert!(kind.belongs_to(owner), "{kind:?} is not a deadline of {owner:?}");
+
+        let revision = DeadlineRevision(self.last_revision + 1);
+        if let Some(record) = self
+            .records
+            .iter_mut()
+            .find(|record| record.owner == owner && record.kind == kind)
+        {
+            record.deadline = deadline;
+            record.revision = revision;
+            record.dispatch_order = dispatch_order;
+            self.last_revision = revision.get();
+            return revision;
+        }
+
+        self.records
+            .push(DeadlineRecord {
+                deadline,
+                owner,
+                revision,
+                kind,
+                dispatch_order,
+            });
+        self.last_revision = revision.get();
+        revision
+    }
+
+    /// Remove one armed owner/kind pair immediately.
+    /// Returns false when no such record exists; already popped due values are unaffected.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use soma_timer::deadlines::DeadlineDispatchOrder;
+    /// # use soma_timer::deadlines::Deadlines;
+    /// # use soma_timer::deadlines::TimerKind;
+    /// # use std::time::Instant;
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # struct Owner(u32);
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # enum Kind { Blink }
+    /// # impl TimerKind for Kind {
+    /// #     type Owner = Owner;
+    /// #     fn belongs_to(self, _: Owner) -> bool { true }
+    /// # }
+    /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
+    /// let mut deadlines = Deadlines::default();
+    /// deadlines.register(Owner(1), Kind::Blink, rank, Instant::now());
+    /// assert!(deadlines.cancel(Owner(1), Kind::Blink));
+    /// assert!(!deadlines.cancel(Owner(1), Kind::Blink));
+    /// assert!(!deadlines.is_armed(Owner(1), Kind::Blink));
+    /// ```
+    pub fn cancel(&mut self, owner: K::Owner, kind: K) -> bool {
+        let Some(index) = self
+            .records
+            .iter()
+            .position(|record| record.owner == owner && record.kind == kind)
+        else {
+            return false;
+        };
+        self.records
+            .swap_remove(index);
+        true
+    }
+
+    /// Hand one armed record to another owner of the same type, keeping its due time, revision and rank.
+    /// Used when an owner's identity changes but its running timer must not (a terminal's new transport epoch).
+    /// Returns false when `from` has no such record.
+    ///
+    /// # Panics
+    /// Panics when `kind` does not belong to `to`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use soma_timer::deadlines::DeadlineDispatchOrder;
+    /// # use soma_timer::deadlines::Deadlines;
+    /// # use soma_timer::deadlines::TimerKind;
+    /// # use std::time::Instant;
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # struct Owner(u32);
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # enum Kind { Blink }
+    /// # impl TimerKind for Kind {
+    /// #     type Owner = Owner;
+    /// #     fn belongs_to(self, _: Owner) -> bool { true }
+    /// # }
+    /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
+    /// let mut deadlines = Deadlines::default();
+    /// let now = Instant::now();
+    /// let revision = deadlines.register(Owner(1), Kind::Blink, rank, now);
+    /// assert!(deadlines.transfer(Owner(1), Owner(2), Kind::Blink));
+    ///
+    /// // The running timer keeps its revision under the new owner.
+    /// let due = deadlines
+    ///     .pop_due(now, deadlines.revision_cutoff())
+    ///     .unwrap();
+    /// assert_eq!((due.owner, due.revision), (Owner(2), revision));
+    /// ```
+    pub fn transfer(&mut self, from: K::Owner, to: K::Owner, kind: K) -> bool {
+        assert!(kind.belongs_to(to), "{kind:?} is not a deadline of {to:?}");
+        let Some(record) = self
+            .records
+            .iter_mut()
+            .find(|record| record.owner == from && record.kind == kind)
+        else {
+            return false;
+        };
+        record.owner = to;
+        true
+    }
+
+    /// Remove all armed records for a retiring owner, returning the number removed.
+    /// The caller must also avoid dispatching previously popped values to a destroyed owner.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use soma_timer::deadlines::DeadlineDispatchOrder;
+    /// # use soma_timer::deadlines::Deadlines;
+    /// # use soma_timer::deadlines::TimerKind;
+    /// # use std::time::Instant;
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # struct Owner(u32);
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # enum Kind { Blink, Expire }
+    /// # impl TimerKind for Kind {
+    /// #     type Owner = Owner;
+    /// #     fn belongs_to(self, _: Owner) -> bool { true }
+    /// # }
+    /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
+    /// let mut deadlines = Deadlines::default();
+    /// let now = Instant::now();
+    /// deadlines.register(Owner(1), Kind::Blink, rank, now);
+    /// deadlines.register(Owner(1), Kind::Expire, rank, now);
+    /// deadlines.register(Owner(2), Kind::Blink, rank, now);
+    ///
+    /// assert_eq!(deadlines.remove_owner(Owner(1)), 2);
+    /// assert!(deadlines.is_armed(Owner(2), Kind::Blink));
+    /// ```
+    pub fn remove_owner(&mut self, owner: K::Owner) -> usize {
+        let before = self
+            .records
+            .len();
+        let mut index = 0;
+        while index
+            < self
+                .records
+                .len()
+        {
+            if self.records[index].owner == owner {
+                self.records
+                    .swap_remove(index);
+            } else {
+                index += 1;
+            }
+        }
+        before
+            - self
+                .records
+                .len()
+    }
+
+    /// The earliest due time of any armed record, for the role driver to sleep until; `None` when empty.
+    /// Records armed after a turn's cutoff count too: they are what the next turn will dispatch.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use soma_timer::deadlines::DeadlineDispatchOrder;
+    /// # use soma_timer::deadlines::Deadlines;
+    /// # use soma_timer::deadlines::TimerKind;
+    /// # use std::time::Duration;
+    /// # use std::time::Instant;
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # struct Owner(u32);
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # enum Kind { Blink }
+    /// # impl TimerKind for Kind {
+    /// #     type Owner = Owner;
+    /// #     fn belongs_to(self, _: Owner) -> bool { true }
+    /// # }
+    /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
+    /// let mut deadlines = Deadlines::default();
+    /// assert_eq!(deadlines.next_due(), None);
+    /// let now = Instant::now();
+    /// deadlines.register(Owner(1), Kind::Blink, rank, now + Duration::from_secs(5));
+    /// deadlines.register(Owner(2), Kind::Blink, rank, now + Duration::from_secs(1));
+    /// assert_eq!(deadlines.next_due(), Some(now + Duration::from_secs(1)));
+    /// ```
+    pub fn next_due(&self) -> Option<Instant> {
+        self.records
+            .iter()
+            .map(|record| record.deadline)
+            .min()
+    }
+
+    /// Snapshot the latest arm revision before a bounded dispatch turn.
+    /// Reusing this cutoff for every pop defers callback-driven rearms to a later turn.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use soma_timer::deadlines::DeadlineDispatchOrder;
+    /// # use soma_timer::deadlines::Deadlines;
+    /// # use soma_timer::deadlines::TimerKind;
+    /// # use std::time::Instant;
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # struct Owner(u32);
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # enum Kind { Blink }
+    /// # impl TimerKind for Kind {
+    /// #     type Owner = Owner;
+    /// #     fn belongs_to(self, _: Owner) -> bool { true }
+    /// # }
+    /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
+    /// let mut deadlines = Deadlines::default();
+    /// let now = Instant::now();
+    /// let cutoff = deadlines.revision_cutoff();
+    /// // Armed after the cutoff was taken: already due, but not in this turn.
+    /// deadlines.register(Owner(1), Kind::Blink, rank, now);
+    /// assert!(
+    ///     deadlines
+    ///         .pop_due(now, cutoff)
+    ///         .is_none()
+    /// );
+    /// assert!(
+    ///     deadlines
+    ///         .pop_due(now, deadlines.revision_cutoff())
+    ///         .is_some()
+    /// );
+    /// ```
+    pub fn revision_cutoff(&self) -> DeadlineRevision {
+        DeadlineRevision(self.last_revision)
+    }
+
+    /// Remove the earliest eligible record by due time, then owner-supplied dispatch rank.
+    /// Returns `None` if no record is due by `now` with a revision at or below the turn's
+    /// cutoff. Removal happens before the caller dispatches the result.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use soma_timer::deadlines::DeadlineDispatchOrder;
+    /// # use soma_timer::deadlines::Deadlines;
+    /// # use soma_timer::deadlines::TimerKind;
+    /// # use std::time::Duration;
+    /// # use std::time::Instant;
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # struct Owner(u32);
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # enum Kind { Blink }
+    /// # impl TimerKind for Kind {
+    /// #     type Owner = Owner;
+    /// #     fn belongs_to(self, _: Owner) -> bool { true }
+    /// # }
+    /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
+    /// let mut deadlines = Deadlines::default();
+    /// let now = Instant::now();
+    /// deadlines.register(Owner(1), Kind::Blink, rank, now + Duration::from_secs(1));
+    /// let cutoff = deadlines.revision_cutoff();
+    ///
+    /// assert!(
+    ///     deadlines
+    ///         .pop_due(now, cutoff)
+    ///         .is_none()
+    /// );
+    /// assert!(
+    ///     deadlines
+    ///         .pop_due(now + Duration::from_secs(1), cutoff)
+    ///         .is_some()
+    /// );
+    /// ```
+    pub fn pop_due(&mut self, now: Instant, revision_cutoff: DeadlineRevision) -> Option<DueDeadline<K>> {
+        let index = self.earliest_due_index(now, revision_cutoff)?;
+        let record = self
+            .records
+            .swap_remove(index);
+        Some(DueDeadline {
+            owner: record.owner,
+            kind: record.kind,
+            revision: record.revision,
+        })
+    }
+
+    /// The due time and rank of the record [`Deadlines::pop_due`] would remove next, without removing it.
+    /// Lets a caller that owns several tables dispatch their due records in one `(due time, rank)` order.
+    pub fn peek_due(
+        &self,
+        now: Instant,
+        revision_cutoff: DeadlineRevision,
+    ) -> Option<(Instant, DeadlineDispatchOrder)> {
+        let index = self.earliest_due_index(now, revision_cutoff)?;
+        let record = &self.records[index];
+        Some((record.deadline, record.dispatch_order))
+    }
+
+    /// Whether this exact owner/kind pair has a record, even if already due but not dispatched.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use soma_timer::deadlines::DeadlineDispatchOrder;
+    /// # use soma_timer::deadlines::Deadlines;
+    /// # use soma_timer::deadlines::TimerKind;
+    /// # use std::time::Instant;
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # struct Owner(u32);
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// # enum Kind { Blink, Expire }
+    /// # impl TimerKind for Kind {
+    /// #     type Owner = Owner;
+    /// #     fn belongs_to(self, _: Owner) -> bool { true }
+    /// # }
+    /// # let rank = DeadlineDispatchOrder::new(1).unwrap();
+    /// let mut deadlines = Deadlines::default();
+    /// let now = Instant::now();
+    /// deadlines.register(Owner(1), Kind::Blink, rank, now);
+    /// assert!(deadlines.is_armed(Owner(1), Kind::Blink));
+    /// assert!(!deadlines.is_armed(Owner(1), Kind::Expire));
+    ///
+    /// deadlines.pop_due(now, deadlines.revision_cutoff());
+    /// assert!(!deadlines.is_armed(Owner(1), Kind::Blink));
+    /// ```
+    pub fn is_armed(&self, owner: K::Owner, kind: K) -> bool {
+        self.records
+            .iter()
+            .any(|record| record.owner == owner && record.kind == kind)
+    }
+
+    /// Locate the minimum due-time/rank pair admitted by this turn's time and revision cutoff.
+    fn earliest_due_index(&self, now: Instant, revision_cutoff: DeadlineRevision) -> Option<usize> {
+        self.records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| record.deadline <= now && record.revision <= revision_cutoff)
+            .min_by_key(|(_, record)| (record.deadline, record.dispatch_order))
+            .map(|(index, _)| index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum TestOwner {
+        Role,
+        Client(u32),
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum TestKind {
+        KeyRepeat,
+        Status,
+        Message,
+        Tidy,
+        Redraw,
+        Lock,
+    }
+
+    impl TimerKind for TestKind {
+        type Owner = TestOwner;
+
+        fn belongs_to(self, owner: TestOwner) -> bool {
+            matches!(
+                (self, owner),
+                (Self::Tidy | Self::Redraw, TestOwner::Role)
+                    | (Self::KeyRepeat | Self::Status | Self::Message, TestOwner::Client(_))
+            )
+        }
+    }
+
+    fn order(rank: u64) -> DeadlineDispatchOrder {
+        DeadlineDispatchOrder::new(rank).expect("test dispatch rank is nonzero")
+    }
+
+    /// A kind armed for an owner of another type is a programming error, not a recoverable registration result.
+    #[test]
+    #[should_panic(expected = "is not a deadline of")]
+    fn a_kind_of_another_owner_type_panics() {
+        let mut deadlines = Deadlines::<TestKind>::default();
+        deadlines.register(TestOwner::Client(1), TestKind::Lock, order(1), Instant::now());
+    }
+
+    fn dispatch_due_turn(
+        deadlines: &mut Deadlines<TestKind>,
+        now: Instant,
+        budget: usize,
+        mut dispatch: impl FnMut(&mut Deadlines<TestKind>, DueDeadline<TestKind>),
+    ) -> usize {
+        let revision_cutoff = deadlines.revision_cutoff();
+        let mut dispatched = 0;
+        while dispatched < budget {
+            let Some(due) = deadlines.pop_due(now, revision_cutoff) else {
+                break;
+            };
+            dispatch(deadlines, due);
+            dispatched += 1;
+        }
+        dispatched
+    }
+
+    #[test]
+    fn the_first_registration_takes_revision_one_and_its_dispatch_order() {
+        let now = Instant::now();
+        let owner = TestOwner::Client(1);
+        let mut deadlines = Deadlines::<TestKind>::default();
+        assert_eq!(deadlines.next_due(), None);
+
+        let revision = deadlines.register(owner, TestKind::KeyRepeat, order(1), now);
+        assert_eq!(revision.get(), 1);
+        assert_eq!(
+            deadlines
+                .records
+                .iter()
+                .find(|record| record.owner == owner && record.kind == TestKind::KeyRepeat)
+                .expect("successful registration left no record")
+                .dispatch_order,
+            order(1)
+        );
+    }
+
+    #[test]
+    fn existing_reset_is_allocation_free_and_keeps_dispatch_order() {
+        let now = Instant::now();
+        let owner = TestOwner::Client(1);
+        let mut deadlines = Deadlines::<TestKind>::default();
+        let first = deadlines.register(owner, TestKind::Status, order(7), now + Duration::from_secs(20));
+        let first_record = *deadlines
+            .records
+            .iter()
+            .find(|record| record.owner == owner && record.kind == TestKind::Status)
+            .expect("initial record disappeared");
+
+        let reset = deadlines.register(owner, TestKind::Status, order(7), now + Duration::from_secs(5));
+        let reset_record = deadlines
+            .records
+            .iter()
+            .find(|record| record.owner == owner && record.kind == TestKind::Status)
+            .expect("reset removed the record");
+        assert_eq!(reset.get(), first.get() + 1);
+        assert_eq!(reset_record.dispatch_order, first_record.dispatch_order);
+        assert_eq!(deadlines.next_due(), Some(now + Duration::from_secs(5)));
+
+        assert_eq!(
+            deadlines
+                .records
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn cancel_and_owner_destruction_remove_immediately_without_allocating() {
+        let now = Instant::now();
+        let owner = TestOwner::Client(1);
+        let survivor = TestOwner::Client(2);
+        let mut deadlines = Deadlines::<TestKind>::default();
+        for (target, kind, dispatch_order, delay) in [
+            (owner, TestKind::KeyRepeat, order(1), 1),
+            (owner, TestKind::Status, order(2), 2),
+            (survivor, TestKind::Message, order(3), 3),
+        ] {
+            deadlines.register(target, kind, dispatch_order, now + Duration::from_secs(delay));
+        }
+
+        assert!(deadlines.cancel(owner, TestKind::KeyRepeat));
+        assert_eq!(deadlines.remove_owner(owner), 1);
+        assert_eq!(
+            deadlines
+                .records
+                .len(),
+            1
+        );
+        assert!(
+            deadlines
+                .records
+                .iter()
+                .find(|record| record.owner == survivor && record.kind == TestKind::Message)
+                .is_some()
+        );
+        assert_eq!(deadlines.next_due(), Some(now + Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn next_due_tracks_the_earliest_record_after_reset_and_cancel() {
+        let start = Instant::now();
+        let later = TestOwner::Client(1);
+        let earlier = TestOwner::Client(2);
+        let mut deadlines = Deadlines::<TestKind>::default();
+        deadlines.register(later, TestKind::Message, order(2), start + Duration::from_secs(20));
+        deadlines.register(earlier, TestKind::Message, order(1), start + Duration::from_secs(5));
+        assert_eq!(deadlines.next_due(), Some(start + Duration::from_secs(5)));
+
+        deadlines.register(later, TestKind::Message, order(2), start + Duration::from_secs(1));
+        assert_eq!(deadlines.next_due(), Some(start + Duration::from_secs(1)));
+        assert!(deadlines.cancel(later, TestKind::Message));
+        assert_eq!(deadlines.next_due(), Some(start + Duration::from_secs(5)));
+        assert!(deadlines.cancel(earlier, TestKind::Message));
+        assert_eq!(deadlines.next_due(), None);
+    }
+
+    #[test]
+    fn due_dispatch_is_bounded_and_uses_deadline_then_owner_order() {
+        let now = Instant::now();
+        let later_first = TestOwner::Client(1);
+        let earlier = TestOwner::Client(2);
+        let later_second = TestOwner::Client(3);
+        let mut deadlines = Deadlines::<TestKind>::default();
+        for (owner, dispatch_order, delay) in
+            [(later_first, order(2), 20), (earlier, order(3), 10), (later_second, order(1), 20)]
+        {
+            deadlines.register(owner, TestKind::Message, dispatch_order, now + Duration::from_secs(delay));
+        }
+
+        let mut first_turn = Vec::new();
+        assert_eq!(
+            dispatch_due_turn(&mut deadlines, now + Duration::from_secs(20), 2, |_, due| {
+                first_turn.push((
+                    due.owner,
+                    due.revision
+                        .get(),
+                ));
+            },),
+            2
+        );
+        assert_eq!(first_turn, [(earlier, 2), (later_second, 3)]);
+        assert_eq!(
+            deadlines
+                .records
+                .len(),
+            1
+        );
+        assert_eq!(deadlines.next_due(), Some(now + Duration::from_secs(20)));
+
+        let mut second_turn = Vec::new();
+        assert_eq!(
+            dispatch_due_turn(&mut deadlines, now + Duration::from_secs(20), 1, |_, due| {
+                second_turn.push(due.owner);
+            },),
+            1
+        );
+        assert_eq!(second_turn, [later_first]);
+        assert!(
+            deadlines
+                .records
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn cancel_and_rearm_preserve_owner_assigned_order() {
+        let now = Instant::now();
+        let first = TestOwner::Client(1);
+        let second = TestOwner::Client(2);
+        let mut deadlines = Deadlines::<TestKind>::default();
+        deadlines.register(first, TestKind::Message, order(1), now);
+        deadlines.register(second, TestKind::Message, order(2), now);
+
+        assert!(deadlines.cancel(first, TestKind::Message));
+        deadlines.register(first, TestKind::Message, order(1), now);
+
+        let mut dispatched = Vec::new();
+        assert_eq!(dispatch_due_turn(&mut deadlines, now, 2, |_, due| dispatched.push(due.owner)), 2);
+        assert_eq!(dispatched, [first, second]);
+    }
+
+    #[test]
+    fn dispatch_can_cancel_another_due_owner_before_its_callback() {
+        let now = Instant::now();
+        let first = TestOwner::Client(1);
+        let cancelled = TestOwner::Client(2);
+        let survivor = TestOwner::Client(3);
+        let mut deadlines = Deadlines::<TestKind>::default();
+        for (owner, dispatch_order) in [(first, order(1)), (cancelled, order(2)), (survivor, order(3))] {
+            deadlines.register(owner, TestKind::Message, dispatch_order, now);
+        }
+
+        let mut dispatched = Vec::new();
+        assert_eq!(
+            dispatch_due_turn(&mut deadlines, now, 3, |deadlines, due| {
+                dispatched.push(due.owner);
+                if due.owner == first {
+                    assert!(deadlines.cancel(cancelled, TestKind::Message));
+                }
+            }),
+            2
+        );
+        assert_eq!(dispatched, [first, survivor]);
+        assert!(
+            deadlines
+                .records
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn callback_rearm_preserves_owner_assigned_order() {
+        let now = Instant::now();
+        let first = TestOwner::Client(1);
+        let second = TestOwner::Client(2);
+        let mut deadlines = Deadlines::<TestKind>::default();
+        deadlines.register(first, TestKind::Message, order(1), now);
+        deadlines.register(second, TestKind::Message, order(2), now);
+
+        let mut first_turn = Vec::new();
+        assert_eq!(
+            dispatch_due_turn(&mut deadlines, now, 1, |deadlines, due| {
+                first_turn.push(due.owner);
+                deadlines.register(first, TestKind::Message, order(1), now);
+            }),
+            1
+        );
+        assert_eq!(first_turn, [first]);
+
+        let mut second_turn = Vec::new();
+        assert_eq!(dispatch_due_turn(&mut deadlines, now, 2, |_, due| second_turn.push(due.owner)), 2);
+        assert_eq!(second_turn, [first, second]);
+    }
+
+    #[test]
+    fn rearm_during_dispatch_is_deferred_to_the_next_bounded_turn() {
+        let now = Instant::now();
+        let mut deadlines = Deadlines::<TestKind>::default();
+        deadlines.register(TestOwner::Role, TestKind::Tidy, order(1), now);
+        deadlines.register(TestOwner::Role, TestKind::Redraw, order(2), now);
+
+        let mut first_turn = Vec::new();
+        assert_eq!(
+            dispatch_due_turn(&mut deadlines, now, 8, |deadlines, due| {
+                first_turn.push(due.kind);
+                if due.kind == TestKind::Tidy {
+                    deadlines.register(TestOwner::Role, TestKind::Redraw, order(2), now);
+                }
+            }),
+            1
+        );
+        assert_eq!(first_turn, [TestKind::Tidy]);
+        assert_eq!(
+            deadlines
+                .records
+                .len(),
+            1
+        );
+
+        let mut second_turn = Vec::new();
+        assert_eq!(dispatch_due_turn(&mut deadlines, now, 8, |_, due| second_turn.push(due.kind)), 1);
+        assert_eq!(second_turn, [TestKind::Redraw]);
+        assert!(
+            deadlines
+                .records
+                .is_empty()
+        );
+    }
+}

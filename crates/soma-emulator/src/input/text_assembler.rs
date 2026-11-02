@@ -1,7 +1,7 @@
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::cell::Cell;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::text_diagnostics::Utf8CharExt;
+use soma_cell::attributes::CellAttributes;
+use soma_cell::cell::Cell;
+use soma_log::log_bytes::LogBytes;
+use soma_log::text_diagnostics::Utf8CharExt;
 use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
 
 use super::parser::input_cell::InputCell;
@@ -73,7 +73,7 @@ impl TextAssembler {
             _ => {}
         }
         self.started = false;
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "input_top_bit_set {} '{}' (width {})",
             pending.len(),
             LogBytes::new(pending.as_bytes()),

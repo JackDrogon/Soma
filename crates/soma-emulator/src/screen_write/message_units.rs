@@ -1,5 +1,5 @@
-use soma_kernel::error::bytes::{ByteWriter, build_bytes};
-use soma_platform::text_diagnostics::Utf8CharExt;
+use soma_error::error::bytes::{ByteWriter, build_bytes};
+use soma_log::text_diagnostics::Utf8CharExt;
 use soma_text::c_string::c_string_bytes;
 use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
 use soma_text::width::width_table::WidthTable;
@@ -108,9 +108,9 @@ mod tests {
     //! Message bytes are checked against real grid cells, including truncation,
     //! width, combining characters and the caller's cell attributes.
 
-    use soma_kernel::attributes::CellAttributes;
-    use soma_kernel::cell::GRID_DEFAULT_CELL;
-    use soma_kernel::colour::colour::{AnsiColour, Colour};
+    use soma_cell::attributes::CellAttributes;
+    use soma_cell::cell::GRID_DEFAULT_CELL;
+    use soma_colour::colour::{AnsiColour, Colour};
 
     use super::*;
     use crate::test_fixtures::fixture::EmulatorFixture;

@@ -1,3 +1,9 @@
+use soma_cell::attributes::CellAttributes;
+use soma_cell::border::PaneBorderLines;
+use soma_cell::cell::Cell;
+use soma_cell::geometry::{Point, Rect};
+use soma_client::client_flags::ClientFlags;
+use soma_config::option_choices::BORDER_COLOUR_INDICATOR;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::screen::screen::{Screen, ScreenMode};
 use soma_emulator::screen_output::CellStyle;
@@ -8,13 +14,9 @@ use soma_emulator::screen_write::synchronized_output::screen_write_stop_sync;
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::pane_styles::PaneStyles;
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::border::PaneBorderLines;
-use soma_kernel::cell::Cell;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::geometry::{Point, Rect};
-use soma_kernel::model_key::{ClientKey, PaneKey, WindowKey};
-use soma_kernel::option_choices::BORDER_COLOUR_INDICATOR;
+use soma_id::model_key::{ClientKey, PaneKey, WindowKey};
+use soma_log::log_bytes::LogBytes;
+use soma_log::logger::log_get_level;
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::window;
 use soma_mux::window::appearance::{PaneStatus, ScrollbarPosition};
@@ -22,8 +24,6 @@ use soma_mux::window::layout_types::LayoutCellKind;
 use soma_mux::window::pane::Pane;
 use soma_mux::window::panes::Panes;
 use soma_mux::window::window::Window;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log::logger::log_get_level;
 use soma_text::utf8::utf8_char::Utf8Char;
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
 use soma_tty::term::TtyCode;
@@ -482,7 +482,7 @@ impl RedrawBuildContext {
     /// Initialization portion of `redraw_build_cells()`; an overflowing cell count is fatal.
     fn new(viewport: SceneViewport, ind: i32) -> Self {
         let Some(count) = (viewport.sx as usize).checked_mul(viewport.sy as usize) else {
-            soma_platform::fatalx!("redraw_build_cells: too many cells");
+            soma_log::fatalx!("redraw_build_cells: too many cells");
         };
         let mut context = Self {
             viewport,
@@ -1850,7 +1850,7 @@ impl<'a> RedrawContext<'a> {
                 &context,
             );
             prompt.draw(
-                &soma_format::draw::drawing::FormatDrawInputs {
+                &crate::format_draw::FormatDrawInputs {
                     style_links: ui
                         .formats()
                         .style_links(),
@@ -2185,7 +2185,7 @@ impl<'a> ScreenRedraw<'a> {
         // Step 3: coalesce only adjacent compatible cells, preserving row/bucket emission order.
         context.join_scene_rows(scene.lines_mut());
         clients.with_clients(|clients| {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "{}: finished building @{} scene",
                 LogBytes::new(
                     clients
@@ -2216,7 +2216,7 @@ impl<'a> ScreenRedraw<'a> {
         let mut context = RedrawBuildContext::new(window.viewport, ind);
         ui.clients()
             .with_clients(|clients| {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "{}: building @{} scene ({}x{} {},{}; generation {})",
                     LogBytes::new(
                         clients
@@ -2421,7 +2421,7 @@ impl<'a> ScreenRedraw<'a> {
         if let Some(reason) = reason {
             ui.clients()
                 .with_registry_and_clients(|models, clients| {
-                    soma_platform::log_debug!(
+                    soma_log::log_debug!(
                         "{}: @{} scene invalid: {}",
                         LogBytes::new(
                             clients
@@ -2607,14 +2607,14 @@ impl<'a> ScreenRedraw<'a> {
                 });
             if let Some(flags) = flags {
                 let redraw_flags = flags.log_labels();
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "{}: starting @{} redraw ({})",
                     LogBytes::new(&client_name),
                     window_id,
                     LogBytes::new(&redraw_flags)
                 );
             } else {
-                soma_platform::log_debug!("{}: finished @{} redraw", LogBytes::new(&client_name), window_id);
+                soma_log::log_debug!("{}: finished @{} redraw", LogBytes::new(&client_name), window_id);
             }
         }
     }
@@ -2647,7 +2647,7 @@ impl<'a> ScreenRedraw<'a> {
                         .with_writer(|borrow| {
                             menu.update(
                                 borrow,
-                                &soma_format::draw::drawing::FormatDrawInputs {
+                                &crate::format_draw::FormatDrawInputs {
                                     style_links: self
                                         .ui
                                         .formats()
@@ -3068,7 +3068,7 @@ impl<'a> ScreenRedraw<'a> {
 /// Test hooks other crates' tests use as well: scene building, the full draw and slider geometry are private steps.
 #[cfg(test)]
 pub mod test_hooks {
-    use soma_kernel::model_key::ClientKey;
+    use soma_id::model_key::ClientKey;
 
     use super::{DrawFlags, RedrawContext, RedrawScrollbarCell, RedrawSpanKind, ScreenRedraw};
     use crate::redraw::scene::RedrawScene;
@@ -3128,8 +3128,8 @@ mod tests {
 
     #[test]
     fn screen_redraw_preserves_sync_mode_content_reset_order() {
+        use soma_cell::cell::GRID_DEFAULT_CELL;
         use soma_emulator::screen_write::writer_screen::WriterScreen;
-        use soma_kernel::cell::GRID_DEFAULT_CELL;
 
         use crate::test_fixtures::empty_term;
 

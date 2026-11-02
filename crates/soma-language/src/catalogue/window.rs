@@ -1,9 +1,8 @@
-use soma_kernel::target::{FindFlags, TargetKind};
-
 use super::usage::{CMD_TARGET_SESSION_USAGE, CMD_TARGET_WINDOW_USAGE};
 use crate::argument_parse_spec::ArgumentParseSpec;
 use crate::command_id::CommandId;
 use crate::command_spec::{CmdEntryFlags, CommandSpec, CommandTargetSpec};
+use crate::target::{FindFlags, TargetKind};
 
 /// Defines `find-window` with a target pane for presenting results and one search string.
 pub static CMD_FIND_WINDOW_ENTRY: CommandSpec = CommandSpec {

@@ -1,6 +1,6 @@
 use std::mem;
 
-use soma_kernel::model_key::{SessionGroupKey, SessionKey, WinLinkKey};
+use soma_id::model_key::{SessionGroupKey, SessionKey, WinLinkKey};
 use soma_text::c_string::c_string_bytes;
 
 use super::session_group::SessionGroup;

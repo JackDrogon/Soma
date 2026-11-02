@@ -5,11 +5,11 @@ use jiff::Timestamp;
 use rustix::termios::Termios;
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::options::option_store::OptionStore;
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::model_key::{SessionKey, WinLinkKey};
-use soma_kernel::mux_id::SessionId;
-use soma_runtime::deadlines::DeadlineDispatchOrder;
+use soma_environ::environment::Environment;
+use soma_id::model_key::{SessionKey, WinLinkKey};
+use soma_id::mux_id::SessionId;
 use soma_text::c_string::c_string_bytes;
+use soma_timer::deadlines::DeadlineDispatchOrder;
 
 use super::sessions::SessionInit;
 use crate::window::links::{WinLinkMap, WinLinkStack};
@@ -341,7 +341,7 @@ impl Session {
     /// Negative indexes are an internal error, not automatic-allocation requests.
     pub fn winlink_at_index(&self, index: i32) -> Option<WinLinkKey> {
         if index < 0 {
-            soma_platform::fatalx!("bad index");
+            soma_log::fatalx!("bad index");
         }
         self.windows()
             .get(&index)
@@ -370,7 +370,7 @@ impl Session {
 /// Test hooks other crates' tests use as well, so they sit outside `mod tests`; nothing here is widened for them.
 #[cfg(test)]
 pub mod test_hooks {
-    use soma_runtime::deadlines::DeadlineDispatchOrder;
+    use soma_timer::deadlines::DeadlineDispatchOrder;
 
     use super::{Session, SessionFlags};
 

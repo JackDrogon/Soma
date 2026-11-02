@@ -2,9 +2,9 @@ use soma_command::command_borrow::CommandBorrow;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::keys::{UnencodableKey, input_key_pane};
 use soma_emulator::screen::screen::{Screen, ScreenMode};
-use soma_kernel::key::key::{Key, KeyType};
-use soma_kernel::model_key::{ClientKey, PaneKey};
-use soma_kernel::mouse::MouseEvent;
+use soma_id::model_key::{ClientKey, PaneKey};
+use soma_key::key::{Key, KeyType};
+use soma_key::mouse::MouseEvent;
 use soma_mux::window::panes::Panes;
 use soma_ui::mode::descriptor::ModeKeyArgs;
 use soma_ui::mode::modes::Modes;
@@ -197,7 +197,7 @@ mod tests {
     fn synchronized_paste_skips_a_peer_in_a_mode() {
         use std::fs;
 
-        use soma_kernel::key::key::Key;
+        use soma_key::key::Key;
         use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
         use soma_server::pane_mode;
         use soma_test_harness::local_runtime;
@@ -260,7 +260,7 @@ mod tests {
     fn paste_is_dropped_while_a_mode_is_active() {
         use std::fs;
 
-        use soma_kernel::key::key::Key;
+        use soma_key::key::Key;
         use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
         use soma_server::pane_mode;
         use soma_test_harness::local_runtime;
@@ -316,9 +316,9 @@ mod tests {
     }
 
     mod key_routing {
+        use soma_cell::geometry::Size;
         use soma_emulator::keys::UnencodableKey;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::key::key::Key;
+        use soma_key::key::Key;
         use soma_mux::window::flags::PaneFlags;
 
         use super::super::{PaneKeyInput, send_key};

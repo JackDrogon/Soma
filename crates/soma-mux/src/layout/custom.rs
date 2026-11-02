@@ -10,12 +10,12 @@ use std::collections::BTreeMap;
 use std::{cmp, error, fmt, mem, result};
 
 use bstr::BString;
-use soma_kernel::error::bytes::{ByteWriter, build_bytes};
-use soma_kernel::error::{MuxError, Result};
-use soma_kernel::model_key::{LayoutNodeKey, PaneKey, WindowKey};
-use soma_kernel::pane_id::PaneId;
-use soma_platform::json;
-use soma_platform::json::node::Node;
+use soma_error::error::bytes::{ByteWriter, build_bytes};
+use soma_error::error::{MuxError, Result};
+use soma_id::model_key::{LayoutNodeKey, PaneKey, WindowKey};
+use soma_id::pane_id::PaneId;
+use soma_json::node::Node;
+use soma_json::parser;
 use soma_text::c_string::c_string_bytes;
 use soma_text::utf8::bytes::is_c_space;
 
@@ -1126,7 +1126,7 @@ impl<'a> LayoutParseContext<'a> {
             }
             self.version = 1;
         } else {
-            let json = json::parser::parse(input)?;
+            let json = parser::parse(input)?;
             self.construct_json(&json)?;
             if self.version != 2 {
                 return Err(MuxError::LayoutVersionMismatch.into());
@@ -1596,7 +1596,7 @@ mod tests {
     mod layout_parse_context {
         use std::collections::BTreeMap;
 
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
         use soma_slots::key::Key;
 
         use super::super::{
@@ -1817,7 +1817,7 @@ mod tests {
                 let mut tree = LayoutTree::default();
                 let applied = tree.create(None);
                 tree.set_size(applied, 80, 24, 0, 0);
-                let node = super::super::json::parser::parse(input).unwrap();
+                let node = super::super::parser::parse(input).unwrap();
                 let mut context = LayoutParseContext::new(&mut tree);
                 let error = context
                     .construct_json_cell(&node, None)
@@ -1866,7 +1866,7 @@ mod tests {
                 assert!(tree.is_floating(root));
             }
             let node =
-                super::super::json::parser::parse(br#"{"t":"p","w":1,"h":1,"x":0,"y":0,"i":0,"a":true,"z":-1}"#)
+                super::super::parser::parse(br#"{"t":"p","w":1,"h":1,"x":0,"y":0,"i":0,"a":true,"z":-1}"#)
                     .unwrap();
             let mut tree = LayoutTree::default();
             let mut context = LayoutParseContext::new(&mut tree);

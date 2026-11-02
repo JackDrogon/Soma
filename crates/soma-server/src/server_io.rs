@@ -1,9 +1,11 @@
+use rustix::termios::Winsize;
+use soma_child::shell_spawn::ShellCommand;
 use soma_client::file::file_transport::FileEventSender;
-use soma_kernel::identity::JobId;
-use soma_kernel::model_key::ClientKey;
-use soma_process::job::{JobNotifications, JobReleased};
-use soma_process::job_launch::{JobLaunch, JobSpec, admit_launch};
-use soma_process::process_io::ProcessIo;
+use soma_id::identity::JobId;
+use soma_id::model_key::ClientKey;
+use soma_job::job::{JobFlags, JobNotifications};
+use soma_job::job_io::JobIo;
+use soma_job::job_launch::{JobLaunch, admit_launch};
 use soma_runtime::flow::core_flow_state::IoTaskExit;
 use soma_runtime::flow::data_entry_sender::DataEntrySender;
 use soma_runtime::io_context::IoContext;
@@ -15,11 +17,12 @@ use tokio::task::JoinSet;
 
 use super::server_borrow::ServerBorrow;
 use crate::job_launch;
+use crate::job_launch::JobSpec;
 use crate::tty_lifecycle::{TtyLifecycle, TtyStopStep};
 
 /// Borrows process I/O and server event routes for synchronous server orchestration.
 pub struct ServerIo<'a> {
-    process_io: ProcessIo<'a>,
+    process_io: JobIo<'a>,
     tty_events: &'a TtyEventSender,
     file_events: &'a FileEventSender,
 }
@@ -50,11 +53,7 @@ impl TtyTask {
 
 impl<'a> ServerIo<'a> {
     /// Assembles server routes around their process block without cloning or retaining a root.
-    pub fn new(
-        process_io: ProcessIo<'a>,
-        tty_events: &'a TtyEventSender,
-        file_events: &'a FileEventSender,
-    ) -> Self {
+    pub fn new(process_io: JobIo<'a>, tty_events: &'a TtyEventSender, file_events: &'a FileEventSender) -> Self {
         Self {
             process_io,
             tty_events,
@@ -63,7 +62,7 @@ impl<'a> ServerIo<'a> {
     }
 
     /// Borrows process facilities for a narrower operation.
-    pub fn process_io(&mut self) -> &mut ProcessIo<'a> {
+    pub fn process_io(&mut self) -> &mut JobIo<'a> {
         &mut self.process_io
     }
 
@@ -125,40 +124,54 @@ impl<'a> ServerIo<'a> {
         }
     }
 
-    /// Rejects shutdown launches before server preparation reads environment, shell or home.
+    /// Starts a shell job; `None` covers shutdown and every startup failure, which callers report as not started.
+    /// Shutdown is rejected before server preparation reads environment, shell or home.
     pub fn run_job(
         &mut self,
         server: ServerBorrow<'_>,
         spec: JobSpec<'_>,
         notifications: JobNotifications,
-    ) -> Result<JobId, JobReleased> {
+    ) -> Option<JobId> {
         // Step 1: shutdown admission precedes all server fact sampling.
         let permit = admit_launch(
             self.process_io
                 .jobs(),
-            spec.owner,
-        )
-        .map_err(|failure| failure.released)?;
+        )?;
+        // Step 2: resolve what the child runs; the facts stay borrowed until fork has copied them.
         let facts = job_launch::snapshot(server, &spec);
-        let input = JobLaunch::new(spec.command, spec.cwd, facts, spec.flags, spec.size);
-        // Step 2: callers report only JobNotStarted; startup OS errors remain unreported separately.
-        match self
-            .process_io
+        let input = JobLaunch {
+            shell: ShellCommand {
+                command: spec.command,
+                shell: &facts.shell,
+                cwd: spec.cwd,
+                home: facts
+                    .home
+                    .as_ref()
+                    .map(|home| home.as_slice()),
+                environment: &facts.environment,
+                set_shell: spec
+                    .flags
+                    .contains(JobFlags::DEFAULTSHELL),
+            },
+            flags: spec.flags,
+            size: Winsize {
+                ws_row: spec
+                    .size
+                    .height as u16,
+                ws_col: spec
+                    .size
+                    .width as u16,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        };
+        self.process_io
             .launch_job(permit, input, notifications)
-        {
-            Ok(job) => Ok(job),
-            Err(failure) => {
-                drop(failure.error);
-                Err(failure.released)
-            }
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use soma_process::job::JobFlags;
-    use soma_process::job_launch::JobCommand;
     use soma_test_harness::local_runtime::run_local;
 
     use super::*;
@@ -167,7 +180,7 @@ mod tests {
     /// Given a closing registry, launch admission rejects the request before borrowing snapshot state.
     #[test]
     fn closing_guard_precedes_snapshot_reads() {
-        use soma_process::job_registry;
+        use soma_job::job_registry;
         run_local(|| async {
             let fixture = S::ServerFixture::new();
             let mut io = S::ServerIoFixture::new();
@@ -190,11 +203,11 @@ mod tests {
                 let spec = JobSpec {
                     flags: JobFlags::DEFAULTSHELL,
                     cwd: Some(b"/"),
-                    ..JobSpec::new(JobCommand::Shell(b"exit 0"))
+                    ..JobSpec::new(b"exit 0")
                 };
                 assert!(
                     io.run_job(fixture.borrow(), spec, JobNotifications::default())
-                        .is_err()
+                        .is_none()
                 );
             }
         })
@@ -206,8 +219,8 @@ mod tests {
 
         use bstr::BString;
         use rustix::io::{Errno, read};
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::model_key::ClientKey;
+        use soma_client::client_flags::ClientFlags;
+        use soma_id::model_key::ClientKey;
         use soma_platform::pty::open_pty;
         use soma_runtime::flow::core_flow_state::IoTaskExit;
         use soma_runtime::io_resources::io_resources::IoTaskKind;
@@ -361,9 +374,6 @@ mod tests {
             let runtime = runtime_startup::build_current_thread().unwrap();
             runtime.block_on(LocalSet::new().run_until(async {
                 let (mut io, core, key, master) = opened_terminal();
-                let mux = core
-                    .borrow()
-                    .mux();
                 let clients = core
                     .borrow()
                     .clients();
@@ -389,22 +399,22 @@ mod tests {
                         .unwrap();
                     if intent == QuiesceIntent::Close {
                         tty.request_close(
-                            mux.deadlines(),
+                            clients.tty_timers(),
                             clients
                                 .tty()
                                 .tparm_variables(),
                             false,
-                            ClientFlags::empty(),
+                            false,
                             true,
                         );
                     } else {
                         tty.stop(
-                            mux.deadlines(),
+                            clients.tty_timers(),
                             clients
                                 .tty()
                                 .tparm_variables(),
                             false,
-                            ClientFlags::empty(),
+                            false,
                         );
                     }
                     (fd, term, resource, source)
@@ -516,12 +526,12 @@ mod tests {
                             .unwrap()
                             .tty_mut();
                         tty.request_close(
-                            mux.deadlines(),
+                            clients.tty_timers(),
                             clients
                                 .tty()
                                 .tparm_variables(),
                             false,
-                            ClientFlags::empty(),
+                            false,
                             true,
                         );
                     });

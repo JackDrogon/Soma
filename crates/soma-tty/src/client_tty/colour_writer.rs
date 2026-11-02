@@ -1,4 +1,4 @@
-use soma_kernel::cell::Cell;
+use soma_cell::cell::Cell;
 
 use crate::term::TtyCode;
 

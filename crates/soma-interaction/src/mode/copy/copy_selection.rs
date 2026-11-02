@@ -1,13 +1,12 @@
 use bstr::{BStr, ByteSlice};
+use soma_cell::geometry::Point;
 use soma_command::command_borrow::CommandBorrow;
+use soma_config::option_choices::ModeKeys;
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_emulator::grid::grid_reader::GridReader;
-use soma_emulator::grid::line::LineFlags;
-use soma_kernel::geometry::Point;
-use soma_kernel::model_key::{ClientKey, PaneKey};
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::option_choices::ModeKeys;
+use soma_grid::grid_reader::GridReader;
+use soma_grid::line::LineFlags;
+use soma_id::model_key::{ClientKey, PaneKey};
+use soma_key::mouse::MouseEvent;
 use soma_tty::client_tty::tty::DragAction;
 use soma_ui::mode::copy::copy_cursor::window_copy_update_cursor_ctx;
 use soma_ui::mode::copy::copy_mode_state::CopyModeState;
@@ -21,6 +20,7 @@ use soma_ui::mode::id::ModeId;
 use soma_ui::mode::kind::ModeKind;
 use soma_ui::mode::mode_ctx::ModeCtx;
 use soma_ui::mode::modes::Modes;
+use soma_ui::ui_timer::UiTimer;
 
 use super::commands::{CopyCommandAction, window_copy_dispatch};
 use super::copy_command_context::CopyCommandContext;
@@ -48,7 +48,7 @@ pub(super) fn window_copy_handle_drag_deadline(command: CommandBorrow<'_>, conte
         )
     };
     if let Some(upward) = direction {
-        window_copy_arm_deadline_ctx(context, DeadlineKind::CopyDrag);
+        window_copy_arm_deadline_ctx(context, UiTimer::CopyDrag);
         window_copy_cursor_vertical(command, context, upward, true);
     }
 }
@@ -611,8 +611,10 @@ fn window_copy_drag_update_for_pane(command: CommandBorrow<'_>, pane: PaneKey, m
     let Some((mode, position)) = target else {
         return;
     };
-    mux.deadlines()
-        .disarm(mode.deadline_owner(), DeadlineKind::CopyDrag);
+    command
+        .ui()
+        .timers()
+        .disarm(mode.deadline_owner(), UiTimer::CopyDrag);
     let Some((column, row)) = position else {
         return;
     };
@@ -667,15 +669,17 @@ pub(crate) fn window_copy_drag_release(command: CommandBorrow<'_>, _client: Clie
             .selection_mut()
             .mode_mut()
             .dragging = CopyCursorDrag::None;
-        mux.deadlines()
-            .disarm(mode.deadline_owner(), DeadlineKind::CopyDrag);
+        command
+            .ui()
+            .timers()
+            .disarm(mode.deadline_owner(), UiTimer::CopyDrag);
     });
 }
 
 #[cfg(test)]
 mod tests {
     mod mouse_mode_target {
-        use soma_kernel::pane_id::PaneId;
+        use soma_id::pane_id::PaneId;
         use soma_language::args::Args;
         use soma_ui::mode::copy::mode::{WINDOW_COPY_MODE, WINDOW_VIEW_MODE};
 

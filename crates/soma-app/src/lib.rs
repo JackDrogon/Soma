@@ -16,6 +16,7 @@ pub(crate) mod core_owner;
 pub(crate) mod driver;
 pub(crate) mod endpoint_owner;
 pub(crate) mod resource_census;
+pub(crate) mod role_timers;
 
 pub mod entry;
 mod pane_ui;

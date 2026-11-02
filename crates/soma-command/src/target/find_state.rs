@@ -4,7 +4,7 @@
 
 use soma_config::options::option_owner::OptionOwner;
 use soma_mux::window::window::Direction;
-use soma_platform::fnmatch;
+use soma_text::fnmatch;
 
 use super::syntax::{client_target_name, relative_count, target_index};
 
@@ -31,23 +31,24 @@ enum PartsLookup<'a> {
 use bstr::{BString, ByteSlice};
 use soma_client::client_registry::ClientRegistry;
 use soma_client::client_targets::ClientTargets;
-use soma_kernel::error::{CommandError, Error, Result, TargetObject};
-use soma_kernel::log_key::LogKey;
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::target::{FindFlags, ResolvedTarget, TargetKind};
+use soma_error::error::{CommandError, Error, Result, TargetObject};
+use soma_id::log_key::LogKey;
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::queue_item::QueueItemId;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::mouse::MouseEvent;
+use soma_language::target::{FindFlags, TargetKind};
+use soma_log::log_bytes::LogBytes;
+use soma_log::{fatalx, log_debug};
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::options::option_views::OptionViews;
+use soma_mux::pane_companions::PaneCompanions;
 use soma_mux::session::session::Session;
 use soma_mux::target_navigator::SessionChoice;
 use soma_mux::window::pane::Pane;
 use soma_mux::window::win_link::WinLink;
 use soma_mux::window::window::Window;
 use soma_mux::window::windows::Windows;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::{fatalx, log_debug};
-use soma_process::pane::pane_process_registry::PaneProcessRegistry;
 use soma_text::c_string::c_string_bytes;
 
 use super::target_finder::TargetFinder;
@@ -434,7 +435,7 @@ impl FindState {
     pub(crate) fn fill_from_client(
         &mut self,
         models: &ModelRegistry,
-        processes: &PaneProcessRegistry,
+        processes: PaneCompanions<'_>,
         clients: &ClientRegistry,
         client: Option<ClientKey>,
         flags: FindFlags,
@@ -1752,9 +1753,9 @@ mod tests {
     }
 
     mod lookup {
-        use soma_kernel::error::{Code, CommandError};
-        use soma_kernel::geometry::{Point, Size};
-        use soma_kernel::target::ResolvedTarget;
+        use soma_cell::geometry::{Point, Size};
+        use soma_error::error::{Code, CommandError};
+        use soma_id::resolved_target::ResolvedTarget;
         use soma_server::layout_fix::resize_pane;
 
         use super::super::{FindFlags, FindState, TargetFinder};
@@ -2674,7 +2675,7 @@ mod tests {
 
     mod errors {
         use soma_config::options;
-        use soma_kernel::error::{Code, Message};
+        use soma_error::error::{Code, Message};
 
         use super::*;
         use crate::queue::queues::cmdq_next;
@@ -3136,7 +3137,7 @@ mod tests {
     }
 
     mod copy_snapshots {
-        use soma_kernel::key_event::KeyEvent;
+        use soma_key::key_event::KeyEvent;
         use soma_queue::queue_state::{QueueState, QueueStateFlags};
         use soma_server::session_links;
 

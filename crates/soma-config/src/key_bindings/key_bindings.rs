@@ -4,10 +4,10 @@ use std::fmt;
 use std::rc::Rc;
 
 use bstr::BString;
-use soma_kernel::key::key::Key;
+use soma_key::key::Key;
 use soma_language::cmd_list::{CmdList, CmdListPrint};
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
+use soma_log::log_bytes::LogBytes;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_text::c_string::c_string_bytes;
 
 use super::key_binding::KeyBinding;
@@ -140,7 +140,7 @@ impl KeyBindings {
         table
             .bindings_mut()
             .insert(key, Box::new(binding));
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "key_bindings_add: {} {} = {}",
             AlternateHex(u64::from(key)),
             LogBytes::new(&key.name(characters, true)),
@@ -164,7 +164,7 @@ impl KeyBindings {
             lease.release();
             return;
         };
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "key_bindings_remove: {} {}",
             AlternateHex(u64::from(key)),
             LogBytes::new(&key.name(characters, true)),
@@ -568,9 +568,9 @@ pub(super) mod tests {
     use std::rc::Rc;
 
     use bstr::BStr;
-    use soma_kernel::key::key::KeyModifiers;
-    use soma_kernel::sort::{SortCriteria, SortOrder};
+    use soma_key::key::KeyModifiers;
     use soma_language::cmd_list::CmdList;
+    use soma_sort::sort::{SortCriteria, SortOrder};
 
     use super::*;
     use crate::key_bindings::key_table::{KeyTable, key_binding_order};
@@ -698,7 +698,7 @@ pub(super) mod tests {
 
     #[test]
     fn sorted_bindings_are_owned_and_break_table_ties_by_key() {
-        use soma_kernel::sort::SortOrder;
+        use soma_sort::sort::SortOrder;
         let fixture = BindingFixture::new();
         for key in ['c', 'a', 'b'] {
             fixture.bind(b"sorted", Key::from_char(key), None, false);
@@ -1132,14 +1132,14 @@ pub(super) mod tests {
     mod deep_lists {
         use std::rc::Rc;
 
-        use soma_kernel::error::Message;
-        use soma_kernel::key::key::Key;
+        use soma_error::error::Message;
+        use soma_key::key::Key;
         use soma_language::arg_string::ArgString;
         use soma_language::arg_value::ArgValue;
         use soma_language::catalogue::registration;
         use soma_language::cmd_list::CmdList;
         use soma_language::cmd_parse_flags::CmdParseFlags;
-        use soma_platform::text_diagnostics::LoggedCharacterTable;
+        use soma_log::text_diagnostics::LoggedCharacterTable;
         use soma_test_harness::child_test::run_deep_stack;
 
         use super::KeyBindings;

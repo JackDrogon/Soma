@@ -1,10 +1,10 @@
 use bstr::BString;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::environment::environment_entry_view::EnvironmentEntryView;
-use soma_kernel::error::{CommandError, Error, KernelError, TargetObject};
-use soma_kernel::queue_item::QueueFlow;
+use soma_environ::environment::Environment;
+use soma_environ::environment_entry_view::EnvironmentEntryView;
+use soma_error::error::{CommandError, Error, TargetObject, ValueError};
+use soma_id::queue_item::QueueFlow;
 use soma_language::args::Args;
 use soma_language::command::Command;
 
@@ -105,7 +105,7 @@ fn cmd_show_environment_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> Cmd
     };
     if let Some(name) = name {
         let Some(entry) = environment.find(name) else {
-            let error = Error::from(KernelError::EnvironmentUnknown {
+            let error = Error::from(ValueError::EnvironmentUnknown {
                 name: BString::from(name),
             });
             ctx.report(&error);

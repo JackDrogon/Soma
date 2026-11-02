@@ -2,13 +2,13 @@ use std::fs::File;
 use std::rc::Rc;
 
 use bstr::BString;
-use soma_kernel::error::Result;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::target::ResolvedTarget;
+use soma_error::error::Result;
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::QueueItemId;
+use soma_id::resolved_target::ResolvedTarget;
 use soma_language::cmd_list::CmdList;
 use soma_language::cmd_parse_flags::CmdParseFlags;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_log::log_bytes::LogBytes;
 use soma_queue::queue_item_batch::cmdq_get_command;
 use soma_queue::queue_state::{QueueState, QueueStateFlags};
 use soma_text::c_string::c_string_bytes;
@@ -40,7 +40,7 @@ pub fn load_cfg_from_buffer(
     flags: CmdParseFlags,
 ) -> Result<Option<QueueItemId>> {
     // Step 1: preserve the caller's insertion point and source for parser diagnostics.
-    soma_platform::log_debug!("loading {}", LogBytes::new(c_string_bytes(path)));
+    soma_log::log_debug!("loading {}", LogBytes::new(c_string_bytes(path)));
     let source = ConfigCommandSource {
         path,
         client,
@@ -174,12 +174,12 @@ pub(crate) mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::key::key::Key;
-    use soma_kernel::key_event::KeyEvent;
-    use soma_kernel::queue_item::QueueFlow;
-    use soma_kernel::target::FindFlags;
+    use soma_client::client_flags::ClientFlags;
+    use soma_id::queue_item::QueueFlow;
+    use soma_key::key::Key;
+    use soma_key::key_event::KeyEvent;
     use soma_language::command_id::CommandId;
+    use soma_language::target::FindFlags;
 
     use super::super::startup::load_cfg;
     use super::*;

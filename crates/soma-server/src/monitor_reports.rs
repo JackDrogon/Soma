@@ -1,23 +1,19 @@
 use soma_control::control_subscriptions;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DueDeadline;
 use soma_events::hooks::hook_monitor_state::hooks_monitor_notification;
 use soma_events::monitor::monitor_ref::MonitorRef;
 use soma_events::monitor::monitor_set::MonitorRecipient;
+use soma_events::monitor::monitor_timer::{MonitorDue, MonitorTimer};
 
 use super::server_borrow::ServerBorrow;
 use crate::event_dispatch;
 
 /// Ports `monitor_timer()`'s delivery: process each change before resuming its scan.
-/// Other owners/kinds are ignored; a removed monitor is inert and a live one rearms first.
-pub fn handle_deadline(server: ServerBorrow<'_>, due: DueDeadline) {
+/// A removed monitor is inert and a live one rearms first.
+pub fn handle_deadline(server: ServerBorrow<'_>, due: MonitorDue) {
     let clients = server.clients();
     // Step 1: admit the monitor deadline and sample one server-turn timestamp for this scan.
-    let DeadlineOwner::Monitor(key) = due.owner else {
-        return;
-    };
-    if due.kind != DeadlineKind::MonitorSubscriptions {
+    let key = due.owner;
+    if due.kind != MonitorTimer::Subscriptions {
         return;
     }
     let now = clients
@@ -67,12 +63,11 @@ mod tests {
         use std::time::Duration;
 
         use bstr::BString;
+        use soma_client::client_flags::ClientFlags;
         use soma_control::control_clients::ControlClients;
         use soma_control::control_guard::ControlGuard;
         use soma_events::monitor::subscription::{MonitorSubscription, MonitorTargetKind};
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::model_key::{ClientKey, SessionKey};
-        use tokio::time::Instant;
+        use soma_id::model_key::{ClientKey, SessionKey};
 
         use crate::server_borrow::ServerBorrow;
         use crate::{monitor_reports, test_fixtures as S};
@@ -100,17 +95,17 @@ mod tests {
         }
 
         fn scan_subscriptions(server: ServerBorrow<'_>) {
-            let deadlines = server
-                .mux()
-                .deadlines();
-            let cutoff = deadlines
-                .records()
+            let timers = server
+                .control()
+                .monitors()
+                .timers();
+            let records = timers.records();
+            let cutoff = records
                 .borrow()
                 .revision_cutoff();
-            let due = deadlines
-                .records()
+            let due = records
                 .borrow_mut()
-                .pop_due(Instant::now() + Duration::from_secs(2), cutoff)
+                .pop_due(timers.now() + Duration::from_secs(2), cutoff)
                 .expect("subscription deadline");
             monitor_reports::handle_deadline(server, due);
         }

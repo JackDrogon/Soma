@@ -19,7 +19,7 @@ alias s := spellcheck
 alias pc := pre-commit
 
 # Context crates; each runs its own unit tests in its lib target (docs/test-placement-design.md §5)
-context_unit_tests := "-p soma-kernel -p soma-deadline -p soma-resource-probe -p soma-platform -p soma-buffer -p soma-language -p soma-queue -p soma-parser -p soma-config -p soma-process -p soma-emulator -p soma-mux -p soma-tty -p soma-client -p soma-format -p soma-events -p soma-ui -p soma-control -p soma-server -p soma-command -p soma-interaction -p soma-handlers -p soma-app"
+context_unit_tests := "-p soma-error -p soma-log -p soma-json -p soma-id -p soma-char -p soma-colour -p soma-cell -p soma-key -p soma-environ -p soma-grid -p soma-sort -p soma-resource-probe -p soma-platform -p soma-child -p soma-proc -p soma-buffer -p soma-language -p soma-job -p soma-queue -p soma-parser -p soma-config -p soma-emulator -p soma-pane-process -p soma-pane-io -p soma-mux -p soma-tty -p soma-client -p soma-format -p soma-events -p soma-ui -p soma-control -p soma-server -p soma-command -p soma-interaction -p soma-handlers -p soma-app"
 # Unit tests that also run under the resource-probe cfg (`resource-probe`, `test-list-probe`)
 probe_unit_tests := context_unit_tests + " -p soma-runtime -p soma-tmux-transport -p soma-test-harness"
 
@@ -122,7 +122,7 @@ typecheck *args:
 # docs); their doctests run in `just test` (docs/slots-design.md §2.5)
 [group('quality')]
 doc-check:
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p soma-slots -p soma-tmux-ipc -p soma-runtime -p soma-tmux-transport -p soma-text -p soma-time -p soma-terminfo -p soma-test-harness --features soma-runtime/usdt-probes
+    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p soma-slots -p soma-tmux-ipc -p soma-runtime -p soma-timer -p soma-tmux-transport -p soma-text -p soma-time -p soma-terminfo -p soma-test-harness --features soma-runtime/usdt-probes
 
 # Type-check the libraries, without test code:
 # the fast loop while editing, one line per diagnostic
@@ -309,7 +309,7 @@ test-quick *args:
 # Unit tests only (every crate's lib target), in the default feature set (the sub-agent end gate)
 [group('test')]
 test-lib *args:
-    cargo nextest run --locked {{ context_unit_tests }} -p soma-runtime -p soma-tmux-ipc -p soma-slots -p soma-tmux-transport -p soma-text -p soma-time -p soma-terminfo -p soma-test-harness --lib {{ args }}
+    cargo nextest run --locked {{ context_unit_tests }} -p soma-runtime -p soma-timer -p soma-tmux-ipc -p soma-slots -p soma-tmux-transport -p soma-text -p soma-time -p soma-terminfo -p soma-test-harness --lib {{ args }}
 
 # Every test `just test` runs, one `binary-id name` line each (`--message-format json` and filters pass through);
 # moving tests between crates changes the binary ids only, so a name diff before and after shows what moved

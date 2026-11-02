@@ -1,7 +1,7 @@
 # soma-runtime
 
 Soma 唯一的事件与资源运行时，建在 current-thread Tokio 之上。一个角色（client 或 server）在一个线程上跑一个回合循环，
-本 crate 只提供这个循环要用的原语：资源表、原生 endpoint、流控、定时器表、信号唤醒和字节缓冲。
+本 crate 只提供这个循环要用的原语：资源表、原生 endpoint、流控、信号唤醒和字节缓冲。定时器记录表是纯数据，在 `soma-timer`。
 
 ## 公开接口
 
@@ -13,7 +13,6 @@ Soma 唯一的事件与资源运行时，建在 current-thread Tokio 之上。�
 | `NativeEndpoint`、`EndpointReadyQueue` | 原生双向 endpoint、就绪队列与关闭屏障 |
 | `flow` | 写确认、终止 fence 与传输载荷计量 |
 | `channel::{Sender, bounded}` | 有界 owner channel |
-| `Deadlines<K>`、`DueDeadline<K>`、`TimerKind`、`DeadlineDispatchOrder`、`DeadlineRevision` | 定时器表 |
 | `SignalReceivers`、`BootstrapSignals` | 信号唤醒与 daemon fork 的信号掩码交接 |
 | `TurnClock`、`PendingWork`、`TurnQueue`、`DeferredFrees` | 回合时钟、待处理工作、分批队列与延迟回收 |
 | `buffer::{Buffer, BufferLineEnding}` | 字节缓冲与按 EOL 取行 |

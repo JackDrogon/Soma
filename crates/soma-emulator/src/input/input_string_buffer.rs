@@ -77,7 +77,7 @@ impl InputStringBuffer {
 #[cfg(test)]
 mod tests {
     mod string_bounds {
-        use soma_kernel::input_limit::INPUT_BUF_DEFAULT_SIZE;
+        use soma_config::input_limit::INPUT_BUF_DEFAULT_SIZE;
 
         use super::super::{INPUT_BUF_START, InputStringBuffer};
 

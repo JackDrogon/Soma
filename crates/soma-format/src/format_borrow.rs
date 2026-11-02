@@ -9,19 +9,18 @@ use soma_client::client_registry::ClientRegistry;
 use soma_config::config_globals::ConfigGlobals;
 use soma_config::config_state::ConfigState;
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_state::DeadlineState;
 use soma_emulator::pane_screen_store::PaneScreenStore;
 use soma_emulator::pane_screens::PaneScreens;
 use soma_emulator::screen::screen::Screen;
 use soma_emulator::style_links::StyleHyperlinkStore;
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::pane_mode_facts::PaneModeFacts;
+use soma_id::model_key::PaneKey;
+use soma_job::job_requests::JobRequests;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::options::option_view::OptionView;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
-use soma_process::pane::pane_process_registry::{PaneProcessRecord, PaneProcessRegistry};
-use soma_process::process_state::ProcessState;
+use soma_mux::pane_companions::{PaneCompanion, PaneCompanions};
+use soma_mux::pane_mode_facts::PaneModeFacts;
 use soma_queue::queue_store::QueueStore;
 use soma_runtime::pending_work::PendingWork;
 use soma_slots::companion_slots::CompanionSlots;
@@ -39,6 +38,7 @@ use super::pane_presentation_access::{PaneModeSummary, PaneModeValue, PanePresen
 pub struct FormatBorrow<'a> {
     clients: ClientBorrow<'a>,
     jobs: &'a FormatJobStore,
+    job_requests: &'a JobRequests,
     starts: &'a FormatStartState,
     buffers: &'a BufferState,
     time_locale: &'a TimeLocale,
@@ -55,6 +55,8 @@ pub struct FormatBorrowInit<'a> {
     pub clients: ClientBorrow<'a>,
     /// Role-owned cache retaining shell-job results across format evaluations.
     pub jobs: &'a FormatJobStore,
+    /// Job requests raised while job owners are not borrowed, such as closing a format job.
+    pub job_requests: &'a JobRequests,
     /// Deferred job-start queue consumed by the role driver after expansion.
     pub starts: &'a FormatStartState,
     /// Paste-buffer storage used by buffer defaults and builtin callbacks.
@@ -77,6 +79,7 @@ impl<'a> FormatBorrow<'a> {
         Self {
             clients: init.clients,
             jobs: init.jobs,
+            job_requests: init.job_requests,
             starts: init.starts,
             buffers: init.buffers,
             time_locale: init.time_locale,
@@ -150,10 +153,9 @@ impl<'a> FormatBorrow<'a> {
             .globals()
     }
 
-    /// Returns the process state from the lower mux bundle.
-    pub fn process(self) -> &'a ProcessState {
-        self.mux()
-            .process()
+    /// Returns the queue of job requests applied at the role's next turn.
+    pub fn job_requests(self) -> &'a JobRequests {
+        self.job_requests
     }
 
     /// Returns configuration from the client bundle.
@@ -174,15 +176,9 @@ impl<'a> FormatBorrow<'a> {
             .characters()
     }
 
-    /// Returns deadline state from the lower mux bundle.
-    pub fn deadlines(self) -> &'a DeadlineState {
-        self.mux()
-            .deadlines()
-    }
-
-    /// Returns pending-work notification state from the lower mux bundle.
+    /// Returns pending-work notification state from the client bundle.
     pub fn pending(self) -> &'a PendingWork {
-        self.mux()
+        self.clients
             .pending_work()
     }
 
@@ -279,7 +275,7 @@ impl<'a> FormatBorrow<'a> {
     pub(crate) fn with_pane_process<R>(
         self,
         pane: PaneKey,
-        read: impl FnOnce(&PaneProcessRecord) -> R,
+        read: impl FnOnce(PaneCompanion<'_>) -> R,
     ) -> Option<R> {
         self.mux()
             .with_pane_process(pane, read)
@@ -288,7 +284,7 @@ impl<'a> FormatBorrow<'a> {
     /// Acquires models before process companions and releases companions first.
     pub(crate) fn with_registry_and_pane_process<R>(
         self,
-        read: impl FnOnce(&ModelRegistry, &PaneProcessRegistry) -> R,
+        read: impl FnOnce(&ModelRegistry, PaneCompanions<'_>) -> R,
     ) -> R {
         self.mux()
             .with_registry_and_pane_process(read)

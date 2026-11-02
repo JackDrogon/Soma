@@ -8,8 +8,8 @@ use std::rc::Rc;
 use soma_language::arg_string::ArgString;
 use soma_language::arg_value::ArgValue;
 use soma_language::cmd_list::CmdListPrint;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log::logger::log_enabled;
+use soma_log::log_bytes::LogBytes;
+use soma_log::logger::log_enabled;
 
 /// One parse's flat storage. Every list and command owns a disjoint range;
 /// block edges are indices, so abandoning or dropping raw syntax cannot recurse.
@@ -116,7 +116,7 @@ impl ParseTree {
                     tree.arguments
                         .push(ParseArgument::Value(ArgValue::Commands(Rc::clone(list))));
                 }
-                ArgValue::None => soma_platform::fatalx!("unknown argument type"),
+                ArgValue::None => soma_log::fatalx!("unknown argument type"),
             }
             if end {
                 let end = tree
@@ -217,7 +217,7 @@ impl ParseTree {
             };
             match argument {
                 ParseArgument::Value(ArgValue::String(string)) => {
-                    soma_platform::log_debug!(
+                    soma_log::log_debug!(
                         "{} {command_index}:{argument_index}: {}",
                         LogBytes::new(&prefix),
                         LogBytes::new(string)
@@ -229,7 +229,7 @@ impl ParseTree {
                     frames.push(LogFrame::new(&self.commands[block.clone()], prefix_len));
                 }
                 ParseArgument::Value(ArgValue::Commands(list)) => {
-                    soma_platform::log_debug!(
+                    soma_log::log_debug!(
                         "{} {command_index}:{argument_index}: {}",
                         LogBytes::new(&prefix),
                         LogBytes::new(&list.print(CmdListPrint::empty()))

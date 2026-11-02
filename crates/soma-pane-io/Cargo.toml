@@ -1,0 +1,23 @@
+[package]
+name = "soma-pane-io"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Unit tests run in this crate's own lib target (docs/test-placement-design.md).
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+soma-cell.workspace = true
+soma-id.workspace = true
+soma-log.workspace = true
+soma-platform.workspace = true
+soma-resource-probe.workspace = true
+soma-runtime.workspace = true
+soma-slots.workspace = true
+
+[lints]
+workspace = true

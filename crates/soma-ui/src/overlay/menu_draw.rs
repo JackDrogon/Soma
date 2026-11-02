@@ -1,12 +1,12 @@
+use soma_cell::attributes::CellAttributes;
+use soma_cell::border::BoxLines;
+use soma_cell::cell::Cell;
+use soma_cell::geometry::Point;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
-use soma_format::draw::drawing::{FormatDrawInputs, format_draw};
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::border::BoxLines;
-use soma_kernel::cell::Cell;
-use soma_kernel::geometry::Point;
 use soma_text::c_string::c_string_bytes;
 
 use crate::box_drawing::BoxDrawing;
+use crate::format_draw::{FormatDrawInputs, format_draw};
 use crate::overlay::menu::Menu;
 
 /// Cell templates for normal rows, optional borders and the selected enabled row.
@@ -83,22 +83,22 @@ pub(crate) fn draw_menu(
 
 #[cfg(test)]
 mod tests {
+    use soma_colour::colour::Colour;
     use soma_emulator::screen::screen::Screen;
-    use soma_kernel::colour::colour::Colour;
 
     use super::*;
     use crate::test_fixtures::ScreenOptions;
 
     mod drawing {
-        use soma_kernel::colour::colour::AnsiColour;
-        use soma_kernel::key::key::Key;
+        use soma_colour::colour::AnsiColour;
+        use soma_key::key::Key;
 
         use super::*;
         use crate::overlay::menu::MenuItemSpec;
 
         #[test]
         fn borderless_menu_omits_title_and_edges_but_keeps_padding_separator_and_styles() {
-            use soma_kernel::{cell, geometry};
+            use soma_cell::{cell, geometry};
             let selected = Cell {
                 background: Colour::Palette(220),
                 ..Cell::default()

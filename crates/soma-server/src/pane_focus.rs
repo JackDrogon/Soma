@@ -1,8 +1,9 @@
 //! Focus use cases from tmux's `window.c`, with reports and notices preceding the flag commit.
 
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_registry::ClientRegistry;
 use soma_events::payload::window_notifications::prepare_pane_focus;
-use soma_kernel::model_key::{PaneKey, WindowKey};
+use soma_id::model_key::{PaneKey, WindowKey};
 use soma_mux::window::flags::PaneFlags;
 use soma_mux::window::pane::PaneClientFacts;
 use soma_mux::window::panes::Panes;
@@ -18,7 +19,7 @@ pub(crate) fn update_window_focus(server: ServerBorrow<'_>, window: Option<Windo
         .mux()
         .with_registry(|registry| {
             let window = registry.window_storage(window?)?;
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "window_update_focus: @{}",
                 window
                     .id()
@@ -57,14 +58,14 @@ pub(crate) fn update_pane_focus(server: ServerBorrow<'_>, pane: Option<PaneKey>)
                 .contains(PaneFlags::FOCUSED)
                 == focused
             {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "window_pane_update_focus: %{} focus unchanged",
                     pane.id()
                         .get()
                 );
                 return None;
             }
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "window_pane_update_focus: %{} focus {}",
                 pane.id()
                     .get(),
@@ -97,18 +98,20 @@ fn pane_client_facts(clients: &ClientRegistry) -> impl Iterator<Item = PaneClien
                 .expect("active client disappeared");
             PaneClientFacts {
                 session: client.session_key(),
-                flags: client.flags(),
+                focused: client
+                    .flags()
+                    .contains(ClientFlags::FOCUSED),
             }
         })
 }
 
 #[cfg(test)]
 pub(super) mod tests {
+    use soma_client::client_flags::ClientFlags;
     use soma_events::event_registry::SinkKind;
     use soma_events::events::Events;
     use soma_events::payload::notification::Notification;
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::model_key::{ClientKey, PaneKey, WindowKey};
+    use soma_id::model_key::{ClientKey, PaneKey, WindowKey};
     use soma_mux::window::flags::PaneFlags;
 
     use super::{update_pane_focus, update_window_focus};
@@ -131,9 +134,9 @@ pub(super) mod tests {
                     .flags()
                     .contains(PaneFlags::FOCUSED);
                 let queued = processes
+                    .streams()
                     .get(pane)
                     .unwrap()
-                    .io()
                     .endpoint()
                     .unwrap()
                     .pending_write_bytes();
@@ -377,15 +380,14 @@ pub(super) mod tests {
         }));
         assert_eq!(S::tags(server), [b"false".to_vec(), b"true".to_vec()]);
 
-        let processes = mux
-            .process()
-            .pane_process();
-        let mut record = processes
+        let streams = mux
+            .streams()
+            .streams();
+        let mut io = streams
             .borrow_mut()
             .take(pane)
             .unwrap();
-        let endpoint = record
-            .io_mut()
+        let endpoint = io
             .endpoint_mut()
             .unwrap();
         runtime.block_on(async {

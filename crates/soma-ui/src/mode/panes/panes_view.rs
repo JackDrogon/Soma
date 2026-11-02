@@ -1,16 +1,15 @@
 //! Display-panes numbers, preview capture, border maps and scaled/clipped layer writes.
 
 use bstr::BString;
+use soma_cell::attributes::CellAttributes;
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::geometry::{Point, Rect, Size};
 use soma_emulator::screen::screen::Screen;
 use soma_emulator::screen_resources::ScreenResources;
 use soma_emulator::screen_write::border::BorderCellType;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
 use soma_emulator::writer_borrow::WriterBorrow;
-use soma_format::draw::drawing::{FormatDrawInputs, format_draw};
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::geometry::{Point, Rect, Size};
-use soma_kernel::model_key::{LayoutNodeKey, WindowKey};
+use soma_id::model_key::{LayoutNodeKey, WindowKey};
 use soma_mux::layout::layout_tree::LayoutTree;
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::window::appearance::PaneStatus;
@@ -18,6 +17,7 @@ use soma_mux::window::layout_types::LayoutCellKind;
 use soma_mux::window::pane::Pane;
 use soma_mux::window::window::Window;
 
+use crate::format_draw::{FormatDrawInputs, format_draw};
 use crate::mode::clock::glyphs::WINDOW_CLOCK_TABLE;
 
 /// A drawn preview's public pane ID and half-open screen rectangle, in draw order.
@@ -889,11 +889,11 @@ pub(super) fn window_panes_clear_floating_area(
 #[cfg(test)]
 mod tests {
     mod border_map {
+        use soma_cell::attributes::CellAttributes;
+        use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+        use soma_cell::geometry::Size;
+        use soma_colour::colour::Colour;
         use soma_emulator::screen_write::border::BorderCellType;
-        use soma_kernel::attributes::CellAttributes;
-        use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-        use soma_kernel::colour::colour::Colour;
-        use soma_kernel::geometry::Size;
         use soma_mux::spawn::flags::SpawnFlags;
         use soma_mux::window::layout_types::LayoutGeometry;
         use soma_text::utf8::utf8_char::Utf8Char;

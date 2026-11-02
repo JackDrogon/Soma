@@ -1,8 +1,7 @@
 use std::cell::Cell;
 
-use soma_deadline::deadline_owner::InputDeadlineOwner;
-
 use super::input_parser::{InputDeadlineState, InputOwner, InputParser};
+use crate::emulator_timer::InputDeadlineOwner;
 use crate::input_borrow::InputBorrow;
 use crate::screen_write::synchronized_output::screen_write_stop_sync;
 
@@ -39,7 +38,7 @@ impl InputParserHandle {
                 parser,
                 input
                     .writer()
-                    .deadlines(),
+                    .ranks(),
             );
         // Step 2: install lifetime identity before resetting the sequence and its deadline.
         input
@@ -71,12 +70,7 @@ impl InputParserHandle {
         // Step 1: retire deadlines and take the parser, ending the registry borrow before external cleanup.
         let mut parser = input
             .emulator()
-            .take_input_context(
-                self.owner,
-                input
-                    .writer()
-                    .deadlines(),
-            );
+            .take_input_context(self.owner);
 
         // Step 2: unlink every outstanding request before synchronized output can redraw.
         while let Some(id) = parser.first_request_id() {

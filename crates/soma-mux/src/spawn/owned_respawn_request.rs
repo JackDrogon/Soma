@@ -1,9 +1,9 @@
 use std::mem;
 
 use bstr::BString;
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::model_key::{PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::queue_item::QueueItemId;
+use soma_environ::environment::Environment;
+use soma_id::model_key::{PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::queue_item::QueueItemId;
 
 use super::flags::SpawnFlags;
 use crate::mux_borrow::MuxBorrow;

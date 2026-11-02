@@ -1,7 +1,6 @@
-use soma_kernel::target::{FindFlags, TargetKind};
-
 use super::argument_parse_spec::ArgumentParseSpec;
 use super::command_id::CommandId;
+use crate::target::{FindFlags, TargetKind};
 
 /// Pure command metadata: spelling, argument grammar, source/target rules and queue policy.
 /// Each static spec is the sole source of its metadata; execution is selected separately by [`CommandId`].

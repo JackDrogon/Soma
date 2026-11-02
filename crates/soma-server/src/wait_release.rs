@@ -1,6 +1,6 @@
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::queue_item::QueueItemId;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::QueueItemId;
+use soma_log::log_bytes::LogBytes;
 use soma_queue::wait_for_state::WaitEventItem;
 
 use super::server_borrow::ServerBorrow;
@@ -55,7 +55,7 @@ pub fn flush(server: ServerBorrow<'_>) {
         for item in channel.into_waiting_items() {
             store.continue_item(item);
         }
-        soma_platform::log_debug!("remove wait channel {}", LogBytes::new(&name));
+        soma_log::log_debug!("remove wait channel {}", LogBytes::new(&name));
     }
 }
 

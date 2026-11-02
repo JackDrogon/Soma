@@ -1,10 +1,10 @@
-use soma_kernel::error::Result;
-use soma_kernel::target::{FindFlags, TargetKind};
+use soma_error::error::Result;
 
 use crate::args::Args;
 use crate::argument_parse_spec::{ArgumentParseKind, ArgumentParseSpec};
 use crate::command_id::CommandId;
 use crate::command_spec::{CmdEntryFlags, CommandSpec, CommandTargetSpec};
+use crate::target::{FindFlags, TargetKind};
 
 pub(crate) static CMD_DISPLAY_MENU_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::DisplayMenu,

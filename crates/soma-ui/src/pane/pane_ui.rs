@@ -6,14 +6,14 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use bstr::{BStr, BString};
-use soma_deadline::deadline_owner::ModeInstance;
+use soma_cell::cell::Cell;
+use soma_cell::style::StyleRange;
+use soma_cell::style_line::StyleLine;
+use soma_colour::colour::Colour;
+use soma_colour::theme::{ClientTheme, ColourComponent};
 use soma_emulator::screen::screen::Screen;
-use soma_kernel::cell::Cell;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::pane_mode_facts::PaneModeFacts;
-use soma_kernel::style::StyleRange;
-use soma_kernel::style_line::StyleLine;
-use soma_kernel::theme::{ClientTheme, ColourComponent};
+use soma_id::mode_instance::ModeInstance;
+use soma_mux::pane_mode_facts::PaneModeFacts;
 use soma_mux::window::pane::PaneScrollbarMode;
 use soma_mux::window::{WINDOW_PANE_COPY_MODE, WINDOW_PANE_NO_MODE, WINDOW_PANE_VIEW_MODE};
 
@@ -506,9 +506,9 @@ pub mod test_hooks {
 #[cfg(test)]
 mod tests {
     mod search {
+        use soma_cell::cell::GRID_DEFAULT_CELL;
         use soma_emulator::screen::screen::Screen;
         use soma_emulator::screen_write::screen_writer::ScreenWriter;
-        use soma_kernel::cell::GRID_DEFAULT_CELL;
         use soma_mux::window::pane::Pane;
 
         use crate::test_fixtures::PaneFixture;
@@ -547,9 +547,9 @@ mod tests {
     }
 
     mod appearance {
-        use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-        use soma_kernel::colour::colour::Colour;
-        use soma_kernel::style_line::StyleLine;
+        use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+        use soma_cell::style_line::StyleLine;
+        use soma_colour::colour::Colour;
 
         use super::super::PaneUi;
 
@@ -606,14 +606,14 @@ mod tests {
             use std::mem;
 
             use bstr::BString;
+            use soma_cell::geometry::Point;
+            use soma_cell::style::RangeType;
+            use soma_cell::style_line::StyleRanges;
             use soma_emulator::screen::screen::Screen;
             use soma_emulator::screen_write::screen_writer::ScreenWriter;
-            use soma_format::draw::drawing::{FormatDrawInputs, format_draw};
-            use soma_kernel::geometry::Point;
-            use soma_kernel::style::RangeType;
-            use soma_kernel::style_line::StyleRanges;
             use soma_mux::window::appearance::PaneStatus;
 
+            use crate::format_draw::{FormatDrawInputs, format_draw};
             use crate::redraw::window_border::window_pane_status_get_range;
             use crate::test_fixtures::PaneFixture;
 
@@ -694,9 +694,9 @@ mod tests {
     }
 
     mod modes {
-        use soma_deadline::deadline_owner::ModeInstance;
         use soma_emulator::screen::default_cursor::CursorStyle;
         use soma_emulator::screen::screen::Screen;
+        use soma_id::mode_instance::ModeInstance;
         use soma_mux::window::pane::Pane;
 
         use super::super::PaneUi;
@@ -829,8 +829,8 @@ mod tests {
     }
 
     use bstr::{BStr, BString};
-    use soma_kernel::colour::colour::Colour;
-    use soma_kernel::theme::{ClientTheme, ColourComponent};
+    use soma_colour::colour::Colour;
+    use soma_colour::theme::{ClientTheme, ColourComponent};
 
     use super::PaneUi;
 

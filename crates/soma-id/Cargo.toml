@@ -1,0 +1,16 @@
+[package]
+name = "soma-id"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+soma-slots.workspace = true
+
+[lints]
+workspace = true

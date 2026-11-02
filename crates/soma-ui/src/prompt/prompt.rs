@@ -3,23 +3,23 @@ use std::ops;
 use std::rc::Rc;
 
 use bstr::BString;
+use soma_cell::cell::Cell;
+use soma_cell::style::Style;
+use soma_char::packed_char::PackedUtf8Char;
 use soma_client::client_pins::ClientPins;
+use soma_colour::colour::Colour;
+use soma_config::option_choices::ModeKeys;
 use soma_emulator::screen::default_cursor::CursorStyle;
 use soma_emulator::screen::screen::ScreenMode;
+use soma_error::error::bytes::build_bytes;
 use soma_format::format_borrow::FormatBorrow;
 use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
-use soma_kernel::cell::Cell;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::error::bytes::build_bytes;
-use soma_kernel::key::key::{Key, KeyModifiers};
-use soma_kernel::option_choices::ModeKeys;
-use soma_kernel::packed_char::PackedUtf8Char;
-use soma_kernel::style::Style;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::{Key, KeyModifiers};
 use soma_language::catalogue::registration::visit_command_names;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::text_diagnostics::{Utf8CharExt, WidthTableExt};
+use soma_log::log_bytes::LogBytes;
+use soma_log::text_diagnostics::{Utf8CharExt, WidthTableExt};
 use soma_queue::queue_store::QueueStore;
 use soma_text::c_string::c_string_bytes;
 use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
@@ -620,7 +620,7 @@ impl Prompt {
             .iter()
             .enumerate()
         {
-            soma_platform::log_debug!("complete {index}: {}", LogBytes::new(item));
+            soma_log::log_debug!("complete {index}: {}", LogBytes::new(item));
         }
         let mut replacement = matches.prefix()?;
         if matches
@@ -1601,7 +1601,7 @@ fn prompt_keypad_key(key: Key) -> Key {
 /// Test hooks other crates' tests use as well: a prompt's editing state and steps are private.
 #[cfg(test)]
 pub mod test_hooks {
-    use soma_kernel::key::key::Key;
+    use soma_key::key::Key;
 
     use super::{
         BString, Cell, Colour, Completions, CursorStyle, Prompt, PromptBorrow, PromptFire, PromptFlags,
@@ -1733,7 +1733,7 @@ mod tests {
         }
     }
 
-    use soma_kernel::attributes::CellAttributes;
+    use soma_cell::attributes::CellAttributes;
 
     use crate::prompt::prompt_input::PromptInput;
     mod lifecycle {
@@ -1893,9 +1893,9 @@ mod tests {
         use soma_emulator::screen::screen::Screen;
         use soma_emulator::screen_output::ScreenAppearance;
         use soma_emulator::screen_write::screen_writer::ScreenWriter;
-        use soma_format::draw::drawing::FormatDrawInputs;
 
         use super::*;
+        use crate::format_draw::FormatDrawInputs;
         use crate::prompt::prompt_drawing::PromptDrawContext;
 
         /// Given distinct prompt looks, when command mode toggles, then the drawing selects one complete look.
@@ -2071,7 +2071,7 @@ mod tests {
         /// Given a captured live target, preparation rechecks liveness while drawing keeps the prepared result.
         #[test]
         fn target_liveness_is_read_at_prepare_time() {
-            use soma_kernel::geometry::Size;
+            use soma_cell::geometry::Size;
             use soma_mux::session::sessions::Sessions;
             use soma_mux::spawn::flags::SpawnFlags;
             let options = ScreenOptions::install();
@@ -2166,9 +2166,9 @@ mod tests {
     }
 
     mod creation_options {
+        use soma_colour::colour::AnsiColour;
         use soma_config::options::option_def::OptionDef;
         use soma_config::options::option_owner::OptionOwner;
-        use soma_kernel::colour::colour::AnsiColour;
 
         use super::*;
 

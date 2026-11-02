@@ -3,8 +3,8 @@ use std::rc::Rc;
 use soma_buffer::paste_store::BufferState;
 use soma_config::config_globals::ConfigGlobals;
 use soma_format::format_borrow::FormatBorrow;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_mux::mux_state::MuxState;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
 use soma_text::width::width_table::WidthTable;
 
 use super::history::PromptHistory;

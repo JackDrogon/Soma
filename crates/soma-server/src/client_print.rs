@@ -1,9 +1,9 @@
+use soma_client::client_flags::ClientFlags;
 use soma_client::file::client_files::FileOutput;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::bytes::build_bytes;
-use soma_kernel::model_key::ClientKey;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::text_diagnostics::WidthTableExt;
+use soma_error::error::bytes::build_bytes;
+use soma_id::model_key::ClientKey;
+use soma_log::log_bytes::LogBytes;
+use soma_log::text_diagnostics::WidthTableExt;
 use soma_runtime::buffer;
 use soma_runtime::buffer::Buffer;
 use soma_text::c_string::c_string_bytes;
@@ -48,7 +48,7 @@ pub fn print_client(server: ServerBorrow<'_>, client: Option<ClientKey>, parse: 
         Some(escaped) => escaped.as_slice(),
         None => c_string_bytes(&terminated),
     };
-    soma_platform::log_debug!("server_client_print: {}", LogBytes::new(msg_bytes));
+    soma_log::log_debug!("server_client_print: {}", LogBytes::new(msg_bytes));
     // Step 2: resolve the sink only after preparation; control/stdout preserve their sanitization policy.
     let Some(client) = client else { return };
     let Some((flags, session)) = clients.with_clients(|clients| {
@@ -149,7 +149,7 @@ fn print_to_view(
 #[cfg(test)]
 mod tests {
     use soma_format::format_borrow::FormatBorrow;
-    use soma_kernel::model_key::PaneKey;
+    use soma_id::model_key::PaneKey;
 
     fn line(formats: FormatBorrow<'_>, pane: PaneKey, row: u32) -> Vec<u8> {
         formats
@@ -161,10 +161,10 @@ mod tests {
 
     #[test]
     fn first_output_settles_the_previous_nonstack_mode_before_view_notifications_and_append() {
+        use soma_cell::geometry::Size;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
-        use soma_kernel::geometry::Size;
         use soma_runtime::runtime_startup;
         use soma_ui::mode::copy::mode::WINDOW_VIEW_MODE;
         use soma_ui::mode::descriptor::ModeInitArgs;
@@ -309,14 +309,13 @@ mod tests {
         use std::rc::Rc;
         use std::time as std_time;
 
-        use soma_deadline::deadline_kind::DeadlineKind;
         use soma_emulator::screen::screen::Screen;
         use soma_runtime::runtime_startup;
         use soma_ui::mode::clock::clock_mode::{ClockMode, WINDOW_CLOCK_MODE};
         use soma_ui::mode::copy::copy_mode_state::CopyModeState;
         use soma_ui::mode::descriptor::ModeInitArgs;
         use soma_ui::mode::modes::Modes;
-        use tokio::time;
+        use soma_ui::ui_timer::UiTimer;
 
         use crate::client_print::print_client;
         use crate::pane_mode::{self, reset_pane};
@@ -359,19 +358,19 @@ mod tests {
                 .borrow()
                 .refresh_deadline_order(),
         ];
-        for (kind, order) in [DeadlineKind::CopyDrag, DeadlineKind::CopyRefresh]
+        for (kind, order) in [UiTimer::CopyDrag, UiTimer::CopyRefresh]
             .into_iter()
             .zip(orders)
         {
-            server
-                .mux()
-                .deadlines()
-                .arm(
-                    id.deadline_owner(),
-                    kind,
-                    order.unwrap(),
-                    time::Instant::now() + std_time::Duration::from_secs(60),
-                );
+            let timers = server
+                .ui()
+                .timers();
+            timers.arm(
+                id.deadline_owner(),
+                kind,
+                order.unwrap(),
+                timers.now() + std_time::Duration::from_secs(60),
+            );
         }
         print_client(server, Some(client), false, b"second");
         assert!(pane_mode::enter(
@@ -382,8 +381,8 @@ mod tests {
             |context, _| {
                 let order = server
                     .mux()
-                    .deadlines()
-                    .new_deadline_order();
+                    .ranks()
+                    .next();
                 let size = server
                     .mux()
                     .with_registry(|registry| {
@@ -451,11 +450,11 @@ mod tests {
             weak.upgrade()
                 .is_none()
         );
-        for kind in [DeadlineKind::CopyDrag, DeadlineKind::CopyRefresh] {
+        for kind in [UiTimer::CopyDrag, UiTimer::CopyRefresh] {
             assert!(
                 !server
-                    .mux()
-                    .deadlines()
+                    .ui()
+                    .timers()
                     .is_armed(id.deadline_owner(), kind)
             );
         }
@@ -487,8 +486,8 @@ mod tests {
         fn remove(server: ServerBorrow<'_>, context: &mut ModeCtx<'_>, _: ModeInitArgs<'_>) -> bool {
             let order = server
                 .mux()
-                .deadlines()
-                .new_deadline_order();
+                .ranks()
+                .next();
             context.install_state(
                 ClockMode::new(
                     Some(Box::default()),

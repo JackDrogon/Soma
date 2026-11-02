@@ -2,9 +2,9 @@
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::colour::colour::Colour;
-    use soma_kernel::model_key::PaneKey;
-    use soma_kernel::theme::ClientTheme;
+    use soma_colour::colour::Colour;
+    use soma_colour::theme::ClientTheme;
+    use soma_id::model_key::PaneKey;
     use soma_mux::mux_effects::MuxEffects;
     use soma_mux::window::panes::Panes;
     use soma_ui::pane::pane_ui::PaneUi;
@@ -83,7 +83,7 @@ mod tests {
 
     #[test]
     fn unregistered_fixtures_keep_empty_pane_projections() {
-        use soma_kernel::cell;
+        use soma_cell::cell;
         use soma_server::pane_prompt;
         let core = CoreState::new();
         let ui = core.ui_borrow();
@@ -147,7 +147,7 @@ mod tests {
     /// Model and terminal consumers share screen caches; base publications preserve dim.
     #[test]
     fn style_ports_share_cells_and_keep_intermediate_dims() {
-        use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
+        use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
 
         let core = test_core();
         let key = test_fixtures::pane(&core, Default::default());
@@ -170,9 +170,9 @@ mod tests {
     #[test]
     fn creation_pairs_deadline_order_and_reclamation() {
         use soma_mux::window::windows::Windows;
-        use soma_runtime::deadlines::DeadlineDispatchOrder;
         use soma_server::{pane_create, window_lifecycle};
         use soma_slots::key::Key;
+        use soma_timer::deadlines::DeadlineDispatchOrder;
 
         let core = test_core();
         let mux = core.mux_borrow();
@@ -182,16 +182,15 @@ mod tests {
         );
         let window = window_lifecycle::create_window(core.server_borrow(), 80, 24, 0, 0);
         let key = pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
-        mux.with_registry_and_pane_process(|_, processes| {
-            let io = processes
-                .get(key)
-                .unwrap()
-                .io();
-            assert_eq!(io.resize_deadline_order(), DeadlineDispatchOrder::new(4));
+        mux.with_registry(|registry| {
+            let pane = registry
+                .pane(key)
+                .unwrap();
+            assert_eq!(pane.resize_deadline_order(), DeadlineDispatchOrder::new(4));
         });
         assert_eq!(
-            mux.deadlines()
-                .new_deadline_order(),
+            mux.ranks()
+                .next(),
             DeadlineDispatchOrder::new(7).unwrap()
         );
         let panes = Panes::new(mux);
@@ -235,7 +234,7 @@ mod tests {
     mod nested_access {
         use std::panic::{AssertUnwindSafe, catch_unwind};
 
-        use soma_kernel::model_key::PaneKey;
+        use soma_id::model_key::PaneKey;
 
         use super::CoreState;
         use crate::test_fixtures;

@@ -1,6 +1,6 @@
 use std::cell::{Ref, RefCell, RefMut};
 
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
 use soma_slots::companion_slots::CompanionSlots;
 
 use super::control_state::ControlState;
@@ -148,8 +148,8 @@ mod tests {
 
     #[test]
     fn pause_age_is_independent_of_protocol_state() {
+        use soma_client::client_flags::ClientFlags;
         use soma_client::client_view::ClientView;
-        use soma_kernel::client_flags::ClientFlags;
 
         let fixture = ControlFixture::new();
         let store = fixture

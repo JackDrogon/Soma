@@ -4,12 +4,12 @@ use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::queues::CommandQueues;
 use soma_command::target;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_error::error::{Error, Result, UiError};
 use soma_events::payload::window_notifications::{PanePromptNotification, pane_prompt_notification};
-use soma_kernel::error::{Error, Result, UiError};
-use soma_kernel::model_key::{ClientKey, PaneKey};
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::model_key::{ClientKey, PaneKey};
+use soma_id::queue_item::QueueItemId;
 use soma_language::command::Command;
-use soma_platform::bytes::built_bytes;
 use soma_queue::queue_item_batch::{cmdq_get_command, cmdq_get_error};
 use soma_server::{event_dispatch, pane_prompt};
 use soma_text::c_string::c_string_bytes;
@@ -358,8 +358,8 @@ pub fn prompt_destination_occupied(
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::key::key::Key;
-    use soma_kernel::model_key::{ClientKey, PaneKey};
+    use soma_id::model_key::{ClientKey, PaneKey};
+    use soma_key::key::Key;
     use soma_queue::prepared_command::PreparedCommand;
     use soma_queue::queue_item::QueueItemKind;
     use soma_queue::queue_owner::QueueOwner;
@@ -440,12 +440,12 @@ mod tests {
         use std::rc::Rc;
 
         use bstr::BStr;
+        use soma_cell::geometry::Size;
         use soma_config::options::option_owner::OptionOwner;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::model_key::PaneKey;
+        use soma_id::model_key::PaneKey;
         use soma_mux::window::flags::PaneFlags;
         use soma_server::event_dispatch::SinkExecutor;
         use soma_server::server_borrow::ServerBorrow;
@@ -733,8 +733,8 @@ mod tests {
         fn closing_input_does_not_clear_a_reentrant_replacement_or_its_client() {
             use soma_command::command_borrow::CommandBorrow;
             use soma_command::queue::executor::Executor;
-            use soma_kernel::key::key::Key;
-            use soma_kernel::model_key::ClientKey;
+            use soma_id::model_key::ClientKey;
+            use soma_key::key::Key;
             use soma_server::pane_prompt::clear_prompt;
             use soma_ui::pane::prompt::PanePrompts;
             use soma_ui::prompt::continuation::{CommandPromptState, PromptClient, PromptContinuation};
@@ -843,7 +843,7 @@ mod tests {
 
     mod prompt_callbacks {
         use soma_command::queue::queues::CommandQueues;
-        use soma_kernel::model_key::ClientKey;
+        use soma_id::model_key::ClientKey;
         use soma_ui::prompt::prompt_flags::PromptFlags;
         use soma_ui::prompt::prompt_kind::PromptKind;
         use soma_ui::status::prompt_spec::StatusPromptSpec;
@@ -953,8 +953,8 @@ mod tests {
     mod binding {
         use std::rc::{Rc, Weak};
 
-        use soma_kernel::model_key::ClientKey;
-        use soma_kernel::queue_item::QueueItemId;
+        use soma_id::model_key::ClientKey;
+        use soma_id::queue_item::QueueItemId;
         use soma_language::cmd_list::CmdList;
         use soma_ui::prompt::continuation::PromptContinuation;
         use soma_ui::prompt::options::PromptOptions;
@@ -1247,7 +1247,7 @@ mod tests {
             use soma_command::command_borrow::CommandBorrow;
             use soma_command::queue::executor::Executor;
             use soma_command::queue::queues::cmdq_next;
-            use soma_kernel::key::key::Key;
+            use soma_key::key::Key;
             use soma_queue::queue_state;
             use soma_test_harness::local_runtime::run_local as run_role;
             use soma_ui::prompt::prompt_input::{PromptFire, PromptKeyAction};

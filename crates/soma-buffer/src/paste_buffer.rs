@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 
 use bstr::{BStr, BString};
-use soma_kernel::sort::{SortCriteria, SortOrder};
-use soma_platform::text_diagnostics::WidthTableExt;
+use soma_log::text_diagnostics::WidthTableExt;
+use soma_sort::sort::{SortCriteria, SortOrder};
 use soma_text::vis::VisFlags;
 use soma_text::width::width_table::WidthTable;
 
@@ -104,7 +104,7 @@ impl PasteBuffer {
         // C's `xreallocarray(NULL, len, 8)` ends the process on a zero count before
         // allocating. Production never stores an empty buffer; the old error stays.
         if len == 0 {
-            soma_platform::fatalx!("xreallocarray: zero size");
+            soma_log::fatalx!("xreallocarray: zero size");
         }
 
         // Eight bytes per source byte, as C reserved, also leaves room for the truncation mark.
@@ -173,7 +173,7 @@ mod tests {
         //! including where a long or heavily escaped sample is cut, so the change of
         //! owner cannot quietly change the escaped text or the cut position.
 
-        use soma_platform::log::logger::{log_add_level, log_open};
+        use soma_log::logger::{log_add_level, log_open};
         use soma_test_harness::child_run::{assert_timestamped_fatal, child_log, new_run_root, run_child};
 
         use super::super::{BString, PasteBuffer, VisFlags, WidthTable, WidthTableExt};

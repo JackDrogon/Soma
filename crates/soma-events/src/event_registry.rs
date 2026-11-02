@@ -12,8 +12,8 @@
 //! [`SinkKind::HookEvent`] entry rather than a second list.
 
 use bstr::BString;
-use soma_kernel::model_key::{EventSinkKey, HookMonitorKey};
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::model_key::{EventSinkKey, HookMonitorKey};
+use soma_id::queue_item::QueueItemId;
 use soma_text::c_string::c_string_bytes;
 
 /// Every sink the role has, and what one fire of an event is allowed to see.
@@ -539,7 +539,7 @@ mod tests {
         fn a_removed_sink_outlives_its_registry() {
             use std::num::NonZeroU64;
 
-            use soma_kernel::queue_item::QueueItemId;
+            use soma_id::queue_item::QueueItemId;
 
             let waiter = QueueItemId::from_raw(NonZeroU64::MIN);
             let fixture = EventsFixture::new();

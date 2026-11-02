@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use bstr::{BStr, BString};
-use soma_kernel::error::{Code, CommandError, Error, Result};
+use soma_error::error::{Code, CommandError, Error, Result};
 use soma_text::width::width_table::WidthTable;
 
 use super::arg_value::ArgValue;

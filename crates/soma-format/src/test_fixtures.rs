@@ -6,11 +6,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
 use bstr::{BStr, BString};
 use jiff::Timestamp;
 use soma_buffer::paste_store::BufferState;
+use soma_cell::geometry::{Point, Size};
+use soma_cell::style::Style;
 use soma_client::client_borrow::{ClientBorrow, ClientBorrowInit};
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_messages::ClientIdentify;
 use soma_client::client_state::ClientState;
 use soma_client::client_view::ClientView;
@@ -22,12 +26,8 @@ use soma_config::key_bindings::key_bindings::KeyBindings;
 use soma_config::options::option_store::OptionStore;
 use soma_config::options::schema::OptionScope;
 use soma_config::options::table::OPTIONS_TABLE;
-use soma_config::options::value::array_key::ArrayKey;
-use soma_deadline::deadline_state::DeadlineState;
 use soma_emulator::drawing_context::DrawingContext;
 use soma_emulator::emulator_state::EmulatorState;
-use soma_emulator::grid::history_clock::HistoryClock;
-use soma_emulator::hyperlinks::HyperlinkStore;
 use soma_emulator::input::parser::input_parser::InputOwner;
 use soma_emulator::input::parser::input_parser_handle::InputParserHandle;
 use soma_emulator::input::parser::pane::input_parse_screen;
@@ -42,19 +42,21 @@ use soma_emulator::screen_write::writer_screen::WriterScreen;
 use soma_emulator::style_links::StyleHyperlinkStore;
 use soma_emulator::writer_borrow::WriterBorrow;
 use soma_emulator::writer_dispatch_state::WriterDispatchState;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::deferred_free::DeferredFree;
-use soma_kernel::geometry::{Point, Size};
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::pane_mode_facts::PaneModeFacts;
-use soma_kernel::root_id::RootId;
-use soma_kernel::style::Style;
+use soma_grid::history_clock::HistoryClock;
+use soma_grid::hyperlinks::HyperlinkStore;
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::root_id::RootId;
+use soma_job::job_io::JobIo;
+use soma_job::job_registry::JobRegistry;
+use soma_job::job_requests::JobRequests;
+use soma_job::job_transport::job_event_channel;
 use soma_language::arg_value::ArgValue;
 use soma_language::catalogue::registration;
 use soma_language::cmd_list::CmdList;
 use soma_language::cmd_parse_flags::CmdParseFlags;
 use soma_language::list_group_issuer::ListGroupIssuer;
 use soma_mux::alerts::{ALERT_RULES, Alerts};
+use soma_mux::deferred_free::{DeferredFree, DeferredFreeQueue};
 use soma_mux::emulator_settings::default_emulator_settings;
 use soma_mux::layout::layout_tree::step_layout_init;
 use soma_mux::model_registry::ModelRegistry;
@@ -62,17 +64,15 @@ use soma_mux::mux_borrow::{MuxBorrow, MuxBorrowInit};
 use soma_mux::mux_effects::MuxEffects;
 use soma_mux::mux_state::MuxState;
 use soma_mux::options::option_view::OptionView;
+use soma_mux::pane_mode_facts::PaneModeFacts;
 use soma_mux::session::sessions::{SessionInit, Sessions};
 use soma_mux::spawn::flags::SpawnFlags;
 use soma_mux::window::flags::WinLinkFlags;
 use soma_mux::window::panes::Panes;
 use soma_mux::window::windows::Windows;
+use soma_pane_io::pane_streams::PaneStreamState;
+use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
-use soma_process::job_registry::JobRegistry;
-use soma_process::job_transport::job_event_channel;
-use soma_process::process::Process;
-use soma_process::process_io::ProcessIo;
-use soma_process::process_state::ProcessState;
 use soma_queue::queue_owner::QueueOwner;
 use soma_queue::queue_store::QueueStore;
 use soma_runtime::deferred_frees::DeferredFrees;
@@ -87,6 +87,8 @@ use soma_slots::companion_slots::CompanionSlots;
 use soma_test_harness::child_test::ChildTest;
 use soma_text::width::width_table::WidthTable;
 use soma_time::time_locale::TimeLocale;
+use soma_timer::deadlines::DispatchOrders;
+use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peers::Peers;
 use soma_tty::client_terminal::ClientTerminal;
 use soma_tty::term::{TermCaps, TermDiscoveryInput, tty_term_create};
@@ -115,16 +117,35 @@ pub(crate) struct FormatFixture {
     config: ConfigState,
     tty: TtyState,
     clock: TurnClock,
+    turn_time: TurnTime,
     home: HomeDirectory,
     jobs: FormatJobStore,
     starts: FormatStartState,
+    job_requests: JobRequests,
     time_locale: TimeLocale,
     start_time: Cell<Timestamp>,
     socket_path: RefCell<BString>,
     presentation: ModelessPresentation,
 }
 
+impl DeferredFreeQueue for FormatFixture {
+    fn defer_free(&self, deferred: DeferredFree) {
+        self.deferred_frees
+            .push(deferred, &self.pending);
+    }
+}
+
 impl FormatFixture {
+    /// The reclamation queue the driver would drain at its next safe point.
+    pub(crate) fn deferred_frees(&self) -> &DeferredFrees<DeferredFree> {
+        &self.deferred_frees
+    }
+
+    /// The role's wakeup and shutdown state.
+    pub(crate) fn pending_work(&self) -> &PendingWork {
+        &self.pending
+    }
+
     /// Fresh stores without option defaults, POSIX time formatting and the epoch as start time, as an empty role root
     /// starts.
     pub(crate) fn new() -> Self {
@@ -141,9 +162,11 @@ impl FormatFixture {
             config: ConfigState::new(),
             tty: TtyState::new(),
             clock: TurnClock::default(),
+            turn_time: TurnTime::new(Instant::now()),
             home: HomeDirectory::default(),
             jobs: FormatJobStore::new(),
             starts: FormatStartState::new(),
+            job_requests: JobRequests::new(),
             time_locale: TimeLocale::POSIX,
             start_time: Cell::new(Timestamp::UNIX_EPOCH),
             socket_path: RefCell::new(BString::default()),
@@ -184,12 +207,14 @@ impl FormatFixture {
                     .characters,
                 config: &self.config,
                 tty: &self.tty,
+                pending_work: &self.pending,
                 clock: &self.clock,
                 home: &self.home,
                 root: RootId::from_raw(NonZeroU64::MIN),
             }),
             jobs: &self.jobs,
             starts: &self.starts,
+            job_requests: &self.job_requests,
             buffers: &self
                 .emulator
                 .buffers,
@@ -215,9 +240,13 @@ impl FormatFixture {
             process: &self
                 .emulator
                 .process,
-            deadlines: &self
+            streams: &self
                 .emulator
-                .deadlines,
+                .streams,
+            ranks: &self
+                .emulator
+                .ranks,
+            turn_time: &self.turn_time,
             globals: &self.globals,
             screens: &self
                 .emulator
@@ -226,14 +255,8 @@ impl FormatFixture {
                 .emulator
                 .resources
                 .widths,
-            deferred_frees: &self.deferred_frees,
-            pending_work: &self.pending,
+            deferred_frees: self,
         })
-    }
-
-    /// The emulator stores below the mux: screen resources, writers, character and width tables.
-    pub(crate) fn emulator(&self) -> &EmulatorFixture {
-        &self.emulator
     }
 
     /// Admits a real socket without completing identification.
@@ -249,9 +272,9 @@ impl FormatFixture {
         let (events, _events_receiver) = job_event_channel();
         let mut requested = false;
         let io = IoContext::new(&mut resources, &mut tasks, &data, &ready, &mut requested);
-        let mut process = Process::default();
+
         let mut jobs = JobRegistry::default();
-        let mut io = ProcessIo::new(io, &mut process, &mut jobs, &events);
+        let mut io = JobIo::new(io, &mut jobs, &events);
         let (socket, _peer) = UnixStream::pair().unwrap();
         let clients = self
             .borrow()
@@ -350,28 +373,29 @@ impl FormatFixture {
             ),
         };
         self.emulator
-            .with_writer(|writer| {
-                let input = InputBorrow::paneless(
-                    &self
+            .with_writer(
+                self.turn_time
+                    .now(),
+                |writer| {
+                    let input = InputBorrow::paneless(
+                        &self
+                            .emulator
+                            .emulator,
+                        writer,
+                        &self
+                            .emulator
+                            .buffers,
+                    );
+                    let parser = InputParserHandle::new(input, InputOwner::default());
+                    self.emulator
                         .emulator
-                        .emulator,
-                    writer,
-                    &self
-                        .emulator
-                        .process,
-                    &self
-                        .emulator
-                        .buffers,
-                );
-                let parser = InputParserHandle::new(input, InputOwner::default());
-                self.emulator
-                    .emulator
-                    .with_input_parser(parser.owner(), |state| {
-                        input_parse_screen(input, state, screen, None, WriterTarget::Detached, bytes);
-                    })
-                    .unwrap();
-                parser.release(input);
-            });
+                        .with_input_parser(parser.owner(), |state| {
+                            input_parse_screen(input, state, screen, None, WriterTarget::Detached, bytes);
+                        })
+                        .unwrap();
+                    parser.release(input);
+                },
+            );
     }
 
     /// A laid-out 20-by-5 pane in its own current session window.
@@ -454,8 +478,7 @@ impl FormatFixture {
                 .iter()
                 .map(|&byte| if byte == b',' { b':' } else { byte }),
         );
-        discover_term(&self.tty, terminal, b"fixture", vec![(ArrayKey::Index(0), entry.into())])
-            .release(&self.tty);
+        discover_term(&self.tty, terminal, b"fixture", vec![entry.into()]).release(&self.tty);
     }
 }
 
@@ -464,7 +487,7 @@ fn discover_term(
     tty: &TtyState,
     terminal: &mut ClientTerminal,
     name: &[u8],
-    features: Vec<(ArrayKey, BString)>,
+    features: Vec<BString>,
 ) -> Box<TermCaps> {
     tty_term_create(
         tty,
@@ -620,8 +643,9 @@ pub(crate) struct EmulatorFixture {
     style_links: StyleHyperlinkStore,
     screens: PaneScreenStore,
     emulator: EmulatorState,
-    deadlines: DeadlineState,
-    process: ProcessState,
+    ranks: DispatchOrders,
+    process: PaneProcessState,
+    streams: PaneStreamState,
     buffers: BufferState,
 }
 
@@ -640,8 +664,9 @@ impl EmulatorFixture {
             style_links: StyleHyperlinkStore::with_store(hyperlink_store),
             screens: PaneScreenStore::default(),
             emulator: EmulatorState::new(settings),
-            deadlines: DeadlineState::new(),
-            process: ProcessState::new(),
+            ranks: DispatchOrders::default(),
+            process: PaneProcessState::new(),
+            streams: PaneStreamState::new(),
             buffers: BufferState::default(),
         }
     }
@@ -652,12 +677,13 @@ impl EmulatorFixture {
             .clone()
     }
 
-    /// Detached drawing must never emit terminal output.
-    pub(crate) fn with_writer<R>(&self, write: impl FnOnce(WriterBorrow<'_>) -> R) -> R {
+    /// Detached drawing must never emit terminal output; timers are armed from the caller's turn time `now`.
+    pub(crate) fn with_writer<R>(&self, now: Instant, write: impl FnOnce(WriterBorrow<'_>) -> R) -> R {
         write(WriterBorrow::new(
             &self.screens,
             &self.emulator,
-            &self.deadlines,
+            &self.ranks,
+            now,
             &DetachedOutput,
             HistoryClock {
                 current_time: 0,

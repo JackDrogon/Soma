@@ -12,13 +12,12 @@ bench = false
 
 [dependencies]
 soma-text.workspace = true
-soma-kernel.workspace = true
 soma-slots.workspace = true
 soma-platform.workspace = true
 soma-runtime.workspace = true
-soma-deadline.workspace = true
 soma-tmux-transport.workspace = true
-soma-process.workspace = true
+soma-job.workspace = true
+soma-pane-process.workspace = true
 soma-queue.workspace = true
 soma-config.workspace = true
 soma-emulator.workspace = true
@@ -30,9 +29,21 @@ jiff.workspace = true
 nix.workspace = true
 rustix.workspace = true
 tokio.workspace = true
+soma-cell.workspace = true
+soma-colour.workspace = true
+soma-environ.workspace = true
+soma-error.workspace = true
+soma-id.workspace = true
+soma-key.workspace = true
+soma-log.workspace = true
+bitflags.workspace = true
+soma-sort.workspace = true
+soma-timer.workspace = true
 
 [dev-dependencies]
+soma-grid.workspace = true
 soma-language.workspace = true
+soma-pane-io.workspace = true
 soma-test-harness.workspace = true
 
 [lints]

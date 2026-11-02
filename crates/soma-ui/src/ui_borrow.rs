@@ -3,10 +3,7 @@ use std::rc::Rc;
 
 use soma_client::client::Client;
 use soma_client::client_borrow::ClientBorrow;
-use soma_deadline::deadline_owner::ModeInstance;
 use soma_emulator::emulator_state::EmulatorState;
-use soma_emulator::grid::history_clock::HistoryClock;
-use soma_emulator::hyperlinks::HyperlinkStore;
 use soma_emulator::input_borrow::InputBorrow;
 use soma_emulator::pane_facts::PaneFacts;
 use soma_emulator::screen_resources::ScreenResources;
@@ -15,9 +12,13 @@ use soma_events::events_borrow::EventsBorrow;
 use soma_events::hooks::hook_monitor_registry::HookMonitorRegistry;
 use soma_events::monitor::monitor_borrow::MonitorBorrow;
 use soma_format::format_borrow::FormatBorrow;
-use soma_kernel::model_key::{ClientKey, PaneKey, WindowKey};
+use soma_grid::history_clock::HistoryClock;
+use soma_grid::hyperlinks::HyperlinkStore;
+use soma_id::mode_instance::ModeInstance;
+use soma_id::model_key::{ClientKey, PaneKey, WindowKey};
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_slots::companion_slots::CompanionSlots;
+use soma_timer::timer_table::Timers;
 
 use crate::client_view::ClientViewState;
 use crate::client_view_store::ClientViewStore;
@@ -28,6 +29,7 @@ use crate::prompt::history::PromptHistory;
 use crate::prompt::prompt_borrow::PromptBorrow;
 use crate::screen_dispatch::ScreenDispatch;
 use crate::status::message_log::MessageLog;
+use crate::ui_timer::{UiTimerTable, UiTimers};
 use crate::window_ui::WindowUi;
 use crate::window_ui_state::WindowUiState;
 
@@ -44,6 +46,7 @@ pub struct UiBorrow<'a> {
     emulator: &'a EmulatorState,
     hyperlinks: &'a Rc<RefCell<HyperlinkStore>>,
     next_mode_instance: &'a Cell<u64>,
+    timers: &'a UiTimerTable,
 }
 
 /// Composition-root inputs for one live presentation bundle.
@@ -67,6 +70,8 @@ pub struct UiBorrowInit<'a> {
     pub hyperlinks: &'a Rc<RefCell<HyperlinkStore>>,
     /// Role-wide mode identity counter, initialized to one and advanced for each new instance.
     pub next_mode_instance: &'a Cell<u64>,
+    /// Window-offset and mode timers owned by the presentation layer.
+    pub timers: &'a UiTimerTable,
 }
 
 impl<'a> UiBorrow<'a> {
@@ -82,7 +87,19 @@ impl<'a> UiBorrow<'a> {
             emulator: init.emulator,
             hyperlinks: init.hyperlinks,
             next_mode_instance: init.next_mode_instance,
+            timers: init.timers,
         }
+    }
+
+    /// The presentation timers with the role's shared rank issuer and the turn's time.
+    pub fn timers(self) -> UiTimers<'a> {
+        let mux = self.mux();
+        Timers::new(
+            self.timers,
+            mux.ranks(),
+            mux.turn_time()
+                .now(),
+        )
     }
 
     /// Returns the live event inputs and their lower-context bundle.
@@ -161,8 +178,6 @@ impl<'a> UiBorrow<'a> {
             f(InputBorrow::paneless(
                 self.emulator,
                 writer,
-                self.mux()
-                    .process(),
                 self.formats()
                     .buffers(),
             ))
@@ -172,12 +187,13 @@ impl<'a> UiBorrow<'a> {
     /// Lends a stack-local output dispatcher and live writer inputs for one synchronous write.
     pub fn with_writer<R>(self, f: impl FnOnce(WriterBorrow<'_>) -> R) -> R {
         let output = ScreenDispatch::new(self);
+        let mux = self.mux();
         f(WriterBorrow::new(
-            self.mux()
-                .screens(),
+            mux.screens(),
             self.emulator,
-            self.mux()
-                .deadlines(),
+            mux.ranks(),
+            mux.turn_time()
+                .now(),
             &output,
             self.history_clock(),
             None,

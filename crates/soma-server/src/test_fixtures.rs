@@ -17,7 +17,9 @@ use std::{fs, io, mem, str, thread};
 use bstr::BString;
 use jiff::Timestamp;
 use soma_buffer::paste_store::BufferState;
+use soma_cell::geometry::Size;
 use soma_client::client_borrow::{ClientBorrow, ClientBorrowInit};
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_state::ClientState;
 use soma_client::client_view::ClientView;
 use soma_client::file::client_file_owners::ClientFileOwners;
@@ -34,15 +36,13 @@ use soma_config::options::schema::OptionScope;
 use soma_config::options::table::OPTIONS_TABLE;
 use soma_control::control_clients::ControlClients;
 use soma_control::control_store::ControlStore;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DeadlineState;
 use soma_emulator::emulator_state::EmulatorState;
-use soma_emulator::hyperlinks::HyperlinkStore;
 use soma_emulator::input::parser::input_parser::InputOwner;
 use soma_emulator::input::parser::input_parser_handle::InputParserHandle;
 use soma_emulator::pane_screen_store::PaneScreenStore;
 use soma_emulator::pane_screens::ScreenFlags;
 use soma_emulator::style_links::StyleHyperlinkStore;
+use soma_error::error::NumberRefusal;
 use soma_events::event_dispatch_state::EventDispatchState;
 use soma_events::event_monitor_state::EventMonitorState;
 use soma_events::events_borrow::EventsBorrow;
@@ -54,31 +54,31 @@ use soma_format::format_start_state::FormatStartState;
 use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::jobs::format_job_store::FormatJobStore;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::deferred_free::DeferredFree;
-use soma_kernel::error::NumberRefusal;
-use soma_kernel::geometry::Size;
-use soma_kernel::model_key;
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::root_id::RootId;
+use soma_grid::hyperlinks::HyperlinkStore;
+use soma_id::model_key;
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
+use soma_id::queue_item::QueueItemId;
+use soma_id::root_id::RootId;
+use soma_job::job_io::JobIo;
+use soma_job::job_registry::JobRegistry;
+use soma_job::job_requests::JobRequests;
+use soma_job::job_transport::{JobEventReceiver, JobEventSender, job_event_channel};
+use soma_log::text_diagnostics::LoggedCharacterTable;
+use soma_mux::deferred_free::{DeferredFree, DeferredFreeQueue};
 use soma_mux::emulator_settings;
 use soma_mux::layout::layout_arguments::LayoutArguments;
 use soma_mux::layout::layout_tree::layout_floating_pane;
 use soma_mux::mux_borrow::{MuxBorrow, MuxBorrowInit};
 use soma_mux::mux_state::MuxState;
+use soma_mux::mux_timer::MuxTimerOwner;
 use soma_mux::session::sessions::{SessionInit, Sessions};
 use soma_mux::window::flags::PaneFlags;
 use soma_mux::window::layout_types::LayoutGeometry;
 use soma_mux::window::windows::Windows;
+use soma_pane_io::pane_streams::PaneStreamState;
+use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
 use soma_platform::pty;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
-use soma_process::job_registry::JobRegistry;
-use soma_process::job_transport::{JobEventReceiver, JobEventSender, job_event_channel};
-use soma_process::process::Process;
-use soma_process::process_io::ProcessIo;
-use soma_process::process_state::ProcessState;
 use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
 use soma_runtime::deferred_frees::DeferredFrees;
@@ -95,6 +95,8 @@ use soma_runtime::witness;
 use soma_test_harness::child_run;
 use soma_text::width::width_table::WidthTable;
 use soma_time::time_locale::TimeLocale;
+use soma_timer::deadlines::DispatchOrders;
+use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peers::{PeerId, PeerWrite, Peers};
 use soma_tty::driver::terminal_modes;
 use soma_tty::driver::tty_transport::{TtyEventReceiver, TtyEventSender, tty_event_channel};
@@ -105,6 +107,7 @@ use soma_ui::pane_ui_state::PaneUiState;
 use soma_ui::prompt::history::PromptHistory;
 use soma_ui::status::message_log::MessageLog;
 use soma_ui::ui_borrow::{UiBorrow, UiBorrowInit};
+use soma_ui::ui_timer::UiTimerTable;
 use soma_ui::window_ui_state::WindowUiState;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -125,7 +128,8 @@ use crate::{
 pub(crate) struct ServerFixture {
     hook_monitors: HookMonitorRegistry,
     windows: WindowUiState,
-    process: ProcessState,
+    process: PaneProcessState,
+    streams: PaneStreamState,
     mux: MuxState,
     screens: PaneScreenStore,
     panes: PaneUiState,
@@ -135,14 +139,17 @@ pub(crate) struct ServerFixture {
     monitors: EventMonitorState,
     files: ClientFileOwners,
     jobs: FormatJobStore,
-    deadlines: DeadlineState,
+    ranks: DispatchOrders,
     emulator: EmulatorState,
     deferred: DeferredFrees<DeferredFree>,
     starts: FormatStartState,
+    job_requests: JobRequests,
     pending: PendingWork,
     next_mode_instance: Cell<u64>,
+    ui_timers: UiTimerTable,
     state: ServerState,
     clock: TurnClock,
+    turn_time: TurnTime,
     globals: ConfigGlobals,
     start_time: Cell<Timestamp>,
     socket_path: RefCell<BString>,
@@ -200,7 +207,7 @@ pub(crate) struct ServerIoFixture {
     peers: Peers,
     resources: IoResources,
     tasks: JoinSet<IoTaskExit>,
-    process: Process,
+
     jobs: JobRegistry,
     data: DataEntrySender,
     _data_receiver: DataEntryReceiver,
@@ -213,6 +220,13 @@ pub(crate) struct ServerIoFixture {
     tty_events: TtyEventSender,
     // Retain the receiving half so the terminal event route stays open.
     _tty_receiver: TtyEventReceiver,
+}
+
+impl DeferredFreeQueue for ServerFixture {
+    fn defer_free(&self, deferred: DeferredFree) {
+        self.deferred
+            .push(deferred, &self.pending);
+    }
 }
 
 impl ServerFixture {
@@ -229,7 +243,8 @@ impl ServerFixture {
         Self {
             hook_monitors: HookMonitorRegistry::default(),
             windows: WindowUiState::new(),
-            process: ProcessState::new(),
+            process: PaneProcessState::new(),
+            streams: PaneStreamState::new(),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
             panes: PaneUiState::new(),
@@ -239,14 +254,17 @@ impl ServerFixture {
             monitors: EventMonitorState::new(),
             files: ClientFileOwners::new(),
             jobs: FormatJobStore::new(),
-            deadlines: DeadlineState::new(),
+            ranks: DispatchOrders::default(),
             emulator: EmulatorState::new(emulator_settings::default_emulator_settings()),
             deferred: DeferredFrees::default(),
             starts: FormatStartState::new(),
+            job_requests: JobRequests::new(),
             pending: PendingWork::default(),
             next_mode_instance: Cell::new(1),
+            ui_timers: UiTimerTable::default(),
             state: ServerState::new(),
             clock: TurnClock::default(),
+            turn_time: TurnTime::new(StdInstant::now()),
             globals: ConfigGlobals::new(),
             start_time: Cell::new(Timestamp::UNIX_EPOCH),
             socket_path: RefCell::default(),
@@ -267,6 +285,11 @@ impl ServerFixture {
             control_outputs: RefCell::new(Vec::new()),
             sinks,
         }
+    }
+
+    /// The reclamation queue the driver would drain at its next safe point.
+    pub(crate) fn deferred_frees(&self) -> &DeferredFrees<DeferredFree> {
+        &self.deferred
     }
 
     /// The server bundle over this fixture's stores, assembled as the role root assembles it.
@@ -367,12 +390,13 @@ impl ServerFixture {
         let mux = MuxBorrow::new(MuxBorrowInit {
             mux: &self.mux,
             process: &self.process,
-            deadlines: &self.deadlines,
+            streams: &self.streams,
+            ranks: &self.ranks,
+            turn_time: &self.turn_time,
             globals: &self.globals,
             screens: &self.screens,
             widths: &self.widths,
-            deferred_frees: &self.deferred,
-            pending_work: &self.pending,
+            deferred_frees: self,
         });
         let clients = ClientBorrow::new(ClientBorrowInit {
             mux,
@@ -383,6 +407,7 @@ impl ServerFixture {
             characters: &self.characters,
             config: &self.config,
             tty: &self.tty,
+            pending_work: &self.pending,
             clock: &self.clock,
             home: &self.home,
             root: RootId::from_raw(NonZeroU64::MIN),
@@ -391,6 +416,7 @@ impl ServerFixture {
             clients,
             jobs: &self.jobs,
             starts: &self.starts,
+            job_requests: &self.job_requests,
             buffers: &self.buffers,
             time_locale: &TimeLocale::POSIX,
             start_time: &self.start_time,
@@ -410,6 +436,7 @@ impl ServerFixture {
             emulator: &self.emulator,
             hyperlinks: &self.hyperlinks,
             next_mode_instance: &self.next_mode_instance,
+            timers: &self.ui_timers,
         })
     }
 }
@@ -432,7 +459,7 @@ impl ServerIoFixture {
             peers: Peers::new(Arc::clone(&ready)),
             resources: IoResources::default(),
             tasks: JoinSet::new(),
-            process: Process::default(),
+
             jobs: JobRegistry::default(),
             data,
             _data_receiver: data_receiver,
@@ -462,7 +489,7 @@ impl ServerIoFixture {
             &self.ready,
             &mut self.turn_requested,
         );
-        let process = ProcessIo::new(io, &mut self.process, &mut self.jobs, &self.job_events);
+        let process = JobIo::new(io, &mut self.jobs, &self.job_events);
         (ServerIo::new(process, &self.tty_events, &self.file_events), &mut self.peers)
     }
 
@@ -1202,9 +1229,8 @@ pub(crate) mod client_tty {
     use std::time::Duration;
 
     use soma_client::client_borrow::ClientBorrow;
-    use soma_deadline::deadline_owner::DeadlineOwner;
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::model_key::ClientKey;
+    use soma_client::client_flags::ClientFlags;
+    use soma_id::model_key::ClientKey;
     use soma_runtime::flow::data_entry_receiver::data_entry;
     use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
     use soma_runtime::flow::transport_progress::TransportProgress;
@@ -1214,6 +1240,7 @@ pub(crate) mod client_tty {
     use soma_tty::client_tty::tty::Tty;
     use soma_tty::client_tty::tty_driver::{TtyDriver, TtyTransport};
     use soma_tty::driver::tty_transport::{tty_event_channel, tty_output_channel};
+    use soma_tty::tty_timer::TtyTimerOwner;
     use tokio::sync::watch;
     use tokio::{task, time};
 
@@ -1294,7 +1321,7 @@ pub(crate) mod client_tty {
         }
 
         /// The terminal deadline owner, as in the root fixture.
-        pub(crate) fn owner(&self) -> DeadlineOwner {
+        pub(crate) fn owner(&self) -> TtyTimerOwner {
             self.terminal
                 .tty()
                 .native()
@@ -1346,9 +1373,7 @@ pub(crate) mod client_tty {
             with_tty(&mut |tty| {
                 TtyDriver::commit_start(
                     tty,
-                    clients
-                        .mux()
-                        .deadlines(),
+                    clients.tty_timers(),
                     source,
                     sender.clone(),
                     Rc::clone(&progress),
@@ -1420,8 +1445,8 @@ pub(crate) fn session(server: ServerBorrow<'_>, name: &[u8]) -> SessionKey {
 
 /// Releases an unpinned session's deadline and reclaims its production storage.
 pub(crate) fn release_session(mux: MuxBorrow<'_>, key: SessionKey) {
-    mux.deadlines()
-        .remove_owner(DeadlineOwner::Session(key));
+    mux.timers()
+        .remove_owner(MuxTimerOwner::Session(key));
     drop(Sessions::new(mux).take_reclaimable_session(key));
 }
 

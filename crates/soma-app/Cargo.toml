@@ -12,19 +12,19 @@ path = "src/lib.rs"
 bench = false
 
 [features]
-usdt-probes = ["soma-runtime/usdt-probes", "soma-process/usdt-probes", "soma-server/usdt-probes", "soma-handlers/usdt-probes"]
+usdt-probes = ["soma-runtime/usdt-probes", "soma-child/usdt-probes", "soma-job/usdt-probes", "soma-server/usdt-probes", "soma-handlers/usdt-probes"]
 
 [dependencies]
 soma-text.workspace = true
 soma-time.workspace = true
-soma-kernel.workspace = true
-soma-slots.workspace = true
 soma-platform.workspace = true
 soma-runtime.workspace = true
-soma-deadline.workspace = true
 soma-resource-probe.workspace = true
 soma-tmux-transport.workspace = true
-soma-process.workspace = true
+soma-child.workspace = true
+soma-proc.workspace = true
+soma-job.workspace = true
+soma-pane-process.workspace = true
 soma-buffer.workspace = true
 soma-language.workspace = true
 soma-queue.workspace = true
@@ -47,10 +47,22 @@ jiff.workspace = true
 nix.workspace = true
 rustix.workspace = true
 tokio.workspace = true
+soma-environ.workspace = true
+soma-error.workspace = true
+soma-id.workspace = true
+soma-log.workspace = true
+soma-grid.workspace = true
+soma-version.workspace = true
+soma-timer.workspace = true
+soma-pane-io.workspace = true
 
 [dev-dependencies]
 soma-test-harness.workspace = true
+soma-slots.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+soma-cell.workspace = true
+soma-colour.workspace = true
+soma-key.workspace = true
 
 [lints]
 workspace = true

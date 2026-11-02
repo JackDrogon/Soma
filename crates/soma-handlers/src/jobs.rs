@@ -1,16 +1,17 @@
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::format_jobs;
-use soma_kernel::identity::JobId;
-use soma_process::job::{JobDelivery, JobDrive, JobOwner, JobReleased};
-use soma_process::job_registry::{drive_job, finish_job_complete};
-use soma_process::job_transport::JobDriverEvent;
-use soma_process::process_io::ProcessIo;
+use soma_command::pending::job_owner::JobOwner;
+use soma_id::identity::JobId;
+use soma_job::job::{JobDelivery, JobDrive};
+use soma_job::job_io::JobIo;
+use soma_job::job_registry::{drive_job, finish_job_complete};
+use soma_job::job_transport::JobDriverEvent;
 
 use crate::flow::if_shell::cmd_if_shell_callback;
 use crate::flow::run_shell;
 
 /// Appends transport data before synchronously updating its owner, then restores a surviving subscription.
-pub fn event(command: CommandBorrow<'_>, io: &mut ProcessIo<'_>, event: JobDriverEvent) {
+pub fn event(command: CommandBorrow<'_>, io: &mut JobIo<'_>, event: JobDriverEvent) {
     let Some(delivery) = io
         .jobs_mut()
         .prepare_event(event)
@@ -22,8 +23,9 @@ pub fn event(command: CommandBorrow<'_>, io: &mut ProcessIo<'_>, event: JobDrive
         .finish_update(delivery);
 }
 
-/// Dispatches a ready completion before process quiescence; the caller retains the original release boundary.
-pub fn drive(command: CommandBorrow<'_>, io: &mut ProcessIo<'_>, id: JobId) -> Option<JobReleased> {
+/// Dispatches a ready completion before process quiescence; returns the destroyed job, whose owner the caller
+/// releases at the original boundary.
+pub fn drive(command: CommandBorrow<'_>, io: &mut JobIo<'_>, id: JobId) -> Option<JobId> {
     let (jobs, resources) = io.jobs_and_resources();
     match drive_job(jobs, resources, id)? {
         JobDrive::Released(released) => Some(released),
@@ -35,16 +37,23 @@ pub fn drive(command: CommandBorrow<'_>, io: &mut ProcessIo<'_>, id: JobId) -> O
     }
 }
 
+/// The owner a job reports to; ownerless jobs have no notifications to route.
+fn owner(command: CommandBorrow<'_>, job: JobId) -> Option<JobOwner> {
+    command
+        .command_state()
+        .job_owners()
+        .get(job)
+}
+
 /// Routes repeatable output to the existing format owner; other production owners only subscribe to completion.
-fn update(command: CommandBorrow<'_>, io: &mut ProcessIo<'_>, delivery: &JobDelivery) {
+fn update(command: CommandBorrow<'_>, io: &mut JobIo<'_>, delivery: &JobDelivery) {
     let JobDelivery::Update {
         job,
-        owner,
     } = *delivery
     else {
         unreachable!("update requires an update delivery");
     };
-    if let JobOwner::FormatJob(key) = owner {
+    if let Some(JobOwner::FormatJob(key)) = owner(command, job) {
         let lines = io
             .jobs_mut()
             .take_lines(job)
@@ -54,13 +63,15 @@ fn update(command: CommandBorrow<'_>, io: &mut ProcessIo<'_>, delivery: &JobDeli
 }
 
 /// Samples output/status while the process job is still registered, before its transport is quiesced.
-fn complete(command: CommandBorrow<'_>, io: &mut ProcessIo<'_>, delivery: &JobDelivery) {
+fn complete(command: CommandBorrow<'_>, io: &mut JobIo<'_>, delivery: &JobDelivery) {
     let JobDelivery::Complete {
         job,
-        owner,
     } = *delivery
     else {
         unreachable!("completion requires a complete delivery");
+    };
+    let Some(owner) = owner(command, job) else {
+        return;
     };
     match owner {
         JobOwner::RunShell(key) => {
@@ -88,7 +99,6 @@ fn complete(command: CommandBorrow<'_>, io: &mut ProcessIo<'_>, delivery: &JobDe
                 .unwrap_or_default();
             format_jobs::apply_complete(command, key, output);
         }
-        JobOwner::Detached => {}
     }
 }
 
@@ -97,16 +107,14 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use soma_command::pending::jobs::release;
+    use soma_command::pending::jobs::{release, start};
+    use soma_command::pending::run_shell_timer::RunShellTimer;
     use soma_command::queue::queues::cmdq_next;
-    use soma_deadline::deadline_kind::DeadlineKind;
-    use soma_deadline::deadline_owner::DeadlineOwner;
-    use soma_process::job::JobNotifications;
-    use soma_process::job_launch::{JobCommand, JobSpec};
-    use soma_process::job_registry::job_kill_all;
+    use soma_job::job::JobNotifications;
+    use soma_job::job_registry::job_kill_all;
     use soma_queue::queue_item_batch::cmdq_get_command;
+    use soma_server::job_launch::JobSpec;
     use soma_test_harness::local_runtime::run_local as run_role;
-    use tokio::time::Instant;
 
     use super::*;
     use crate::table;
@@ -121,7 +129,6 @@ mod tests {
             let core = owner.shared_state();
             let clients = core.client_borrow();
             let command_borrow = core.command_borrow();
-            let mux = core.mux_borrow();
             initialize_options(core.mux_borrow());
             let list = catalogue_list(clients, &[b"run-shell", b"-d", b"60", b"-c", b"/", b":"]);
             let item = clients
@@ -129,39 +136,33 @@ mod tests {
                 .append(None, cmdq_get_command(list, None));
             let mut driver = IoFixture::start(owner).unwrap();
             assert_eq!(cmdq_next(command_borrow, None, &mut driver.io_context()), 0);
-            let due = core
-                .pop_due(Instant::now() + Duration::from_secs(61), core.deadline_revision_cutoff())
-                .unwrap();
-            let DeadlineOwner::RunShell(key) = due.owner else {
-                panic!("expected delayed run-shell owner: {due:?}");
-            };
-            mux.deadlines()
-                .arm(
-                    due.owner,
-                    due.kind,
-                    mux.deadlines()
-                        .new_deadline_order(),
-                    Instant::now() + Duration::from_secs(60),
-                );
+            let timers = command_borrow.run_shell_timers();
+            let records = timers.records();
+            let cutoff = records
+                .borrow()
+                .revision_cutoff();
+            let due = records
+                .borrow_mut()
+                .pop_due(timers.now() + Duration::from_secs(61), cutoff)
+                .expect("expected the delayed run-shell timer");
+            let key = due.owner;
+            timers.arm(key, due.kind, timers.new_order(), timers.now() + Duration::from_secs(60));
             job_kill_all(
                 driver
                     .io_context()
                     .process_io()
                     .jobs_mut(),
             );
-            let released = driver
-                .io_context()
-                .run_job(
-                    core.server_borrow(),
-                    JobSpec {
-                        owner: JobOwner::RunShell(key),
-                        ..JobSpec::new(JobCommand::Shell(b":"))
-                    },
-                    JobNotifications::COMPLETE,
-                )
-                .expect_err("closing launch must return its original owner");
+            let released = start(
+                command_borrow,
+                &mut driver.io_context(),
+                JobSpec::new(b":"),
+                JobOwner::RunShell(key),
+                JobNotifications::COMPLETE,
+            )
+            .expect_err("closing launch must return its original owner");
 
-            assert_eq!(released.owner(), JobOwner::RunShell(key));
+            assert_eq!(released, JobOwner::RunShell(key));
             assert!(
                 command_borrow
                     .run_shells()
@@ -171,10 +172,7 @@ mod tests {
                             .is_some()
                     })
             );
-            assert!(
-                mux.deadlines()
-                    .is_armed(due.owner, DeadlineKind::RunShell)
-            );
+            assert!(timers.is_armed(key, RunShellTimer::Start));
             assert_eq!(
                 clients
                     .queue()
@@ -191,10 +189,7 @@ mod tests {
                             .is_none()
                     })
             );
-            assert!(
-                !mux.deadlines()
-                    .is_armed(due.owner, DeadlineKind::RunShell)
-            );
+            assert!(!timers.is_armed(key, RunShellTimer::Start));
             assert_eq!(
                 clients
                     .queue()

@@ -17,8 +17,10 @@ pub(crate) fn window_clock_init(
     // Step 1: allocate the deadline identity and a cursorless screen sized to the pane.
     let mux = command.mux();
     let (_, owner) = context.deadline_owner();
-    let deadlines = mux.deadlines();
-    let deadline_order = deadlines.new_deadline_order();
+    let timers = command
+        .ui()
+        .timers();
+    let deadline_order = timers.new_order();
     let mut data = ClockMode::new(Some(Box::default()), Timestamp::now().as_second(), deadline_order, owner);
     let screen = data.screen_mut();
     let (width, height) = mux
@@ -43,7 +45,7 @@ pub(crate) fn window_clock_init(
     let state = context.install_state(data, false);
     let time = Timestamp::now();
     ClockMode::arm_timer(
-        deadlines,
+        timers,
         state
             .borrow()
             .timer_deadline_order(),
@@ -66,33 +68,23 @@ pub(crate) fn window_clock_key(
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::cell::CellFlags;
+    use soma_cell::cell::CellFlags;
     use soma_time::conversion::localtime;
     use soma_ui::mode::clock::clock_mode::WINDOW_CLOCK_MODE;
     use soma_ui::mode::state::mode_state_screen::ModeStateScreen;
-    use tokio::runtime::{Builder, Runtime};
 
     use super::*;
 
-    fn paused_runtime() -> Runtime {
-        let mut builder = Builder::new_current_thread();
-        builder
-            .enable_time()
-            .start_paused(true);
-        builder
-            .build()
-            .unwrap()
-    }
-
     #[test]
     fn small_clock_pins_centered_text_and_undersized_blank_screen() {
-        use soma_emulator::grid::grid::GridStringFlags;
+        use soma_grid::grid::GridStringFlags;
+        use soma_runtime::runtime_startup;
         use soma_time::time_locale::TimeLocale;
         use soma_ui::mode::modes::Modes;
 
         use crate::test_fixtures::root::PaneFixture;
 
-        let runtime = paused_runtime();
+        let runtime = runtime_startup::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let fixture = PaneFixture::new(0);
         let core = fixture.core();

@@ -1,4 +1,4 @@
-use soma_kernel::key::key::Key;
+use soma_key::key::Key;
 
 use super::customize_mode_state::{CustomizeModeState, window_customize_draw_waiting};
 use crate::mode::descriptor::WindowModeDescriptor;

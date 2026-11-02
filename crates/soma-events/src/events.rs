@@ -1,4 +1,4 @@
-use soma_kernel::model_key::EventSinkKey;
+use soma_id::model_key::EventSinkKey;
 use soma_text::c_string;
 
 use super::event_registry::{EventDispatch, EventRegistry, SinkKind};
@@ -148,7 +148,7 @@ pub(super) mod tests {
     fn startup_sinks_dispatch_control_before_builtin_hooks_before_dynamic_sinks() {
         use std::num::NonZeroU64;
 
-        use soma_kernel::queue_item::QueueItemId;
+        use soma_id::queue_item::QueueItemId;
 
         use crate::event_registry::SinkKind;
 

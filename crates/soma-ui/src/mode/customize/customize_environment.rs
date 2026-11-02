@@ -1,6 +1,6 @@
 use bstr::BString;
+use soma_cell::cell::GRID_DEFAULT_CELL;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
-use soma_kernel::cell::GRID_DEFAULT_CELL;
 
 use super::customize_mode_state::window_customize_write_value;
 

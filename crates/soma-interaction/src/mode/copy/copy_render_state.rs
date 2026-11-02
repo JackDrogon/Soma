@@ -1,5 +1,5 @@
 use soma_command::command_borrow::CommandBorrow;
-use soma_kernel::model_key::PaneKey;
+use soma_id::model_key::PaneKey;
 use soma_ui::mode::copy::copy_mode_state::CopyModeState;
 use soma_ui::mode::copy::copy_render_state::window_copy_redraw_screen_ctx;
 use soma_ui::mode::copy::interaction::{CopyLineNumberMode, CopyLineNumberOverride};

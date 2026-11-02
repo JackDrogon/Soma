@@ -2,11 +2,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use soma_client::client_flags::ClientFlags;
 use soma_command::command_borrow::CommandBorrow;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{ClientError, Error, Message};
-use soma_kernel::mouse::mouse_button::{BUTTON_MASK, WHEEL_DOWN, WHEEL_UP};
-use soma_kernel::option_choices::ModeKeys;
+use soma_config::option_choices::ModeKeys;
+use soma_error::error::{ClientError, Error, Message};
+use soma_key::mouse::mouse_button::{BUTTON_MASK, WHEEL_DOWN, WHEEL_UP};
 use soma_server::pane_mode;
 use soma_ui::mode::copy::copy_mode_state::CopyModeState;
 use soma_ui::mode::copy::copy_render_state::{window_copy_redraw_lines_ctx, window_copy_redraw_screen_ctx};
@@ -1679,11 +1679,11 @@ mod tests {
     use std::ptr;
 
     use bstr::ByteSlice;
+    use soma_cell::cell::Cell;
+    use soma_cell::geometry::Point;
     use soma_emulator::screen_write::screen_writer::ScreenWriter;
     use soma_format::format_tree::{FormatFlags, FormatTree};
     use soma_format::jobs::cache_identity::FormatTag;
-    use soma_kernel::cell::Cell;
-    use soma_kernel::geometry::Point;
     use soma_language::args::Args;
     use soma_language::argument_parse_spec::ArgumentParseSpec;
     use soma_text::utf8::utf8_char::Utf8Char;
@@ -1757,9 +1757,9 @@ mod tests {
     }
 
     mod handlers {
+        use soma_client::client_flags::ClientFlags;
         use soma_config::options::schema::{OptionKind, OptionScope};
         use soma_config::options::table::OPTIONS_TABLE;
-        use soma_kernel::client_flags::ClientFlags;
         use soma_language::arg_string::ArgString;
         use soma_language::arg_value::ArgValue;
         use soma_mux::window::panes::Panes;
@@ -1863,10 +1863,9 @@ mod tests {
 
         #[test]
         fn viewport_steps_finish_before_scrollbar_effects() {
-            use soma_deadline::deadline_kind::DeadlineKind;
-            use soma_deadline::deadline_owner::DeadlineOwner;
-            use soma_kernel::colour::colour::Colour;
+            use soma_colour::colour::Colour;
             use soma_mux::mux_effects as soma_mux_mux_effects;
+            use soma_mux::mux_timer::{MuxTimer, MuxTimerOwner};
             use soma_mux::window::appearance::{ScrollbarMode, ScrollbarPosition};
             use soma_server::mux_effects;
             use soma_ui::mode::copy::copy_mode_state::CopyBacking;
@@ -1909,8 +1908,8 @@ mod tests {
                     assert_eq!(data.history_offset(), 4);
                 }
                 assert!(
-                    !mux.deadlines()
-                        .is_armed(DeadlineOwner::Pane(pane), DeadlineKind::PaneScrollbar)
+                    !mux.timers()
+                        .is_armed(MuxTimerOwner::Pane(pane), MuxTimer::PaneScrollbar)
                 );
                 mux.with_registry(|registry| {
                     let pane = registry
@@ -1926,8 +1925,8 @@ mod tests {
                 // An unchanged target must not show the scrollbar; a new viewport shows it after the pure step.
                 window_copy_scroll_to_ctx(core.command_borrow(), context, 2, 1, 1);
                 assert!(
-                    !mux.deadlines()
-                        .is_armed(DeadlineOwner::Pane(pane), DeadlineKind::PaneScrollbar)
+                    !mux.timers()
+                        .is_armed(MuxTimerOwner::Pane(pane), MuxTimer::PaneScrollbar)
                 );
                 window_copy_scroll_to_ctx(core.command_borrow(), context, 2, 7, 1);
                 assert_eq!(
@@ -1938,8 +1937,8 @@ mod tests {
                     0
                 );
                 assert!(
-                    mux.deadlines()
-                        .is_armed(DeadlineOwner::Pane(pane), DeadlineKind::PaneScrollbar)
+                    mux.timers()
+                        .is_armed(MuxTimerOwner::Pane(pane), MuxTimer::PaneScrollbar)
                 );
                 mux.with_registry(|registry| {
                     let pane = registry
@@ -1970,8 +1969,8 @@ mod tests {
                     4
                 );
                 assert!(
-                    mux.deadlines()
-                        .is_armed(DeadlineOwner::Pane(pane), DeadlineKind::PaneScrollbar)
+                    mux.timers()
+                        .is_armed(MuxTimerOwner::Pane(pane), MuxTimer::PaneScrollbar)
                 );
             });
         }
@@ -2151,7 +2150,7 @@ mod tests {
 
         #[test]
         fn dispatcher_reads_live_permissions_before_running_the_handler() {
-            use soma_kernel::model_key;
+            use soma_id::model_key;
 
             use crate::test_fixtures::root::clients::{
                 install_status_deadline_orders, register_test_client_with_session, session,

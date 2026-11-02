@@ -1,12 +1,12 @@
 use bstr::{BStr, BString};
+use soma_cell::cell::GRID_DEFAULT_CELL;
+use soma_cell::geometry::Size;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
-use soma_kernel::cell::GRID_DEFAULT_CELL;
-use soma_kernel::geometry::Size;
-use soma_kernel::key::key::Key;
-use soma_kernel::target::ResolvedTarget;
-use soma_platform::text_diagnostics::WidthTableExt;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::Key;
+use soma_log::text_diagnostics::WidthTableExt;
 use soma_text::c_string::c_string_bytes;
 use soma_text::vis::VisFlags;
 use soma_text::width::width_table::WidthTable;
@@ -161,9 +161,9 @@ mod tests {
     use super::window_buffer_find;
 
     mod preview {
-        use soma_emulator::grid::grid::GridStringFlags;
-        use soma_kernel::cell::GRID_DEFAULT_CELL;
-        use soma_kernel::geometry::Size;
+        use soma_cell::cell::GRID_DEFAULT_CELL;
+        use soma_cell::geometry::Size;
+        use soma_grid::grid::GridStringFlags;
 
         use super::super::draw_buffer_preview;
         use crate::test_fixtures;

@@ -3,7 +3,7 @@ use soma_events::payload::window_notifications::{
     GroupMembershipFacts, SessionGroupNotification, prepare_group_membership, prepare_group_window_linked,
     prepare_group_window_unlinked,
 };
-use soma_kernel::model_key::{SessionGroupKey, SessionKey};
+use soma_id::model_key::{SessionGroupKey, SessionKey};
 use soma_mux::session::session_groups::SessionGroups;
 use soma_mux::session::session_records::SessionRecords;
 use soma_mux::session::sessions::{Sessions, WindowSelection};
@@ -236,8 +236,8 @@ fn release_replaced_links(server: ServerBorrow<'_>, key: SessionKey, old_windows
 
 #[cfg(test)]
 mod tests {
+    use soma_cell::geometry::Size;
     use soma_config::options::option_def::OptionDef;
-    use soma_kernel::geometry::Size;
     use soma_mux::alerts::{ALERT_RULES, Alerts};
     use soma_mux::mux_effects::MuxEffects;
     use soma_mux::session::sessions::Sessions;
@@ -384,7 +384,7 @@ mod tests {
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
-        use soma_kernel::mux_id::WindowId;
+        use soma_id::mux_id::WindowId;
 
         use crate::event_dispatch::SinkExecutor;
 

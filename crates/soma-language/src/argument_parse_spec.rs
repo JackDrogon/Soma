@@ -4,9 +4,9 @@
 use std::mem;
 
 use bstr::BString;
-use soma_kernel::error::{CommandError, Result};
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log_debug;
+use soma_error::error::{CommandError, Result};
+use soma_log::log_bytes::LogBytes;
+use soma_log::log_debug;
 
 use super::arg_value::ArgValue;
 use super::args::Args;
@@ -224,7 +224,7 @@ mod tests {
     use std::rc::Rc;
 
     use bstr::BStr;
-    use soma_kernel::error::{CommandError, Message};
+    use soma_error::error::{CommandError, Message};
     use soma_text::width::width_table::WidthTable;
 
     use super::{ArgumentParseKind, ArgumentParseSpec};
@@ -236,7 +236,7 @@ mod tests {
     use crate::test_fixtures::{LanguageFixture, parse_command};
 
     mod flag_rules {
-        use soma_kernel::error::{Code, Result};
+        use soma_error::error::{Code, Result};
 
         use super::{
             ArgString, ArgValue, Args, ArgumentParseSpec, BStr, CmdList, CommandError, LanguageFixture, Message,

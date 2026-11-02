@@ -1,5 +1,5 @@
 use bstr::BString;
-use soma_emulator::grid::grid::Grid;
+use soma_grid::grid::Grid;
 
 /// The word at given coordinates: the cells around them that no word separator
 /// interrupts, following a wrapped line in either direction.

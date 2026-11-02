@@ -14,6 +14,7 @@
 | `keys/`、`terminal_key_input.rs` | 终端输入解码：key trie、静态 key 表、解析结果；拥有型输入 |
 | `driver/` | 终端恢复、传输事件与输出 chunk、termios 与尺寸 |
 | `tty_state.rs`、`term_id.rs` | 角色本地 tty 状态：终端身份列表、调试日志、共享 tparm 变量 |
+| `tty_timer.rs` | client 终端的定时器（按键、启动、剪贴板与阻塞），在 tty 自己的表里 |
 
 ## 设计约束
 

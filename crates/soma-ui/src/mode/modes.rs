@@ -1,7 +1,7 @@
 use soma_emulator::pane_screens::ScreenFlags;
-use soma_kernel::model_key::{ClientPin, PaneKey, WindowKey};
+use soma_id::model_key::{ClientPin, PaneKey, WindowKey};
+use soma_log::log_bytes::LogBytes;
 use soma_mux::window::flags::PaneFlags;
-use soma_platform::log::log_bytes::LogBytes;
 
 use crate::mode::descriptor::WindowModeDescriptor;
 use crate::mode::id::ModeId;
@@ -448,7 +448,7 @@ impl<'a> Modes<'a> {
                 }
             });
         if let Some((next_id, next_descriptor, size)) = next {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "window_pane_reset_mode: next mode is {}",
                 LogBytes::new(
                     next_descriptor
@@ -458,7 +458,7 @@ impl<'a> Modes<'a> {
             );
             self.with_mode(next_id, |mode| mode.resize(size.width, size.height));
         } else {
-            soma_platform::log_debug!("window_pane_reset_mode: no next mode");
+            soma_log::log_debug!("window_pane_reset_mode: no next mode");
         }
     }
 }

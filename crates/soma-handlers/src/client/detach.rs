@@ -1,12 +1,12 @@
 use std::ptr;
 
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_view::ClientView;
 use soma_client::exit_reply::DetachMode;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{ClientError, Error, Result};
-use soma_kernel::queue_item::QueueFlow;
+use soma_error::error::{ClientError, Error, Result};
+use soma_id::queue_item::QueueFlow;
 use soma_language::catalogue::client::CMD_SUSPEND_CLIENT_ENTRY;
 use soma_language::command::Command;
 use soma_server::server_actions::ServerActions;

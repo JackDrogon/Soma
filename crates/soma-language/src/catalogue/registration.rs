@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 use bstr::BString;
-use soma_kernel::error::{CommandError, Result};
+use soma_error::error::{CommandError, Result};
 
 use crate::arg_value::ArgValue;
 use crate::catalogue::buffer::{
@@ -373,7 +373,7 @@ mod tests {
     fn lookup_matches_scan() {
         use std::ptr;
 
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
 
         use super::{CMD_TABLE, cmd_find, scan_table};
 

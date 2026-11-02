@@ -5,22 +5,22 @@
 use std::rc::Rc;
 
 use bstr::{BStr, BString};
+use soma_client::client_flags::ClientFlags;
 use soma_client::queue_admission::cmdq_name;
 use soma_control::control_guard::ControlGuard;
+use soma_error::error::bytes::{ByteWriter, build_bytes};
+use soma_error::error::sink_bytes::built_bytes;
+use soma_error::error::{Error, Message, Result, diagnostic};
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::bytes::{ByteWriter, build_bytes};
-use soma_kernel::error::{Error, Message, Result, diagnostic};
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::queue_item::{QueueFlow, QueueItemId};
-use soma_kernel::target::FindFlags;
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::{QueueFlow, QueueItemId};
 use soma_language::cmd_list::CmdList;
 use soma_language::command::Command;
 use soma_language::command_spec::{CmdEntryFlags, CommandTargetSpec};
-use soma_platform::bytes::built_bytes;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log::logger::log_get_level;
+use soma_language::target::FindFlags;
+use soma_log::log_bytes::LogBytes;
+use soma_log::logger::log_get_level;
 use soma_queue::queue_item::{QueueItem, QueueItemKind};
 use soma_queue::queue_state::{QueueState, QueueStateFlags};
 use soma_server::server_io::ServerIo;
@@ -190,7 +190,7 @@ impl<'root> QueueItemHandle<'root> {
                 index,
             } = item.kind()
             else {
-                soma_platform::fatalx!("queue callback cannot fire a command hook")
+                soma_log::fatalx!("queue callback cannot fire a command hook")
             };
             (
                 item.state()
@@ -309,7 +309,7 @@ impl<'root> QueueItemHandle<'root> {
 
         // Step 2: error hooks use the original client and precede the error guard.
         if let Err(error) = retval {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "cmdq_report: {}: {}",
                 LogBytes::new(
                     entry
@@ -440,7 +440,7 @@ impl<'root> QueueItemHandle<'root> {
                     .mux()
                     .widths(),
             );
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "cmdq_fire_command {}: ({}) {}",
                 LogBytes::new(&queue_name),
                 group,
@@ -617,7 +617,7 @@ pub(crate) mod tests {
     }
 
     mod finder_failures {
-        use soma_kernel::error::{Code, CommandError, TargetObject};
+        use soma_error::error::{Code, CommandError, TargetObject};
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_queue::queue_owner::QueueOwner;
 
@@ -911,7 +911,7 @@ pub(crate) mod tests {
         /// Pins C cmdq_remove_group's group-zero exemption and cmdq_next's non-pruning callback errors.
         #[test]
         fn group_zero_callback_errors_leave_later_callbacks_in_order() {
-            use soma_kernel::error::CommandError;
+            use soma_error::error::CommandError;
             use soma_queue::continuation::Continuation;
             use soma_test_harness::local_runtime;
 
@@ -1068,16 +1068,16 @@ pub(crate) mod tests {
 
         use soma_client::client_view::ClientView;
         use soma_config::options::option_owner::OptionOwner;
+        use soma_error::error::{Error, MuxError, ProcessError};
         use soma_format::format_tree;
         use soma_format::format_tree::FormatFlags;
         use soma_format::jobs::cache_identity::FormatTag;
-        use soma_kernel::error::{Error, MuxError, ProcessError};
-        use soma_kernel::key_event::KeyEvent;
-        use soma_kernel::target::ResolvedTarget;
+        use soma_id::resolved_target::ResolvedTarget;
+        use soma_key::key_event::KeyEvent;
         use soma_language::arg_value::ArgValue;
         use soma_language::catalogue::registration;
         use soma_language::command_id::CommandId;
-        use soma_platform::log::logger::{log_add_level, log_open};
+        use soma_log::logger::{log_add_level, log_open};
         use soma_queue::queue_item::ItemLifecycle;
         use soma_queue::queue_item_batch::{QueueItemBatch, cmdq_get_command};
         use soma_queue::queue_owner::QueueOwner;
@@ -1908,7 +1908,7 @@ pub(crate) mod tests {
 
             use soma_client::client_view;
             use soma_config::key_bindings::key_table_ref::KeyTableRef;
-            use soma_kernel::key;
+            use soma_key::key::Key;
             use soma_language::cmd_list::CmdList;
 
             use crate::queue::queues::BindingPolicy;
@@ -1926,7 +1926,7 @@ pub(crate) mod tests {
                 {
                     let client = test_client(core);
                     let table = "cmdq-rebind";
-                    let key = key::key::Key::from_char('q');
+                    let key = Key::from_char('q');
 
                     let list = command_list(core.command_borrow(), &[&[&BOUND_ENTRY]]);
                     let bound = Rc::downgrade(&list);
@@ -2260,7 +2260,7 @@ pub(crate) mod tests {
         fn queue_order_and_state_child() {
             use std::env;
 
-            use soma_kernel::key;
+            use soma_key::key::Key;
 
             if env::var_os(QUEUE_ORDER_CHILD_ENV).is_none() {
                 return;
@@ -2336,7 +2336,7 @@ pub(crate) mod tests {
 
                 // One state for every item of a list, outliving the queueing scope.
                 let event = KeyEvent {
-                    key: key::key::Key::from_char('x'),
+                    key: Key::from_char('x'),
                     ..KeyEvent::default()
                 };
                 let state = Rc::new(
@@ -2643,7 +2643,7 @@ pub(crate) mod tests {
         use std::time::Duration;
         use std::{fs, process};
 
-        use soma_platform::log::logger::{log_add_level, log_open};
+        use soma_log::logger::{log_add_level, log_open};
         use soma_queue::queue_owner::QueueOwner;
         use soma_test_harness::child_test;
         use soma_test_harness::child_test::ChildTest;

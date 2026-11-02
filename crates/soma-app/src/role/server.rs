@@ -6,7 +6,12 @@ use std::{io, process, time as std_time};
 
 use jiff::Timestamp;
 use rustix::io as rustix_io;
-use rustix::process::{Pid, Signal, WaitOptions, kill_process, kill_process_group, wait};
+use rustix::process::Signal;
+use soma_child::child_signal;
+use soma_child::child_signal::ChildSignal;
+use soma_child::exec_signal_state::proc_clear_signals;
+use soma_child::wait_status::{WaitStatus, reap_child};
+use soma_client::client_flags::ClientFlags;
 use soma_client::lifecycle::create_client_from_fd;
 use soma_command::queue::queues::cmdq_next;
 use soma_config::options::option_owner::OptionOwner;
@@ -14,18 +19,18 @@ use soma_config::widths::update_widths;
 use soma_control::control_clients::ControlClients;
 use soma_control::transport::control_transport;
 use soma_emulator::keys::input_key_build;
+use soma_error::error;
+use soma_error::error::{Error, Message, ServerError};
 use soma_events::events::Events;
 use soma_handlers::key::bind::key_bindings_init;
 use soma_handlers::pane_lifecycle;
+use soma_id::model_key::ClientKey;
 use soma_interaction::spawn;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error;
-use soma_kernel::error::{Error, Message, ServerError};
-use soma_kernel::model_key::ClientKey;
-use soma_platform::log::logger::log_get_level;
+use soma_job::job_registry::{job_check_died, job_still_running};
+use soma_log::logger::log_get_level;
+use soma_mux::window::pane_stream_facts::PaneStreamFacts;
 use soma_platform::stdio::write_stderr;
-use soma_process::job_registry::{job_check_died, job_still_running};
-use soma_process::process::{DaemonFork, Process, proc_clear_signals, proc_fork_and_daemon};
+use soma_proc::process::{DaemonFork, Process, proc_fork_and_daemon};
 use soma_resource_probe::recorder::imp;
 use soma_runtime::bootstrap_signals::BootstrapSignals;
 use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
@@ -80,11 +85,11 @@ impl ServerListenerState {
     /// Installs the replacement before cancelling and quiescing the old listener, whose root is retired later.
     fn install(&mut self, listener: StdUnixListener, driver: &mut RoleDriver) {
         if let Err(error) = listener.set_nonblocking(true) {
-            soma_platform::fatal!(fatal_io_error(error), "set listener nonblocking");
+            soma_log::fatal!(fatal_io_error(error), "set listener nonblocking");
         }
         let listener = match UnixListener::from_std(listener) {
             Ok(listener) => listener,
-            Err(error) => soma_platform::fatal!(fatal_io_error(error), "register server listener"),
+            Err(error) => soma_log::fatal!(fatal_io_error(error), "register server listener"),
         };
         let (resource, source, lease, data) = {
             let state = driver.io_state();
@@ -93,7 +98,7 @@ impl ServerListenerState {
             let resource = io
                 .resources_mut()
                 .try_register(UnregisteredResource::listener(listener))
-                .unwrap_or_else(|_| soma_platform::fatal!(io::Error::last_os_error(), "register listener root"));
+                .unwrap_or_else(|_| soma_log::fatal!(io::Error::last_os_error(), "register listener root"));
             let source = io
                 .resources()
                 .source(resource)
@@ -101,7 +106,7 @@ impl ServerListenerState {
             let lease = io
                 .resources()
                 .try_lease_transport(resource)
-                .unwrap_or_else(|_| soma_platform::fatal!(io::Error::last_os_error(), "lease listener root"));
+                .unwrap_or_else(|_| soma_log::fatal!(io::Error::last_os_error(), "lease listener root"));
             (resource, source, lease, io.data_entry())
         };
         let accepted = driver
@@ -114,7 +119,7 @@ impl ServerListenerState {
                 TaskMetadata::new(source, IoTaskKind::ListenerAccept),
                 run_listener(source, lease, accepted, cancel_receiver, ResourceFlowProducer::new(source, data)),
             )
-            .unwrap_or_else(|_| soma_platform::fatal!(io::Error::last_os_error(), "spawn listener task"));
+            .unwrap_or_else(|_| soma_log::fatal!(io::Error::last_os_error(), "spawn listener task"));
         if let Some((old_resource, _, old_cancel)) = self
             .active
             .replace((resource, source, cancel))
@@ -144,7 +149,7 @@ impl ServerListenerState {
             .as_ref()
             && matches!(resources.lifecycle(*resource), Ok(ResourceLifecycle::Faulted(_)))
         {
-            soma_platform::fatal!(io::Error::last_os_error(), "server listener task failed");
+            soma_log::fatal!(io::Error::last_os_error(), "server listener task failed");
         }
         let server = core.server_borrow();
         self.rebuild_if_requested(server, driver);
@@ -265,7 +270,7 @@ pub(crate) fn server_start(
     }
     proc_clear_signals(false);
     if let Err(error) = run_role(|| server_role_main(core, fd, flags, lock, signals)) {
-        soma_platform::fatal!(fatal_io_error(error), "creating Tokio server runtime failed");
+        soma_log::fatal!(fatal_io_error(error), "creating Tokio server runtime failed");
     }
     process::exit(0);
 }
@@ -336,7 +341,7 @@ async fn server_role_main(
     trace::runtime_start(|| role::ROLE_SERVER);
     let mut driver = match RoleDriver::start(core) {
         Ok(driver) => driver,
-        Err(error) => soma_platform::fatal!(fatal_io_error(error), "starting Tokio server backend failed"),
+        Err(error) => soma_log::fatal!(fatal_io_error(error), "starting Tokio server backend failed"),
     };
     let server = core_state.server_borrow();
     server
@@ -353,7 +358,7 @@ async fn server_role_main(
     );
     server_signal(core_state, Signal::CHILD.as_raw(), driver.io_state());
     if let Err(error) = signals.restore() {
-        soma_platform::fatal!(fatal_io_error(error), "restoring Tokio server signals failed");
+        soma_log::fatal!(fatal_io_error(error), "restoring Tokio server signals failed");
     }
     #[cfg(feature = "usdt-probes")]
     trace::runtime_ready(|| role::ROLE_SERVER);
@@ -377,7 +382,7 @@ async fn server_role_main(
         })
         .await
     {
-        soma_platform::fatal!(fatal_io_error(error), "Tokio server role loop failed");
+        soma_log::fatal!(fatal_io_error(error), "Tokio server role loop failed");
     }
     // Step 4: stop admission, close owners, flush peers and join tasks before dropping either root hold.
     listener.cancel(&mut driver);
@@ -504,13 +509,13 @@ async fn shutdown_server(core_state: &CoreState, driver: &mut RoleDriver) {
         .close_pending_owners()
         .await
     {
-        soma_platform::fatal!(fatal_io_error(error), "closing server file and format owners failed");
+        soma_log::fatal!(fatal_io_error(error), "closing server file and format owners failed");
     }
     let deferred_deadline = time::Instant::now() + std_time::Duration::from_secs(5);
     while driver.has_deferred_frees() {
         driver.dispatch_deferred_frees();
         if time::Instant::now() >= deferred_deadline {
-            soma_platform::fatal!(
+            soma_log::fatal!(
                 io::Error::last_os_error(),
                 "server deferred frees did not close before shutdown deadline"
             );
@@ -521,7 +526,7 @@ async fn shutdown_server(core_state: &CoreState, driver: &mut RoleDriver) {
         .shutdown_peers()
         .await
     {
-        soma_platform::fatal!(fatal_io_error(error), "flushing Tokio server role failed");
+        soma_log::fatal!(fatal_io_error(error), "flushing Tokio server role failed");
     }
     let history_file = core_state
         .options(OptionOwner::Global)
@@ -541,7 +546,7 @@ async fn shutdown_server(core_state: &CoreState, driver: &mut RoleDriver) {
         .shutdown()
         .await
     {
-        soma_platform::fatal!(fatal_io_error(error), "joining Tokio server tasks failed");
+        soma_log::fatal!(fatal_io_error(error), "joining Tokio server tasks failed");
     }
 }
 /// Runs the global queue, then each identified or dead client's queue, until a pass makes no progress.
@@ -737,7 +742,7 @@ fn server_signal(core: &CoreState, signal: i32, io_state: &mut IoState) {
     use crate::role::signal as role_signal;
 
     let signal = Signal::from_named_raw(signal).expect("driver delivers standard signals");
-    soma_platform::log_debug!("server_signal: {}", role_signal::name(signal));
+    soma_log::log_debug!("server_signal: {}", role_signal::name(signal));
     let server = core.server_borrow();
     match signal {
         Signal::INT | Signal::TERM => {
@@ -770,28 +775,25 @@ fn server_signal(core: &CoreState, signal: i32, io_state: &mut IoState) {
 /// other wait errors are fatal. Reaping does not itself close the corresponding PTY or job stream.
 fn server_child_signal(core: &CoreState, io: &mut server_io::ServerIo<'_>) {
     loop {
-        let (pid, status) = match wait(WaitOptions::NOHANG | WaitOptions::UNTRACED) {
+        let (pid, status) = match reap_child() {
             Ok(Some(child)) => child,
-            Ok(None) | Err(rustix_io::Errno::CHILD) => return,
-            Err(error) => soma_platform::fatal!(error, "waitpid failed"),
+            Ok(None) => return,
+            Err(error) => soma_log::fatal!(error, "waitpid failed"),
         };
-        let raw_pid = pid.as_raw_pid();
-        let pid = u32::try_from(raw_pid).expect("wait returned a child pid");
-        let status = status.as_raw();
-        if status & 0xff == 0x7f {
-            server_child_stopped(core, pid, raw_pid, status, io);
-        } else if status & 0x7f == 0
-            // C `WIFSIGNALED`: truncate to i8 so bit 7 of the 7-bit status becomes the sign.
-            || ((status & 0x7f) + 1) as i8 as i32 >> 1 > 0
+        if status
+            .stop_signal()
+            .is_some()
         {
-            server_child_exited(core, pid, raw_pid, status, io);
+            server_child_stopped(core, pid, status, io);
+        } else if status.has_ended() {
+            server_child_exited(core, pid, status, io);
         }
     }
 }
 /// Applies a reaped PID's raw wait status to matching panes before reporting it to the job registry.
 /// Port of `server_child_exited()`: records exit flags, finishes pane wait/editor work, then destroys
 /// panes only when their lifecycle is ready. PID matching does not transfer descriptor ownership.
-fn server_child_exited(core: &CoreState, pid: u32, raw_pid: i32, status: i32, io: &mut server_io::ServerIo<'_>) {
+fn server_child_exited(core: &CoreState, pid: u32, status: WaitStatus, io: &mut server_io::ServerIo<'_>) {
     let mux = core.mux_borrow();
     let panes = mux.with_registry_and_pane_process(|registry, processes| {
         ServerChildren::new(registry, processes).panes(pid, true)
@@ -802,33 +804,34 @@ fn server_child_exited(core: &CoreState, pid: u32, raw_pid: i32, status: i32, io
                 .pane_mut(key)
                 .expect("exited pane disappeared");
             let process = processes
+                .processes_mut()
                 .get_mut(key)
-                .expect("exited pane process disappeared")
-                .process_mut();
-            pane.record_exit_status(process, status);
+                .expect("exited pane process disappeared");
+            process.record_exit_status(status.raw());
+            pane.mark_exit_status_ready();
             pane.id()
         });
-        soma_platform::log_debug!("%{} exited", id.get());
+        soma_log::log_debug!("%{} exited", id.get());
         pane_wait::finish_wait(core.server_borrow(), key);
         if let Some(delivery) = pane_editor::finish_editor(core.server_borrow(), key) {
             spawn::editor::deliver_editor(core.command_borrow(), delivery);
         }
+        let awaits_status = pane_wait::awaits_exit_status(core.server_borrow(), key);
         if mux.with_registry_and_pane_process(|registry, processes| {
             let record = processes
                 .get(key)
                 .expect("exited pane process disappeared");
-            registry
+            let pane = registry
                 .pane(key)
-                .expect("exited pane disappeared")
-                .is_destroy_ready(
+                .expect("exited pane disappeared");
+            pane.is_destroy_ready(
+                PaneStreamFacts::for_destroy_check(
+                    pane.id()
+                        .get(),
                     record.io(),
-                    record
-                        .process()
-                        .wait_item(),
-                    record
-                        .process()
-                        .editor_pending(),
-                )
+                ),
+                awaits_status,
+            )
         }) {
             ServerActions::new(core.server_borrow()).destroy_pane(key, true);
         }
@@ -836,22 +839,15 @@ fn server_child_exited(core: &CoreState, pid: u32, raw_pid: i32, status: i32, io
     job_check_died(
         io.process_io()
             .jobs_mut(),
-        raw_pid,
+        pid,
         status,
     );
 }
-/// Handles a stopped child's raw wait status without marking it exited or reaped.
+/// Handles a stopped child's wait status without marking it exited or reaped.
 /// Port of `server_child_stopped()`: TTIN/TTOU stops are ignored; other matching pane groups receive
 /// CONT with a PID fallback on failure, then the job registry receives the same stop status.
-fn server_child_stopped(
-    core: &CoreState,
-    pid: u32,
-    raw_pid: i32,
-    status: i32,
-    io: &mut server_io::ServerIo<'_>,
-) {
-    let stop_signal = (status & 0xff00) >> 8;
-    if matches!(Signal::from_named_raw(stop_signal), Some(Signal::TTIN | Signal::TTOU)) {
+fn server_child_stopped(core: &CoreState, pid: u32, status: WaitStatus, io: &mut server_io::ServerIo<'_>) {
+    if status.is_terminal_stop() {
         return;
     }
     let panes = core
@@ -859,16 +855,15 @@ fn server_child_stopped(
         .with_registry_and_pane_process(|registry, processes| {
             ServerChildren::new(registry, processes).panes(pid, false)
         });
-    let pid = Pid::from_raw(raw_pid).expect("a reaped child has a positive pid");
     for _ in panes {
-        if kill_process_group(pid, Signal::CONT).is_err() {
-            let _ = kill_process(pid, Signal::CONT);
+        if child_signal::signal_child_group(pid, ChildSignal::Continue).is_err() {
+            let _ = child_signal::signal_child(pid, ChildSignal::Continue);
         }
     }
     job_check_died(
         io.process_io()
             .jobs_mut(),
-        raw_pid,
+        pid,
         status,
     );
 }
@@ -937,15 +932,17 @@ pub(crate) mod tests {
     }
 
     mod teardown_order {
+        use soma_child::wait_status::WaitStatus;
         use soma_command::queue::executor::Executor;
         use soma_command::queue::queues::cmdq_next;
         use soma_config::options::option_owner::OptionOwner;
+        use soma_id::queue_item::QueueFlow;
         use soma_interaction::continuations;
         use soma_interaction::prompt::dispatch;
-        use soma_kernel::queue_item::QueueFlow;
         use soma_language::command_id::CommandId;
+        use soma_mux::window::pane_stream_facts::PaneStreamFacts;
         use soma_server::server_borrow::ServerBorrow;
-        use soma_server::wait_release;
+        use soma_server::{pane_wait, wait_release};
 
         use crate::core::CoreState;
 
@@ -993,7 +990,7 @@ pub(crate) mod tests {
             use soma_events::events::Events;
             use soma_events::payload::notification::Notification;
             use soma_handlers::pane_lifecycle;
-            use soma_kernel::queue_item::QueueItemId;
+            use soma_id::queue_item::QueueItemId;
             use soma_mux::window::flags::PaneFlags;
             use soma_mux::window::panes::Panes;
             use soma_queue::queue_item_batch::cmdq_get_command;
@@ -1085,9 +1082,9 @@ pub(crate) mod tests {
                     pane.options_mut()
                         .set_string(b"remain-on-exit-format", b"", false);
                     processes
+                        .streams_mut()
                         .get_mut(key)
                         .unwrap()
-                        .io_mut()
                         .install_endpoint(NativeEndpoint::create(pty.into(), true, true));
                 });
                 let mut driver = RoleDriver::start(owner).unwrap();
@@ -1096,20 +1093,19 @@ pub(crate) mod tests {
                     .admission()
                     .append(None, cmdq_get_command(command, None));
                 assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
+                core.server_borrow()
+                    .state()
+                    .pane_waits()
+                    .set(key, Some(wait));
                 let source = mux.with_registry_and_pane_process_mut(|registry, processes| {
                     registry
                         .pane(key)
                         .unwrap();
-                    processes
-                        .get_mut(key)
-                        .unwrap()
-                        .process_mut()
-                        .set_wait_item(Some(wait));
                     let mut io = driver.io_context();
                     let (resources, ready) = io
                         .io()
                         .resources_and_endpoint_ready();
-                    let record = processes
+                    let mut record = processes
                         .get_mut(key)
                         .unwrap();
                     let endpoint = record
@@ -1118,9 +1114,9 @@ pub(crate) mod tests {
                         .unwrap();
                     endpoint.open(resources, ready);
                     processes
+                        .streams()
                         .get(key)
                         .unwrap()
-                        .io()
                         .endpoint()
                         .unwrap()
                         .source()
@@ -1156,23 +1152,19 @@ pub(crate) mod tests {
                     );
                     assert!(
                         !pane.is_destroy_ready(
-                            processes
-                                .get(key)
-                                .unwrap()
-                                .io(),
-                            processes
-                                .get(key)
-                                .unwrap()
-                                .process()
-                                .wait_item(),
-                            processes
-                                .get(key)
-                                .unwrap()
-                                .process()
-                                .editor_pending()
+                            PaneStreamFacts::for_destroy_check(
+                                pane.id()
+                                    .get(),
+                                processes
+                                    .get(key)
+                                    .unwrap()
+                                    .io(),
+                            ),
+                            true
                         )
                     );
                 });
+                assert!(pane_wait::awaits_exit_status(core.server_borrow(), key));
                 pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
                 assert!(
                     mux.with_pane_process(key, |record| {
@@ -1191,7 +1183,7 @@ pub(crate) mod tests {
                 );
                 assert!(trace(&core).is_empty());
                 record(core.server_borrow(), "EOF without status leaves waiter and endpoint retained");
-                server_child_exited(&core, 4242, 4242, 31 << 8, &mut driver.io_context());
+                server_child_exited(&core, 4242, WaitStatus::from_raw(31 << 8), &mut driver.io_context());
 
                 // Then
                 assert_eq!(
@@ -1244,8 +1236,8 @@ pub(crate) mod tests {
             use soma_events::events::Events;
             use soma_events::payload::notification::Notification;
             use soma_handlers::pane_lifecycle;
-            use soma_kernel::queue_item::QueueItemId;
-            use soma_kernel::target::ResolvedTarget;
+            use soma_id::queue_item::QueueItemId;
+            use soma_id::resolved_target::ResolvedTarget;
             use soma_mux::window::flags::PaneFlags;
             use soma_mux::window::panes::Panes;
             use soma_queue::queue_item_batch::cmdq_get_command;
@@ -1342,9 +1334,9 @@ pub(crate) mod tests {
                                 .pane_mut(key)
                                 .unwrap();
                             processes
+                                .processes_mut()
                                 .get_mut(key)
                                 .unwrap()
-                                .process_mut()
                                 .set_pid(Some(4242));
                             pane.options_mut()
                                 .set_number(b"remain-on-exit", 1);
@@ -1387,12 +1379,10 @@ pub(crate) mod tests {
                             .running(QueueOwner::Client(client)),
                         None
                     );
-                    mux.with_pane_process_mut(key, |record| {
-                        record
-                            .process_mut()
-                            .set_wait_item(Some(wait))
-                    })
-                    .unwrap();
+                    core.server_borrow()
+                        .state()
+                        .pane_waits()
+                        .set(key, Some(wait));
                     waiters.push((key, client, wait));
                 }
                 assert_eq!(
@@ -1404,7 +1394,7 @@ pub(crate) mod tests {
                 );
 
                 // When
-                server_child_exited(&core, 4242, 4242, 23 << 8, &mut driver.io_context());
+                server_child_exited(&core, 4242, WaitStatus::from_raw(23 << 8), &mut driver.io_context());
 
                 // Then: the return boundary exposes these facts, not an independent callback for each write.
                 assert!(trace(&core).is_empty(), "reap only queues policy, it does not notify synchronously");
@@ -1412,15 +1402,21 @@ pub(crate) mod tests {
                     .iter()
                     .rev()
                 {
+                    let awaits_status = pane_wait::awaits_exit_status(core.server_borrow(), key);
+                    assert!(!awaits_status, "the exit finished the wait and no editor is open");
                     mux.with_registry_and_pane_process_mut(|registry, processes| {
                         let pane = registry
                             .pane_mut(key)
                             .unwrap();
-                        let process = processes
-                            .get_mut(key)
-                            .unwrap()
-                            .process_mut();
-                        assert_eq!(process.exit_status(), 23 << 8);
+                        let record = processes
+                            .get(key)
+                            .unwrap();
+                        assert_eq!(
+                            record
+                                .process()
+                                .exit_status(),
+                            23 << 8
+                        );
                         assert!(
                             pane.flags()
                                 .contains(PaneFlags::EXITED | PaneFlags::STATUSREADY)
@@ -1431,21 +1427,13 @@ pub(crate) mod tests {
                                 .contains(PaneFlags::STATUSDRAWN)
                         );
                         assert!(
-                            process
-                                .take_wait_item()
-                                .is_none()
-                        );
-                        assert!(!process.editor_pending());
-                        let wait_item = process.wait_item();
-                        let editor_pending = process.editor_pending();
-                        assert!(
                             pane.is_destroy_ready(
-                                processes
-                                    .get(key)
-                                    .unwrap()
-                                    .io(),
-                                wait_item,
-                                editor_pending
+                                PaneStreamFacts::for_destroy_check(
+                                    pane.id()
+                                        .get(),
+                                    record.io()
+                                ),
+                                awaits_status,
                             )
                         );
                     });
@@ -1537,8 +1525,7 @@ pub(crate) mod tests {
         use bstr::BString;
         use soma_client::client_view::ClientView;
         use soma_client::exit_reply::ExitReply;
-        use soma_deadline::deadline_kind::DeadlineKind;
-        use soma_deadline::deadline_owner::DeadlineOwner;
+        use soma_server::server_timer::{ServerTimer, ServerTimerOwner};
 
         use super::super::*;
         use crate::test_fixtures::clients::register_test_client;
@@ -1560,15 +1547,15 @@ pub(crate) mod tests {
 
             // Then
             assert!(
-                core.mux_borrow()
-                    .deadlines()
-                    .is_armed(DeadlineOwner::Role, DeadlineKind::ServerTidy)
+                core.server_borrow()
+                    .timers()
+                    .is_armed(ServerTimerOwner::Server, ServerTimer::Tidy)
             );
             assert!(
                 !other
-                    .mux_borrow()
-                    .deadlines()
-                    .is_armed(DeadlineOwner::Role, DeadlineKind::ServerTidy)
+                    .server_borrow()
+                    .timers()
+                    .is_armed(ServerTimerOwner::Server, ServerTimer::Tidy)
             );
         }
 
@@ -1686,7 +1673,7 @@ pub(crate) mod tests {
         use std::os::unix::process::CommandExt;
         use std::process::Command;
 
-        use soma_platform::log::logger::{log_add_level, log_close, log_open};
+        use soma_log::logger::{log_add_level, log_close, log_open};
 
         use super::super::*;
 
@@ -1724,7 +1711,7 @@ pub(crate) mod tests {
             let mut driver = RoleDriver::start(core).unwrap();
 
             // When
-            server_child_exited(&root, 12345, 12345, 23 << 8, &mut driver.io_context());
+            server_child_exited(&root, 12345, WaitStatus::from_raw(23 << 8), &mut driver.io_context());
 
             // Then
             root.mux_borrow()
@@ -1753,7 +1740,7 @@ pub(crate) mod tests {
         /// Given an unrelated child's stop and exit, when drained, then both events cross process-group boundaries.
         #[test]
         fn any_child_wait_consumes_stops_and_exits_without_blocking() {
-            use rustix::process::WaitId;
+            use rustix::process::{Pid, WaitId, WaitOptions};
             use rustix::{io, process};
             use soma_runtime::runtime_startup;
 
@@ -1782,7 +1769,7 @@ pub(crate) mod tests {
                 "stop event was not drained"
             );
             // When
-            kill_process(pid, Signal::CONT).unwrap();
+            child_signal::signal_child(child.id(), ChildSignal::Continue).unwrap();
             let options = process::WaitIdOptions::EXITED | process::WaitIdOptions::NOWAIT;
             process::waitid(WaitId::Pid(pid), options).unwrap();
             server_child_signal(&core, &mut driver.io_context());
@@ -2089,7 +2076,7 @@ pub(crate) mod tests {
 
     mod socket_errors {
         use bstr::BString;
-        use soma_kernel::error::{Error, ServerError};
+        use soma_error::error::{Error, ServerError};
 
         use super::super::*;
 

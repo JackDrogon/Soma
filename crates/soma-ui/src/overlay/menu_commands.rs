@@ -1,7 +1,7 @@
 use bstr::BString;
-use soma_kernel::key::key::Key;
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::Key;
+use soma_key::mouse::MouseEvent;
 
 /// Saved opening input used to synthesize a queue event, without a client or byte owner.
 #[derive(Clone, Copy)]

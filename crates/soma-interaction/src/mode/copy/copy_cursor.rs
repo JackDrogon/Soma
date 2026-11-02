@@ -1,10 +1,10 @@
 use std::cell::RefCell;
 
 use bstr::{BStr, ByteSlice};
+use soma_cell::cell::CellFlags;
 use soma_command::command_borrow::CommandBorrow;
+use soma_config::option_choices::ModeKeys;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::cell::CellFlags;
-use soma_kernel::option_choices::ModeKeys;
 use soma_mux::mux_effects as soma_mux_mux_effects;
 use soma_mux::window::panes::Panes;
 use soma_server::mux_effects;

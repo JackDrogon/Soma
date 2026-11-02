@@ -13,6 +13,9 @@ use soma_config::options::option_name::OptionName;
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::options::option_store::OptionTextUpdate;
 use soma_config::options::schema::{OptionKind, OptionScope};
+use soma_error::error::{
+    Code, CommandError, ConfigError, ControlError, Error, EventsError, OptionName as ErrorOptionName, Result,
+};
 use soma_events::events::Events;
 use soma_events::hooks;
 use soma_events::hooks::hooks::{HookMonitorSpec, Hooks};
@@ -22,10 +25,7 @@ use soma_events::monitor::subscription::{
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
 use soma_format::expander::format_single_from_target;
-use soma_kernel::error::{
-    Code, CommandError, ConfigError, ControlError, Error, EventsError, OptionName as ErrorOptionName, Result,
-};
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::queue_item::QueueFlow;
 use soma_language::args::Args;
 use soma_language::catalogue::option::{CMD_SET_HOOK_ENTRY, CMD_SET_WINDOW_OPTION_ENTRY};
 use soma_language::command::Command;
@@ -713,7 +713,7 @@ fn release_option_monitors(ctx: &CmdCtx<'_, '_>, monitors: &mut Vec<OptionMonito
 mod tests {
     use std::rc::Rc;
 
-    use soma_kernel::error::Message;
+    use soma_error::error::Message;
 
     use super::*;
     use crate::table;
@@ -1165,7 +1165,7 @@ mod tests {
         use soma_command::parser;
         use soma_command::queue::queues::cmdq_next;
         use soma_config::options::option_def::OptionDef;
-        use soma_kernel::model_key;
+        use soma_id::model_key;
         use soma_language::cmd_list::CmdListPrint;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_server::session_links;
@@ -1258,7 +1258,7 @@ mod tests {
         /// C cmd-set-option.c:267,288,316,338 leaves quiet refusals and absent-local unsets without propagation.
         #[test]
         fn quiet_refusals_and_absent_unsets_leave_values_and_caches_untouched() {
-            use soma_kernel::client_flags;
+            use soma_client::client_flags;
 
             use crate::test_fixtures;
             use crate::test_fixtures::root::clients;
@@ -1661,9 +1661,8 @@ mod tests {
         #[test]
         fn command_unsets_release_monitored_hook_sink_and_set() {
             use soma_command::parser;
-            use soma_deadline::deadline_kind::DeadlineKind;
-            use soma_deadline::deadline_owner::DeadlineOwner;
             use soma_events::monitor::monitor_ref::MonitorRef;
+            use soma_events::monitor::monitor_timer::MonitorTimer;
 
             use crate::test_fixtures;
             run_role(|| async {
@@ -1696,18 +1695,17 @@ mod tests {
                             .key()
                         })
                         .unwrap();
-                    let deadlines = core
-                        .mux_borrow()
-                        .deadlines();
-                    assert!(deadlines.is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions));
+                    let events = core.events_borrow();
+                    let timers = events
+                        .monitors()
+                        .timers();
+                    assert!(timers.is_armed(key, MonitorTimer::Subscriptions));
                     let list = parser::entry::parse(core.command_borrow(), unset, None).unwrap();
                     core.client_borrow()
                         .admission()
                         .append(None, cmdq_get_command(list, None));
                     assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
-                    assert!(
-                        !deadlines.is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
-                    );
+                    assert!(!timers.is_armed(key, MonitorTimer::Subscriptions));
                     // A released set cannot acquire new subscriptions or rearm its timer.
                     MonitorRef::new(
                         core.events_borrow()
@@ -1721,9 +1719,7 @@ mod tests {
                         b"1",
                         MonitorNotifyFlags::empty(),
                     );
-                    assert!(
-                        !deadlines.is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
-                    );
+                    assert!(!timers.is_armed(key, MonitorTimer::Subscriptions));
                 }
                 driver
                     .shutdown()
@@ -1822,7 +1818,7 @@ mod tests {
         use soma_command::parser;
         use soma_command::queue::queues::cmdq_next;
         use soma_config::options::option_owner::OptionOwner;
-        use soma_kernel::model_key::PaneKey;
+        use soma_id::model_key::PaneKey;
         use soma_queue::queue_item_batch;
         use soma_server::option_changes::OptionChanges;
         use soma_server::pane_input;

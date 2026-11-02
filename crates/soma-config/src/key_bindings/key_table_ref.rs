@@ -79,7 +79,7 @@ impl KeyTableId {
 #[cfg(test)]
 mod tests {
     use bstr::BStr;
-    use soma_kernel::key::key::Key;
+    use soma_key::key::Key;
 
     use super::{KeyBindings, KeyTableRef, Rc};
     use crate::key_bindings::key_bindings::save_binding_defaults;

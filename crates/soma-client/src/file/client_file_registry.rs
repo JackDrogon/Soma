@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use soma_kernel::model_key::{ClientFileKey, ClientKey};
+use soma_id::model_key::{ClientFileKey, ClientKey};
 use soma_slots::slot_map::SlotMap;
 
 use crate::file::client_file::ClientFile;

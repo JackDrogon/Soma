@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
 use std::rc::Rc;
+use std::time::Instant;
 
 use bstr::BString;
 use jiff::Timestamp;
@@ -20,9 +21,7 @@ use soma_config::config_globals::ConfigGlobals;
 use soma_config::config_state::ConfigState;
 use soma_config::key_bindings::key_bindings::KeyBindings;
 use soma_control::control_store::ControlStore;
-use soma_deadline::deadline_state::DeadlineState;
 use soma_emulator::emulator_state::EmulatorState;
-use soma_emulator::hyperlinks::HyperlinkStore;
 use soma_emulator::pane_screen_store::PaneScreenStore;
 use soma_emulator::style_links::StyleHyperlinkStore;
 use soma_events::event_dispatch_state::EventDispatchState;
@@ -33,15 +32,18 @@ use soma_events::monitor::monitor_borrow::MonitorBorrow;
 use soma_format::format_borrow::{FormatBorrow, FormatBorrowInit};
 use soma_format::format_start_state::FormatStartState;
 use soma_format::jobs::format_job_store::FormatJobStore;
+use soma_grid::hyperlinks::HyperlinkStore;
 use soma_handlers::table;
-use soma_kernel::deferred_free::DeferredFree;
-use soma_kernel::root_id::RootId;
+use soma_id::root_id::RootId;
+use soma_job::job_requests::JobRequests;
+use soma_log::text_diagnostics::LoggedCharacterTable;
+use soma_mux::deferred_free::{DeferredFree, DeferredFreeQueue};
 use soma_mux::emulator_settings;
 use soma_mux::mux_borrow::{MuxBorrow, MuxBorrowInit};
 use soma_mux::mux_state::MuxState;
+use soma_pane_io::pane_streams::PaneStreamState;
+use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
-use soma_process::process_state::ProcessState;
 use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
 use soma_runtime::deferred_frees::DeferredFrees;
@@ -52,6 +54,8 @@ use soma_server::server_borrow::ServerBorrow;
 use soma_server::server_state::ServerState;
 use soma_text::width::width_table::WidthTable;
 use soma_time::time_locale::TimeLocale;
+use soma_timer::deadlines::DispatchOrders;
+use soma_timer::turn_time::TurnTime;
 use soma_tty::tty_state::TtyState;
 use soma_ui::client_view_store::ClientViewStore;
 use soma_ui::mode::list::tree_continuations::TreeContinuations;
@@ -59,13 +63,15 @@ use soma_ui::pane_ui_state::PaneUiState;
 use soma_ui::prompt::history::PromptHistory;
 use soma_ui::status::message_log::MessageLog;
 use soma_ui::ui_borrow::{UiBorrow, UiBorrowInit};
+use soma_ui::ui_timer::UiTimerTable;
 use soma_ui::window_ui_state::WindowUiState;
 
 /// Owns production stores in role-root destruction order without starting any role or executing commands.
 pub(crate) struct BenchCore {
     hook_monitors: HookMonitorRegistry,
     window_ui: WindowUiState,
-    process: ProcessState,
+    process: PaneProcessState,
+    streams: PaneStreamState,
     mux: MuxState,
     screens: PaneScreenStore,
     pane_ui: PaneUiState,
@@ -77,14 +83,17 @@ pub(crate) struct BenchCore {
     file_operations: FileOperations,
     files: ClientFileOwners,
     format_jobs: FormatJobStore,
-    deadlines: DeadlineState,
+    ranks: DispatchOrders,
     emulator: EmulatorState,
     deferred_free: DeferredFrees<DeferredFree>,
     format_start: FormatStartState,
+    job_requests: JobRequests,
     pending_work: PendingWork,
     next_mode_instance: Cell<u64>,
+    ui_timers: UiTimerTable,
     server: ServerState,
     turn_clock: TurnClock,
+    turn_time: TurnTime,
     config_globals: ConfigGlobals,
     start_time: Cell<Timestamp>,
     socket_path: RefCell<BString>,
@@ -108,6 +117,13 @@ pub(crate) struct BenchCore {
     prompt_history: PromptHistory,
 }
 
+impl DeferredFreeQueue for BenchCore {
+    fn defer_free(&self, deferred: DeferredFree) {
+        self.deferred_free
+            .push(deferred, &self.pending_work);
+    }
+}
+
 impl BenchCore {
     /// Creates empty stores without option defaults or operating-system resources.
     pub(crate) fn new() -> Self {
@@ -117,7 +133,8 @@ impl BenchCore {
         Self {
             hook_monitors: HookMonitorRegistry::default(),
             window_ui: WindowUiState::new(),
-            process: ProcessState::new(),
+            process: PaneProcessState::new(),
+            streams: PaneStreamState::new(),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
             pane_ui: PaneUiState::new(),
@@ -129,14 +146,17 @@ impl BenchCore {
             file_operations: FileOperations::default(),
             files: ClientFileOwners::new(),
             format_jobs: FormatJobStore::new(),
-            deadlines: DeadlineState::new(),
+            ranks: DispatchOrders::default(),
             emulator: EmulatorState::new(emulator_settings::default_emulator_settings()),
             deferred_free: DeferredFrees::default(),
             format_start: FormatStartState::new(),
+            job_requests: JobRequests::new(),
             pending_work: PendingWork::default(),
             next_mode_instance: Cell::new(1),
+            ui_timers: UiTimerTable::default(),
             server: ServerState::new(),
             turn_clock: TurnClock::default(),
+            turn_time: TurnTime::new(Instant::now()),
             config_globals: ConfigGlobals::new(),
             start_time: Cell::new(Timestamp::UNIX_EPOCH),
             socket_path: RefCell::default(),
@@ -192,6 +212,7 @@ impl BenchCore {
             emulator: &self.emulator,
             hyperlinks: &self.hyperlink_store,
             next_mode_instance: &self.next_mode_instance,
+            timers: &self.ui_timers,
         })
     }
 
@@ -200,12 +221,13 @@ impl BenchCore {
         MuxBorrow::new(MuxBorrowInit {
             mux: &self.mux,
             process: &self.process,
-            deadlines: &self.deadlines,
+            streams: &self.streams,
+            ranks: &self.ranks,
+            turn_time: &self.turn_time,
             globals: &self.config_globals,
             screens: &self.screens,
             widths: &self.widths,
-            deferred_frees: &self.deferred_free,
-            pending_work: &self.pending_work,
+            deferred_frees: self,
         })
     }
 
@@ -220,6 +242,7 @@ impl BenchCore {
             characters: &self.characters,
             config: &self.config,
             tty: &self.tty,
+            pending_work: &self.pending_work,
             clock: &self.turn_clock,
             home: &self.home,
             root: RootId::from_raw(NonZeroU64::MIN),
@@ -237,6 +260,7 @@ impl BenchCore {
             clients: self.client_borrow(),
             jobs: &self.format_jobs,
             starts: &self.format_start,
+            job_requests: &self.job_requests,
             buffers: &self.buffers,
             time_locale: &TimeLocale::POSIX,
             start_time: &self.start_time,

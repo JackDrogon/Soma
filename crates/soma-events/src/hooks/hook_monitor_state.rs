@@ -7,10 +7,10 @@ use std::cell::Cell as ValueCell;
 
 use bstr::BString;
 use soma_config::option_monitor::OptionMonitor;
-use soma_kernel::model_key::{
+use soma_id::model_key::{
     ClientKey, EventSinkKey, HookMonitorKey, MonitorKey, PaneKey, SessionKey, WinLinkKey, WindowKey,
 };
-use soma_kernel::target::ResolvedTarget;
+use soma_id::resolved_target::ResolvedTarget;
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::target_navigator::SessionChoice;
 use soma_queue::queue_owner::QueueOwner;
@@ -346,8 +346,6 @@ mod tests {
 
     use soma_config::options::option_store::OptionStore;
     use soma_config::options::schema::OptionScope;
-    use soma_deadline::deadline_kind::DeadlineKind;
-    use soma_deadline::deadline_owner::DeadlineOwner;
 
     use super::{
         BString, HookMonitorKey, HookMonitorState, HookOptionTarget, Hooks, MonitorKey, MonitorTargetKind,
@@ -356,6 +354,7 @@ mod tests {
     use crate::events_borrow::EventsBorrow;
     use crate::hooks::hook_monitor::HookMonitor;
     use crate::hooks::hooks::HookMonitorSpec;
+    use crate::monitor::monitor_timer::MonitorTimer;
     use crate::monitor::subscription::MonitorNotifyFlags;
     use crate::test_fixtures::EventsFixture;
 
@@ -366,8 +365,8 @@ mod tests {
 
         use super::super::release_hook_monitor;
         use super::{
-            DeadlineKind, DeadlineOwner, EventsFixture, HookMonitorKey, HookMonitorSpec, Hooks,
-            MonitorNotifyFlags, MonitorTargetKind, OptionScope, Rc, ResolvedTarget,
+            EventsFixture, HookMonitorKey, HookMonitorSpec, Hooks, MonitorNotifyFlags, MonitorTargetKind,
+            MonitorTimer, OptionScope, Rc, ResolvedTarget,
         };
         use crate::events::Events;
         use crate::events_borrow;
@@ -450,14 +449,11 @@ mod tests {
                 sets.get_mut(key)
                     .is_none()
             });
-            let deadlines = events
-                .mux()
-                .deadlines()
-                .records();
             assert!(
-                !deadlines
-                    .borrow()
-                    .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
+                !events
+                    .monitors()
+                    .timers()
+                    .is_armed(key, MonitorTimer::Subscriptions)
             );
         }
 
@@ -725,8 +721,8 @@ mod tests {
         use tokio::runtime::Builder;
 
         use super::{
-            BString, DeadlineKind, DeadlineOwner, EventsBorrow, EventsFixture, HookMonitor, HookMonitorSpec,
-            Hooks, MonitorKey, MonitorNotifyFlags, MonitorTargetKind, OptionScope, OptionStore,
+            BString, EventsBorrow, EventsFixture, HookMonitor, HookMonitorSpec, Hooks, MonitorKey,
+            MonitorNotifyFlags, MonitorTargetKind, MonitorTimer, OptionScope, OptionStore,
         };
         use crate::test_fixtures::register_session;
 
@@ -838,14 +834,12 @@ mod tests {
                 sets.get_mut(second)
                     .is_some()
             }));
-            assert!(
-                !mux.deadlines()
-                    .is_armed(DeadlineOwner::Monitor(first), DeadlineKind::MonitorSubscriptions)
-            );
-            assert!(
-                mux.deadlines()
-                    .is_armed(DeadlineOwner::Monitor(second), DeadlineKind::MonitorSubscriptions)
-            );
+            let timers = fixture
+                .borrow()
+                .monitors()
+                .timers();
+            assert!(!timers.is_armed(first, MonitorTimer::Subscriptions));
+            assert!(timers.is_armed(second, MonitorTimer::Subscriptions));
 
             remove_hook_monitor(fixture.borrow());
             let globals = mux.globals();
@@ -865,10 +859,7 @@ mod tests {
                 sets.get_mut(second)
                     .is_none()
             }));
-            assert!(
-                !mux.deadlines()
-                    .is_armed(DeadlineOwner::Monitor(second), DeadlineKind::MonitorSubscriptions)
-            );
+            assert!(!timers.is_armed(second, MonitorTimer::Subscriptions));
             assert!({
                 let options = globals
                     .global_options()
@@ -981,11 +972,11 @@ mod tests {
 
             assert_ne!(first, second, "the replacement got its own set, so the old key must not still name one",);
             let armed = |key| {
-                let mux = fixture
+                fixture
                     .borrow()
-                    .mux();
-                mux.deadlines()
-                    .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
+                    .monitors()
+                    .timers()
+                    .is_armed(key, MonitorTimer::Subscriptions)
             };
             assert!(!armed(first), "the replaced set released its check");
             assert!(armed(second), "the current set is the one being checked");

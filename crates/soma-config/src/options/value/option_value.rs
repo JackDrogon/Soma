@@ -3,9 +3,9 @@ use std::fmt;
 use std::rc::Rc;
 
 use bstr::{BStr, BString};
-use soma_kernel::error::bytes::build_bytes;
+use soma_error::error::bytes::build_bytes;
 use soma_language::cmd_list::{CmdList, CmdListPrint};
-use soma_platform::text_diagnostics::LoggedCharacterTable;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_text::c_string::c_string_bytes;
 
 use super::array_key::ArrayKey;
@@ -165,8 +165,8 @@ mod tests {
     mod options_string {
         //! Rendering options as text, against real `options` objects.
 
-        use soma_kernel::error::Message;
-        use soma_kernel::key::key::Key;
+        use soma_error::error::Message;
+        use soma_key::key::Key;
         use soma_language::arg_value::ArgValue;
 
         use super::super::*;

@@ -8,33 +8,28 @@ use std::time::Duration;
 
 use rustix::io as rustix_io;
 use rustix::termios::{Termios, tcgetattr};
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DeadlineState;
+use soma_cell::attributes::CellAttributes;
+use soma_cell::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
+use soma_cell::geometry::{Point, Rect, Size};
+use soma_colour::colour::{AnsiColour, Colour};
+use soma_colour::theme::ClientTheme;
 use soma_emulator::drawing_context::DrawingFacts;
 use soma_emulator::drawing_source::DrawingSource;
-use soma_emulator::grid::line::LineFlags;
-use soma_emulator::hyperlinks::Hyperlinks;
 use soma_emulator::screen::default_cursor::CursorStyle;
 use soma_emulator::screen::progress::ProgressBar;
 use soma_emulator::screen::screen::ScreenMode;
 use soma_emulator::screen_output::{CellStyle, DrawingFlags, ScreenAppearance};
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::colour::colour::{AnsiColour, Colour};
-use soma_kernel::geometry::{Point, Rect, Size};
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::mouse::mouse_button;
-use soma_kernel::root_id::RootId;
-use soma_kernel::theme::ClientTheme;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::{fatalx, log_debug};
+use soma_grid::hyperlinks::Hyperlinks;
+use soma_grid::line::LineFlags;
+use soma_id::model_key::ClientKey;
+use soma_id::root_id::RootId;
+use soma_key::mouse::mouse_button;
+use soma_log::log_bytes::LogBytes;
+use soma_log::{fatalx, log_debug};
 #[cfg(soma_internal_resource_probe)]
 use soma_runtime::census::resource_census::OwnerFamily;
 #[cfg(soma_internal_resource_probe)]
 use soma_runtime::census::resource_census::ResourceCensus;
-use soma_runtime::deadlines::DeadlineDispatchOrder;
 use soma_runtime::flow::transport_progress::TransportProgress;
 use soma_runtime::flow::write_protocol::ResourceEpoch;
 use soma_runtime::identity::ResourceId;
@@ -42,8 +37,8 @@ use soma_runtime::io_resources::lifecycle::QuiesceIntent;
 use soma_terminfo::tparm::{Param, Variables};
 use soma_text::base64;
 use soma_text::utf8::utf8_char::Utf8Char;
+use soma_timer::deadlines::DeadlineDispatchOrder;
 use tokio::sync::watch;
-use tokio::time::Instant;
 
 use super::colour_writer::ColourWriter;
 use super::colours::{
@@ -55,13 +50,14 @@ use super::tty_command_context::TtyOutputCommand;
 use super::tty_cursor::{UNKNOWN_ROW, clipped_pane_margins, try_relative_motion};
 use super::tty_native::TtyNativeLifecycle;
 use super::tty_output::{TtyOutput, is_printable};
-use super::tty_output_context::{TtyEffects, TtyOutputContext};
+use super::tty_output_context::{TTY_BLOCK_INTERVAL, TtyEffects, TtyOutputContext};
 use super::tty_viewport::TtyViewport;
 use crate::acs::{AcsDrawing, tty_acs_get, tty_acs_reverse_get};
 use crate::driver::tty_restore::RestorePlan;
 use crate::driver::tty_transport::TtyOutputSender;
 use crate::keys::key_trie::KeyTrie;
 use crate::term::{TermCaps, TermFlags, TtyCode};
+use crate::tty_timer::{TtyTimer, TtyTimerOwner, TtyTimers};
 
 /// An installed drag action, dispatched by the client outside terminal/model borrows.
 /// Carries no target snapshot; command/mode handlers retain their live target resolution.
@@ -293,31 +289,17 @@ struct TtyDeadlines {
     orders: Option<[DeadlineDispatchOrder; 4]>,
 }
 
-/// Maps a TTY-owned deadline kind to its stable dispatch-rank slot.
-/// Non-TTY kinds are an internal caller error, not an additional timer family.
-fn deadline_order_index(kind: DeadlineKind) -> usize {
-    match kind {
-        DeadlineKind::TtyKey => 0,
-        DeadlineKind::TtyStart => 1,
-        DeadlineKind::TtyClipboard => 2,
-        DeadlineKind::TtyBlock => 3,
-        _ => unreachable!("non-TTY deadline used by TTY owner"),
-    }
-}
-
 impl TtyDeadlines {
     /// Returns one rank allocated once and retained across disarm and epoch changes.
-    /// The TTY client and its role-local deadline state must still be alive, and this call
-    /// must not overlap another access to the role's deadline table.
-    fn order(&mut self, deadlines: &DeadlineState, kind: DeadlineKind) -> DeadlineDispatchOrder {
+    fn order(&mut self, deadlines: TtyTimers<'_>, kind: TtyTimer) -> DeadlineDispatchOrder {
         let orders = if let Some(orders) = self.orders {
             orders
         } else {
-            let orders = [(); 4].map(|()| deadlines.new_deadline_order());
+            let orders = TtyTimer::ALL.map(|_| deadlines.new_order());
             self.orders = Some(orders);
             orders
         };
-        orders[deadline_order_index(kind)]
+        orders[kind as usize]
     }
 }
 
@@ -553,8 +535,8 @@ impl TtyNative {
     }
 
     /// Captures the current TTY resource/epoch for timer ownership, or `None` before registration.
-    pub fn deadline_owner(&self) -> Option<DeadlineOwner> {
-        Some(DeadlineOwner::Tty {
+    pub fn deadline_owner(&self) -> Option<TtyTimerOwner> {
+        Some(TtyTimerOwner {
             resource: self.resource?,
             epoch: self
                 .source?
@@ -696,7 +678,7 @@ impl Tty {
         {
             return;
         }
-        let cell = self.check_codeset_for(cell, out.flags());
+        let cell = self.check_codeset_for(cell, out.client_utf8());
         self.attributes_output(out, &cell, style);
         let character = &cell.character;
         if character.len() == 1 {
@@ -907,7 +889,7 @@ impl Tty {
         if added.contains(CellAttributes::CHARSET)
             && self
                 .term()
-                .needs_acs(out.flags())
+                .needs_acs(out.client_utf8())
         {
             self.put_code(out, TtyCode::TTYC_SMACS);
         }
@@ -1084,8 +1066,8 @@ impl Tty {
         mode.set(ScreenMode::CURSOR_BLINKING, blinking);
         let changed = mode ^ self.mode;
         if !changed.is_empty() {
-            soma_platform::log_debug!("{}: current mode {}", LogBytes::new(out.name()), self.mode);
-            soma_platform::log_debug!("{}: setting mode {mode}", LogBytes::new(out.name()));
+            soma_log::log_debug!("{}: current mode {}", LogBytes::new(out.name()), self.mode);
+            soma_log::log_debug!("{}: setting mode {mode}", LogBytes::new(out.name()));
         }
         if changed.intersects(ScreenMode::ALL_MOUSE_MODES)
             && self
@@ -1140,7 +1122,7 @@ impl Tty {
             self.cursor_pane_output(out, context, position);
             return;
         }
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "tty_cursor_pane_unless_wrap: will wrap at {:?},{:?}",
             self.cursor_x,
             self.cursor
@@ -1173,7 +1155,7 @@ impl Tty {
         nx: u32,
         bg: Colour,
     ) {
-        soma_platform::log_debug!("tty_clear_line: {}, {nx} at {px},{py}", LogBytes::new(out.name()));
+        soma_log::log_debug!("tty_clear_line: {}, {nx} at {px},{py}", LogBytes::new(out.name()));
         if nx == 0 {
             return;
         }
@@ -1213,7 +1195,7 @@ impl Tty {
         nx: u32,
         bg: Colour,
     ) {
-        soma_platform::log_debug!("tty_clear_pane_line: {}, {nx} at {px},{py}", LogBytes::new(out.name()));
+        soma_log::log_debug!("tty_clear_pane_line: {}, {nx} at {px},{py}", LogBytes::new(out.name()));
         let Some((columns, row)) = context.clamp_line(px, py, nx) else {
             return;
         };
@@ -1233,7 +1215,7 @@ impl Tty {
             height: mut ny,
         } = area.size;
         let defaults = context.defaults();
-        soma_platform::log_debug!("tty_clear_area: {}, {nx},{ny} at {px},{py}", LogBytes::new(out.name()));
+        soma_log::log_debug!("tty_clear_area: {}, {nx},{ny} at {px},{py}", LogBytes::new(out.name()));
         if nx == 0 || ny == 0 || px >= self.width || py >= self.height {
             return;
         }
@@ -1323,7 +1305,7 @@ impl Tty {
         let width = context
             .size()
             .width;
-        soma_platform::log_debug!("tty_draw_pane: {} {py}", LogBytes::new(out.name()));
+        soma_log::log_debug!("tty_draw_pane: {} {py}", LogBytes::new(out.name()));
         if !context
             .flags()
             .contains(DrawingFlags::WINDOW_BIGGER)
@@ -1685,7 +1667,7 @@ impl Tty {
             let drawn = if empty != 0 {
                 cell
             } else {
-                let shown = self.check_codeset_for(&cell, out.flags());
+                let shown = self.check_codeset_for(&cell, out.client_utf8());
                 if shown
                     .flags
                     .contains(CellFlags::SELECTED)
@@ -1802,10 +1784,10 @@ impl Tty {
     /// Resolves an ACS character without retaining a borrow of the terminal description.
     /// Returns the terminal mapping when ACS is needed, otherwise a Unicode drawing if one exists.
     /// Ports the selection performed by `tty_acs_get()`; unknown characters return `None`.
-    pub(crate) fn acs_drawing(&self, flags: ClientFlags, character: u8) -> Option<AcsDrawing> {
+    pub(crate) fn acs_drawing(&self, client_utf8: bool, character: u8) -> Option<AcsDrawing> {
         if self
             .term()
-            .needs_acs(flags)
+            .needs_acs(client_utf8)
         {
             return self
                 .term()
@@ -1831,11 +1813,11 @@ impl Tty {
                 .flags()
                 .contains(DrawingFlags::PANE_OBSCURED)
         {
-            soma_platform::log_debug!("tty_redraw_region: {name} large region redraw", name = name);
+            soma_log::log_debug!("tty_redraw_region: {name} large region redraw", name = name);
             out.redraw_target(context.scroll_upper(), context.scroll_lower() - context.scroll_upper() + 1);
             return;
         }
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "tty_redraw_region: {name} small region redraw ({}-{})",
             context.scroll_upper(),
             context.scroll_lower(),
@@ -1934,7 +1916,7 @@ impl Tty {
                 .contains(CellAttributes::CHARSET)
                 && self
                     .term()
-                    .needs_acs(out.flags())
+                    .needs_acs(out.client_utf8())
             {
                 self.put_code(out, TtyCode::TTYC_RMACS);
             }
@@ -2084,7 +2066,7 @@ impl Tty {
         }
         let Some(last_column) = self.last_column() else { return };
         if column > last_column {
-            soma_platform::log_debug!("tty_cursor: x too big {column} > {last_column}");
+            soma_log::log_debug!("tty_cursor: x too big {column} > {last_column}");
             column = last_column;
         }
         if Some(column) == old_column && Some(row) == old_row {
@@ -2120,7 +2102,7 @@ impl Tty {
         let discarded = self
             .output
             .discarded();
-        soma_platform::log_debug!("{}: {} discarded", LogBytes::new(out.name()), discarded);
+        soma_log::log_debug!("{}: {} discarded", LogBytes::new(out.name()), discarded);
         out.redraw();
         out.discard(discarded);
         // CSI 8 t supplies unbounded u32 dimensions; C computes the budget modulo u32.
@@ -2171,7 +2153,7 @@ impl Tty {
         }
         self.flags
             .insert(TtyFlags::BLOCK);
-        soma_platform::log_debug!("{}: can't keep up, {size} discarded", LogBytes::new(out.name()));
+        soma_log::log_debug!("{}: can't keep up, {size} discarded", LogBytes::new(out.name()));
         let submitted = self
             .native
             .discard_submitted();
@@ -2201,7 +2183,7 @@ impl Tty {
             .term()
             .has(TtyCode::TTYC_SYNC)
         {
-            soma_platform::log_debug!("{} sync start", LogBytes::new(out.name()));
+            soma_log::log_debug!("{} sync start", LogBytes::new(out.name()));
             self.put_code_i(out, TtyCode::TTYC_SYNC, 1);
         }
         out.effects()
@@ -2225,7 +2207,7 @@ impl Tty {
             .term()
             .has(TtyCode::TTYC_SYNC)
         {
-            soma_platform::log_debug!("{} sync end", LogBytes::new(out.name()));
+            soma_log::log_debug!("{} sync end", LogBytes::new(out.name()));
             self.put_code_i(out, TtyCode::TTYC_SYNC, 2);
         }
         out.effects()
@@ -2324,16 +2306,9 @@ impl Tty {
 
     /// Arms a requested block deadline after the output-context borrow ends.
     /// Requires a registered native epoch; redraw effects are handled by the client dispatcher.
-    pub fn apply_output_effects(&mut self, deadlines: &DeadlineState, effects: TtyEffects) {
-        if let Some(deadline) = effects.block_deadline {
-            let owner = self
-                .native
-                .deadline_owner()
-                .expect("TTY deadline operation before resource registration");
-            let order = self
-                .deadlines
-                .order(deadlines, DeadlineKind::TtyBlock);
-            deadlines.arm(owner, DeadlineKind::TtyBlock, order, deadline);
+    pub fn apply_output_effects(&mut self, deadlines: TtyTimers<'_>, effects: TtyEffects) {
+        if effects.rearm_block {
+            self.arm_deadline(deadlines, TtyTimer::Block, TTY_BLOCK_INTERVAL);
         }
     }
 
@@ -2485,7 +2460,7 @@ impl Tty {
             .attributes
             .contains(CellAttributes::CHARSET)
         {
-            self.acs_drawing(out.flags(), byte)
+            self.acs_drawing(out.client_utf8(), byte)
         } else {
             None
         };
@@ -3053,7 +3028,7 @@ impl Tty {
     }
 
     /// Removes the current epoch's deadlines synchronously; an unregistered terminal has none.
-    pub fn retire_deadlines(&self, deadlines: &DeadlineState) {
+    pub fn retire_deadlines(&self, deadlines: TtyTimers<'_>) {
         if let Some(owner) = self
             .native
             .deadline_owner()
@@ -3068,10 +3043,10 @@ impl Tty {
     /// retirement are deferred to the driver, using a snapshot of current restore policy.
     pub fn stop(
         &mut self,
-        deadlines: &DeadlineState,
+        deadlines: TtyTimers<'_>,
         variables: &Variables,
         clear_on_attach: bool,
-        client_flags: ClientFlags,
+        client_utf8: bool,
     ) {
         if !self
             .flags
@@ -3081,10 +3056,10 @@ impl Tty {
         }
         self.flags
             .remove(TtyFlags::STARTED | TtyFlags::BLOCK);
-        for kind in [DeadlineKind::TtyStart, DeadlineKind::TtyClipboard, DeadlineKind::TtyBlock] {
+        for kind in [TtyTimer::Start, TtyTimer::Clipboard, TtyTimer::Block] {
             self.cancel_deadline(deadlines, kind);
         }
-        let restore_plan = tty_restore_plan(variables, self, clear_on_attach, client_flags);
+        let restore_plan = tty_restore_plan(variables, self, clear_on_attach, client_utf8);
         self.native
             .request_suspend(restore_plan);
     }
@@ -3094,10 +3069,10 @@ impl Tty {
     /// terminal without a plan captures one before requesting native closure.
     pub fn request_close(
         &mut self,
-        deadlines: &DeadlineState,
+        deadlines: TtyTimers<'_>,
         variables: &Variables,
         clear_on_attach: bool,
-        client_flags: ClientFlags,
+        client_utf8: bool,
         notify_peer: bool,
     ) {
         self.pending_requests = false;
@@ -3113,12 +3088,12 @@ impl Tty {
             .flags
             .contains(TtyFlags::STARTED)
         {
-            self.stop(deadlines, variables, clear_on_attach, client_flags);
+            self.stop(deadlines, variables, clear_on_attach, client_utf8);
         } else if !self
             .native
             .has_restore_plan()
         {
-            let plan = tty_restore_plan(variables, self, clear_on_attach, client_flags);
+            let plan = tty_restore_plan(variables, self, clear_on_attach, client_utf8);
             self.native
                 .prepare_restore(plan);
         }
@@ -3235,12 +3210,12 @@ impl Tty {
         self.put_code(out, TtyCode::TTYC_SMKX);
         if self
             .term()
-            .needs_acs(out.flags())
+            .needs_acs(out.client_utf8())
         {
-            soma_platform::log_debug!("{}: using capabilities for ACS", LogBytes::new(out.name()));
+            soma_log::log_debug!("{}: using capabilities for ACS", LogBytes::new(out.name()));
             self.put_code(out, TtyCode::TTYC_ENACS);
         } else {
-            soma_platform::log_debug!("{}: using UTF-8 for ACS", LogBytes::new(out.name()));
+            soma_log::log_debug!("{}: using UTF-8 for ACS", LogBytes::new(out.name()));
         }
         self.put_code(out, TtyCode::TTYC_CNORM);
         if self
@@ -3263,7 +3238,7 @@ impl Tty {
         {
             self.put_bytes(out, b"\x1b[?2031h\x1b[?996n");
         }
-        soma_platform::log_debug!("{}: start timer started", LogBytes::new(out.name()));
+        soma_log::log_debug!("{}: start timer started", LogBytes::new(out.name()));
         self.flags
             .insert(TtyFlags::STARTED);
         self.invalidate_output(out);
@@ -3323,7 +3298,7 @@ impl Tty {
             self.flags
                 .insert(TtyFlags::WINSIZE_QUERY);
         }
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "tty_resize: {} now {}x{} ({}x{})",
             LogBytes::new(out.name()),
             size.width,
@@ -3348,13 +3323,10 @@ impl Tty {
             return false;
         }
         if !force && seconds <= TTY_REQUEST_LIMIT {
-            soma_platform::log_debug!(
-                "{}: not repeating requests ({seconds} seconds)",
-                LogBytes::new(out.name())
-            );
+            soma_log::log_debug!("{}: not repeating requests ({seconds} seconds)", LogBytes::new(out.name()));
             return false;
         }
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "{}: {}repeating requests ({seconds} seconds)",
             LogBytes::new(out.name()),
             if force { "(force) " } else { "" }
@@ -3368,7 +3340,7 @@ impl Tty {
             self.flags
                 .insert(TtyFlags::WAIT_BACKGROUND | TtyFlags::WAIT_FOREGROUND);
         }
-        soma_platform::log_debug!("{}: start timer started", LogBytes::new(out.name()));
+        soma_log::log_debug!("{}: start timer started", LogBytes::new(out.name()));
         true
     }
 
@@ -3394,7 +3366,7 @@ impl Tty {
     /// Moves the timers still armed under the previous transport epoch to the current one, unchanged.
     /// Deadline owners carry the epoch, but a C terminal's timers belong to the terminal and survive stop/start;
     /// after `stop` only the escape timer can still be armed.
-    pub(crate) fn carry_deadlines(&self, deadlines: &DeadlineState, previous: Option<DeadlineOwner>) {
+    pub(crate) fn carry_deadlines(&self, deadlines: TtyTimers<'_>, previous: Option<TtyTimerOwner>) {
         let (Some(previous), Some(current)) = (
             previous,
             self.native
@@ -3405,15 +3377,13 @@ impl Tty {
         if previous == current {
             return;
         }
-        for kind in
-            [DeadlineKind::TtyKey, DeadlineKind::TtyStart, DeadlineKind::TtyClipboard, DeadlineKind::TtyBlock]
-        {
+        for kind in [TtyTimer::Key, TtyTimer::Start, TtyTimer::Clipboard, TtyTimer::Block] {
             deadlines.transfer(previous, current, kind);
         }
     }
 
     /// Disarms one deadline without retiring the other deadlines of this terminal epoch.
-    pub fn cancel_deadline(&self, deadlines: &DeadlineState, kind: DeadlineKind) {
+    pub fn cancel_deadline(&self, deadlines: TtyTimers<'_>, kind: TtyTimer) {
         let owner = self
             .native
             .deadline_owner()
@@ -3422,8 +3392,8 @@ impl Tty {
     }
 
     /// Arms/replaces one deadline for the registered terminal epoch using its retained dispatch order.
-    /// Requires a registered native resource; the due instant is sampled now plus the caller's delay.
-    pub fn arm_deadline(&mut self, deadlines: &DeadlineState, kind: DeadlineKind, delay: Duration) {
+    /// Requires a registered native resource; the deadline is due `delay` after the turn's time.
+    pub fn arm_deadline(&mut self, deadlines: TtyTimers<'_>, kind: TtyTimer, delay: Duration) {
         let owner = self
             .native
             .deadline_owner()
@@ -3431,11 +3401,11 @@ impl Tty {
         let order = self
             .deadlines
             .order(deadlines, kind);
-        deadlines.arm(owner, kind, order, Instant::now() + delay);
+        deadlines.arm(owner, kind, order, deadlines.now() + delay);
     }
 
     /// Retires deadlines and transfers capabilities for release before keys, flags and buffers are cleared.
-    pub fn take_close_term(&mut self, deadlines: &DeadlineState) -> Option<Box<TermCaps>> {
+    pub fn take_close_term(&mut self, deadlines: TtyTimers<'_>) -> Option<Box<TermCaps>> {
         self.pending_requests = false;
         self.retire_deadlines(deadlines);
         if self
@@ -3493,8 +3463,8 @@ impl Tty {
     /// Copies a cell for output, replacing unsupported UTF-8 with ACS or width-preserving underscores.
     /// Port of `tty_check_codeset()`; ASCII/tab cells and UTF-8 clients retain the original cell,
     /// and ACS replacement sets CHARSET without mutating the caller's cell.
-    pub(crate) fn check_codeset_for(&self, cell: &Cell, flags: ClientFlags) -> Cell {
-        if !Self::needs_codeset(cell) || flags.intersects(ClientFlags::UTF8) {
+    pub(crate) fn check_codeset_for(&self, cell: &Cell, client_utf8: bool) -> Cell {
+        if !Self::needs_codeset(cell) || client_utf8 {
             return *cell;
         }
         let mut drawn = *cell;
@@ -3674,9 +3644,9 @@ fn clearable_cells(cell: &Cell, last: &Cell, available: u32) -> u32 {
 pub mod test_hooks {
     use std::rc::Rc;
 
-    use soma_kernel::cell::Cell;
-    use soma_runtime::deadlines::DeadlineDispatchOrder;
+    use soma_cell::cell::Cell;
     use soma_runtime::flow::transport_progress::TransportProgress;
+    use soma_timer::deadlines::DeadlineDispatchOrder;
 
     use super::{Tty, TtyNative, TtyNativeLifecycle};
     use crate::driver::tty_transport::TtyOutputSender;
@@ -3817,13 +3787,10 @@ mod tests {
         use std::time::Duration;
 
         use bstr::BString;
-        use soma_deadline::deadline_kind::DeadlineKind;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::colour::colour::{Colour, ThemeColour};
-        use soma_kernel::theme::ClientTheme;
-        use soma_runtime::deadlines::DeadlineDispatchOrder;
+        use soma_colour::colour::{Colour, ThemeColour};
+        use soma_colour::theme::ClientTheme;
         use soma_runtime::flow::transport_progress::TransportProgress;
-        use tokio::time::Instant;
+        use soma_timer::deadlines::DeadlineDispatchOrder;
 
         use crate::client_tty::tty::TtyFlags;
         use crate::client_tty::tty_client::COLOUR_QUERIES;
@@ -3833,6 +3800,7 @@ mod tests {
         use crate::client_tty::tty_output_options::TtyOutputOptions;
         use crate::driver::tty_transport::tty_output_channel;
         use crate::test_fixtures::TtyFixture;
+        use crate::tty_timer::TtyTimer;
 
         fn terminal() -> TtyFixture {
             let fixture = TtyFixture::new();
@@ -3857,7 +3825,7 @@ mod tests {
             let mut out = TtyOutputContext::new(
                 fixture.state(),
                 b"requests",
-                ClientFlags::empty(),
+                false,
                 ClientTheme::THEME_UNKNOWN,
                 &colours,
                 (&mut written, &mut discarded),
@@ -3978,27 +3946,22 @@ mod tests {
             let fixture = terminal();
             let owner = fixture.owner();
             let deadlines = fixture.deadlines();
-            fixture.with_tty(|tty| tty.arm_deadline(deadlines, DeadlineKind::TtyBlock, Duration::from_secs(1)));
+            fixture.with_tty(|tty| tty.arm_deadline(deadlines, TtyTimer::Block, Duration::from_secs(1)));
             let orders = fixture
                 .tty()
                 .deadlines
                 .orders;
-            assert!(deadlines.is_armed(owner, DeadlineKind::TtyBlock), "initial block deadline");
-            assert!(deadlines.disarm(owner, DeadlineKind::TtyBlock), "initial disarm");
-            deadlines.arm(
-                owner,
-                DeadlineKind::TtyBlock,
-                DeadlineDispatchOrder::new(99).unwrap(),
-                Instant::now(),
-            );
-            assert!(deadlines.disarm(owner, DeadlineKind::TtyBlock), "due block deadline disarm");
+            assert!(deadlines.is_armed(owner, TtyTimer::Block), "initial block deadline");
+            assert!(deadlines.disarm(owner, TtyTimer::Block), "initial disarm");
+            deadlines.arm(owner, TtyTimer::Block, DeadlineDispatchOrder::new(99).unwrap(), deadlines.now());
+            assert!(deadlines.disarm(owner, TtyTimer::Block), "due block deadline disarm");
             fixture.with_tty(|tty| {
                 tty.output
                     .queue(&[0; 300], true);
             });
             send(&fixture, TtyOutputCommand::BlockExpired);
-            assert!(deadlines.is_armed(owner, DeadlineKind::TtyBlock), "callback rearm");
-            fixture.with_tty(|tty| tty.cancel_deadline(deadlines, DeadlineKind::TtyBlock));
+            assert!(deadlines.is_armed(owner, TtyTimer::Block), "callback rearm");
+            fixture.with_tty(|tty| tty.cancel_deadline(deadlines, TtyTimer::Block));
             assert_eq!(
                 fixture
                     .tty()
@@ -4007,7 +3970,7 @@ mod tests {
                 orders,
                 "disarm retains dispatch ranks"
             );
-            assert!(!deadlines.is_armed(owner, DeadlineKind::TtyBlock), "callback cancel");
+            assert!(!deadlines.is_armed(owner, TtyTimer::Block), "callback cancel");
         }
     }
 
@@ -4041,9 +4004,8 @@ mod tests {
     }
 
     mod tty_output {
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::colour::colour::{Colour, ThemeColour};
-        use soma_kernel::theme::ClientTheme;
+        use soma_colour::colour::{Colour, ThemeColour};
+        use soma_colour::theme::ClientTheme;
 
         use super::super::{Tty, TtyFlags};
         use crate::client_tty::tty_output_context::TtyOutputContext;
@@ -4067,7 +4029,7 @@ mod tests {
             let mut out = TtyOutputContext::new(
                 tty_state,
                 b"blocked",
-                ClientFlags::empty(),
+                false,
                 ClientTheme::THEME_UNKNOWN,
                 &colours,
                 (&mut written, &mut discarded),
@@ -4088,10 +4050,9 @@ mod tests {
     }
 
     mod tty_native {
-        use soma_kernel::client_flags::ClientFlags;
 
         use super::super::{
-            DeadlineOwner, QuiesceIntent, Rc, TransportProgress, Tty, TtyNative, TtyNativeLifecycle,
+            QuiesceIntent, Rc, TransportProgress, Tty, TtyNative, TtyNativeLifecycle, TtyTimerOwner,
         };
 
         mod registration {
@@ -4128,7 +4089,7 @@ mod tests {
                 assert_eq!(native.lifecycle, TtyNativeLifecycle::Idle, "registration did not become idle");
                 assert_eq!(
                     native.deadline_owner(),
-                    Some(DeadlineOwner::Tty {
+                    Some(TtyTimerOwner {
                         resource,
                         epoch: source.epoch(),
                     }),
@@ -4182,7 +4143,7 @@ mod tests {
                             .state()
                             .tparm_variables(),
                         false,
-                        ClientFlags::empty(),
+                        false,
                     );
                     assert_eq!(
                         tty.native
@@ -4215,7 +4176,7 @@ mod tests {
                             .state()
                             .tparm_variables(),
                         false,
-                        ClientFlags::empty(),
+                        false,
                         true,
                     );
                     assert_eq!(
@@ -4300,7 +4261,7 @@ mod tests {
                         .state()
                         .tparm_variables(),
                     false,
-                    ClientFlags::empty(),
+                    false,
                     true,
                 );
                 // Then
@@ -4375,31 +4336,24 @@ mod tests {
         use std::rc::Rc;
         use std::time::Duration;
 
-        use soma_kernel::client_flags::ClientFlags;
         use soma_runtime::flow::transport_progress::TransportProgress;
 
-        use super::super::{DeadlineDispatchOrder, DeadlineKind, TtyDeadlines};
+        use super::super::{DeadlineDispatchOrder, TtyDeadlines, TtyTimer};
         use crate::client_tty::tty::{Tty, TtyFlags};
         use crate::test_fixtures::TtyFixture;
 
         mod dispatch_orders {
-            use soma_deadline::deadline_state::DeadlineState;
-
             use super::*;
 
             /// Given two TTYs, when requesting each deadline rank repeatedly, then ranks stay distinct and stable.
             #[test]
             fn ranks_are_unique_and_retained() {
                 // Given
-                let deadlines = DeadlineState::new();
+                let fixture = TtyFixture::new();
+                let deadlines = fixture.deadlines();
                 let mut first = TtyDeadlines::default();
                 let mut second = TtyDeadlines::default();
-                let kinds = [
-                    DeadlineKind::TtyKey,
-                    DeadlineKind::TtyStart,
-                    DeadlineKind::TtyClipboard,
-                    DeadlineKind::TtyBlock,
-                ];
+                let kinds = TtyTimer::ALL;
 
                 // When
                 assert!(
@@ -4408,23 +4362,23 @@ mod tests {
                         .is_none(),
                     "unarmed TTY has no dispatch ranks"
                 );
-                let first_orders = kinds.map(|kind| first.order(&deadlines, kind));
-                let second_orders = kinds.map(|kind| second.order(&deadlines, kind));
+                let first_orders = kinds.map(|kind| first.order(deadlines, kind));
+                let second_orders = kinds.map(|kind| second.order(deadlines, kind));
 
                 // Then
                 for (index, kind) in kinds
                     .into_iter()
                     .enumerate()
                 {
-                    assert_eq!(first.order(&deadlines, kind), first_orders[index], "first TTY {kind:?}");
-                    assert_eq!(second.order(&deadlines, kind), second_orders[index], "second TTY {kind:?}");
+                    assert_eq!(first.order(deadlines, kind), first_orders[index], "first TTY {kind:?}");
+                    assert_eq!(second.order(deadlines, kind), second_orders[index], "second TTY {kind:?}");
                     assert!(!second_orders.contains(&first_orders[index]), "rank shared by both TTYs");
                     assert!(
                         !first_orders[..index].contains(&first_orders[index]),
                         "rank shared by deadline kinds"
                     );
                 }
-                assert_eq!(deadlines.new_deadline_order(), DeadlineDispatchOrder::new(9).unwrap());
+                assert_eq!(deadlines.new_order(), DeadlineDispatchOrder::new(9).unwrap());
             }
         }
 
@@ -4439,10 +4393,10 @@ mod tests {
                 let mux = &fixture;
                 tty.flags
                     .insert(TtyFlags::STARTED);
-                tty.arm_deadline(mux.deadlines(), DeadlineKind::TtyKey, Duration::from_secs(1));
-                tty.arm_deadline(mux.deadlines(), DeadlineKind::TtyStart, Duration::from_secs(1));
-                tty.arm_deadline(mux.deadlines(), DeadlineKind::TtyClipboard, Duration::from_secs(1));
-                tty.arm_deadline(mux.deadlines(), DeadlineKind::TtyBlock, Duration::from_secs(1));
+                tty.arm_deadline(mux.deadlines(), TtyTimer::Key, Duration::from_secs(1));
+                tty.arm_deadline(mux.deadlines(), TtyTimer::Start, Duration::from_secs(1));
+                tty.arm_deadline(mux.deadlines(), TtyTimer::Clipboard, Duration::from_secs(1));
+                tty.arm_deadline(mux.deadlines(), TtyTimer::Block, Duration::from_secs(1));
                 let orders = tty
                     .deadlines
                     .orders;
@@ -4452,7 +4406,7 @@ mod tests {
                         .state()
                         .tparm_variables(),
                     false,
-                    ClientFlags::empty(),
+                    false,
                 );
                 assert_eq!(
                     tty.deadlines
@@ -4467,10 +4421,10 @@ mod tests {
             // partial key still expires (and is dropped by the suspended client) instead of joining the next key.
             assert!(
                 mux.deadlines()
-                    .is_armed(first_owner, DeadlineKind::TtyKey),
+                    .is_armed(first_owner, TtyTimer::Key),
                 "stop keeps the key deadline"
             );
-            for kind in [DeadlineKind::TtyStart, DeadlineKind::TtyClipboard, DeadlineKind::TtyBlock] {
+            for kind in [TtyTimer::Start, TtyTimer::Clipboard, TtyTimer::Block] {
                 assert!(
                     !mux.deadlines()
                         .is_armed(first_owner, kind),
@@ -4496,12 +4450,12 @@ mod tests {
             let mux = &fixture;
             assert!(
                 mux.deadlines()
-                    .is_armed(resumed_owner, DeadlineKind::TtyKey),
+                    .is_armed(resumed_owner, TtyTimer::Key),
                 "resumed key deadline"
             );
             assert!(
                 !mux.deadlines()
-                    .is_armed(first_owner, DeadlineKind::TtyKey),
+                    .is_armed(first_owner, TtyTimer::Key),
                 "carried away from the old epoch"
             );
             // C `tty_close` deletes the key timer after stopping.
@@ -4512,14 +4466,14 @@ mod tests {
                         .state()
                         .tparm_variables(),
                     false,
-                    ClientFlags::empty(),
+                    false,
                     false,
                 );
             });
             let mux = &fixture;
             assert!(
                 !mux.deadlines()
-                    .is_armed(resumed_owner, DeadlineKind::TtyKey),
+                    .is_armed(resumed_owner, TtyTimer::Key),
                 "freed epoch deadline"
             );
         }
@@ -4533,21 +4487,21 @@ mod tests {
             let owner = fixture.owner();
             fixture.with_tty(|tty| {
                 let mux = &fixture;
-                tty.arm_deadline(mux.deadlines(), DeadlineKind::TtyKey, Duration::from_secs(1));
+                tty.arm_deadline(mux.deadlines(), TtyTimer::Key, Duration::from_secs(1));
                 tty.stop(
                     mux.deadlines(),
                     fixture
                         .state()
                         .tparm_variables(),
                     false,
-                    ClientFlags::empty(),
+                    false,
                 );
             });
             let mux = &fixture;
             // C `tty_stop_tty` returns before touching any timer when the terminal never started.
             assert!(
                 mux.deadlines()
-                    .is_armed(owner, DeadlineKind::TtyKey)
+                    .is_armed(owner, TtyTimer::Key)
             );
             assert_eq!(
                 fixture
@@ -4572,7 +4526,7 @@ mod tests {
             let _entered = runtime.enter();
             let fixture = TtyFixture::new();
             let mut tty = Tty::new();
-            tty.arm_deadline(fixture.deadlines(), DeadlineKind::TtyKey, Duration::from_secs(1));
+            tty.arm_deadline(fixture.deadlines(), TtyTimer::Key, Duration::from_secs(1));
         }
     }
 

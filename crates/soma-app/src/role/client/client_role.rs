@@ -9,12 +9,18 @@ use std::{env, fs, process, result};
 
 use bstr::BString;
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal as NixSignal};
-use rustix::process::{Signal, WaitOptions, wait};
+use rustix::process::Signal;
 use rustix::termios::{
     ControlModes, InputModes, LocalModes, OptionalActions, OutputModes, SpecialCodeIndex, Termios, tcgetattr,
     ttyname,
 };
 use rustix::{io as rustix_io, net};
+use soma_child::exec::execve_prepared;
+use soma_child::exec_signal_state::proc_clear_signals;
+use soma_child::prepared_argv::PreparedArgv;
+use soma_child::process_environment::ProcessEnvironment;
+use soma_child::wait_status;
+use soma_client::client_flags::ClientFlags;
 use soma_client::file;
 use soma_client::file::client_file_registry::FileScope;
 use soma_client::file::client_files::ClientFiles;
@@ -23,22 +29,22 @@ use soma_client::file::file_operations::{
 };
 use soma_command::parser;
 use soma_control::transport::control_wait_exit;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{ClientError, Error, Message, Result};
+use soma_error::error::sink_bytes::built_bytes;
+use soma_error::error::{ClientError, Error, Message, Result};
 use soma_language::arg_value::ArgValue;
 use soma_language::command_spec::CmdEntryFlags;
-use soma_platform::bytes::{built_bytes, error_text};
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log::logger::log_argv_bytes;
+use soma_log::log_bytes::LogBytes;
+use soma_log::logger::log_argv_bytes;
+use soma_log::{fatal, log_debug};
+use soma_platform::os_error::error_text;
 use soma_platform::osdep_linux::set_blocking;
 use soma_platform::shell::shell_argv0;
+use soma_platform::signal_disposition::set_signal_dispositions;
 use soma_platform::stdio::{flush_stdout, write_stderr, write_stdout};
 use soma_platform::termios::apply_termios;
-use soma_platform::{close_from, fatal, log_debug, system};
-use soma_process::exec::execve_prepared;
-use soma_process::prepared_argv::PreparedArgv;
-use soma_process::process::{Process, proc_clear_signals, reset_signal_dispositions};
-use soma_process::process_environment::ProcessEnvironment;
+use soma_platform::{close_from, system};
+use soma_proc::process::Process;
+use soma_proc::self_signals;
 use soma_resource_probe::recorder::imp::record_shutdown_completed;
 use soma_runtime::bootstrap_signals::BootstrapSignals;
 #[cfg(feature = "usdt-probes")]
@@ -270,11 +276,7 @@ impl ClientExec {
         if let Some(saved_tio) = &self.restore_stdout {
             let _ = apply_termios(io::stdout().as_fd(), OptionalActions::Flush, saved_tio);
         }
-        soma_platform::log_debug!(
-            "shell {}, command {}",
-            LogBytes::new(&self.shell),
-            LogBytes::new(&self.command)
-        );
+        soma_log::log_debug!("shell {}, command {}", LogBytes::new(&self.shell), LogBytes::new(&self.command));
         let argv0 = shell_argv0(&self.shell, self.login);
         let inherited_environment = ProcessEnvironment::capture();
         let exec_environment = inherited_environment
@@ -295,7 +297,7 @@ impl ClientExec {
             close_from::close_from(3);
             execve_prepared(&self.shell, argv.child_view(), exec_environment.child_view());
         }
-        soma_platform::fatal!(io::Error::last_os_error(), "execl failed");
+        soma_log::fatal!(io::Error::last_os_error(), "execl failed");
     }
 }
 
@@ -323,7 +325,7 @@ pub(crate) fn client_main(
     let message_type = initial_client_message(&core, arguments, shell_command.is_some(), &mut flags);
     // Step 2: retain the root through connection errors and restore the original signal mask first.
     let signals = BootstrapSignals::block().unwrap_or_else(|error| {
-        soma_platform::fatal!(client_fatal_error(error), "blocking signals for Tokio bootstrap failed")
+        soma_log::fatal!(client_fatal_error(error), "blocking signals for Tokio bootstrap failed")
     });
     let process = {
         let socket_path = core
@@ -335,7 +337,7 @@ pub(crate) fn client_main(
         Process::start(&socket_path, b"client", signals.original(), PROTOCOL_VERSION)
     };
     flags.insert(ClientFlags::WRITE_ACK);
-    soma_platform::log_debug!("flags are {:#x}", flags.bits());
+    soma_log::log_debug!("flags are {:#x}", flags.bits());
     let socket_path = {
         let socket_path = core
             .server_borrow()
@@ -349,7 +351,7 @@ pub(crate) fn client_main(
         Ok(connected) => connected,
         Err(failure) => {
             if let Err(error) = signals.restore() {
-                soma_platform::fatal!(client_fatal_error(error), "restoring signals after Tokio connect failed");
+                soma_log::fatal!(client_fatal_error(error), "restoring signals after Tokio connect failed");
             }
             let (connect_error, failed_core) = failure.into_parts();
             let error = if connect_error.kind() == io::ErrorKind::ConnectionRefused {
@@ -379,7 +381,7 @@ pub(crate) fn client_main(
         Ok(Ok(role_exit)) => role_exit,
         Ok(Err(exitval)) => return exitval,
         Err(error) => {
-            soma_platform::fatal!(client_fatal_error(error), "creating Tokio client runtime failed");
+            soma_log::fatal!(client_fatal_error(error), "creating Tokio client runtime failed");
         }
     };
     match role_exit {
@@ -569,12 +571,11 @@ async fn run_client_protocol(
 fn dispatch_client_files(state: &CoreState, driver: &mut RoleDriver) {
     let mut file_remaining = driver.file_done_turn_cutoff();
     driver.dispatch_file_work(&mut file_remaining);
-    let mut io = driver.io_context();
     if state.with_client_role(ClientRole::exit_pending)
         && !ClientFiles::new(state.client_borrow()).write_left(FileScope::Role)
     {
-        io.process_io()
-            .process()
+        driver
+            .process_mut()
             .request_exit();
     }
 }
@@ -750,22 +751,19 @@ fn client_signal(state: &CoreState, signal: i32, io_state: &mut IoState) {
     use crate::role::signal as role_signal;
 
     let signal = Signal::from_named_raw(signal).expect("driver delivers standard signals");
-    soma_platform::log_debug!("client_signal: {}", role_signal::name(signal));
+    soma_log::log_debug!("client_signal: {}", role_signal::name(signal));
     if signal == Signal::CHILD {
         loop {
-            match wait(WaitOptions::NOHANG) {
+            match wait_status::reap_child() {
                 Ok(Some(_)) => {}
-                Ok(None) | Err(rustix_io::Errno::CHILD) => return,
-                Err(error) => {
-                    soma_platform::log_debug!("waitpid failed: {}", LogBytes::new(&error_text(&error.into())))
-                }
+                Ok(None) => return,
+                Err(error) => soma_log::log_debug!("waitpid failed: {}", LogBytes::new(&error_text(&error))),
             }
         }
     }
-    let mut io = io_state.context();
     if !state.with_client_role(|role| role.is_attached()) {
         if matches!(signal, Signal::TERM | Signal::HUP) {
-            io.process_io()
+            io_state
                 .process()
                 .request_exit();
         }
@@ -795,7 +793,7 @@ fn client_signal(state: &CoreState, signal: i32, io_state: &mut IoState) {
         }
         Signal::CONT => {
             let action = SigAction::new(SigHandler::SigIgn, SaFlags::SA_RESTART, SigSet::empty());
-            reset_signal_dispositions(&[NixSignal::SIGTSTP], &action);
+            set_signal_dispositions(&[NixSignal::SIGTSTP], &action);
             state.with_client_role(|role| {
                 let _ = role.send(&message::lifecycle::Wakeup.encode());
             });
@@ -807,7 +805,9 @@ fn client_signal(state: &CoreState, signal: i32, io_state: &mut IoState) {
 /// Port of `client_dispatch()`: route a peer message according to attachment state, or request exit
 /// on EOF. EOF records unexpected server loss only when no file-draining exit is already pending.
 pub(crate) fn client_dispatch(state: &CoreState, message: Option<&mut PeerMessage>, driver: &mut RoleDriver) {
-    let mut io = driver.io_context();
+    let (mut io, process) = driver
+        .io_state()
+        .context_and_process();
     let Some(message) = message else {
         state.with_client_role(|role| {
             if !role.exit_pending() {
@@ -815,15 +815,13 @@ pub(crate) fn client_dispatch(state: &CoreState, message: Option<&mut PeerMessag
                 role.set_exit_value(1);
             }
         });
-        io.process_io()
-            .process()
-            .request_exit();
+        process.request_exit();
         return;
     };
     if state.with_client_role(|role| role.is_attached()) {
-        state.with_client_role(|role| role.dispatch_attached(message, &mut io));
+        state.with_client_role(|role| role.dispatch_attached(message, process));
     } else {
-        state.with_client_role(|role| role.dispatch_wait(state, message, &mut io));
+        state.with_client_role(|role| role.dispatch_wait(state, message, &mut io, process));
     };
 }
 impl ClientRole {
@@ -1039,13 +1037,11 @@ impl ClientRole {
             };
             let _ = peer.send(&term_info.encode(), None);
         }
-        let stdin =
-            rustix_io::dup(io::stdin()).unwrap_or_else(|error| soma_platform::fatal!(error, "dup failed"));
+        let stdin = rustix_io::dup(io::stdin()).unwrap_or_else(|error| soma_log::fatal!(error, "dup failed"));
         if let Err(Some(stdin)) = peer.send(&message::identify::IdentifyStdin.encode(), Some(stdin)) {
             let _ = stdin.into_raw_fd();
         }
-        let stdout =
-            rustix_io::dup(io::stdout()).unwrap_or_else(|error| soma_platform::fatal!(error, "dup failed"));
+        let stdout = rustix_io::dup(io::stdout()).unwrap_or_else(|error| soma_log::fatal!(error, "dup failed"));
         if let Err(Some(stdout)) = peer.send(&message::identify::IdentifyStdout.encode(), Some(stdout)) {
             let _ = stdout.into_raw_fd();
         }
@@ -1072,10 +1068,6 @@ impl ClientRole {
     /// for control input, and restore saved control termios before making all standard streams blocking.
     /// Attached `MSG_DETACHKILL` sends SIGHUP to a non-init parent; returns the retained wire exit status.
     fn finish(&self, saved_tio: Option<Termios>) -> i32 {
-        use std::os::unix::process::parent_id;
-
-        use rustix::process::{Pid, Signal, kill_process};
-
         let (exit_message, attached, exit_type, flags, exit_value) =
             (self.exit_message(), self.is_attached(), self.exit_type(), self.flags(), self.exit_value());
         let stdout_is_terminal = io::stdout().is_terminal();
@@ -1083,12 +1075,8 @@ impl ClientRole {
             if stdout_is_terminal && let Some(message) = &exit_message {
                 write_stdout(&[b"[", message, b"]\n"]);
             }
-            let parent = parent_id();
-            if exit_type == Some(MessageType::MSG_DETACHKILL)
-                && parent > 1
-                && let Some(parent) = Pid::from_raw(parent.cast_signed())
-            {
-                let _ = kill_process(parent, Signal::HUP);
+            if exit_type == Some(MessageType::MSG_DETACHKILL) {
+                let _ = self_signals::hang_up_parent();
             }
         } else if flags.intersects(ClientFlags::CONTROL) {
             if let Some(message) = &exit_message {
@@ -1127,7 +1115,7 @@ impl ClientRole {
     /// preserving omitted values. Invalid partial status is fatal before either field changes.
     fn dispatch_exit_message(&self, payload: &[u8]) {
         let Ok(update) = message::lifecycle::Exit::decode(payload) else {
-            soma_platform::fatalx!("bad MSG_EXIT size");
+            soma_log::fatalx!("bad MSG_EXIT size");
         };
         if let Some(exit_value) = update.status {
             self.set_exit_value(exit_value);
@@ -1140,7 +1128,13 @@ impl ClientRole {
     /// Port of `client_dispatch_wait()`: commit the first-message pledge marker, then handle startup,
     /// role-scoped files and exit messages before `MSG_READY`. Pending exit waits for file writes;
     /// `MSG_SHELL` executes immediately with the saved mask. Malformed recognized payloads are fatal.
-    fn dispatch_wait(&self, state: &CoreState, message: &mut PeerMessage, io: &mut ServerIo<'_>) {
+    fn dispatch_wait(
+        &self,
+        state: &CoreState,
+        message: &mut PeerMessage,
+        io: &mut ServerIo<'_>,
+        process: &mut Process,
+    ) {
         // Step 1: commit the first-message marker before dispatch, even for unknown frames.
         if !self.pledge_applied() {
             self.set_pledge_applied();
@@ -1152,21 +1146,19 @@ impl ClientRole {
                 self.dispatch_exit_message(message.payload());
                 self.set_exit_pending();
                 if !ClientFiles::new(state.client_borrow()).write_left(FileScope::Role) {
-                    io.process_io()
-                        .process()
-                        .request_exit();
+                    process.request_exit();
                 }
             }
             Some(MessageType::MSG_READY) => {
                 if message::lifecycle::Ready::decode(message.payload()).is_err() {
-                    soma_platform::fatalx!("bad MSG_READY size");
+                    soma_log::fatalx!("bad MSG_READY size");
                 }
                 self.set_attached();
                 let _ = self.send(&message::lifecycle::Resize.encode());
             }
             Some(MessageType::MSG_VERSION) => {
                 if message::lifecycle::Version::decode(message.payload()).is_err() {
-                    soma_platform::fatalx!("bad MSG_VERSION size");
+                    soma_log::fatalx!("bad MSG_VERSION size");
                 }
                 let error = Error::from(ClientError::ConnectionProtocolMismatch {
                     client: PROTOCOL_VERSION,
@@ -1174,23 +1166,19 @@ impl ClientRole {
                 });
                 write_stderr(&[&error.message(), b"\n"]);
                 self.set_exit_value(1);
-                io.process_io()
-                    .process()
-                    .request_exit();
+                process.request_exit();
             }
             Some(MessageType::MSG_FLAGS) => {
                 self.dispatch_flags(message.payload());
             }
             Some(MessageType::MSG_SHELL) => {
-                self.dispatch_shell(message.payload(), io);
+                self.dispatch_shell(message.payload(), process);
             }
             Some(MessageType::MSG_DETACH | MessageType::MSG_DETACHKILL) => {
                 let _ = self.send(&message::lifecycle::Exiting.encode());
             }
             Some(MessageType::MSG_EXITED) => {
-                io.process_io()
-                    .process()
-                    .request_exit();
+                process.request_exit();
             }
             Some(
                 kind @ (MessageType::MSG_READ_OPEN
@@ -1204,19 +1192,17 @@ impl ClientRole {
             Some(MessageType::MSG_OLDSTDERR | MessageType::MSG_OLDSTDIN | MessageType::MSG_OLDSTDOUT) => {
                 let error = Error::from(ClientError::ConnectionServerTooOld);
                 write_stderr(&[&error.message(), b"\n"]);
-                io.process_io()
-                    .process()
-                    .request_exit();
+                process.request_exit();
             }
             _ => {
-                soma_platform::log_debug!("unknown message type {}", header.message_type);
+                soma_log::log_debug!("unknown message type {}", header.message_type);
             }
         };
     }
     /// Port of `client_dispatch_attached()`: update owned flags/reason/exec state and send the exit
     /// handshake, or suspend/run a lock command with upstream signal behavior. `MSG_EXITED` requests
     /// process exit; malformed recognized payloads are fatal and unknown types only produce a log.
-    fn dispatch_attached(&self, message: &mut PeerMessage, io: &mut ServerIo<'_>) {
+    fn dispatch_attached(&self, message: &mut PeerMessage, process: &mut Process) {
         // Step 1: decode only this frame; attachment has already selected the valid message set.
         let header = message.header();
         // Step 2: preserve state-update, peer-handshake and signal/lock effect order within each arm.
@@ -1226,7 +1212,7 @@ impl ClientRole {
             }
             Some(kind @ (MessageType::MSG_DETACH | MessageType::MSG_DETACHKILL)) => {
                 let Ok(detach) = message::lifecycle::Detach::decode(kind, message.payload()) else {
-                    soma_platform::fatalx!("bad MSG_DETACH string");
+                    soma_log::fatalx!("bad MSG_DETACH string");
                 };
                 let session = BString::from(detach.session);
                 let exit_reason = if kind == MessageType::MSG_DETACHKILL {
@@ -1240,7 +1226,7 @@ impl ClientRole {
             }
             Some(MessageType::MSG_EXEC) => {
                 let Ok(exec) = message::lifecycle::Exec::decode(message.payload()) else {
-                    soma_platform::fatalx!("bad MSG_EXEC string");
+                    soma_log::fatalx!("bad MSG_EXEC string");
                 };
                 self.set_exec(ClientExecCommand {
                     command: BString::from(exec.command),
@@ -1258,15 +1244,13 @@ impl ClientRole {
             }
             Some(MessageType::MSG_EXITED) => {
                 if message::lifecycle::Exited::decode(message.payload()).is_err() {
-                    soma_platform::fatalx!("bad MSG_EXITED size");
+                    soma_log::fatalx!("bad MSG_EXITED size");
                 }
-                io.process_io()
-                    .process()
-                    .request_exit();
+                process.request_exit();
             }
             Some(MessageType::MSG_SHUTDOWN) => {
                 if message::lifecycle::Shutdown::decode(message.payload()).is_err() {
-                    soma_platform::fatalx!("bad MSG_SHUTDOWN size");
+                    soma_log::fatalx!("bad MSG_SHUTDOWN size");
                 }
                 let _ = self.send(&message::lifecycle::Exiting.encode());
                 self.set_exit_reason(ClientExitReason::ServerExited);
@@ -1274,25 +1258,18 @@ impl ClientRole {
             }
             Some(MessageType::MSG_SUSPEND) => {
                 if message::lifecycle::Suspend::decode(message.payload()).is_err() {
-                    soma_platform::fatalx!("bad MSG_SUSPEND size");
+                    soma_log::fatalx!("bad MSG_SUSPEND size");
                 }
                 let action = SigAction::new(SigHandler::SigDfl, SaFlags::SA_RESTART, SigSet::empty());
-                reset_signal_dispositions(&[NixSignal::SIGTSTP], &action);
+                set_signal_dispositions(&[NixSignal::SIGTSTP], &action);
                 self.set_suspended(true);
-                // The disposition above uses nix's `Signal` (rustix has no sigaction); the stop itself goes
-                // through rustix, so its `Signal` is scoped to this block.
-                {
-                    use rustix::process::{Pid, Signal, kill_process};
-
-                    let this = Pid::from_raw(process::id().cast_signed()).expect("a process id is positive");
-                    let _ = kill_process(this, Signal::TSTP);
-                }
+                let _ = self_signals::stop_self();
             }
             Some(MessageType::MSG_LOCK) => {
                 self.dispatch_lock(message.payload());
             }
             _ => {
-                soma_platform::log_debug!("unknown message type {}", header.message_type);
+                soma_log::log_debug!("unknown message type {}", header.message_type);
             }
         };
     }
@@ -1300,27 +1277,24 @@ impl ClientRole {
     /// Validates native-width flags before replacing them and logging, identically in both attachment states.
     fn dispatch_flags(&self, payload: &[u8]) {
         let Ok(flags) = message::lifecycle::Flags::decode(payload) else {
-            soma_platform::fatalx!("bad MSG_FLAGS string");
+            soma_log::fatalx!("bad MSG_FLAGS string");
         };
         let flags = ClientFlags::from_bits_retain(flags.flags);
         self.set_flags(flags);
-        soma_platform::log_debug!("new flags are {:#x}", flags.bits());
+        soma_log::log_debug!("new flags are {:#x}", flags.bits());
     }
 
     /// Executes the waiting state's shell response immediately, using its original signal mask.
     /// # Panics
     /// The initiating `-c` request must have retained its command bytes.
-    fn dispatch_shell(&self, payload: &[u8], io: &mut ServerIo<'_>) -> ! {
+    fn dispatch_shell(&self, payload: &[u8], process: &Process) -> ! {
         let Ok(shell) = message::command::Shell::decode(payload) else {
-            soma_platform::fatalx!("bad MSG_SHELL string");
+            soma_log::fatalx!("bad MSG_SHELL string");
         };
         let shell = BString::from(shell.shell);
         let command = self.shell_command();
         let flags = self.flags();
-        let original_signal_mask = io
-            .process_io()
-            .process()
-            .original_signal_mask();
+        let original_signal_mask = process.original_signal_mask();
         ClientExec {
             shell,
             command,
@@ -1379,7 +1353,7 @@ impl ClientRole {
     /// Runs the attached lock command with libc signal handling, then acknowledges unlock.
     fn dispatch_lock(&self, payload: &[u8]) {
         let Ok(lock) = message::lifecycle::Lock::decode(payload) else {
-            soma_platform::fatalx!("bad MSG_LOCK string");
+            soma_log::fatalx!("bad MSG_LOCK string");
         };
         system::system(lock.command);
         let _ = self.send(&message::lifecycle::Unlock.encode());
@@ -1391,7 +1365,7 @@ mod tests {
     use std::os::unix::net;
     use std::{process, time};
 
-    use soma_process::process_environment::ProcessEnvironment;
+    use soma_child::process_environment::ProcessEnvironment;
     use soma_runtime::runtime_startup;
     use soma_text::c_string::c_string_bytes;
     use soma_tmux_ipc::frame;
@@ -1613,7 +1587,7 @@ mod tests {
             use std::{ffi, fs, path, process};
 
             use bstr::BString;
-            use soma_platform::log::logger::{log_add_level, log_close, log_open};
+            use soma_log::logger::{log_add_level, log_close, log_open};
             use soma_test_harness::child_run::new_run_root;
             use soma_test_harness::child_test;
             use soma_test_harness::child_test::ChildTest;
@@ -2804,7 +2778,7 @@ mod tests {
             );
 
             // When
-            root.with_client_role(|role| role.dispatch_attached(&mut message, &mut driver.io_context()));
+            root.with_client_role(|role| role.dispatch_attached(&mut message, driver.process_mut()));
 
             // Then
             assert_eq!(
@@ -2876,7 +2850,10 @@ mod tests {
             );
 
             // When
-            root.with_client_role(|role| role.dispatch_wait(&root, &mut message, &mut driver.io_context()));
+            let (mut io, process) = driver
+                .io_state()
+                .context_and_process();
+            root.with_client_role(|role| role.dispatch_wait(&root, &mut message, &mut io, process));
 
             // Then
             root.with_client_role(|role| {

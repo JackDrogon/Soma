@@ -1,6 +1,6 @@
-use soma_kernel::geometry::{Point, Size};
-use soma_kernel::model_key::WindowKey;
-use soma_kernel::pane_id::PaneId;
+use soma_cell::geometry::{Point, Size};
+use soma_id::model_key::WindowKey;
+use soma_id::pane_id::PaneId;
 
 /// Stable identity, geometry and scrollbar policy sampled before a parse/write batch.
 /// Alternate-screen repairs return refreshed geometry; dirty flags remain live in the screen store.

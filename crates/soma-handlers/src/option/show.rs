@@ -9,6 +9,7 @@ use soma_config::options::option_entry::OptionEntry;
 use soma_config::options::option_name::OptionName;
 use soma_config::options::schema::{OptionFlags, OptionScope};
 use soma_config::options::table::OPTIONS_TABLE;
+use soma_error::error::{Code, ConfigError, Error, OptionName as ErrorOptionName};
 use soma_events::events::Events;
 use soma_events::hooks::hook_monitor::HookMonitor;
 use soma_events::monitor::monitor_ref::MonitorRef;
@@ -16,12 +17,11 @@ use soma_events::monitor::subscription::MonitorTargetKind;
 use soma_format::expander::format_single_from_target;
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
-use soma_kernel::error::{Code, ConfigError, Error, OptionName as ErrorOptionName};
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::QueueFlow;
 use soma_language::catalogue::option::{CMD_SHOW_HOOKS_ENTRY, CMD_SHOW_WINDOW_OPTIONS_ENTRY};
 use soma_language::command::Command;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_text::c_string::c_string_bytes;
 pub(crate) const SHOW_OPTIONS_TEMPLATE: &str = "#{?option_value_only,#{option_value},#{option_name}#{?option_has_array_key,[#{option_array_key}],}#{?option_is_parent,*,}#{?option_has_value, #{?option_is_string,#{q/a:option_value},#{option_value}},}}";
 pub(crate) const SHOW_HOOKS_MONITOR_TEMPLATE: &str =
@@ -603,8 +603,8 @@ mod tests {
 
     #[test]
     fn show_hooks_preserves_monitor_spelling_and_fire_counts() {
+        use soma_client::client_flags;
         use soma_command::parser;
-        use soma_kernel::client_flags;
         use soma_test_harness::local_runtime;
 
         use crate::test_fixtures;
@@ -634,9 +634,9 @@ mod tests {
 
     #[test]
     fn command_option_print_modes_and_show_output_keep_exact_bytes() {
+        use soma_client::client_flags;
         use soma_command::parser;
         use soma_config::options;
-        use soma_kernel::client_flags;
         use soma_test_harness::local_runtime;
 
         use crate::test_fixtures;

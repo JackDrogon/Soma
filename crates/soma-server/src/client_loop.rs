@@ -1,22 +1,20 @@
 use std::time::Duration;
 
 use soma_client::client::Client;
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_keys::ClientKeys;
+use soma_client::client_timer::{ClientDue, ClientTimer};
 use soma_client::client_view::ClientView;
 use soma_client::exit_reply::{DetachMode, ExitReply};
 use soma_client::file::client_file_registry::FileScope;
 use soma_client::file::client_files::ClientFiles;
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DueDeadline;
 use soma_emulator::pane_screens::ScreenFlags;
 use soma_emulator::screen::screen::ScreenMode;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::model_key::{ClientKey, WindowKey};
+use soma_id::model_key::{ClientKey, WindowKey};
+use soma_log::log_bytes::LogBytes;
 use soma_mux::window::flags::PaneFlags;
 use soma_mux::window::windows::Windows;
-use soma_platform::log::log_bytes::LogBytes;
 use soma_text::c_string::c_string_bytes;
 use soma_tmux_ipc::message;
 use soma_tty::client_tty::tty::TtyFlags;
@@ -24,21 +22,18 @@ use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
 use soma_tty::client_tty::tty_driver::TtyDriveOutcome;
 use soma_ui::mode::modes::Modes;
 use soma_ui::redraw::screen_redraw::ScreenRedraw;
-use tokio::time::Instant;
 
 use crate::client_loss::{finish_client_loss, server_client_lost};
 use crate::server_actions::ServerActions;
 use crate::server_borrow::ServerBorrow;
 use crate::server_io::ServerIo;
+use crate::server_timer::{ServerTimer, ServerTimerOwner};
 use crate::{client_appearance, client_terminal, window_name};
 
 /// Consumes the role redraw wakeup corresponding to `server_client_redraw_timer()`.
-/// Only matching owner/kind is logged; the client loop performs actual redraws.
-pub fn server_client_handle_redraw_due(due: DueDeadline) {
-    if due.owner != DeadlineOwner::Role || due.kind != DeadlineKind::Redraw {
-        return;
-    }
-    soma_platform::log_debug!("redraw timer fired");
+/// The wakeup only logs; the client loop that follows the timer turn performs the actual redraws.
+pub fn server_client_handle_redraw_due() {
+    soma_log::log_debug!("redraw timer fired");
 }
 
 /// Redraw scheduling and output effects for one stable client identity.
@@ -140,7 +135,7 @@ impl<'a> ClientRedraw<'a> {
 
     /// Logs the same redraw flag suffixes as `server_client_check_redraw()` without changing state.
     fn log_redraw(client: &Client, flags: ClientFlags) {
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "{}: redraw{}{}{}{}",
             LogBytes::new(client.name()),
             if flags.contains(ClientFlags::REDRAW_WINDOW) {
@@ -176,29 +171,30 @@ impl<'a> ClientRedraw<'a> {
         let mux = self
             .server
             .mux();
-        let deadlines = mux.deadlines();
         clients.with_clients(|clients| {
             let client = clients
                 .client(self.key)
                 .expect("redraw client disappeared");
             if pending_bytes != 0 {
-                soma_platform::log_debug!(
-                    "{}: redraw deferred ({pending_bytes} left)",
-                    LogBytes::new(client.name())
-                );
+                soma_log::log_debug!("{}: redraw deferred ({pending_bytes} left)", LogBytes::new(client.name()));
             } else {
-                soma_platform::log_debug!("{}: redraw deferred (blocked)", LogBytes::new(client.name()));
+                soma_log::log_debug!("{}: redraw deferred (blocked)", LogBytes::new(client.name()));
             }
         });
-        let armed = deadlines.is_armed(DeadlineOwner::Role, DeadlineKind::Redraw);
-        if !armed {
-            soma_platform::log_debug!("redraw timer started");
-            let order = deadlines.role_deadline_order(DeadlineKind::Redraw);
-            deadlines.arm(
-                DeadlineOwner::Role,
-                DeadlineKind::Redraw,
+        let timers = self
+            .server
+            .timers();
+        if !timers.is_armed(ServerTimerOwner::Server, ServerTimer::Redraw) {
+            soma_log::log_debug!("redraw timer started");
+            let order = self
+                .server
+                .state()
+                .redraw_order(timers);
+            timers.arm(
+                ServerTimerOwner::Server,
+                ServerTimer::Redraw,
                 order,
-                Instant::now() + Duration::from_millis(1),
+                timers.now() + Duration::from_millis(1),
             );
         }
         clients.with_registry_and_clients_mut(|models, clients| {
@@ -243,7 +239,7 @@ impl<'a> ClientRedraw<'a> {
             let client = clients
                 .client_mut(self.key)
                 .expect("redraw client disappeared");
-            soma_platform::log_debug!("{}: redraw needed", LogBytes::new(client.name()));
+            soma_log::log_debug!("{}: redraw needed", LogBytes::new(client.name()));
             let saved = client
                 .tty()
                 .flags()
@@ -311,10 +307,10 @@ impl<'a> ClientRedraw<'a> {
             });
             let Some((id, flags, scrollbars)) = state else { continue };
             if flags.contains(ScreenFlags::REDRAW) {
-                soma_platform::log_debug!("server_client_check_redraw: redraw pane %{}", id.get());
+                soma_log::log_debug!("server_client_check_redraw: redraw pane %{}", id.get());
                 ScreenRedraw::new(server.ui()).pane(self.key, pane_key);
             } else if flags.contains(ScreenFlags::REDRAWSCROLLBAR) || scrollbars {
-                soma_platform::log_debug!("server_client_check_redraw: redraw scrollbar %{}", id.get());
+                soma_log::log_debug!("server_client_check_redraw: redraw scrollbar %{}", id.get());
                 ScreenRedraw::new(server.ui()).pane_scrollbar(self.key, pane_key);
             }
         }
@@ -346,7 +342,7 @@ impl<'a> ClientRedraw<'a> {
             tty.remove_flags(TtyFlags::BLOCK | TtyFlags::FREEZE | TtyFlags::NO_CURSOR);
             tty.insert_flags(saved_flags);
             let bytes = client.finish_redraw();
-            soma_platform::log_debug!("{}: redraw added {} bytes", LogBytes::new(client.name()), bytes);
+            soma_log::log_debug!("{}: redraw added {} bytes", LogBytes::new(client.name()), bytes);
         });
     }
 }
@@ -640,12 +636,12 @@ fn server_client_exit_deadline(server: ServerBorrow<'_>, key: ClientKey) {
             return;
         }
         if flags.contains(ClientFlags::EXITED) {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "server_client_exit_timer: {} took too long to exit",
                 LogBytes::new(client.name())
             );
         } else if flags.contains(ClientFlags::EXIT) {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "server_client_exit_timer: {} took too long to flush",
                 LogBytes::new(client.name())
             );
@@ -674,9 +670,7 @@ pub(crate) fn check_exit(server: ServerBorrow<'_>, key: ClientKey, force: bool) 
         return;
     }
     let client = ClientView::new(clients, key);
-    let deadlines = clients
-        .mux()
-        .deadlines();
+    let timers = clients.timers();
     // Step 2: release the control borrow before starting the client's exit timer.
     if flags.contains(ClientFlags::CONTROL) {
         let done = {
@@ -693,7 +687,7 @@ pub(crate) fn check_exit(server: ServerBorrow<'_>, key: ClientKey, force: bool) 
             }
         };
         if !done {
-            client.read(|client| client.start_exit_timer(deadlines));
+            client.read(|client| client.start_exit_timer(timers));
             return;
         }
     }
@@ -702,19 +696,16 @@ pub(crate) fn check_exit(server: ServerBorrow<'_>, key: ClientKey, force: bool) 
         let files = ClientFiles::new(clients);
         for file in files.keys(FileScope::Client(key)) {
             if files.pending_bytes(file) != 0 {
-                client.read(|client| client.start_exit_timer(deadlines));
+                client.read(|client| client.start_exit_timer(timers));
                 return;
             }
         }
     }
     // Step 4: commit and send the saved exit kind before arming the peer-exit deadline.
     client.update(Client::mark_exited);
-    deadlines
-        .records()
-        .borrow_mut()
-        .cancel(DeadlineOwner::Client(key), DeadlineKind::ClientExit);
+    timers.disarm(key, ClientTimer::Exit);
     let outgoing = client.read(|client| {
-        client.start_exit_timer(deadlines);
+        client.start_exit_timer(timers);
         match client.exit_reply() {
             ExitReply::Exit {
                 status,
@@ -743,13 +734,13 @@ pub(crate) fn check_exit(server: ServerBorrow<'_>, key: ClientKey, force: bool) 
 /// Dispatches the retained client's repeat/exit deadline to its
 /// lifecycle operation. Owner identity must match `key`; other kinds violate
 /// the driver's deadline-routing contract.
-pub fn server_client_handle_deadline(server: ServerBorrow<'_>, key: ClientKey, due: DueDeadline) {
-    assert_eq!(due.owner, DeadlineOwner::Client(key), "client deadline owner changed");
+pub fn server_client_handle_deadline(server: ServerBorrow<'_>, key: ClientKey, due: ClientDue) {
+    assert_eq!(due.owner, key, "client deadline owner changed");
     match due.kind {
-        DeadlineKind::ClientKeyRepeat => {
+        ClientTimer::KeyRepeat => {
             server_client_repeat_deadline(server, key);
         }
-        DeadlineKind::ClientExit => server_client_exit_deadline(server, key),
+        ClientTimer::Exit => server_client_exit_deadline(server, key),
         _ => panic!("unexpected client deadline kind: {:?}", due.kind),
     }
 }
@@ -790,9 +781,9 @@ mod tests {
 
         use bstr::BString;
         use soma_client::client::Client;
+        use soma_client::client_flags::ClientFlags;
         use soma_client::client_view::ClientView;
         use soma_client::exit_reply::DetachMode;
-        use soma_kernel::client_flags::ClientFlags;
         use soma_test_harness::local_runtime::run_local;
         use soma_tmux_ipc::frame;
         use soma_tmux_ipc::message_type::MessageType;
@@ -1018,11 +1009,11 @@ mod tests {
     }
 
     mod client_redraw {
-        use super::super::{ClientFlags, ClientKey, ClientRedraw, DeadlineKind, DeadlineOwner, TtyFlags};
+        use super::super::{ClientFlags, ClientKey, ClientRedraw, ServerTimer, ServerTimerOwner, TtyFlags};
         use crate::test_fixtures as S;
 
         mod scheduling {
-            use soma_kernel::geometry::Size;
+            use soma_cell::geometry::Size;
 
             use super::*;
             use crate::session_links;
@@ -1079,9 +1070,8 @@ mod tests {
                 assert!(
                     !fixture
                         .borrow()
-                        .mux()
-                        .deadlines()
-                        .is_armed(DeadlineOwner::Role, DeadlineKind::Redraw)
+                        .timers()
+                        .is_armed(ServerTimerOwner::Server, ServerTimer::Redraw)
                 );
             }
 
@@ -1126,9 +1116,8 @@ mod tests {
                 assert!(
                     fixture
                         .borrow()
-                        .mux()
-                        .deadlines()
-                        .is_armed(DeadlineOwner::Role, DeadlineKind::Redraw)
+                        .timers()
+                        .is_armed(ServerTimerOwner::Server, ServerTimer::Redraw)
                 );
             }
         }
@@ -1136,9 +1125,9 @@ mod tests {
 
     use std::os::unix::net::UnixStream;
 
-    use soma_kernel::geometry::{Point, Size};
-    use soma_kernel::model_key::PaneKey;
-    use soma_kernel::pane_id::PaneId;
+    use soma_cell::geometry::{Point, Size};
+    use soma_id::model_key::PaneKey;
+    use soma_id::pane_id::PaneId;
 
     use super::*;
     use crate::test_fixtures as S;
@@ -1179,7 +1168,7 @@ mod tests {
     }
 
     mod mouse_pane_removal {
-        use soma_kernel::mouse::mouse_button::LEFT;
+        use soma_key::mouse::mouse_button::LEFT;
         use soma_tty::client_tty::tty::DragAction;
 
         use super::*;
@@ -1247,7 +1236,7 @@ mod tests {
     }
 
     mod buffer_consumers {
-        use soma_process::pane::pane_process_registry::PaneProcessRecord;
+        use soma_pane_io::pane_io::PaneIo;
         use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
         use soma_test_harness::local_runtime::run_local;
 
@@ -1256,8 +1245,8 @@ mod tests {
         /// A pane with six binary bytes, four consumed by the parser and two by an optional pipe.
         fn buffered_pane(server: ServerBorrow<'_>, with_pipe: bool) -> PaneKey {
             let (_, key) = S::window_with_pane(server);
-            let mut record = PaneProcessRecord::default();
-            let pane = record.io_mut();
+            let mut record = PaneIo::default();
+            let pane = &mut record;
             let (pty, _peer) = UnixStream::pair().unwrap();
             let mut endpoint = Box::new(NativeEndpoint::create(pty.into(), true, false));
             endpoint.restore_ingress(b"a\0\xffbcd".to_vec());
@@ -1274,7 +1263,7 @@ mod tests {
                 .set_used(104);
             server
                 .mux()
-                .with_pane_process_mut(key, |existing| *existing = record)
+                .with_pane_process_mut(key, |existing| *existing.io_mut() = record)
                 .unwrap();
             key
         }
@@ -1383,9 +1372,8 @@ mod tests {
             assert!(
                 !fixture
                     .borrow()
-                    .mux()
-                    .deadlines()
-                    .is_armed(DeadlineOwner::Pane(pane), DeadlineKind::PaneResize)
+                    .timers()
+                    .is_armed(ServerTimerOwner::Pane(pane), ServerTimer::PaneResize)
             );
         }
 
@@ -1431,10 +1419,8 @@ mod tests {
             }
 
             // Then
-            assert!(
-                mux.deadlines()
-                    .is_armed(DeadlineOwner::Pane(pane), DeadlineKind::PaneResize)
-            );
+            let timers = server.timers();
+            assert!(timers.is_armed(ServerTimerOwner::Pane(pane), ServerTimer::PaneResize));
             mux.with_pane_process(pane, |record| {
                 let pane = record.io();
                 let pending: Vec<_> = pane
@@ -1445,8 +1431,7 @@ mod tests {
             });
 
             // When
-            mux.deadlines()
-                .disarm(DeadlineOwner::Pane(pane), DeadlineKind::PaneResize);
+            timers.disarm(ServerTimerOwner::Pane(pane), ServerTimer::PaneResize);
             ServerActions::new(server).check_pane_resize(pane, Size::default());
 
             // Then
@@ -1457,10 +1442,7 @@ mod tests {
                         .has_pending_resizes()
                 )
             });
-            assert!(
-                mux.deadlines()
-                    .is_armed(DeadlineOwner::Pane(pane), DeadlineKind::PaneResize)
-            );
+            assert!(timers.is_armed(ServerTimerOwner::Pane(pane), ServerTimer::PaneResize));
         }
     }
 }

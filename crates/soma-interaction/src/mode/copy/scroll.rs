@@ -1,7 +1,6 @@
 use soma_command::command_borrow::CommandBorrow;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::option_choices::ModeKeys;
+use soma_config::option_choices::ModeKeys;
+use soma_id::model_key::PaneKey;
 use soma_mux::window::panes::Panes;
 use soma_mux::window::windows::Windows;
 use soma_mux::{mux_effects as soma_mux_mux_effects, window};
@@ -15,6 +14,7 @@ use soma_ui::mode::copy::mode::{
 };
 use soma_ui::mode::copy::scroll::{scroll_copy_mode_screen, scroll_copy_pane};
 use soma_ui::mode::mode_ctx::ModeCtx;
+use soma_ui::ui_timer::UiTimer;
 
 use super::commands::{CopyCommandAction, window_copy_dispatch};
 use super::copy_command_context::CopyCommandContext;
@@ -543,7 +543,7 @@ pub(super) fn window_copy_refresh_arm(context: &mut ModeCtx<'_>) {
         .borrow()
         .refresh_pending()
     {
-        window_copy_arm_deadline_ctx(context, DeadlineKind::CopyRefresh);
+        window_copy_arm_deadline_ctx(context, UiTimer::CopyRefresh);
     }
 }
 
@@ -633,9 +633,8 @@ pub(super) fn window_copy_refresh_stop(context: &mut ModeCtx<'_>) {
     let owner = context
         .id()
         .deadline_owner();
-    ui.mux()
-        .deadlines()
-        .disarm(owner, DeadlineKind::CopyRefresh);
+    ui.timers()
+        .disarm(owner, UiTimer::CopyRefresh);
 }
 /// Refresh an eligible same-pane copy immediately using the current output-following policy.
 /// Clears unseen changes after refreshing and requests full redraw; ineligible modes return `Nothing`.
@@ -794,7 +793,7 @@ mod tests {
         /// Redraw reads the current copy viewport at each draw, not the base extent or a scene snapshot.
         #[test]
         fn redraw_reads_the_live_copy_offset() {
-            use soma_emulator::grid::grid::GridFlags;
+            use soma_grid::grid::GridFlags;
             use soma_language::args::Args;
             use soma_mux::window::appearance::{ScrollbarMode, ScrollbarPosition};
             use soma_runtime::runtime_startup;
@@ -872,14 +871,14 @@ mod tests {
         use std::rc::Rc;
 
         use bstr::BString;
-        use soma_emulator::grid::grid::GridFlags;
+        use soma_cell::cell::Cell;
+        use soma_colour::colour::Colour;
         use soma_emulator::screen_write::screen_writer::ScreenWriter;
         use soma_format::format_tree::FormatTree;
         use soma_format::jobs::cache_identity::FormatTag;
-        use soma_kernel::cell::Cell;
-        use soma_kernel::colour::colour::Colour;
-        use soma_kernel::key_event::KeyEvent;
-        use soma_kernel::mouse::MouseEvent;
+        use soma_grid::grid::GridFlags;
+        use soma_key::key_event::KeyEvent;
+        use soma_key::mouse::MouseEvent;
         use soma_language::args::Args;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_queue::queue_state::{QueueState, QueueStateFlags};

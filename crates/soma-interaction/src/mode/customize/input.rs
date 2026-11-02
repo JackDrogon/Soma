@@ -5,11 +5,11 @@ use bstr::{BString, ByteSlice};
 use soma_command::command_borrow::CommandBorrow;
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::options::schema::{OptionFlags, OptionScope};
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::target::ResolvedTarget;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_id::model_key::ClientKey;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::Key;
 use soma_language::cmd_list::CmdListPrint;
-use soma_platform::bytes::built_bytes;
 use soma_server::option_changes::OptionChanges;
 use soma_server::pane_mode::reset_pane;
 use soma_ui::mode::customize::customize_item::{
@@ -961,9 +961,9 @@ mod tests {
 
     mod preview_goldens {
         use soma_command::target::find_state::FindState;
-        use soma_emulator::grid::grid::GridStringFlags;
-        use soma_kernel::target::FindFlags;
+        use soma_grid::grid::GridStringFlags;
         use soma_language::args::Args;
+        use soma_language::target::FindFlags;
         use soma_ui::mode::customize::customize_mode_state::OPTIONS_TABLE_WINDOW;
         use soma_ui::mode::customize::lifecycle;
         use soma_ui::mode::list::nodes::ObjectTag;

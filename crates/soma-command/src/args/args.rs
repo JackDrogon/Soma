@@ -1,10 +1,10 @@
 //! Command-context adapters for pure argument values.
 
+use soma_error::error::NumberRefusal;
 use soma_format::expander;
-use soma_kernel::error::NumberRefusal;
-use soma_kernel::number::{parse_number, parse_number_or_percentage};
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::queue_item::QueueItemId;
 use soma_language::args::Args;
+use soma_language::number::{parse_number, parse_number_or_percentage};
 use soma_mux::layout::layout_arguments::LayoutArguments;
 
 use crate::command_borrow::CommandBorrow;

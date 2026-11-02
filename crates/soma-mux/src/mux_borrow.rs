@@ -1,33 +1,36 @@
 use std::rc::Rc;
 
 use soma_config::config_globals::ConfigGlobals;
-use soma_deadline::deadline_state::DeadlineState;
 use soma_emulator::pane_screen_store::PaneScreenStore;
 use soma_emulator::pane_screens::PaneScreens;
-use soma_kernel::deferred_free::DeferredFree;
-use soma_kernel::model_key::PaneKey;
-use soma_process::pane::pane_process_registry::{PaneProcessRecord, PaneProcessRegistry};
-use soma_process::process_state::ProcessState;
-use soma_runtime::deferred_frees::DeferredFrees;
-use soma_runtime::pending_work::PendingWork;
+use soma_id::model_key::PaneKey;
+use soma_pane_io::pane_streams::PaneStreamState;
+use soma_pane_process::pane_processes::PaneProcessState;
 use soma_slots::companion_slots::CompanionSlots;
 use soma_text::width::width_table::WidthTable;
+use soma_timer::deadlines::DispatchOrders;
+use soma_timer::timer_table::Timers;
+use soma_timer::turn_time::TurnTime;
 
+use crate::deferred_free::{DeferredFree, DeferredFreeQueue};
 use crate::model_registry::ModelRegistry;
 use crate::mux_state::MuxState;
+use crate::mux_timer::MuxTimers;
+use crate::pane_companions::{PaneCompanion, PaneCompanionMut, PaneCompanions, PaneCompanionsMut};
 
 /// Live mux data segments; copying references neither borrows stores nor snapshots policy.
 /// Only the composition root assembles this bundle; effects must follow release of every guard.
 #[derive(Clone, Copy)]
 pub struct MuxBorrow<'a> {
     mux: &'a MuxState,
-    process: &'a ProcessState,
-    deadlines: &'a DeadlineState,
+    process: &'a PaneProcessState,
+    streams: &'a PaneStreamState,
+    ranks: &'a DispatchOrders,
+    turn_time: &'a TurnTime,
     globals: &'a ConfigGlobals,
     screens: &'a PaneScreenStore,
     widths: &'a Rc<WidthTable>,
-    deferred_frees: &'a DeferredFrees<DeferredFree>,
-    pending_work: &'a PendingWork,
+    deferred_frees: &'a dyn DeferredFreeQueue,
 }
 
 /// Composition-root inputs for the live mux bundle.
@@ -35,10 +38,14 @@ pub struct MuxBorrow<'a> {
 pub struct MuxBorrowInit<'a> {
     /// Live model storage, marked target and queued alerts shared by mux operations.
     pub mux: &'a MuxState,
-    /// Process companions holding each pane's child and endpoint state.
-    pub process: &'a ProcessState,
-    /// Shared timer storage used to schedule session, window and pane deadlines.
-    pub deadlines: &'a DeadlineState,
+    /// Process companions: who runs behind each pane and how it ended.
+    pub process: &'a PaneProcessState,
+    /// Stream companions: each pane's terminal and pipe endpoints and consumer positions.
+    pub streams: &'a PaneStreamState,
+    /// The role's one issuer of equal-time timer ranks, shared by every domain's timer table.
+    pub ranks: &'a DispatchOrders,
+    /// The monotonic instant sampled for the current role turn, which timers are armed from.
+    pub turn_time: &'a TurnTime,
     /// Global option stores consulted by live inheritance queries.
     pub globals: &'a ConfigGlobals,
     /// Screen companions indexed by the same generational keys as pane models.
@@ -46,9 +53,7 @@ pub struct MuxBorrowInit<'a> {
     /// Shared character-width policy used when constructing and updating pane screens.
     pub widths: &'a Rc<WidthTable>,
     /// Reclamation queue drained after active model borrows and callbacks have ended.
-    pub deferred_frees: &'a DeferredFrees<DeferredFree>,
-    /// Runtime wakeup and shutdown state used when queuing deferred reclamation.
-    pub pending_work: &'a PendingWork,
+    pub deferred_frees: &'a dyn DeferredFreeQueue,
 }
 
 impl<'a> MuxBorrow<'a> {
@@ -57,12 +62,13 @@ impl<'a> MuxBorrow<'a> {
         Self {
             mux: init.mux,
             process: init.process,
-            deadlines: init.deadlines,
+            streams: init.streams,
+            ranks: init.ranks,
+            turn_time: init.turn_time,
             globals: init.globals,
             screens: init.screens,
             widths: init.widths,
             deferred_frees: init.deferred_frees,
-            pending_work: init.pending_work,
         }
     }
 
@@ -72,13 +78,34 @@ impl<'a> MuxBorrow<'a> {
     }
 
     /// Returns the live process state.
-    pub fn process(self) -> &'a ProcessState {
+    pub fn process(self) -> &'a PaneProcessState {
         self.process
     }
 
-    /// Returns the shared deadline state.
-    pub fn deadlines(self) -> &'a DeadlineState {
-        self.deadlines
+    /// Returns the live pane stream state.
+    pub fn streams(self) -> &'a PaneStreamState {
+        self.streams
+    }
+
+    /// The role's one issuer of equal-time timer ranks; every domain's timer table draws from it.
+    pub fn ranks(self) -> &'a DispatchOrders {
+        self.ranks
+    }
+
+    /// The monotonic instant sampled for this role turn; every domain arms its timers from it.
+    pub fn turn_time(self) -> &'a TurnTime {
+        self.turn_time
+    }
+
+    /// The model's timer table paired with the role's rank issuer and the turn's time.
+    pub fn timers(self) -> MuxTimers<'a> {
+        Timers::new(
+            self.mux
+                .timers(),
+            self.ranks,
+            self.turn_time
+                .now(),
+        )
     }
 
     /// Returns the live global configuration stores.
@@ -96,20 +123,15 @@ impl<'a> MuxBorrow<'a> {
         self.widths
     }
 
-    /// Returns the deferred reclamation queue.
-    pub fn deferred_frees(self) -> &'a DeferredFrees<DeferredFree> {
+    /// Returns the role's reclamation queue.
+    pub fn deferred_frees(self) -> &'a dyn DeferredFreeQueue {
         self.deferred_frees
     }
 
-    /// Returns the shared work notification and shutdown state.
-    pub fn pending_work(self) -> &'a PendingWork {
-        self.pending_work
-    }
-
-    /// Queues reclamation at the next safe point and wakes the role through the shared runtime segment.
+    /// Queues reclamation at the role's next safe point.
     pub fn defer_free(&self, deferred: DeferredFree) {
         self.deferred_frees
-            .push(deferred, self.pending_work);
+            .defer_free(deferred);
     }
 
     /// Runs one short shared registry operation.
@@ -135,76 +157,90 @@ impl<'a> MuxBorrow<'a> {
         use_registry(&mut registry)
     }
 
-    /// Reads a matching process companion; debug builds reject nested access to this store.
+    /// Reads a pane's process and stream records; debug builds reject nested access to either store.
     /// The closure must finish before callbacks, notifications or format expansion.
-    pub fn with_pane_process<R>(&self, key: PaneKey, f: impl FnOnce(&PaneProcessRecord) -> R) -> Option<R> {
-        self.process
-            .assert_pane_process_unborrowed();
-        let processes = self
-            .process
-            .pane_process()
-            .borrow();
-        Some(f(processes.get(key)?))
+    pub fn with_pane_process<R>(&self, key: PaneKey, f: impl FnOnce(PaneCompanion<'_>) -> R) -> Option<R> {
+        self.with_companions(|companions| Some(f(companions.get(key)?)))
     }
 
-    /// Mutates a matching process companion before callbacks or removed-owner destruction.
+    /// Mutates a pane's process and stream records before callbacks or removed-owner destruction.
     pub fn with_pane_process_mut<R>(
         &self,
         key: PaneKey,
-        f: impl FnOnce(&mut PaneProcessRecord) -> R,
+        f: impl FnOnce(&mut PaneCompanionMut<'_>) -> R,
     ) -> Option<R> {
-        self.process
-            .assert_pane_process_unborrowed();
-        let mut processes = self
-            .process
-            .pane_process()
-            .borrow_mut();
-        Some(f(processes.get_mut(key)?))
+        self.with_companions_mut(|companions| Some(f(&mut companions.get_mut(key)?)))
     }
 
-    /// Borrows models then process companions, releasing companions first; no callbacks or same-store reentry.
+    /// Borrows models then process and stream companions, releasing companions first; no callbacks or reentry.
     pub fn with_registry_and_pane_process<R>(
         &self,
-        f: impl FnOnce(&ModelRegistry, &PaneProcessRegistry) -> R,
+        f: impl FnOnce(&ModelRegistry, PaneCompanions<'_>) -> R,
     ) -> R {
         self.mux
             .assert_registry_unborrowed();
-        self.process
-            .assert_pane_process_unborrowed();
         let models = self
             .mux
             .registry()
             .borrow();
-        let processes = self
-            .process
-            .pane_process()
-            .borrow();
-        let result = f(&models, &processes);
-        drop(processes);
+        let result = self.with_companions(|companions| f(&models, companions));
         drop(models);
         result
     }
 
-    /// Borrows models then process companions exclusively; owner destruction must follow both releases.
+    /// Borrows models then companions exclusively; owner destruction must follow every release.
     pub fn with_registry_and_pane_process_mut<R>(
         &self,
-        f: impl FnOnce(&mut ModelRegistry, &mut PaneProcessRegistry) -> R,
+        f: impl FnOnce(&mut ModelRegistry, &mut PaneCompanionsMut<'_>) -> R,
     ) -> R {
         self.mux
             .assert_registry_unborrowed();
-        self.process
-            .assert_pane_process_unborrowed();
         let mut models = self
             .mux
             .registry()
             .borrow_mut();
+        let result = self.with_companions_mut(|companions| f(&mut models, companions));
+        drop(models);
+        result
+    }
+
+    /// Borrows process then stream companions shared, releasing streams first.
+    fn with_companions<R>(&self, f: impl FnOnce(PaneCompanions<'_>) -> R) -> R {
+        self.process
+            .assert_unborrowed();
+        self.streams
+            .assert_unborrowed();
+        let processes = self
+            .process
+            .processes()
+            .borrow();
+        let streams = self
+            .streams
+            .streams()
+            .borrow();
+        let result = f(PaneCompanions::new(&processes, &streams));
+        drop(streams);
+        drop(processes);
+        result
+    }
+
+    /// Borrows process then stream companions exclusively, releasing streams first.
+    fn with_companions_mut<R>(&self, f: impl FnOnce(&mut PaneCompanionsMut<'_>) -> R) -> R {
+        self.process
+            .assert_unborrowed();
+        self.streams
+            .assert_unborrowed();
         let mut processes = self
             .process
-            .pane_process()
+            .processes()
             .borrow_mut();
-        let result = f(&mut models, &mut processes);
+        let mut streams = self
+            .streams
+            .streams()
+            .borrow_mut();
+        let result = f(&mut PaneCompanionsMut::new(&mut processes, &mut streams));
+        drop(streams);
         drop(processes);
-        drop(models);
         result
     }
 
@@ -265,7 +301,11 @@ impl<'a> MuxBorrow<'a> {
     /// Panics on conflicting borrows; debug builds reject nested access to any participating store.
     pub fn with_registry_and_pane_process_and_screens_mut<R>(
         &self,
-        f: impl FnOnce(&mut ModelRegistry, &mut PaneProcessRegistry, &mut CompanionSlots<PaneKey, PaneScreens>) -> R,
+        f: impl FnOnce(
+            &mut ModelRegistry,
+            &mut PaneCompanionsMut<'_>,
+            &mut CompanionSlots<PaneKey, PaneScreens>,
+        ) -> R,
     ) -> R {
         self.screens
             .assert_unborrowed();

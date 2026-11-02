@@ -1,6 +1,7 @@
 use std::io;
 
 use bstr::{BStr, BString};
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_state::ClientState;
 use soma_client::client_view::ClientView;
 use soma_client::file::client_file::ClientFileEvent;
@@ -10,10 +11,9 @@ use soma_command::pending::file_operation::{FileOperation, LoadBufferCompletion}
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::queue::queues::CommandQueues;
+use soma_error::error::{ClientError, Error};
 use soma_format::expander::format_single_from_target;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{ClientError, Error};
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::queue_item::QueueFlow;
 use soma_language::command::Command;
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
 
@@ -126,7 +126,7 @@ fn cmd_load_buffer_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResul
         command_pack
             .clients()
             .with_clients_mut(|clients| clients.retain(client))
-            .unwrap_or_else(|_| soma_platform::fatalx!("failed to pin selection client"))
+            .unwrap_or_else(|_| soma_log::fatalx!("failed to pin selection client"))
     });
     let path_format = arguments
         .string(0)
@@ -146,11 +146,11 @@ fn cmd_load_buffer_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResul
 pub(crate) mod tests {
     use std::rc::Rc;
 
+    use soma_client::client_flags::ClientFlags;
     use soma_command::queue::executor::Executor;
     use soma_events::event_registry::SinkKind;
     use soma_events::payload::notification::Notification;
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::queue_item::QueueItemId;
+    use soma_id::queue_item::QueueItemId;
     use soma_language::command_id::CommandId;
     use soma_queue::queue_owner::QueueOwner;
     use soma_server::event_dispatch;
@@ -403,7 +403,7 @@ pub(crate) mod tests {
                 use std::rc::Rc;
 
                 use soma_events::events::Events;
-                use soma_kernel::key_event;
+                use soma_key::key_event;
                 use soma_queue::queue_owner::QueueOwner;
                 use soma_queue::queue_state;
                 use soma_test_harness::local_runtime;

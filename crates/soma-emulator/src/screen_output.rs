@@ -1,14 +1,14 @@
 use std::ops::Range;
 
 use smallvec::SmallVec;
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::colour::colour_palette::ColourPalette;
-use soma_kernel::geometry::Point;
-use soma_kernel::model_key::PaneKey;
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::geometry::Point;
+use soma_colour::colour::Colour;
+use soma_colour::colour_palette::ColourPalette;
+use soma_grid::hyperlinks::Hyperlinks;
+use soma_id::model_key::PaneKey;
 
 use crate::drawing_context::DrawingContext;
-use crate::hyperlinks::Hyperlinks;
 use crate::screen::default_cursor::CursorStyle;
 use crate::screen::screen::{Screen, ScreenMode};
 use crate::screen_write::writer_screen::WriterScreen;

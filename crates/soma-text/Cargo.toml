@@ -13,6 +13,7 @@ bench = false
 
 [dependencies]
 bitflags.workspace = true
+regex.workspace = true
 unicode-width.workspace = true
 
 [lints]

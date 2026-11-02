@@ -4,7 +4,7 @@ use bstr::BString;
 use soma_client::exit_reply::DetachMode;
 use soma_command::command_borrow::CommandBorrow;
 use soma_format::pane_presentation_access::WINDOW_CLIENT_DEFAULT_FORMAT;
-use soma_kernel::key::key::Key;
+use soma_key::key::Key;
 use soma_server::pane_mode::reset_pane;
 use soma_server::server_actions::ServerActions;
 use soma_ui::mode::client::client_mode_item::ClientModeItem;
@@ -179,9 +179,9 @@ fn window_client_detach(command: CommandBorrow<'_>, tree: &ModeTree, item: &Rc<C
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::geometry::Size;
-    use soma_kernel::model_key::PaneKey;
+    use soma_cell::geometry::Size;
+    use soma_client::client_flags::ClientFlags;
+    use soma_id::model_key::PaneKey;
     use soma_mux::window::windows::Windows;
     use soma_ui::mode::client::client_mode_state::WINDOW_CLIENT_MODE;
     use soma_ui::mode::modes::Modes;
@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn detach_and_suspend_keys_read_clients_within_the_same_call() {
         use soma_client::exit_reply::{DetachMode, ExitReply};
-        use soma_kernel::key::key::KeyModifiers;
+        use soma_key::key::KeyModifiers;
         use soma_ui::mode::descriptor::ModeKeyArgs;
 
         use crate::mode::client::window_client_mode_key;

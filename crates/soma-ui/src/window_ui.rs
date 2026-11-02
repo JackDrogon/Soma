@@ -1,7 +1,7 @@
 //! Per-window presentation state, separate from the mux model and its ownership counts.
 
-use soma_kernel::cell::Cell;
-use soma_kernel::geometry::{Point, Rect};
+use soma_cell::cell::Cell;
+use soma_cell::geometry::{Point, Rect};
 
 use crate::overlay::menu_state::MenuState;
 
@@ -99,9 +99,9 @@ pub mod test_hooks {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::attributes::CellAttributes;
-    use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-    use soma_kernel::geometry::Point;
+    use soma_cell::attributes::CellAttributes;
+    use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+    use soma_cell::geometry::Point;
 
     use super::WindowUi;
 

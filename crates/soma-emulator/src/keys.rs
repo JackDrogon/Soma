@@ -5,17 +5,17 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use soma_kernel::key::key::{C0Control, Key, KeyModifiers};
-use soma_kernel::mouse::{MOUSE_PARAM_BTN_OFF, MOUSE_PARAM_POS_OFF, MouseEvent, mouse_button};
-use soma_kernel::option_choices::ExtendedKeysFormat;
-use soma_kernel::packed_char::PackedUtf8Char;
-use soma_kernel::pane_id::PaneId;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::text_diagnostics::{LoggedCharacterTable, character_to_wide};
+use soma_char::packed_char::PackedUtf8Char;
+use soma_id::pane_id::PaneId;
+use soma_key::key::{C0Control, Key, KeyModifiers};
+use soma_key::mouse::{MOUSE_PARAM_BTN_OFF, MOUSE_PARAM_POS_OFF, MouseEvent, mouse_button};
+use soma_log::log_bytes::LogBytes;
+use soma_log::text_diagnostics::{LoggedCharacterTable, character_to_wide};
 use soma_text::c_string::c_string_bytes;
 use soma_text::utf8::utf8_char::Utf8Char;
 
 use crate::emulator_settings::EmulatorSettings;
+use crate::option_choices::ExtendedKeysFormat;
 use crate::screen::screen::ScreenMode;
 
 /// The largest parameter the legacy mouse encoding carries in one byte.
@@ -440,7 +440,7 @@ static INPUT_KEYS: LazyLock<BTreeMap<Key, Cow<'static, [u8]>>> = LazyLock::new(|
 /// once as it starts.
 pub fn input_key_build(characters: &LoggedCharacterTable) {
     for (key, sequence) in INPUT_KEYS.iter() {
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "input_key_build: 0x{:x} ({}) is {}",
             u64::from(*key),
             LogBytes::new(&key.name(characters, true)),
@@ -455,7 +455,7 @@ struct InputKeyOutput<'a>(&'a mut dyn FnMut(&[u8]));
 impl InputKeyOutput<'_> {
     /// Writes `bytes`, logged as written by `writer`.
     fn write(&mut self, writer: &str, bytes: &[u8]) {
-        soma_platform::log_debug!("{writer}: {}", LogBytes::new(c_string_bytes(bytes)));
+        soma_log::log_debug!("{writer}: {}", LogBytes::new(c_string_bytes(bytes)));
         (self.0)(bytes);
     }
 }
@@ -471,7 +471,7 @@ pub fn input_key_pane(
     mouse: Option<(&MouseEvent, (u32, u32))>,
     write: &mut dyn FnMut(&[u8]),
 ) -> Result<(), UnencodableKey> {
-    soma_platform::log_debug!(
+    soma_log::log_debug!(
         "writing key 0x{:x} ({}) to {}",
         u64::from(key),
         LogBytes::new(&key.name(characters, true)),
@@ -518,7 +518,7 @@ fn input_key_to(
     }
     if key.base() == Key::BSPACE {
         let replacement = settings.backspace;
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "input_key: key 0x{:x} is backspace -> 0x{:x}",
             u64::from(key),
             u64::from(replacement),
@@ -555,11 +555,7 @@ fn input_key_to(
         key = key.without_modifiers(KeyModifiers::CURSOR);
     }
     if let Some(sequence) = input_key_sequence(key) {
-        soma_platform::log_debug!(
-            "input_key: found key 0x{:x}: \"{}\"",
-            u64::from(key),
-            LogBytes::new(sequence),
-        );
+        soma_log::log_debug!("input_key: found key 0x{:x}: \"{}\"", u64::from(key), LogBytes::new(sequence),);
         if key.is_paste() && !mode.contains(ScreenMode::BRACKET_PASTE) {
             return Ok(());
         }
@@ -570,7 +566,7 @@ fn input_key_to(
         return Ok(());
     }
     if key.is_user() || key.is_special() || key.is_mouse() {
-        soma_platform::log_debug!("input_key: ignoring key 0x{:x}", u64::from(key));
+        soma_log::log_debug!("input_key: ignoring key 0x{:x}", u64::from(key));
         return Ok(());
     }
 
@@ -692,7 +688,7 @@ fn input_key_vt10x(
     key: Key,
 ) -> Result<(), UnencodableKey> {
     let mut key = key;
-    soma_platform::log_debug!("input_key_vt10x: key in {:x}", u64::from(key));
+    soma_log::log_debug!("input_key_vt10x: key in {:x}", u64::from(key));
     if key.has(KeyModifiers::META) {
         output.write("input_key_vt10x", b"\x1b");
     }
@@ -712,7 +708,7 @@ fn input_key_vt10x(
     if key.has(KeyModifiers::CTRL) {
         key = Key::from(u64::from(control_code(only_key)?));
     }
-    soma_platform::log_debug!("input_key_vt10x: key out {:x}", u64::from(key));
+    soma_log::log_debug!("input_key_vt10x: key out {:x}", u64::from(key));
     output.write("input_key_vt10x", &[(u64::from(key) & 0x7f) as u8]);
     Ok(())
 }
@@ -744,7 +740,7 @@ fn input_key_mode1(
     output: &mut InputKeyOutput<'_>,
     key: Key,
 ) -> Result<(), UnencodableKey> {
-    soma_platform::log_debug!("input_key_mode1: key in {:x}", u64::from(key));
+    soma_log::log_debug!("input_key_mode1: key in {:x}", u64::from(key));
     if key.has(KeyModifiers::META) && !key.has(KeyModifiers::CTRL) {
         return input_key_vt10x(characters, output, key);
     }
@@ -861,7 +857,7 @@ fn input_key_mouse(
     let Some(sequence) = mouse_sequence(mode, mouse, x, y) else {
         return;
     };
-    soma_platform::log_debug!("writing mouse {} to {}", LogBytes::new(c_string_bytes(&sequence)), pane_id,);
+    soma_log::log_debug!("writing mouse {} to {}", LogBytes::new(c_string_bytes(&sequence)), pane_id,);
     output.write("input_key_mouse", &sequence);
 }
 

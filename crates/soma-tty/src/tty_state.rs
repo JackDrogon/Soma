@@ -6,6 +6,7 @@ use soma_terminfo::tparm::Variables;
 
 use crate::term::TermRegistration;
 use crate::term_id::TermId;
+use crate::tty_timer::TtyTimerTable;
 
 /// Role-owned terminal diagnostics, debug log and shared parameter variables.
 /// Terminal IDs name list entries; they do not own terminal descriptors.
@@ -15,6 +16,7 @@ pub struct TtyState {
     // Keep the diagnostic list before the log, and both before parameter variables on drop.
     tty_log: RefCell<Option<File>>,
     tparm_variables: Rc<Variables>,
+    timers: TtyTimerTable,
 }
 
 impl TtyState {
@@ -25,7 +27,13 @@ impl TtyState {
             next_term: Cell::new(0),
             tty_log: RefCell::new(None),
             tparm_variables: Rc::new(Variables::default()),
+            timers: TtyTimerTable::default(),
         }
+    }
+
+    /// The role's terminal timer records.
+    pub fn timers(&self) -> &TtyTimerTable {
+        &self.timers
     }
 
     /// Appends a diagnostic ID and transfers its unique release credential to the terminal owner.

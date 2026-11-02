@@ -2,12 +2,12 @@
 
 use std::rc::Rc;
 
+use soma_error::error::{Error, Message};
 use soma_events::hooks::hooks::{HookInvocation, HookStep};
-use soma_kernel::error::{Error, Message};
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::queue_item::QueueItemId;
 use soma_language::cmd_list::CmdListPrint;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log::logger::log_get_level;
+use soma_log::log_bytes::LogBytes;
+use soma_log::logger::log_get_level;
 use soma_queue::queue_item::QueueItemKind;
 use soma_queue::queue_item_batch::cmdq_get_command;
 
@@ -32,7 +32,7 @@ pub fn execute(server: ServerBorrow<'_>, invocation: HookInvocation) {
                         .get(b"hook".as_slice())
                         .expect("hook state has its name");
                     let printed = list.print(CmdListPrint::empty());
-                    soma_platform::log_debug!(
+                    soma_log::log_debug!(
                         "hooks_insert_one: hook {} is: {}",
                         LogBytes::new(name),
                         LogBytes::new(&printed),

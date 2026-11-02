@@ -1,5 +1,5 @@
 use bstr::BStr;
-use soma_platform::text_diagnostics::Utf8CharExt;
+use soma_log::text_diagnostics::Utf8CharExt;
 use soma_text::utf8::utf8_char::Utf8Char;
 use soma_text::width::width_table::WidthTable;
 
@@ -58,7 +58,7 @@ impl CopyJump {
 #[cfg(test)]
 mod tests {
     use bstr::ByteSlice;
-    use soma_platform::text_diagnostics::WidthTableExt;
+    use soma_log::text_diagnostics::WidthTableExt;
 
     use super::CopyJump;
     use crate::test_fixtures::UiFixture;

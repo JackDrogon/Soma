@@ -1,18 +1,18 @@
 use std::rc::Rc;
 
 use bstr::BString;
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_targets::ClientTargets;
 use soma_command::pending::pane_input::PaneInputRequest;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::queue::queues::CommandQueues;
+use soma_error::error::{CommandError, Error, NumberArgument, Result};
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{CommandError, Error, NumberArgument, Result};
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::queue_item::QueueFlow;
+use soma_json::parser;
 use soma_language::command::Command;
-use soma_platform::json;
 use soma_server::client_print;
 use soma_ui::status::status_line::status_message_set;
 
@@ -200,7 +200,7 @@ fn expand_display_message(
         tree.expand_time(template)
     };
     if arguments.flag_count(b'j') != 0 {
-        let node = match json::parser::parse(&msg) {
+        let node = match parser::parse(&msg) {
             Ok(node) => node,
             Err(error) => {
                 ctx.report(&error);
@@ -354,7 +354,7 @@ mod tests {
 
         use soma_command::queue::queues::cmdq_next;
         use soma_command::target::find_state::FindState;
-        use soma_kernel::target::FindFlags;
+        use soma_language::target::FindFlags;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_queue::queue_state::{QueueState, QueueStateFlags};
         use soma_test_harness::local_runtime::run_local as run_role;
@@ -455,25 +455,23 @@ mod tests {
             use std::rc::Rc;
             use std::time::Duration;
 
+            use soma_client::client_flags::ClientFlags;
+            use soma_client::client_timer::ClientTimer;
             use soma_command::queue::queues::cmdq_next;
             use soma_command::target::find_state::FindState;
             use soma_config::options::schema::OptionScope;
             use soma_config::options::table::OPTIONS_TABLE;
-            use soma_deadline::deadline_kind::DeadlineKind;
-            use soma_deadline::deadline_owner::DeadlineOwner;
-            use soma_kernel::client_flags::ClientFlags;
-            use soma_kernel::target::FindFlags;
             use soma_language::arg_string::ArgString;
             use soma_language::arg_value::ArgValue;
             use soma_language::catalogue::registration;
             use soma_language::cmd_list::CmdList;
+            use soma_language::target::FindFlags;
             use soma_queue::queue_item_batch::cmdq_get_command;
             use soma_queue::queue_state::{QueueState, QueueStateFlags};
             use soma_server::client_session::set_client_session;
             use soma_server::{layout_fix, pane_create, session_links, window_lifecycle};
             use soma_test_harness::local_runtime::run_local as run_role;
             use soma_tty::client_tty::tty::TtyFlags;
-            use tokio::time;
 
             use crate::test_fixtures::root::{clients as test_fixtures, connect_client};
             use crate::test_fixtures::{self as command_test_support, IoFixture, live_snapshot};
@@ -572,9 +570,11 @@ mod tests {
                 }
 
                 // When
-                let before = time::Instant::now();
+                let now = core
+                    .client_borrow()
+                    .timers()
+                    .now();
                 execute(command, &mut driver);
-                let after = time::Instant::now();
 
                 // Then
                 core.ui_borrow()
@@ -602,19 +602,27 @@ mod tests {
                         );
                     })
                     .unwrap();
-                assert_eq!(
-                    mux.deadlines()
-                        .is_armed(DeadlineOwner::Client(client), DeadlineKind::ClientMessage),
-                    timer.is_some()
-                );
+                let timers = core
+                    .client_borrow()
+                    .timers();
+                assert_eq!(timers.is_armed(client, ClientTimer::Message), timer.is_some());
                 if let Some(milliseconds) = timer {
-                    let cutoff = core.deadline_revision_cutoff();
-                    assert_eq!(core.pop_due(before + Duration::from_millis(milliseconds - 1), cutoff), None);
-                    let due = core
-                        .pop_due(after + Duration::from_millis(milliseconds), cutoff)
+                    let records = timers.records();
+                    let cutoff = records
+                        .borrow()
+                        .revision_cutoff();
+                    assert_eq!(
+                        records
+                            .borrow_mut()
+                            .pop_due(now + Duration::from_millis(milliseconds - 1), cutoff),
+                        None
+                    );
+                    let due = records
+                        .borrow_mut()
+                        .pop_due(now + Duration::from_millis(milliseconds), cutoff)
                         .unwrap();
-                    assert_eq!(due.owner, DeadlineOwner::Client(client));
-                    assert_eq!(due.kind, DeadlineKind::ClientMessage);
+                    assert_eq!(due.owner, client);
+                    assert_eq!(due.kind, ClientTimer::Message);
                 }
                 driver
                     .shutdown()

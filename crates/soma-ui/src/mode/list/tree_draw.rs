@@ -3,23 +3,23 @@ use std::rc::Rc;
 use std::{mem, ops};
 
 use bstr::BString;
+use soma_cell::border::BoxLines;
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::geometry::{Point, Size};
+use soma_cell::style::Align;
+use soma_colour::colour::{Colour, ThemeColour};
 use soma_emulator::screen::screen::{Screen, ScreenMode};
 use soma_emulator::screen_write::screen_writer::{ScreenWriter, WriterState};
 use soma_emulator::writer_borrow::WriterBorrow;
-use soma_format::draw::drawing::{FormatDrawInputs, format_draw};
-use soma_format::draw::width::format_width;
 use soma_format::format_tree::FormatTree;
-use soma_kernel::border::BoxLines;
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::colour::colour::{Colour, ThemeColour};
-use soma_kernel::geometry::{Point, Size};
-use soma_kernel::key::key::Key;
-use soma_kernel::style::Align;
+use soma_format::width::format_width;
+use soma_key::key::Key;
 
 use super::preview::ModeTreePreviewMode;
 use super::tree_item::TreeItem;
 use super::tree_model::TreeModel;
 use crate::box_drawing::BoxDrawing;
+use crate::format_draw::{FormatDrawInputs, format_draw};
 use crate::prompt::prompt_drawing::PromptDrawContext;
 
 pub(crate) const MODE_TREE_PREFIX_FORMAT: &str = "#[fg=themelightgrey]#[bg=default]#[noacs]#{p/#{mode_tree_key_width}:#{?#{!=:#{mode_tree_key},},(#{mode_tree_key}),}}#{R:#{?mode_tree_parent_last,    ,#[acs]x#[fg=themelightgrey]#[bg=default]#[noacs]   },#{mode_tree_repeat}}#{?mode_tree_branch,#[acs]#{?mode_tree_last,mq,tq}+#[fg=themelightgrey]#[bg=default]#[noacs] ,}#{?mode_tree_has_children,#{?mode_tree_expanded,#[fg=themered]-#[fg=themelightgrey]#[bg=default]#[noacs] ,#[fg=themegreen]+#[fg=themelightgrey]#[bg=default]#[noacs] },#{?mode_tree_flat,,  }}";
@@ -531,7 +531,7 @@ mod tests {
     }
 
     mod rendering {
-        use soma_emulator::grid::grid::GridStringFlags;
+        use soma_grid::grid::GridStringFlags;
 
         use super::*;
 

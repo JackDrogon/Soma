@@ -1,7 +1,7 @@
 use jiff::{SignedDuration, Timestamp};
 use soma_config::key_bindings::key_bindings::KeyBindings;
 use soma_config::key_bindings::key_table_ref::KeyTableRef;
-use soma_kernel::key::key::Key;
+use soma_key::key::Key;
 
 /// The active table and the last repeatable binding; snapshots survive callbacks.
 #[derive(Default)]

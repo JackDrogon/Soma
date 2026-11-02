@@ -11,11 +11,8 @@ path = "src/lib.rs"
 bench = false
 
 [dependencies]
-soma-kernel.workspace = true
 soma-slots.workspace = true
-soma-platform.workspace = true
 soma-runtime.workspace = true
-soma-deadline.workspace = true
 soma-language.workspace = true
 soma-parser.workspace = true
 soma-queue.workspace = true
@@ -28,14 +25,23 @@ soma-text.workspace = true
 bitflags.workspace = true
 bstr.workspace = true
 tokio.workspace = true
+soma-cell.workspace = true
+soma-error.workspace = true
+soma-id.workspace = true
+soma-log.workspace = true
+soma-timer.workspace = true
 
 [dev-dependencies]
 jiff.workspace = true
 soma-buffer.workspace = true
-soma-process.workspace = true
+soma-grid.workspace = true
+soma-platform.workspace = true
+soma-job.workspace = true
+soma-pane-process.workspace = true
 soma-time.workspace = true
 soma-tmux-transport.workspace = true
 soma-tty.workspace = true
+soma-pane-io.workspace = true
 
 [lints]
 workspace = true

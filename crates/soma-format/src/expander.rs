@@ -2,22 +2,25 @@ use std::cmp::Ordering;
 use std::time::Duration;
 
 use bstr::{BString, ByteSlice};
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_registry::ClientRegistry;
+use soma_client::client_timer::ClientTimer;
+use soma_colour::colour::{Colour, ColourEscapeFacts};
 use soma_config::config_globals::ConfigGlobals;
+use soma_config::format_marker::has_format;
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::options::option_store::OptionStore;
 use soma_config::options::schema::OptionFlags;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
 use soma_emulator::style_links::StyleHyperlinkStore;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::colour::colour::{Colour, ColourEscapeFacts};
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::error::bytes::ByteWriter;
-use soma_kernel::error::{FormatError, Result};
-use soma_kernel::format_marker::has_format;
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::sort::{SortCriteria, SortOrder};
+use soma_environ::environment::Environment;
+use soma_error::error::bytes::ByteWriter;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_error::error::{FormatError, Result};
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_language::command_words::args_escape;
+use soma_log::log_bytes::LogBytes;
+use soma_log::log_debug;
+use soma_log::text_diagnostics::{LoggedCharacterTable, WidthTableExt};
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::options::option_view::OptionView;
 use soma_mux::options::option_views::OptionViews;
@@ -25,20 +28,14 @@ use soma_mux::session::session::Session;
 use soma_mux::window;
 use soma_mux::window::win_link::WinLink;
 use soma_mux::window::window::Window;
-use soma_platform::bytes::built_bytes;
-use soma_platform::command_words::args_escape;
-use soma_platform::log::log_bytes::LogBytes;
 use soma_platform::osdep_linux::get_timer;
-use soma_platform::text_diagnostics::{LoggedCharacterTable, WidthTableExt};
-use soma_platform::{fnmatch, log_debug};
+use soma_sort::sort::{SortCriteria, SortOrder};
 use soma_text::c_string::c_string_bytes;
 use soma_text::float::parse_c_float;
-use soma_text::strtonum;
 use soma_text::width::width_table::WidthTable;
-use tokio::time::Instant;
+use soma_text::{fnmatch, strtonum};
 
 use super::callbacks::format_table::{BuiltinCallback, append_fixed_float, format_table_get};
-use super::draw::width::{format_trim_left, format_trim_right, format_width};
 use super::format_borrow::FormatBorrow;
 use super::format_tree::{FormatContext, FormatFlags, FormatQueueItem, FormatTree};
 use super::fuzzy::fuzzy_match;
@@ -53,6 +50,7 @@ use super::{
     FORMAT_CYCLE_PERIOD, FORMAT_LOOP_LIMIT, FORMAT_MAX_PRECISION, FORMAT_MAX_REPEAT, FORMAT_MAX_REPEAT_SIZE,
     FORMAT_MAX_WIDTH, FORMAT_TIME_LIMIT, FORMAT_TIME_LOOP_CHECK, jobs,
 };
+use crate::width::{format_trim_left, format_trim_right, format_width};
 
 /// One parsed modifier and its already-expanded byte arguments.
 /// Mirrors tmux's `struct format_modifier`; owns its name and arguments across recursive calls.
@@ -2771,23 +2769,20 @@ impl<'e, 'tree, 'core> LoopExpander<'e, 'tree, 'core> {
             )
         });
         let Some((client_key, order)) = timer else { return };
-        let deadlines = parent
+        let timers = parent
             .borrow()
-            .deadlines();
-        let owner = DeadlineOwner::Client(client_key);
+            .clients()
+            .timers();
         // Repeated status expansions must not postpone an already scheduled redraw.
-        if deadlines.is_armed(owner, DeadlineKind::ClientFormatCycle) {
+        if timers.is_armed(client_key, ClientTimer::FormatCycle) {
             return;
         }
-        deadlines
-            .records()
-            .borrow_mut()
-            .register(
-                owner,
-                DeadlineKind::ClientFormatCycle,
-                order,
-                Instant::now() + Duration::from_millis(u64::from(FORMAT_CYCLE_PERIOD)),
-            );
+        timers.arm(
+            client_key,
+            ClientTimer::FormatCycle,
+            order,
+            timers.now() + Duration::from_millis(u64::from(FORMAT_CYCLE_PERIOD)),
+        );
     }
 }
 
@@ -2934,7 +2929,7 @@ fn pane_loop_zindex(registry: &ModelRegistry, window: &Window, pane_key: PaneKey
 /// Snapshots only attached clients, optionally sorting descending activity with byte-name ties.
 /// Filtering and comparison occur within the caller's shared registry borrow.
 fn ordered_client_keys(clients: &ClientRegistry, criteria: &SortCriteria) -> Vec<ClientKey> {
-    use soma_kernel::client_flags::ClientFlags;
+    use soma_client::client_flags::ClientFlags;
     let mut client_keys = clients.client_keys();
     client_keys.retain(|key| {
         clients
@@ -3033,8 +3028,8 @@ mod tests {
             /// Given distinct option stores, when scope flags overlap, then priority and global selection stay fixed.
             #[test]
             fn option_flags_select_scopes_in_priority_order() {
-                use soma_kernel::error::bytes::build_bytes;
-                use soma_kernel::geometry::Size;
+                use soma_cell::geometry::Size;
+                use soma_error::error::bytes::build_bytes;
 
                 use crate::test_fixtures::register_session_at as register_session;
                 let fixture = FormatFixture::new();
@@ -3207,7 +3202,7 @@ mod tests {
         }
 
         mod object_loops {
-            use soma_kernel::geometry::Size;
+            use soma_cell::geometry::Size;
             use soma_mux::layout::layout_tree::{
                 layout_floating_pane, step_layout_assign_pane, step_layout_init,
             };
@@ -3352,8 +3347,7 @@ mod tests {
         }
 
         mod cycle_deadlines {
-            use soma_deadline::deadline_kind::DeadlineKind;
-            use soma_deadline::deadline_owner::DeadlineOwner;
+            use soma_client::client_timer::ClientTimer;
 
             use crate::format_tree::{FormatFlags, FormatTree};
             use crate::jobs::cache_identity::FormatTag;
@@ -3379,9 +3373,11 @@ mod tests {
                     .borrow_mut()
                     .set_default(definition, None);
                 let client = fixture.client(b"cycle-client");
-                let order = mux
-                    .deadlines()
-                    .new_deadline_order();
+                let timers = fixture
+                    .borrow()
+                    .clients()
+                    .timers();
+                let order = timers.new_order();
                 fixture
                     .borrow()
                     .clients()
@@ -3391,7 +3387,6 @@ mod tests {
                             .unwrap()
                             .set_format_cycle_deadline_order(order);
                     });
-                let owner = DeadlineOwner::Client(client);
                 let mut tree = FormatTree::new_no_jobs(
                     fixture.borrow(),
                     Some(client),
@@ -3402,26 +3397,20 @@ mod tests {
 
                 // When / Then
                 assert_eq!(tree.expand(b"#{A:\xff}"), b"\xff");
-                assert!(
-                    !mux.deadlines()
-                        .is_armed(owner, DeadlineKind::ClientFormatCycle),
-                    "one frame scheduled a cycle"
-                );
+                assert!(!timers.is_armed(client, ClientTimer::FormatCycle), "one frame scheduled a cycle");
                 let output = tree.expand(b"#{A:\xff,two}");
                 assert!(output == b"\xff" || output == b"two", "unexpected frame {output:?}");
                 assert!(
-                    mux.deadlines()
-                        .is_armed(owner, DeadlineKind::ClientFormatCycle),
+                    timers.is_armed(client, ClientTimer::FormatCycle),
                     "multiple frames did not arm a cycle"
                 );
-                let revision = mux
-                    .deadlines()
+                let revision = timers
                     .records()
                     .borrow()
                     .revision_cutoff();
                 tree.expand(b"#{A:\xff,two}");
                 assert_eq!(
-                    mux.deadlines()
+                    timers
                         .records()
                         .borrow()
                         .revision_cutoff(),
@@ -3945,7 +3934,7 @@ mod tests {
         }
 
         mod client_terminal {
-            use soma_kernel::client_flags::ClientFlags;
+            use soma_client::client_flags::ClientFlags;
 
             use super::FormatFixture;
 

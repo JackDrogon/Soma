@@ -1,11 +1,11 @@
+use soma_cell::geometry::Size;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
-use soma_kernel::error::{CommandError, Error, NumberArgument, Result};
-use soma_kernel::geometry::Size;
-use soma_kernel::number::parse_number;
-use soma_kernel::option_choices::WindowSizePolicy;
-use soma_kernel::queue_item::QueueFlow;
+use soma_config::option_choices::WindowSizePolicy;
+use soma_error::error::{CommandError, Error, NumberArgument, Result};
+use soma_id::queue_item::QueueFlow;
 use soma_language::command::Command;
+use soma_language::number::parse_number;
 use soma_mux::window::window::{WINDOW_MAXIMUM, WINDOW_MINIMUM};
 use soma_server::window_resizes::{WindowResizes, default_window_size};
 
@@ -152,18 +152,18 @@ fn requested_window_dimensions(command: &Command, ctx: &CmdCtx<'_, '_>) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::error::Message;
+    use soma_error::error::Message;
 
     mod client_size_selection {
         use std::rc::Rc;
 
+        use soma_cell::geometry::Size;
+        use soma_client::client_flags::ClientFlags;
         use soma_command::queue::queues::cmdq_next;
         use soma_command::target::find_state::FindState;
         use soma_config::options::schema::OptionScope;
         use soma_config::options::table::OPTIONS_TABLE;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::target::FindFlags;
+        use soma_language::target::FindFlags;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_queue::queue_state::{QueueState, QueueStateFlags};
         use soma_test_harness::local_runtime::run_local as run_role;

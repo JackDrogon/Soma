@@ -1,7 +1,7 @@
 //! Bounded ESC/CSI/DCS byte collectors and parameter splitting from tmux `input.c`.
 
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log_debug;
+use soma_log::log_bytes::LogBytes;
+use soma_log::log_debug;
 use soma_text::strtonum;
 
 /// Three intermediates, 63 parameter bytes and fewer than 24 split values, as in tmux.

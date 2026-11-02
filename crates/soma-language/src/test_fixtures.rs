@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use soma_kernel::error::Result;
+use soma_error::error::Result;
 use soma_text::width::width_table::WidthTable;
 
 use crate::arg_value::ArgValue;

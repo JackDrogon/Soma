@@ -1,7 +1,7 @@
 use bstr::BString;
+use soma_client::client_flags::ClientFlags;
+use soma_config::option_choices::WindowSizePolicy;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::option_choices::WindowSizePolicy;
 use soma_mux::layout::custom::layout_dump;
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::session::session::Session;
@@ -534,7 +534,7 @@ mod tests {
     use crate::test_fixtures::FormatFixture;
 
     mod linked_values {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
 
         use super::super::{BString, format_cb_window_linked};
         use super::FormatFixture;
@@ -585,7 +585,7 @@ mod tests {
     }
 
     mod flag_values {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
         use soma_mux::window::windows::Windows;
 
         use super::super::{BString, WinLinkFlags};
@@ -633,7 +633,7 @@ mod tests {
         /// Given a single-pane layout, when its builtins repeat, then bytes and the window-owned tree survive.
         #[test]
         fn layout_callbacks_preserve_the_tree_and_repeatable_bytes() {
-            use soma_kernel::pane_id::PaneId;
+            use soma_id::pane_id::PaneId;
 
             use crate::callbacks::window::{BString, format_cb_window_layout, format_cb_window_visible_layout};
             use crate::test_fixtures::{self, FormatFixture};

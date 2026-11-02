@@ -1,4 +1,4 @@
-use soma_kernel::error::Result;
+use soma_error::error::Result;
 
 use crate::args::Args;
 use crate::argument_parse_spec::ArgumentParseKind;

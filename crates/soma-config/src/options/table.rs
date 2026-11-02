@@ -3,17 +3,15 @@
 //! Entry order is part of the user-visible contract: `show-options`, option prefix matching and
 //! customize mode walk the table in this order, as they walked the C table.
 
-use soma_kernel::border::{BoxLines, PaneBorderLines};
-use soma_kernel::input_limit::INPUT_BUF_DEFAULT_SIZE;
-use soma_kernel::key::key::{Key, KeyModifiers};
-use soma_kernel::option_choices::{
-    AlertAction, BORDER_COLOUR_INDICATOR, ModeKeys, VisualAlert, WindowSizePolicy,
-};
+use soma_cell::border::{BoxLines, PaneBorderLines};
+use soma_key::key::{Key, KeyModifiers};
 use soma_platform::defaults::PATH_BSHELL;
 
 use super::option_def::OptionDef;
 use super::option_effects::OptionEffects;
 use super::schema::{OptionFlags, OptionKind, OptionScope};
+use crate::input_limit::INPUT_BUF_DEFAULT_SIZE;
+use crate::option_choices::{AlertAction, BORDER_COLOUR_INDICATOR, ModeKeys, VisualAlert, WindowSizePolicy};
 
 // Stored choice and number defaults, spelled as tmux names them.
 const TMUX_MOUSE: i64 = 1;
@@ -2195,9 +2193,8 @@ mod tests {
     }
 
     mod input_buffer_default {
-        use soma_kernel::input_limit::INPUT_BUF_DEFAULT_SIZE;
-
         use super::OptionDef;
+        use crate::input_limit::INPUT_BUF_DEFAULT_SIZE;
 
         /// Given default input limits, when the schema and parser are queried, then both use one MiB.
         #[test]

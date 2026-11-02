@@ -9,18 +9,18 @@ use rustix::process;
 use smallvec::SmallVec;
 use soma_command::queue::queues::CommandQueues;
 use soma_config::options::option_store::command_alias as cmd_get_alias;
+use soma_error::error;
+use soma_error::error::{CommandError, Error, Message, bytes};
 use soma_format::syntax::format_true;
-use soma_kernel::error;
-use soma_kernel::error::{CommandError, Error, Message, bytes};
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::QueueItemId;
+use soma_id::resolved_target::ResolvedTarget;
 use soma_language::arg_value::ArgValue;
 use soma_language::catalogue::registration;
 use soma_language::cmd_list::{CmdList, CmdListPrint};
 use soma_language::command::Command;
+use soma_log::log_bytes::LogBytes;
 use soma_platform::account;
-use soma_platform::log::log_bytes::LogBytes;
 use soma_queue::queue_item::QueueItem;
 use soma_queue::queue_item_batch::cmdq_get_command;
 use soma_queue::queue_state::QueueState;
@@ -348,7 +348,7 @@ fn cmd_parse_log_commands(commands: &[ParseCommand], prefix: &[u8]) {
         {
             match argument {
                 ParseArgument::String(string) => {
-                    soma_platform::log_debug!(
+                    soma_log::log_debug!(
                         "{} {command_index}:{argument_index}: {}",
                         LogBytes::new(prefix),
                         LogBytes::new(string)
@@ -359,7 +359,7 @@ fn cmd_parse_log_commands(commands: &[ParseCommand], prefix: &[u8]) {
                     cmd_parse_log_commands(block, &[prefix, position.as_bytes()].concat());
                 }
                 ParseArgument::ParsedCommands(list) => {
-                    soma_platform::log_debug!(
+                    soma_log::log_debug!(
                         "{} {command_index}:{argument_index}: {}",
                         LogBytes::new(prefix),
                         LogBytes::new(&list.print(CmdListPrint::empty()))
@@ -411,7 +411,7 @@ impl ParseCommand {
             .borrow()
             .array_items(b"command-alias");
         let alias_text = cmd_get_alias(aliases, name)?;
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "cmd_parse_expand_alias: {} alias {} = {}",
             input.line,
             LogBytes::new(name),
@@ -570,7 +570,7 @@ impl ParserInput<'_> {
                     .list_groups(),
             );
         }
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "cmd_parse_build_commands: {}",
             LogBytes::new(c_string_bytes(&result.print(CmdListPrint::empty())))
         );
@@ -1371,7 +1371,7 @@ fn cmd_parse_split_arguments(values: &[ArgValue], line: u32) -> Vec<ParseCommand
                     .arguments
                     .push(ParseArgument::ParsedCommands(Rc::clone(list)));
             }
-            ArgValue::None => soma_platform::fatalx!("unknown argument type"),
+            ArgValue::None => soma_log::fatalx!("unknown argument type"),
         }
         if end {
             let next = ParseCommand::new(line, Vec::new());
@@ -1583,7 +1583,7 @@ impl ParseContext<'_, '_> {
         }
         self.push_back(character);
         let word = token_from_bytes(word);
-        soma_platform::log_debug!("yylex_get_word: {}", LogBytes::new(&word));
+        soma_log::log_debug!("yylex_get_word: {}", LogBytes::new(&word));
         word
     }
 
@@ -1619,7 +1619,7 @@ impl ParseContext<'_, '_> {
             format.push(character);
         }
         let format = token_from_bytes(format);
-        soma_platform::log_debug!("yylex_format: {}", LogBytes::new(&format));
+        soma_log::log_debug!("yylex_format: {}", LogBytes::new(&format));
         Ok(format)
     }
 
@@ -1744,11 +1744,7 @@ impl ParseContext<'_, '_> {
                 .and_then(|entry| entry.value())
         };
         if let Some(value) = value {
-            soma_platform::log_debug!(
-                "yylex_token_variable: {} -> {}",
-                LogBytes::new(&name),
-                LogBytes::new(&value)
-            );
+            soma_log::log_debug!("yylex_token_variable: {} -> {}", LogBytes::new(&name), LogBytes::new(&value));
             token.extend_from_slice(&value);
         }
         Ok(())
@@ -1798,7 +1794,7 @@ impl ParseContext<'_, '_> {
                 home
             }
         };
-        soma_platform::log_debug!("yylex_token_tilde: ~{} -> {}", LogBytes::new(&name), LogBytes::new(&home));
+        soma_log::log_debug!("yylex_token_tilde: ~{} -> {}", LogBytes::new(&name), LogBytes::new(&home));
         token.extend_from_slice(&home);
         Ok(())
     }
@@ -1816,7 +1812,7 @@ impl ParseContext<'_, '_> {
         let mut character = Some(first);
         loop {
             let Some(mut byte) = character else {
-                soma_platform::log_debug!("yylex_token: end at EOF");
+                soma_log::log_debug!("yylex_token: end at EOF");
                 break;
             };
             if state == QuoteState::None && byte == b'\r' {
@@ -1830,18 +1826,18 @@ impl ParseContext<'_, '_> {
             }
             if byte == b'\n' {
                 if state == QuoteState::None {
-                    soma_platform::log_debug!("yylex_token: end at EOL");
+                    soma_log::log_debug!("yylex_token: end at EOL");
                     break;
                 }
                 self.input
                     .line += 1;
             }
             if state == QuoteState::None && matches!(byte, b' ' | b'\t') {
-                soma_platform::log_debug!("yylex_token: end at WS");
+                soma_log::log_debug!("yylex_token: end at WS");
                 break;
             }
             if state == QuoteState::None && matches!(byte, b';' | b'}') {
-                soma_platform::log_debug!("yylex_token: end at {}", LogBytes::new(&[byte]));
+                soma_log::log_debug!("yylex_token: end at {}", LogBytes::new(&[byte]));
                 break;
             }
             if byte == b'\n' {
@@ -1901,7 +1897,7 @@ impl ParseContext<'_, '_> {
         }
         self.push_back(character);
         let token = token_from_bytes(token);
-        soma_platform::log_debug!("yylex_token: {}", LogBytes::new(&token));
+        soma_log::log_debug!("yylex_token: {}", LogBytes::new(&token));
         Ok(token)
     }
 }

@@ -42,7 +42,7 @@
 - 字节串约定：终端、环境、参数、选项、缓冲区等数据按原始字节处理。拥有型用 `Vec<u8>` 或
   `bstr::BString`，借用型用 `&[u8]` 或 `&BStr`，字符串操作优先用 `bstr` 的 `ByteSlice`/`ByteVec`；
   编译期文本用 `&'static str`。`CString`/`CStr`/`c_char`/`c"…"` 不出现在任何接口里，只作三处 OS 边界的私有表示：
-  process 的 exec 镜像（`crates/soma-process/src/exec_string.rs`，fork 前备好）、NSS 查询（`crates/soma-platform/src/query.rs`）与 `system(3)`
+  child 的 exec 镜像（`crates/soma-child/src/exec_string.rs`，fork 前备好）、NSS 查询（`crates/soma-platform/src/query.rs`）与 `system(3)`
   （`crates/soma-platform/src/system.rs`）；C 的“遇 NUL 截断”用 `text::c_string_bytes` 原地显式写出。源码规则 `c-strings` 守住这条
   （[计划](../plans/cstr-removal.md)）。`BStr` 的 `Display` 会把非法字节替换为
   U+FFFD，只能用于日志和调试，写给终端、client、control、文件或子进程的输出必须原样写出字节。

@@ -1,4 +1,4 @@
-use soma_kernel::model_key::{PaneKey, SessionKey, WindowKey};
+use soma_id::model_key::{PaneKey, SessionKey, WindowKey};
 
 /// The object whose option tree begins a lookup.
 /// Stable identities replace tmux's parent-store pointers; pane parents are resolved from current membership.

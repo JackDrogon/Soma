@@ -4,9 +4,9 @@ use std::collections::VecDeque;
 use bstr::BString;
 use jiff::Timestamp;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::error::bytes::{ByteWriter, build_bytes};
+use soma_error::error::bytes::{ByteWriter, build_bytes};
+use soma_log::log_bytes::LogBytes;
 use soma_mux::options::option_views::OptionViews;
-use soma_platform::log::log_bytes::LogBytes;
 use soma_text::c_string::c_string_bytes;
 
 /// One message the log kept for `show-messages`.
@@ -49,7 +49,7 @@ impl MessageLog {
         let mut text = build_bytes(build);
         text.truncate(c_string_bytes(&text).len());
         let text = BString::from(text);
-        soma_platform::log_debug!("message: {}", LogBytes::new(&text));
+        soma_log::log_debug!("message: {}", LogBytes::new(&text));
         let time = Timestamp::now();
         let limit = options
             .at(OptionOwner::Global)

@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use soma_kernel::model_key::{TreeContinuationId, TreeContinuationKey};
+use soma_id::model_key::{TreeContinuationId, TreeContinuationKey};
 use soma_slots::slot_map::SlotMap;
 
 use super::mode_tree::ModeTree;

@@ -6,11 +6,11 @@ use std::os::unix::ffi::OsStrExt;
 use bstr::BString;
 use soma_config::config_state::ConfigState;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::error::{ConfigError, Error, Result};
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::queue_item::QueueItemId;
+use soma_error::error::{ConfigError, Error, Result};
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::QueueItemId;
 use soma_language::cmd_parse_flags::CmdParseFlags;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_log::log_bytes::LogBytes;
 use soma_text::c_string::c_string_bytes;
 use soma_ui::prompt::history_view::PromptHistoryView;
 
@@ -124,7 +124,7 @@ pub(super) fn load_cfg(
 ) -> Result<()> {
     // Step 1: open the literal path, suppressing only a quiet missing file.
     let path = c_string_bytes(path);
-    soma_platform::log_debug!("loading {}", LogBytes::new(path));
+    soma_log::log_debug!("loading {}", LogBytes::new(path));
     let file = match File::open(OsStr::from_bytes(path)) {
         Ok(file) => file,
         Err(error) => {
@@ -149,7 +149,7 @@ pub(super) fn load_cfg(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use soma_kernel::queue_item::QueueFlow;
+    use soma_id::queue_item::QueueFlow;
     use soma_language::command_id::CommandId;
     use soma_queue::queue_item_batch::cmdq_get_command;
 

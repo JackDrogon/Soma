@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::model_key::ClientKey;
+use soma_environ::environment::Environment;
+use soma_id::model_key::ClientKey;
 
 use crate::options::option_store::OptionStore;
 

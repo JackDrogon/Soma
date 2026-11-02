@@ -1,10 +1,9 @@
-use soma_kernel::target::{FindFlags, TargetKind};
-
 use super::argument_rules::commands_or_string;
 use super::usage::CMD_TARGET_PANE_USAGE;
 use crate::argument_parse_spec::ArgumentParseSpec;
 use crate::command_id::CommandId;
 use crate::command_spec::{CmdEntryFlags, CommandSpec, CommandTargetSpec};
+use crate::target::{FindFlags, TargetKind};
 
 /// Defines `choose-buffer` with a target pane and an optional command block or string template.
 pub static CMD_CHOOSE_BUFFER_ENTRY: CommandSpec = CommandSpec {

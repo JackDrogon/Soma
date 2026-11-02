@@ -1,18 +1,18 @@
 use bstr::BString;
+use soma_cell::cell::Cell;
+use soma_colour::colour::{AnsiColour, Colour};
 use soma_config::cursor_colour::{
     PROMPT_COMMAND_CURSOR_COLOUR, PROMPT_CURSOR_COLOUR, style_cursor_colour_bytes,
 };
+use soma_config::option_choices::ModeKeys;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::screen::default_cursor::{CursorStyle, screen_set_cursor_style};
 use soma_emulator::screen::screen::ScreenMode;
 use soma_format::format_borrow::FormatBorrow;
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
-use soma_kernel::cell::Cell;
-use soma_kernel::colour::colour::{AnsiColour, Colour};
-use soma_kernel::option_choices::ModeKeys;
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::queue_item::QueueItemId;
+use soma_id::resolved_target::ResolvedTarget;
 use soma_text::c_string;
 
 use crate::prompt::continuation::PromptContinuation;
@@ -192,7 +192,7 @@ mod tests {
             .borrow()
             .formats();
         if let Some(missing) = missing {
-            use soma_platform::log::logger::{log_add_level, log_open};
+            use soma_log::logger::{log_add_level, log_open};
             let mut store = globals
                 .global_session_options()
                 .borrow_mut();

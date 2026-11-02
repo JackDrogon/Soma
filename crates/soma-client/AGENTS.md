@@ -9,6 +9,7 @@ server 侧的 client 会话实体：连接身份、identify、输入状态、命
 | ---- | ---- |
 | `client.rs` | `Client` 聚合根：peer 身份、终端、输入与 session 等根字段，以及单 client 的输出借用束 `ClientOutput` |
 | `client_borrow.rs` | client 生产代码的唯一借用包 `ClientBorrow` |
+| `client_flags.rs` | `ClientFlags`：tmux `CLIENT_*` 的 wire 与生命周期位（下层只收 `utf8`、`focused` 这类单个事实，不收整组 flags） |
 | `client_registry.rs`、`client_state.rs` | client 存储与 accept 顺序；models + clients 联合借用的唯一规则（先 models 后 clients） |
 | `client_view.rs` | `ClientView`：持借用包的 client 操作视图 |
 | `client_pins.rs` | keep-alive pin 的签发与释放规则；最后一个 pin 才入延迟释放队列 |
@@ -20,6 +21,7 @@ server 侧的 client 会话实体：连接身份、identify、输入状态、命
 | `client_appearance.rs` | 标题与 theme 的纯状态步骤 |
 | `lifecycle.rs` | client 存储创建与 peer 注册顺序 |
 | `exit_reply.rs` | 待发的退出应答 |
+| `client_timer.rs` | client 的定时器（repeat、click、flush/exit、状态栏、消息与格式轮换重画），在 client 自己的表里 |
 | `sort.rs` | 已 attach client 的排序快照 |
 | `file/` | 文件传输：`ClientFile` 记录、registry 与 scope、`ClientFiles` 视图、I/O 状态与传输流程 |
 

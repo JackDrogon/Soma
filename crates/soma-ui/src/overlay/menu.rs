@@ -1,19 +1,19 @@
 use bitflags::bitflags;
 use bstr::BString;
+use soma_cell::border::BoxLines;
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::geometry::{Point, Size};
+use soma_cell::style::Style;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::screen::screen::ScreenMode;
-use soma_format::draw::width::{format_trim_right, format_width};
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
-use soma_kernel::border::BoxLines;
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::geometry::{Point, Size};
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::{ClientKey, WindowKey};
-use soma_kernel::mouse::{MouseEvent, mouse_button};
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::style::Style;
-use soma_kernel::target::ResolvedTarget;
+use soma_format::width::{format_trim_right, format_width};
+use soma_id::model_key::{ClientKey, WindowKey};
+use soma_id::queue_item::QueueItemId;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::Key;
+use soma_key::mouse::{MouseEvent, mouse_button};
 use soma_mux::target_navigator::SessionChoice;
 use soma_text::width::width_table::WidthTable;
 
@@ -906,7 +906,7 @@ fn prepare_menu(
 #[cfg(test)]
 pub mod test_hooks {
     use bstr::BString;
-    use soma_kernel::key::key::Key;
+    use soma_key::key::Key;
 
     use super::{Menu, MenuEntry};
 
@@ -938,13 +938,13 @@ pub mod test_hooks {
 #[cfg(test)]
 mod tests {
     use bstr::BString;
-    use soma_kernel::key_event::KeyEvent;
+    use soma_key::key_event::KeyEvent;
 
     use super::*;
     use crate::test_fixtures::UiFixture;
 
     mod border_choices {
-        use soma_kernel::attributes::CellAttributes;
+        use soma_cell::attributes::CellAttributes;
 
         use super::*;
         use crate::test_fixtures::ScreenOptions;
@@ -983,7 +983,7 @@ mod tests {
                 ui.with_writer(|borrow| {
                     state.update(
                         borrow,
-                        &soma_format::draw::drawing::FormatDrawInputs {
+                        &crate::format_draw::FormatDrawInputs {
                             style_links: ui
                                 .formats()
                                 .style_links(),

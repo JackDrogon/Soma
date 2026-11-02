@@ -2,9 +2,9 @@ use std::ptr;
 
 use bstr::BString;
 use soma_command::command_borrow::CommandBorrow;
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::error::{Error, Message, UiError};
-use soma_kernel::model_key::ClientKey;
+use soma_environ::environment::Environment;
+use soma_error::error::{Error, Message, UiError};
+use soma_id::model_key::ClientKey;
 use soma_ui::mode::customize::customize_item::CustomizeItem;
 use soma_ui::mode::customize::customize_mode_state::CustomizeModeState;
 use soma_ui::mode::mode_ctx::ModeCtx;

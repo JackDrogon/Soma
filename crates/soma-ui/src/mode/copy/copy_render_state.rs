@@ -4,17 +4,16 @@ use std::rc::Rc;
 use std::{fmt, ops};
 
 use bstr::BString;
-use soma_emulator::grid::grid::Grid;
+use soma_cell::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
+use soma_colour::colour::Colour;
+use soma_config::option_choices::ModeKeys;
 use soma_emulator::screen::screen::Screen;
 use soma_emulator::screen_write::screen_writer::{ScreenWriter, WriterState};
-use soma_format::draw::drawing::{FormatDrawInputs, format_draw};
 use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::pane_presentation_access::PaneModeValue;
 use soma_format::style_options::apply_style;
-use soma_kernel::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::option_choices::ModeKeys;
+use soma_grid::grid::Grid;
 use soma_mux::options::option_view::OptionView;
 use soma_mux::window::pane::Pane;
 
@@ -24,6 +23,7 @@ use super::copy_selection::window_copy_set_selection_ctx;
 use super::copy_view::{scrollbar_overlay_visible, write_pane};
 use super::interaction::{CopyCursorDrag, CopyLineNumberMode, CopySelectionUnit, SearchDirection};
 use super::mode::window_copy_mode_is_current;
+use crate::format_draw::{FormatDrawInputs, format_draw};
 use crate::mode::mode_ctx::ModeCtx;
 
 /// The word at coordinates the pane's own view names: copy mode reads the
@@ -1086,8 +1086,8 @@ mod tests {
 
     use std::ptr;
 
+    use soma_cell::attributes::CellAttributes;
     use soma_config::options::option_owner::OptionOwner;
-    use soma_kernel::attributes::CellAttributes;
 
     use super::super::test_fixtures;
     use super::*;

@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use soma_kernel::identity::JobId;
-use soma_kernel::model_key::{ClientKey, FormatJobKey};
-use soma_platform::log::log_bytes::LogBytes;
+use soma_id::identity::JobId;
+use soma_id::model_key::{ClientKey, FormatJobKey};
+use soma_log::log_bytes::LogBytes;
 use soma_slots::slot_map::SlotMap;
 use soma_text::c_string::c_string_bytes;
 
@@ -68,7 +68,7 @@ impl FormatJobRegistry {
             .last()?;
         let output = OwnedFormatBytes::from_payload(&line);
         let format_job = self.format_job_mut(key)?;
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "format_job_update: {key:#x} {}: {}",
             LogBytes::new(c_string_bytes(
                 format_job
@@ -92,7 +92,7 @@ impl FormatJobRegistry {
     pub fn complete_output(&mut self, key: FormatJobKey, output: Vec<u8>) -> Option<ClientKey> {
         let output = OwnedFormatBytes::from_payload(&output);
         let format_job = self.format_job_mut(key)?;
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "format_job_complete: {key:#x} {}: {}",
             LogBytes::new(c_string_bytes(
                 format_job
@@ -271,8 +271,8 @@ impl FormatJobRegistry {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::identity::JobId;
-    use soma_kernel::model_key::ClientKey;
+    use soma_id::identity::JobId;
+    use soma_id::model_key::ClientKey;
     use soma_slots::key::Key;
     use soma_slots::slot_map::SlotMap;
 

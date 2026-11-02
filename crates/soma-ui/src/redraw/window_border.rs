@@ -1,23 +1,23 @@
 use std::mem;
 
 use bstr::BString;
+use soma_cell::attributes::CellAttributes;
+use soma_cell::border::PaneBorderLines;
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::style::StyleRange;
+use soma_cell::style_line::{StyleLine, StyleRanges};
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::screen::screen::{Screen, ScreenMode};
 use soma_emulator::screen_write::border::BorderCellType;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
-use soma_format::draw::drawing::{FormatDrawInputs, format_draw};
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::border::PaneBorderLines;
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::pane_id::PaneId;
-use soma_kernel::style::StyleRange;
-use soma_kernel::style_line::{StyleLine, StyleRanges};
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::pane_id::PaneId;
 use soma_mux::window::appearance::PaneStatus;
 use soma_mux::window::panes::Panes;
 
+use crate::format_draw::{FormatDrawInputs, format_draw};
 use crate::redraw::scene::RedrawSpan;
 use crate::redraw::screen_redraw::redraw_get_status_border_cell_type;
 use crate::ui_borrow::UiBorrow;
@@ -459,7 +459,7 @@ pub mod test_hooks {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::colour::colour::Colour;
+    use soma_colour::colour::Colour;
     use soma_text::utf8::utf8_char::Utf8Char;
 
     use super::*;
@@ -627,7 +627,7 @@ mod tests {
     }
 
     mod border_status {
-        use soma_kernel::geometry::Point;
+        use soma_cell::geometry::Point;
         use soma_mux::window::appearance::PaneStatus;
         use soma_mux::window::flags::PaneFlags;
 

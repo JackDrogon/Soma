@@ -1,11 +1,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use soma_kernel::link::LinkId;
-use soma_kernel::style::StyleLinks;
-use soma_platform::log::log_bytes::LogBytes;
-
-use crate::hyperlinks::{Hyperlink, HyperlinkStore, Hyperlinks};
+use soma_cell::link::LinkId;
+use soma_cell::style::StyleLinks;
+use soma_grid::hyperlinks::{Hyperlink, HyperlinkStore, Hyperlinks};
+use soma_log::log_bytes::LogBytes;
 
 /// Owns the role-local `link=` registry, created on first use in the shared store.
 /// Mirrors tmux's `style_hyperlinks`; styles carry IDs, not registry ownership,
@@ -50,7 +49,7 @@ impl StyleLinks for StyleHyperlinkStore {
     }
 
     fn trace_parse(&self, text: &[u8]) {
-        soma_platform::log_debug!("style_parse: {}", LogBytes::new(text));
+        soma_log::log_debug!("style_parse: {}", LogBytes::new(text));
     }
 }
 
@@ -59,12 +58,12 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-    use soma_kernel::colour::colour::Colour;
-    use soma_kernel::style::{Style, StyleLinks};
+    use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+    use soma_cell::style::{Style, StyleLinks};
+    use soma_colour::colour::Colour;
+    use soma_grid::hyperlinks::{HyperlinkStore, Hyperlinks};
 
     use super::StyleHyperlinkStore;
-    use crate::hyperlinks::{HyperlinkStore, Hyperlinks};
     use crate::test_fixtures::fixture::EmulatorFixture;
 
     fn style_links() -> StyleHyperlinkStore {

@@ -1,11 +1,11 @@
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::style::style_add;
+use soma_colour::colour::Colour;
+use soma_colour::colour_palette::ColourPalette;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::pane_screen_store::PaneScreenStore;
 use soma_emulator::pane_screens::ScreenFlags;
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::colour::colour_palette::ColourPalette;
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::style::style_add;
+use soma_id::model_key::PaneKey;
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::window::pane::Pane;
 
@@ -63,7 +63,7 @@ impl<'a> PaneStyles<'a> {
         let Some((id, mut active_cell)) = changed else {
             return active;
         };
-        soma_platform::log_debug!("%{}: style changed", id.get());
+        soma_log::log_debug!("%{}: style changed", id.get());
         let options = borrow.options(OptionOwner::Pane(self.pane));
         let mut formats = FormatTree::new_no_jobs(borrow, None, None, FormatTag::Pane(id), FormatFlags::NO_JOBS);
         formats.defaults(None, None, None, Some(self.pane));
@@ -163,10 +163,10 @@ fn pane_default_cell(screens: &PaneScreenStore, key: PaneKey) -> Cell {
 
 #[cfg(test)]
 mod tests {
+    use soma_cell::geometry::Size;
+    use soma_colour::colour::AnsiColour;
     use soma_config::options::option_def::OptionDef;
     use soma_emulator::pane_screens::ScreenFlags;
-    use soma_kernel::colour::colour::AnsiColour;
-    use soma_kernel::geometry::Size;
 
     use super::*;
     use crate::test_fixtures::FormatFixture;
@@ -296,9 +296,9 @@ mod tests {
             use bstr::{BStr, BString};
             use soma_emulator::pane_screens::PaneScreens;
             use soma_emulator::screen::screen::Screen;
-            use soma_kernel::pane_mode_facts::PaneModeFacts;
             use soma_mux::mux_state::MuxState;
             use soma_mux::options::option_view::OptionView;
+            use soma_mux::pane_mode_facts::PaneModeFacts;
             use soma_slots::companion_slots::CompanionSlots;
 
             use super::*;

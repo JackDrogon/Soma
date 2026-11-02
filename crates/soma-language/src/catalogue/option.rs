@@ -1,10 +1,10 @@
-use soma_kernel::error::Result;
-use soma_kernel::target::{FindFlags, TargetKind};
+use soma_error::error::Result;
 
 use crate::args::Args;
 use crate::argument_parse_spec::{ArgumentParseKind, ArgumentParseSpec};
 use crate::command_id::CommandId;
 use crate::command_spec::{CmdEntryFlags, CommandSpec, CommandTargetSpec};
+use crate::target::{FindFlags, TargetKind};
 
 /// Defines `set-hook`, allowing command blocks as hook values and tolerating unresolved pane targets.
 pub static CMD_SET_HOOK_ENTRY: CommandSpec = CommandSpec {

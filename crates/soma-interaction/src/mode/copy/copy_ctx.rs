@@ -1,15 +1,14 @@
 use bstr::{BStr, BString};
 use soma_buffer::paste_store::{BufferMutation, BufferNotice};
 use soma_command::command_borrow::CommandBorrow;
+use soma_config::option_choices::ModeKeys;
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_kind::DeadlineKind;
 use soma_emulator::pane_screens;
+use soma_error::error;
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
-use soma_kernel::error;
-use soma_kernel::model_key::SessionKey;
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::option_choices::ModeKeys;
+use soma_id::model_key::SessionKey;
+use soma_key::mouse::MouseEvent;
 use soma_mux::mux_effects as soma_mux_mux_effects;
 use soma_mux::window::panes::Panes;
 use soma_server::{event_dispatch, mux_effects, pane_mode};
@@ -22,6 +21,7 @@ use soma_ui::mode::copy::copy_selection::window_copy_clear_selection_ctx;
 use soma_ui::mode::copy::copy_view::{ScrollbarDrag, write_pane};
 use soma_ui::mode::copy::mode::window_copy_mode_is_current;
 use soma_ui::mode::mode_ctx::ModeCtx;
+use soma_ui::ui_timer::UiTimer;
 
 use super::commands::{CopyCommandAction, window_copy_dispatch};
 use super::copy_command_context::CopyCommandContext;
@@ -415,7 +415,7 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
             .borrow()
             .drag_scroll_direction(old_cursor, mouse_y, height);
         if let Some(upward) = direction {
-            window_copy_arm_deadline_ctx(self.mode, DeadlineKind::CopyDrag);
+            window_copy_arm_deadline_ctx(self.mode, UiTimer::CopyDrag);
             window_copy_cursor_vertical(self.command, self.mode, upward, true);
         }
     }
@@ -1021,9 +1021,9 @@ mod tests {
         use std::rc::Rc;
 
         use soma_command::queue::queues::cmdq_next;
-        use soma_kernel::deferred_free::DeferredFree;
+        use soma_job::job_registry;
+        use soma_mux::deferred_free::DeferredFree;
         use soma_mux::session::sessions::Sessions;
-        use soma_process::job_registry;
         use soma_test_harness::local_runtime;
 
         use super::*;
@@ -1152,7 +1152,7 @@ mod tests {
     }
 
     mod redraw {
-        use soma_kernel::client_flags::ClientFlags;
+        use soma_client::client_flags::ClientFlags;
 
         use super::*;
 

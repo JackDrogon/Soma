@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 
-use soma_kernel::model_key::ClientFileKey;
+use soma_id::model_key::ClientFileKey;
 use soma_runtime::pending_work::PendingWork;
 use soma_runtime::turn_queue::TurnQueue;
 use soma_tmux_transport::peer_sender::PeerSender;
@@ -169,7 +169,7 @@ mod tests {
     /// Callback storage accepts a non-root host without requiring it to implement Default.
     #[test]
     fn callback_slot_accepts_a_host_without_default() {
-        use soma_kernel::model_key;
+        use soma_id::model_key;
         struct Host {
             consumed: usize,
         }

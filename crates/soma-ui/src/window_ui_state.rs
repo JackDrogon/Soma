@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use soma_kernel::model_key::WindowKey;
+use soma_id::model_key::WindowKey;
 use soma_slots::companion_slots::CompanionSlots;
 
 use crate::window_ui::WindowUi;

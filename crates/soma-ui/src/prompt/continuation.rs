@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use bstr::BString;
 use soma_client::client_pins::ClientPins;
-use soma_kernel::model_key::{ClientKey, PaneKey};
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::model_key::{ClientKey, PaneKey};
+use soma_id::queue_item::QueueItemId;
 use soma_language::cmd_list::CmdList;
 use soma_queue::prepared_command::PreparedCommand;
 

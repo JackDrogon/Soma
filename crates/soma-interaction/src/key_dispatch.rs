@@ -3,32 +3,33 @@ use std::time::Duration;
 
 use bstr::BString;
 use jiff::Timestamp;
+use soma_cell::border::PaneBorderLines;
+use soma_cell::geometry::{Point, Rect, Size};
+use soma_cell::style::RangeType;
 use soma_client::client::{Client, ClientOutput};
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_state::ClientState;
 use soma_client::client_targets::ClientTargets;
+use soma_client::client_timer::ClientTimer;
 use soma_client::client_view::ClientView;
 use soma_client::key_event::{KEYC_CLICK_TIMEOUT, KEYC_MOUSE_BUTTON_SHIFT, KEYC_MOUSE_LOCATION_SHIFT};
+use soma_colour::theme::ClientTheme;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::queues::{BindingPolicy, CommandQueues};
 use soma_config::key_bindings::key_binding::KeyBinding;
 use soma_config::key_bindings::key_table_ref::KeyTableRef;
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_kernel::border::PaneBorderLines;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error;
-use soma_kernel::geometry::{Point, Rect, Size};
-use soma_kernel::key::key::{Key, KeyModifiers, KeyType, MouseLocation};
-use soma_kernel::key_event::KeyEvent;
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
-use soma_kernel::mouse::{MouseEvent, mouse_button};
-use soma_kernel::mux_id::{SessionId, WindowId};
-use soma_kernel::pane_id::PaneId;
-use soma_kernel::queue_item::{QueueFlow, QueueItemId};
-use soma_kernel::style::RangeType;
-use soma_kernel::target::ResolvedTarget;
-use soma_kernel::theme::ClientTheme;
+use soma_error::error;
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
+use soma_id::mux_id::{SessionId, WindowId};
+use soma_id::pane_id::PaneId;
+use soma_id::queue_item::{QueueFlow, QueueItemId};
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::{Key, KeyModifiers, KeyType, MouseLocation};
+use soma_key::key_event::KeyEvent;
+use soma_key::mouse::{MouseEvent, mouse_button};
+use soma_log::log_bytes::LogBytes;
+use soma_log::logger::log_get_level;
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::mux_effects as soma_mux_mux_effects;
 use soma_mux::mux_state::MuxState;
@@ -41,8 +42,6 @@ use soma_mux::window::pane::{Pane, PaneScrollbarModes};
 use soma_mux::window::panes::Panes;
 use soma_mux::window::window::Window;
 use soma_mux::window::windows::Windows;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log::logger::log_get_level;
 use soma_server::server_actions::ServerActions;
 use soma_server::window_menu::close_menu as menu_close;
 use soma_server::{client_appearance, client_session, mux_effects, pane_prompt, pane_selection};
@@ -54,7 +53,6 @@ use soma_ui::overlay::menu_state::MenuContinuation;
 use soma_ui::prompt::prompt::PromptKeyResult;
 use soma_ui::redraw::window_border::window_pane_status_get_range;
 use soma_ui::status::view::StatusView;
-use tokio::time::Instant;
 
 use super::drag::{self, DragCallback};
 use crate::pane_input;
@@ -97,7 +95,7 @@ fn classify_mouse_event(
     if event.key == Key::DOUBLECLICK {
         classification.event_type = KeyType::DoubleClick;
         classification.ignore = true;
-        soma_platform::log_debug!("double-click at {},{}", position.x, position.y);
+        soma_log::log_debug!("double-click at {},{}", position.x, position.y);
     } else if mouse
         .sgr_type
         .is_some()
@@ -112,7 +110,7 @@ fn classify_mouse_event(
     {
         classification.event_type = KeyType::MouseMove;
         classification.button = 0;
-        soma_platform::log_debug!("move at {},{}", position.x, position.y);
+        soma_log::log_debug!("move at {},{}", position.x, position.y);
     } else if mouse.button & mouse_button::DRAG != 0 {
         classification = classify_mouse_drag(client, mouse, classification)?;
     } else if matches!(buttons, mouse_button::WHEEL_UP | mouse_button::WHEEL_DOWN) {
@@ -121,7 +119,7 @@ fn classify_mouse_event(
         } else {
             KeyType::WheelDown
         };
-        soma_platform::log_debug!("wheel at {},{}", position.x, position.y);
+        soma_log::log_debug!("wheel at {},{}", position.x, position.y);
     } else if buttons == 3 {
         classification.event_type = KeyType::MouseUp;
         classification.button = if mouse.sgr_type == Some(b'm') {
@@ -129,7 +127,7 @@ fn classify_mouse_event(
         } else {
             mouse.last_button
         };
-        soma_platform::log_debug!("up at {},{}", position.x, position.y);
+        soma_log::log_debug!("up at {},{}", position.x, position.y);
     } else {
         // Step 3: only an ordinary press may update click flags and deadlines.
         classify_mouse_click(command, client, &mut classification);
@@ -159,7 +157,7 @@ fn classify_mouse_drag(
                 .tty()
                 .drag_origin();
         }
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "drag update at {},{}",
             classification
                 .position
@@ -177,7 +175,7 @@ fn classify_mouse_drag(
         client
             .tty_mut()
             .set_drag_started_on_status(false);
-        soma_platform::log_debug!("drag start at {},{}", mouse.last_x, mouse.last_y);
+        soma_log::log_debug!("drag start at {},{}", mouse.last_x, mouse.last_y);
     }
     Some(classification)
 }
@@ -188,34 +186,32 @@ fn classify_mouse_click(
     client: &mut Client,
     classification: &mut MouseClassification,
 ) {
-    let deadlines = command
-        .mux()
-        .deadlines();
+    let timers = command
+        .clients()
+        .timers();
     let position = classification.position;
-    let owner = DeadlineOwner::Client(
-        client
-            .registry_identity()
-            .1,
-    );
+    let owner = client
+        .registry_identity()
+        .1;
     if client
         .flags()
         .contains(ClientFlags::DOUBLE_CLICK)
     {
-        deadlines.disarm(owner, DeadlineKind::ClientClick);
+        timers.disarm(owner, ClientTimer::Click);
         client.set_click_pending(ClientFlags::TRIPLE_CLICK);
         classification.event_type = KeyType::SecondClick;
-        soma_platform::log_debug!("second-click at {},{}", position.x, position.y);
+        soma_log::log_debug!("second-click at {},{}", position.x, position.y);
     } else if client
         .flags()
         .contains(ClientFlags::TRIPLE_CLICK)
     {
-        deadlines.disarm(owner, DeadlineKind::ClientClick);
+        timers.disarm(owner, ClientTimer::Click);
         client.set_click_pending(ClientFlags::empty());
         classification.event_type = KeyType::TripleClick;
-        soma_platform::log_debug!("triple-click at {},{}", position.x, position.y);
+        soma_log::log_debug!("triple-click at {},{}", position.x, position.y);
     } else {
         client.set_click_pending(ClientFlags::DOUBLE_CLICK);
-        soma_platform::log_debug!("down at {},{}", position.x, position.y);
+        soma_log::log_debug!("down at {},{}", position.x, position.y);
     }
 }
 
@@ -308,7 +304,7 @@ fn server_client_check_mouse(command: CommandBorrow<'_>, client_key: ClientKey, 
     }
     // Step 7: log only the final, modified binding key.
     if log_get_level() != 0 {
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "mouse key is {}",
             LogBytes::new(
                 &key.name(
@@ -391,38 +387,38 @@ fn status_location(
     let loc = match range.range_type {
         RangeType::None => return None,
         RangeType::Left => {
-            soma_platform::log_debug!("mouse range: left");
+            soma_log::log_debug!("mouse range: left");
             MouseLocation::StatusLeft
         }
         RangeType::Right => {
-            soma_platform::log_debug!("mouse range: right");
+            soma_log::log_debug!("mouse range: right");
             MouseLocation::StatusRight
         }
         RangeType::Pane => {
             mux.with_registry(|registry| registry.pane_key_by_id(PaneId::new(range.range_argument)))?;
             mouse.pane_id = Some(PaneId::new(range.range_argument));
-            soma_platform::log_debug!("mouse range: pane %{}", range.range_argument);
+            soma_log::log_debug!("mouse range: pane %{}", range.range_argument);
             MouseLocation::Status
         }
         RangeType::Window => {
             let window_id = mouse_status_window(command, session_key, range.range_argument)?;
             mouse.window_id = Some(window_id);
-            soma_platform::log_debug!("mouse range: window {window_id}");
+            soma_log::log_debug!("mouse range: window {window_id}");
             MouseLocation::Status
         }
         RangeType::Session => {
             Sessions::new(mux).find_by_id(SessionId::new(range.range_argument))?;
             mouse.session_id = Some(SessionId::new(range.range_argument));
-            soma_platform::log_debug!("mouse range: session ${}", range.range_argument);
+            soma_log::log_debug!("mouse range: session ${}", range.range_argument);
             MouseLocation::Status
         }
         RangeType::User => {
-            soma_platform::log_debug!("mouse range: user");
+            soma_log::log_debug!("mouse range: user");
             MouseLocation::Status
         }
         RangeType::Control => {
             let control = range.range_argument;
-            soma_platform::log_debug!("mouse range: control {control}");
+            soma_log::log_debug!("mouse range: control {control}");
             MouseLocation::try_from((MouseLocation::Control0 as u32) + control).expect("control ranges are 0-9")
         }
     };
@@ -535,7 +531,7 @@ fn mouse_window_position(
             .area
     });
     (mouse.offset_x, mouse.offset_y) = (origin.x, origin.y);
-    soma_platform::log_debug!(
+    soma_log::log_debug!(
         "mouse window @{} at {},{} ({}x{})",
         window_id,
         mouse.offset_x,
@@ -643,7 +639,7 @@ fn mouse_pane_hit(
     let Some(pane) = hit.pane else {
         hit.loc = MouseLocation::Empty;
         mouse.window_id = Some(window_id);
-        soma_platform::log_debug!("mouse {x},{y} on empty area");
+        soma_log::log_debug!("mouse {x},{y} on empty area");
         return;
     };
     if !hit.modal_drag {
@@ -653,18 +649,18 @@ fn mouse_pane_hit(
         .mux()
         .with_registry(|registry| mouse_pane_ids(registry, pane));
     if hit.loc == MouseLocation::Pane {
-        soma_platform::log_debug!("mouse {x},{y} on pane {pane_id}");
+        soma_log::log_debug!("mouse {x},{y} on pane {pane_id}");
     } else if hit.loc == MouseLocation::Border {
         if let Some(range) = window_pane_status_get_range(command.ui(), Some(pane), px, py) {
             hit.loc = MouseLocation::try_from((MouseLocation::Control0 as u32) + range.range_argument)
                 .expect("control ranges are 0-9");
         }
-        soma_platform::log_debug!("mouse on pane {pane_id} border");
+        soma_log::log_debug!("mouse on pane {pane_id} border");
     } else if hit.loc == MouseLocation::ScrollbarUp
         || hit.loc == MouseLocation::ScrollbarSlider
         || hit.loc == MouseLocation::ScrollbarDown
     {
-        soma_platform::log_debug!("mouse on pane {pane_id} scrollbar");
+        soma_log::log_debug!("mouse on pane {pane_id} scrollbar");
     }
     mouse.pane_id = Some(pane_id);
     mouse.window_id = Some(window_id);
@@ -698,7 +694,7 @@ fn record_mouse_click(
     let click_order = client_view.update(|client| {
         if event_type != KeyType::MouseDown && !client.click_matches(mouse.button, loc, event_pane) {
             event_type = KeyType::MouseDown;
-            soma_platform::log_debug!("click sequence reset at {x},{y}");
+            soma_log::log_debug!("click sequence reset at {x},{y}");
             client.set_click_pending(ClientFlags::DOUBLE_CLICK);
         }
         if event_type == KeyType::TripleClick || KEYC_CLICK_TIMEOUT == 0 {
@@ -711,16 +707,16 @@ fn record_mouse_click(
         )
     });
     if let Some(click_order) = click_order {
-        soma_platform::log_debug!("click timer started");
-        command
-            .mux()
-            .deadlines()
-            .arm(
-                DeadlineOwner::Client(client_key),
-                DeadlineKind::ClientClick,
-                click_order,
-                Instant::now() + Duration::from_millis(KEYC_CLICK_TIMEOUT),
-            );
+        soma_log::log_debug!("click timer started");
+        let timers = command
+            .clients()
+            .timers();
+        timers.arm(
+            client_key,
+            ClientTimer::Click,
+            click_order,
+            timers.now() + Duration::from_millis(KEYC_CLICK_TIMEOUT),
+        );
     }
     event_type
 }
@@ -879,7 +875,7 @@ fn mouse_client_context(
                 .key()
                 .expect("mouse window has no key");
             let mouse = &event.m;
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "{} mouse {:02x} at {},{} (last {},{}) ({})",
                 LogBytes::new(client.name()),
                 mouse.button,
@@ -898,7 +894,7 @@ fn mouse_client_context(
             if let Some(id) = last_pane_id
                 && last_pane_key.is_some()
             {
-                soma_platform::log_debug!("{} mouse last pane %{}", LogBytes::new(client.name()), id);
+                soma_log::log_debug!("{} mouse last pane %{}", LogBytes::new(client.name()), id);
             }
             MouseClientContext {
                 session_key,
@@ -2074,12 +2070,12 @@ fn lookup_dispatch_table(
         .base_with_modifiers();
     loop {
         if let Some(id) = dispatch.pane_id {
-            soma_platform::log_debug!("key table {} (pane %{})", table_name, id.get());
+            soma_log::log_debug!("key table {} (pane %{})", table_name, id.get());
         } else {
-            soma_platform::log_debug!("key table {} (no pane)", table_name);
+            soma_log::log_debug!("key table {} (no pane)", table_name);
         }
         if flags.intersects(ClientFlags::REPEAT) {
-            soma_platform::log_debug!("currently repeating");
+            soma_log::log_debug!("currently repeating");
         }
         let binding = key_table.binding_cloned(key0);
         if dispatch_prefix_expired(&client, &tables.table, dispatch.prefix_delay, flags, binding.as_ref()) {
@@ -2096,7 +2092,7 @@ fn lookup_dispatch_table(
                 .as_ref()
                 .is_some_and(|binding| !binding.repeat());
         if nonrepeating_match {
-            soma_platform::log_debug!("found in key table {} (not repeating)", table_name);
+            soma_log::log_debug!("found in key table {} (not repeating)", table_name);
             return KeyTableStep::Reset {
                 clear_repeating: true,
                 action: DefaultTableAction::Retry {
@@ -2106,7 +2102,7 @@ fn lookup_dispatch_table(
             };
         }
         if let Some(found) = binding.as_ref() {
-            soma_platform::log_debug!("found in key table {}", table_name);
+            soma_log::log_debug!("found in key table {}", table_name);
             dispatch_found_binding(command, item, client_key, event, target, found, dispatch);
             return KeyTableStep::Done(KeyTableOutcome::Consumed);
         }
@@ -2136,10 +2132,10 @@ fn dispatch_prefix_expired(
         return false;
     }
     if flags.intersects(ClientFlags::REPEAT) && binding.is_some_and(KeyBinding::repeat) {
-        soma_platform::log_debug!("prefix timeout ignored, repeat is active");
+        soma_log::log_debug!("prefix timeout ignored, repeat is active");
         return false;
     }
-    soma_platform::log_debug!("prefix timeout exceeded");
+    soma_log::log_debug!("prefix timeout exceeded");
     true
 }
 
@@ -2168,15 +2164,15 @@ fn dispatch_found_binding(
         client.set_key_table(Some(&dispatch.default_table));
     }
     if repeat != 0 {
-        command
-            .mux()
-            .deadlines()
-            .arm(
-                DeadlineOwner::Client(client_key),
-                DeadlineKind::ClientKeyRepeat,
-                repeat_order.expect("client missing repeat deadline order"),
-                Instant::now() + Duration::from_millis(u64::from(repeat)),
-            );
+        let timers = command
+            .clients()
+            .timers();
+        timers.arm(
+            client_key,
+            ClientTimer::KeyRepeat,
+            repeat_order.expect("client missing repeat deadline order"),
+            timers.now() + Duration::from_millis(u64::from(repeat)),
+        );
     }
     client.update(Client::request_status_redraw);
     key_bindings_dispatch(command, binding, Some(item), Some(client_key), Some(event), Some(target));
@@ -2201,10 +2197,10 @@ fn dispatch_missing_binding(
     let table = tables
         .table
         .table();
-    soma_platform::log_debug!("not found in key table {}", LogBytes::new(table.name()));
+    soma_log::log_debug!("not found in key table {}", LogBytes::new(table.name()));
     let repeating = flags.intersects(ClientFlags::REPEAT);
     if table.name() != default_table || repeating {
-        soma_platform::log_debug!("trying in root table");
+        soma_log::log_debug!("trying in root table");
         return KeyTableStep::Reset {
             clear_repeating: true,
             action: DefaultTableAction::Retry {
@@ -2434,7 +2430,7 @@ fn server_client_handle_dead_key(
 /// a queued DOUBLECLICK if no third arrived, then clears pending click flags.
 /// Missing clients are ignored; key admission follows normal attachment rules.
 pub fn server_client_click_deadline(command: CommandBorrow<'_>, clients: &ClientState, key: ClientKey) {
-    soma_platform::log_debug!("click timer expired");
+    soma_log::log_debug!("click timer expired");
     let click = {
         clients.assert_registry_unborrowed();
         let clients = clients
@@ -2587,11 +2583,11 @@ pub(crate) mod tests {
         #[test]
         fn read_only_mouse_updates_activity_and_preserves_the_previous_time() {
             use jiff::Timestamp;
+            use soma_client::client_flags::ClientFlags;
             use soma_client::client_view::ClientView;
             use soma_command::queue::queues::cmdq_next;
-            use soma_kernel::client_flags::ClientFlags;
-            use soma_kernel::key::key::Key;
-            use soma_kernel::key_event::KeyEvent;
+            use soma_key::key::Key;
+            use soma_key::key_event::KeyEvent;
             use soma_runtime::runtime_startup;
 
             use crate::key_dispatch::server_client_handle_key;
@@ -2643,7 +2639,7 @@ pub(crate) mod tests {
     }
 
     mod mouse {
-        use soma_kernel::mouse::MouseEvent;
+        use soma_key::mouse::MouseEvent;
 
         use super::*;
 
@@ -3604,7 +3600,7 @@ pub(crate) mod tests {
         use soma_command::queue::queues::cmdq_next;
         use soma_config::options::schema::OptionScope;
         use soma_config::options::table::OPTIONS_TABLE;
-        use soma_kernel::model_key::WindowKey;
+        use soma_id::model_key::WindowKey;
         use soma_mux::layout::layout_tree;
         use soma_mux::spawn;
         use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
@@ -3704,7 +3700,7 @@ pub(crate) mod tests {
         mod key_tables {
             use soma_command::parser;
             use soma_emulator::screen::screen::ScreenMode;
-            use soma_kernel::mouse::MouseEvent;
+            use soma_key::mouse::MouseEvent;
             use soma_runtime::runtime_startup;
 
             use super::*;
@@ -4203,7 +4199,7 @@ pub(crate) mod tests {
         /// C server-client.c:1688–1705: capture-all wins over menu, and menu wins over the status prompt.
         #[test]
         fn capture_all_then_menu_then_prompt_handle_the_same_key() {
-            use soma_kernel::border::BoxLines;
+            use soma_cell::border::BoxLines;
             use soma_server::window_menu::display_menu;
             use soma_ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags, MenuItemSpec};
             use soma_ui::prompt::prompt_flags::PromptFlags;
@@ -4549,7 +4545,7 @@ pub(crate) mod tests {
             use soma_command::queue::cmd_ctx::CmdCtx;
             use soma_command::queue::executor::{CmdResult, Executor};
             use soma_command::queue::queues::CommandQueues;
-            use soma_kernel::queue_item::QueueItemId;
+            use soma_id::queue_item::QueueItemId;
             use soma_language::command::Command;
             use soma_language::command_id::CommandId;
             use soma_queue::prepared_command::PreparedCommand;
@@ -5132,7 +5128,7 @@ pub(crate) mod tests {
 
     mod status_drags {
         use soma_config::options::option_def::OptionDef;
-        use soma_kernel::mouse::MouseEvent;
+        use soma_key::mouse::MouseEvent;
         use soma_server::{session_links, terminal_viewport};
         use soma_ui::redraw::screen_redraw::ScreenRedraw;
         use soma_ui::status::status_line::StatusLine;
@@ -5897,12 +5893,12 @@ pub(crate) mod tests {
         /// Given an installed menu, when keys keep, redraw or select it, then only dismissal reports close.
         #[test]
         fn navigation_keeps_the_menu_and_selection_submits_the_command_once() {
+            use soma_cell::border::BoxLines;
+            use soma_cell::geometry::Point;
             use soma_command::queue::queues::cmdq_next;
             use soma_config::options::option_owner::OptionOwner;
-            use soma_kernel::border::BoxLines;
-            use soma_kernel::geometry::Point;
-            use soma_kernel::key::key::Key;
-            use soma_kernel::key_event::KeyEvent;
+            use soma_key::key::Key;
+            use soma_key::key_event::KeyEvent;
             use soma_runtime::runtime_startup;
             use soma_server::window_menu::{close_menu, display_menu};
             use soma_ui::overlay::menu::{

@@ -1,10 +1,11 @@
-use std::cell::{Cell, OnceCell, RefCell, RefMut};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::mem;
 use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
+use std::time::Instant;
 
 use bstr::BString;
 use jiff::Timestamp;
@@ -25,9 +26,7 @@ use soma_config::options::option_owner::OptionOwner;
 use soma_config::{key_bindings, option_monitor};
 use soma_control::control_borrow;
 use soma_control::control_store::ControlStore;
-use soma_deadline::deadline_state::{DeadlineState, Deadlines, DueDeadline};
 use soma_emulator::emulator_state::EmulatorState;
-use soma_emulator::hyperlinks::HyperlinkStore;
 use soma_emulator::pane_screen_store::PaneScreenStore;
 use soma_emulator::style_links::StyleHyperlinkStore;
 use soma_events::event_dispatch_state::EventDispatchState;
@@ -37,22 +36,24 @@ use soma_format::format_borrow;
 use soma_format::format_start_request::FormatStartRequest;
 use soma_format::format_start_state::FormatStartState;
 use soma_format::jobs::format_job_store::FormatJobStore;
+use soma_grid::hyperlinks::HyperlinkStore;
 use soma_handlers::table;
-use soma_kernel::deferred_free::DeferredFree;
-use soma_kernel::model_key::ClientFileKey;
-use soma_kernel::root_id::RootId;
+use soma_id::model_key::ClientFileKey;
+use soma_id::root_id::RootId;
+use soma_job::job_registry::JobRequest;
+use soma_job::job_requests::JobRequests;
+use soma_log::text_diagnostics::LoggedCharacterTable;
+use soma_mux::deferred_free::{DeferredFree, DeferredFreeQueue};
 use soma_mux::emulator_settings;
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::mux_state::MuxState;
 use soma_mux::options::option_view::OptionView;
 use soma_mux::options::option_views::OptionViews;
+use soma_pane_io::pane_streams::PaneStreamState;
+use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
-use soma_process::job_registry::JobRequest;
-use soma_process::process_state::ProcessState;
 use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
-use soma_runtime::deadlines::DeadlineRevision;
 use soma_runtime::deferred_frees::DeferredFrees;
 use soma_runtime::pending_work::PendingWork;
 use soma_runtime::turn_clock::TurnClock;
@@ -61,6 +62,8 @@ use soma_server::server_state::ServerState;
 use soma_server::{event_dispatch, server_borrow};
 use soma_text::width::width_table::WidthTable;
 use soma_time::time_locale::TimeLocale;
+use soma_timer::deadlines::DispatchOrders;
+use soma_timer::turn_time::TurnTime;
 use soma_tty::tty_state::TtyState;
 use soma_ui::client_view_store::ClientViewStore;
 use soma_ui::mode::list::tree_continuations::TreeContinuations;
@@ -68,10 +71,12 @@ use soma_ui::pane_ui_state::PaneUiState;
 use soma_ui::prompt::history::PromptHistory;
 use soma_ui::status::message_log::MessageLog;
 use soma_ui::ui_borrow::UiBorrow;
+use soma_ui::ui_timer::UiTimerTable;
 use soma_ui::window_ui_state::WindowUiState;
-use tokio::time::Instant;
 
 use crate::role::client::client_role::ClientRole;
+use crate::role_timers;
+use crate::role_timers::{ROLE_TIMER_TABLES, RoleCutoffs, RoleDue, RoleTimerTable};
 
 /// Composition root for the synchronous state of one client or server process role.
 ///
@@ -94,7 +99,11 @@ pub(crate) struct CoreState {
     // Preserve the pre-split observable order: menu cancellation before pane teardown.
     window_ui: WindowUiState,
     // Process/IO owners release before model owners: pinned bare-drop order closes endpoints first.
-    process: ProcessState,
+    // Process records hold only bytes and ids, so releasing them all before the streams keeps that order.
+    process: PaneProcessState,
+    streams: PaneStreamState,
+    // Requests hold only job identities, so their drop position moves no callback destruction.
+    job_requests: JobRequests,
     // Preserve the former ModelRegistry field drop order:
     // mux owners -> pane presentation -> clients -> monitors -> run-shell -> files -> format jobs.
     mux: MuxState,
@@ -114,19 +123,23 @@ pub(crate) struct CoreState {
     // Captured business owners precede file records, matching terminal callback destruction.
     file_operations: FileOperations,
     files: ClientFileOwners,
-    // Cached jobs still drop after file owners and before deadlines, not with pending starts.
+    // Cached jobs still drop after file owners, not with pending starts.
     format_jobs: FormatJobStore,
-    deadlines: DeadlineState,
-    // Parser entities still drop after deadlines and before deferred work; shared style/link owners stay later.
+    // The role's one issuer of equal-time timer ranks; the timer records live in each domain's own table.
+    ranks: DispatchOrders,
+    // Parser entities still drop before deferred work; shared style/link owners stay later.
     emulator: EmulatorState,
     deferred_free: DeferredFrees<DeferredFree>,
     // Keep the start FIFO before the pending-work waker; its former later issuer has no Drop.
     format_start: FormatStartState,
     pending_work: PendingWork,
     next_mode_instance: Cell<u64>,
+    // Pure timer records without drop effects, beside the mode identities that own most of them.
+    ui_timers: UiTimerTable,
     server: ServerState,
-    // The turn sample has no drop effects; keep it beside the server's former clock owner.
+    // The turn samples have no drop effects; keep them beside the server's former clock owner.
     turn_clock: TurnClock,
+    turn_time: TurnTime,
     // Keep global options and environment after server state and clock, before startup/path/client owners.
     config_globals: ConfigGlobals,
     start_time: Cell<Timestamp>,
@@ -157,6 +170,13 @@ pub(crate) struct CoreState {
     message_log: MessageLog,
     // Keep history last, after all presentation and command owners have released their captures.
     prompt_history: PromptHistory,
+}
+
+impl DeferredFreeQueue for CoreState {
+    fn defer_free(&self, deferred: DeferredFree) {
+        self.deferred_free
+            .push(deferred, &self.pending_work);
+    }
 }
 
 impl CoreState {
@@ -198,6 +218,7 @@ impl CoreState {
             emulator: &self.emulator,
             hyperlinks: &self.hyperlink_store,
             next_mode_instance: &self.next_mode_instance,
+            timers: &self.ui_timers,
         })
     }
 
@@ -206,12 +227,13 @@ impl CoreState {
         MuxBorrow::new(soma_mux::mux_borrow::MuxBorrowInit {
             mux: &self.mux,
             process: &self.process,
-            deadlines: &self.deadlines,
+            streams: &self.streams,
+            ranks: &self.ranks,
+            turn_time: &self.turn_time,
             globals: &self.config_globals,
             screens: &self.screens,
             widths: &self.widths,
-            deferred_frees: &self.deferred_free,
-            pending_work: &self.pending_work,
+            deferred_frees: self,
         })
     }
 
@@ -220,6 +242,7 @@ impl CoreState {
         format_borrow::FormatBorrow::new(format_borrow::FormatBorrowInit {
             clients: self.client_borrow(),
             jobs: &self.format_jobs,
+            job_requests: &self.job_requests,
             starts: &self.format_start,
             buffers: &self.buffers,
             time_locale: &self.time_locale,
@@ -245,7 +268,9 @@ impl CoreState {
             sinks: &event_dispatch::SINKS,
             hook_monitors: hooks::hook_monitor_registry::HookMonitorRegistry::default(),
             window_ui: WindowUiState::new(),
-            process: ProcessState::new(),
+            process: PaneProcessState::new(),
+            streams: PaneStreamState::new(),
+            job_requests: JobRequests::new(),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
             pane_ui: PaneUiState::new(),
@@ -257,14 +282,16 @@ impl CoreState {
             file_operations: FileOperations::default(),
             files: ClientFileOwners::new(),
             format_jobs: FormatJobStore::new(),
-            deadlines: DeadlineState::new(),
+            ranks: DispatchOrders::default(),
             emulator: EmulatorState::new(emulator_settings::default_emulator_settings()),
             deferred_free: DeferredFrees::default(),
             format_start: FormatStartState::new(),
             pending_work: PendingWork::default(),
             next_mode_instance: Cell::new(1),
+            ui_timers: UiTimerTable::default(),
             server: ServerState::new(),
             turn_clock: TurnClock::default(),
+            turn_time: TurnTime::new(Instant::now()),
             config_globals: ConfigGlobals::new(),
             start_time: Cell::new(Timestamp::UNIX_EPOCH),
             socket_path: RefCell::new(BString::default()),
@@ -296,7 +323,7 @@ impl CoreState {
 
         let raw = NEXT.fetch_add(1, Ordering::Relaxed);
         let Some(id) = NonZeroU64::new(raw) else {
-            soma_platform::fatalx!("role root identity exhausted");
+            soma_log::fatalx!("role root identity exhausted");
         };
         RootId::from_raw(id)
     }
@@ -396,9 +423,14 @@ impl CoreState {
         use_role(client_role)
     }
 
-    /// Lends the role's per-turn wall-clock sample; the server samples it at the start of each turn.
+    /// Lends the wall time the server samples at the start of each turn.
     pub(crate) fn turn_clock(&self) -> &TurnClock {
         &self.turn_clock
+    }
+
+    /// Lends the monotonic time the driver samples whenever the role wakes; timers are armed from it.
+    pub(crate) fn turn_time(&self) -> &TurnTime {
+        &self.turn_time
     }
 
     /// Assembles live monitor inputs without borrowing any of their stores.
@@ -428,6 +460,7 @@ impl CoreState {
             config: &self.config,
             tty: &self.tty,
             clock: &self.turn_clock,
+            pending_work: &self.pending_work,
             home: &self.home,
             root: self.handle(),
         })
@@ -454,28 +487,49 @@ impl CoreState {
                 })
     }
 
-    /// Freezes the set of revisions eligible for one bounded driver turn.
-    pub(crate) fn deadline_revision_cutoff(&self) -> DeadlineRevision {
-        self.deadlines
-            .records()
-            .borrow()
-            .revision_cutoff()
+    /// Every timer table of the role, in [`RoleCutoffs`] order.
+    fn timer_tables(&self) -> [&dyn RoleTimerTable; ROLE_TIMER_TABLES] {
+        [
+            self.server
+                .timers()
+                .records(),
+            self.emulator
+                .timers()
+                .records(),
+            self.mux
+                .timers()
+                .records(),
+            self.clients
+                .timers()
+                .records(),
+            self.monitors
+                .timers()
+                .records(),
+            self.ui_timers
+                .records(),
+            self.run_shells
+                .timers()
+                .records(),
+            self.tty
+                .timers()
+                .records(),
+        ]
     }
 
-    /// Removes one eligible deadline without carrying the table borrow into dispatch.
-    pub(crate) fn pop_due(&self, now: Instant, cutoff: DeadlineRevision) -> Option<DueDeadline> {
-        self.deadlines
-            .records()
-            .borrow_mut()
-            .pop_due(now, cutoff)
+    /// Freezes, together, the revisions of every timer table eligible for one bounded driver turn.
+    pub(crate) fn deadline_revision_cutoff(&self) -> RoleCutoffs {
+        role_timers::cutoffs(self.timer_tables())
     }
 
-    /// Borrows the role's deadline table mutably, for the driver to poll the next expiry; the borrow must end
-    /// before any deadline callback runs.
-    pub(super) fn deadlines_mut(&self) -> RefMut<'_, Deadlines> {
-        self.deadlines
-            .records()
-            .borrow_mut()
+    /// Removes the eligible timer with the earliest `(due time, rank)` across all tables, without carrying a
+    /// table borrow into dispatch.
+    pub(crate) fn pop_due(&self, now: Instant, cutoffs: RoleCutoffs) -> Option<RoleDue> {
+        role_timers::pop_due(self.timer_tables(), now, cutoffs)
+    }
+
+    /// The earliest due time across every timer table, for the driver's one sleep; `None` when nothing is armed.
+    pub(super) fn next_timer_due(&self) -> Option<Instant> {
+        role_timers::next_due(self.timer_tables())
     }
 
     /// Freezes the reclamation entries eligible for a turn, capped by its dispatch budget.
@@ -520,16 +574,16 @@ impl CoreState {
 
     /// Freezes this turn's owned job operations, excluding operations enqueued during dispatch.
     pub(super) fn job_request_turn_cutoff(&self, budget: usize) -> usize {
-        self.process
-            .job_requests()
+        self.job_requests
+            .queue()
             .borrow()
             .turn_cutoff(budget)
     }
 
     /// Transfers one eligible FIFO job operation to the driver, or `None` for an empty or exhausted turn.
     pub(super) fn pop_job_request(&self, remaining: &mut usize) -> Option<JobRequest> {
-        self.process
-            .job_requests()
+        self.job_requests
+            .queue()
             .borrow_mut()
             .pop_before_cutoff(remaining)
     }
@@ -550,8 +604,8 @@ impl CoreState {
 
     /// Whether owned job operations remain queued for driver dispatch.
     pub(crate) fn has_job_request(&self) -> bool {
-        self.process
-            .job_requests()
+        self.job_requests
+            .queue()
             .borrow()
             .has_pending()
     }
@@ -612,14 +666,20 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Wake, Waker};
 
-    use soma_deadline::deadline_kind::DeadlineKind;
-    use soma_deadline::deadline_owner::{DeadlineOwner, InputDeadlineOwner};
+    use soma_client::client_timer::ClientTimer;
+    use soma_command::pending::run_shell_timer::RunShellTimer;
+    use soma_emulator::emulator_timer::{EmulatorTimer, EmulatorTimerOwner, InputDeadlineOwner, ParserTimer};
+    use soma_events::monitor::monitor_timer::MonitorTimer;
     use soma_format::format_tree::{FormatFlags, FormatTree};
     use soma_format::jobs::cache_identity::FormatTag;
-    use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey};
-    use soma_process::pane::pane_process_registry::PaneProcessRecord;
-    use soma_runtime::deadlines::DeadlineDispatchOrder;
+    use soma_id::model_key::{ClientKey, MonitorKey, PaneKey, RunShellKey, SessionKey, WindowKey};
+    use soma_mux::mux_timer::{MuxTimer, MuxTimerOwner};
+    use soma_pane_io::pane_io::PaneIo;
+    use soma_pane_process::pane_process::PaneProcess;
+    use soma_server::server_timer::{ServerTimer, ServerTimerOwner};
     use soma_text::utf8::utf8_char::Utf8DecodeStatus;
+    use soma_timer::deadlines::DeadlineDispatchOrder;
+    use soma_ui::ui_timer::{UiTimer, UiTimerOwner};
 
     use super::test_support::test_core;
     use super::*;
@@ -1158,7 +1218,7 @@ mod tests {
         assert_eq!(mux.with_pane_process(key, |_| panic!("unregistered process read")), None::<()>);
         mux.with_registry_and_pane_process_mut(|_, processes| {
             processes
-                .register(key, PaneProcessRecord::default())
+                .register(key, PaneProcess::default(), PaneIo::default())
                 .unwrap();
         });
         mux.with_pane_process_mut(key, |record| {
@@ -1200,7 +1260,7 @@ mod tests {
         let key = pane(1);
         mux.with_registry_and_pane_process_mut(|_, processes| {
             processes
-                .register(key, PaneProcessRecord::default())
+                .register(key, PaneProcess::default(), PaneIo::default())
                 .unwrap();
         });
         assert!(
@@ -1238,10 +1298,10 @@ mod tests {
         /// A lease has no destructor; store-wide shutdown alone frees a parser left registered at root teardown.
         #[test]
         fn lease_scope_exit_leaves_parser_for_store_wide_shutdown() {
-            use soma_kernel::colour;
+            use soma_colour::colour_palette::ColourPalette;
             assert!(!needs_drop::<InputParserHandle>());
             let core = test_support::shared_core();
-            let palette = Rc::new(RefCell::new(colour::colour_palette::ColourPalette::default()));
+            let palette = Rc::new(RefCell::new(ColourPalette::default()));
             {
                 let _lease = core
                     .server_borrow()
@@ -1392,7 +1452,6 @@ mod tests {
             let runtime = runtime_startup::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let core = test_core();
-            let mux = core.mux_borrow();
             let ui = core.ui_borrow();
             let parser = core
                 .server_borrow()
@@ -1401,22 +1460,21 @@ mod tests {
                 .with_input_parser(parser.owner(), |_| ())
                 .expect("first parser is registered");
             let input = InputDeadlineOwner::new(1).unwrap();
-            let deadline_owner = DeadlineOwner::Input(input);
-            for kind in [DeadlineKind::InputGround, DeadlineKind::InputRequest] {
-                mux.deadlines()
-                    .arm(deadline_owner, kind, order(1), Instant::now());
+            let deadline_owner = EmulatorTimerOwner::Parser(input);
+            let kinds = [ParserTimer::Ground, ParserTimer::Request].map(EmulatorTimer::Parser);
+            let timers = ui
+                .emulator()
+                .timers();
+            for kind in kinds {
+                timers.arm(deadline_owner, kind, order(1), Instant::now());
             }
             assert_eq!(
                 ui.emulator()
                     .with_input_parser(input, |_| ()),
                 Some(())
             );
-            for kind in [DeadlineKind::InputGround, DeadlineKind::InputRequest] {
-                assert!(
-                    mux.deadlines()
-                        .is_armed(deadline_owner, kind),
-                    "parser deadline {kind:?} was not armed"
-                );
+            for kind in kinds {
+                assert!(timers.is_armed(deadline_owner, kind), "parser deadline {kind:?} was not armed");
             }
 
             // When
@@ -1429,12 +1487,8 @@ mod tests {
                     .with_input_parser(input, |_| ()),
                 None
             );
-            for kind in [DeadlineKind::InputGround, DeadlineKind::InputRequest] {
-                assert!(
-                    !mux.deadlines()
-                        .is_armed(deadline_owner, kind),
-                    "parser deadline {kind:?} survived drop"
-                );
+            for kind in kinds {
+                assert!(!timers.is_armed(deadline_owner, kind), "parser deadline {kind:?} survived drop");
             }
         }
     }
@@ -1445,60 +1499,147 @@ mod tests {
         let runtime = runtime_startup::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let owner = Box::new(CoreState::new());
-        let mux = owner.mux_borrow();
-        let deadline_owner = DeadlineOwner::Client(client(1));
+        let timers = owner
+            .client_borrow()
+            .timers();
+        let key = client(1);
         let now = Instant::now();
 
-        mux.deadlines()
-            .arm(deadline_owner, DeadlineKind::ClientStatus, order(1), now);
-        mux.deadlines()
-            .arm(deadline_owner, DeadlineKind::ClientMessage, order(2), now);
-        assert!(
-            mux.deadlines()
-                .is_armed(deadline_owner, DeadlineKind::ClientStatus)
-        );
-        assert!(
-            mux.deadlines()
-                .disarm(deadline_owner, DeadlineKind::ClientStatus)
-        );
-        assert!(
-            !mux.deadlines()
-                .is_armed(deadline_owner, DeadlineKind::ClientStatus)
-        );
-        assert_eq!(
-            mux.deadlines()
-                .remove_owner(deadline_owner),
-            1
-        );
-        assert!(
-            !mux.deadlines()
-                .is_armed(deadline_owner, DeadlineKind::ClientMessage)
-        );
+        timers.arm(key, ClientTimer::Status, order(1), now);
+        timers.arm(key, ClientTimer::Message, order(2), now);
+        assert!(timers.is_armed(key, ClientTimer::Status));
+        assert!(timers.disarm(key, ClientTimer::Status));
+        assert!(!timers.is_armed(key, ClientTimer::Status));
+        assert_eq!(timers.remove_owner(key), 1);
+        assert!(!timers.is_armed(key, ClientTimer::Message));
     }
 
+    /// Timers of every role table pop in one `(due time, rank)` order, as a single table did,
+    /// and a timer armed after the turn's cutoff waits for the next turn.
     #[test]
-    fn role_deadline_order_survives_disarm_and_is_not_shared() {
+    fn role_timers_pop_across_tables_in_due_then_rank_order() {
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
         use soma_runtime::runtime_startup;
+        use soma_tty::tty_timer::{TtyTimer, TtyTimerOwner};
+
         let runtime = runtime_startup::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let owner = Box::new(CoreState::new());
-        let deadlines = owner
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        let mut resources = IoResources::default();
+        let resource = resources
+            .try_register(UnregisteredResource::fd(socket.into()))
+            .unwrap();
+        let source = resources
+            .source(resource)
+            .unwrap();
+        let terminal = TtyTimerOwner {
+            resource: source.resource(),
+            epoch: source.epoch(),
+        };
+        let server = owner
+            .server_borrow()
+            .timers();
+        let clients = owner
+            .client_borrow()
+            .timers();
+        let tty = owner
+            .client_borrow()
+            .tty_timers();
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+
+        // Ranks interleave the tables: equal due times go by rank, an earlier due time beats a lower rank.
+        let rank_1 = clients.new_order();
+        let rank_2 = tty.new_order();
+        let rank_3 = clients.new_order();
+        let rank_4 = tty.new_order();
+        let rank_5 = server.new_order();
+        let rank_6 = server.new_order();
+        let rank_7 = server.new_order();
+        let rank_8 = server.new_order();
+        let rank_9 = server.new_order();
+        let rank_10 = server.new_order();
+        owner
             .mux_borrow()
-            .deadlines();
-        let kinds = [DeadlineKind::ServerTidy, DeadlineKind::Redraw, DeadlineKind::AlertsDispatch];
-        let orders = kinds.map(|kind| deadlines.role_deadline_order(kind));
-        assert!(orders[0] < orders[1] && orders[1] < orders[2]);
-        for (kind, order) in kinds
-            .into_iter()
-            .zip(orders)
-        {
-            deadlines.arm(DeadlineOwner::Role, kind, order, Instant::now());
-            assert!(deadlines.disarm(DeadlineOwner::Role, kind));
-            assert_eq!(deadlines.role_deadline_order(kind), order);
-            deadlines.arm(DeadlineOwner::Role, kind, order, Instant::now());
-            assert_eq!(deadlines.role_deadline_order(kind), order);
+            .timers()
+            .arm(MuxTimerOwner::AlertQueue, MuxTimer::AlertsDispatch, rank_6, later);
+        let run_shell: RunShellKey = issued_key(1, 1);
+        owner
+            .command_borrow()
+            .run_shell_timers()
+            .arm(run_shell, RunShellTimer::Start, rank_10, later);
+        let window: WindowKey = issued_key(1, 1);
+        owner
+            .ui_borrow()
+            .timers()
+            .arm(UiTimerOwner::Window(window), UiTimer::WindowOffset, rank_9, later);
+        let monitor: MonitorKey = issued_key(1, 1);
+        owner
+            .events_borrow()
+            .monitors()
+            .timers()
+            .arm(monitor, MonitorTimer::Subscriptions, rank_8, later);
+        server.arm(ServerTimerOwner::Server, ServerTimer::Tidy, rank_7, now);
+        clients.arm(client(1), ClientTimer::Status, rank_3, now);
+        tty.arm(terminal, TtyTimer::Key, rank_2, now);
+        owner
+            .ui_borrow()
+            .emulator()
+            .timers()
+            .arm(
+                EmulatorTimerOwner::Parser(InputDeadlineOwner::new(1).unwrap()),
+                EmulatorTimer::Parser(ParserTimer::Ground),
+                rank_5,
+                now,
+            );
+        clients.arm(client(1), ClientTimer::Message, rank_1, later);
+        tty.arm(terminal, TtyTimer::Start, rank_4, later);
+        assert_eq!(owner.next_timer_due(), Some(now));
+
+        let cutoffs = owner.deadline_revision_cutoff();
+        let mut popped = Vec::new();
+        while let Some(due) = owner.pop_due(later, cutoffs) {
+            popped.push(match due {
+                RoleDue::Server(due) => format!("Server{:?}", due.kind),
+                RoleDue::Emulator(due) => format!("{:?}", due.kind),
+                RoleDue::Mux(due) => format!("{:?}", due.kind),
+                RoleDue::Client(due) => format!("Client{:?}", due.kind),
+                RoleDue::Monitor(due) => format!("Monitor{:?}", due.kind),
+                RoleDue::Ui(due) => format!("Ui{:?}", due.kind),
+                RoleDue::RunShell(due) => format!("RunShell{:?}", due.kind),
+                RoleDue::Tty(due) => format!("Tty{:?}", due.kind),
+            });
+            if popped.len() == 1 {
+                clients.arm(client(2), ClientTimer::Status, clients.new_order(), now);
+            }
         }
-        assert_eq!(deadlines.new_deadline_order(), order(4));
+        assert_eq!(
+            popped,
+            [
+                "TtyKey",
+                "ClientStatus",
+                "Parser(Ground)",
+                "ServerTidy",
+                "ClientMessage",
+                "TtyStart",
+                "AlertsDispatch",
+                "MonitorSubscriptions",
+                "UiWindowOffset",
+                "RunShellStart"
+            ]
+        );
+
+        // The timer armed during the turn is already due but belongs to the next one.
+        assert_eq!(owner.next_timer_due(), Some(now));
+        let Some(RoleDue::Client(due)) = owner.pop_due(later, owner.deadline_revision_cutoff()) else {
+            panic!("the timer armed during the turn is due in the next one");
+        };
+        assert_eq!(due.owner, client(2));
+        assert_eq!(owner.next_timer_due(), None);
     }
 
     #[test]
@@ -1821,7 +1962,7 @@ mod tests {
         #[cfg(debug_assertions)]
         use std::panic::{AssertUnwindSafe, catch_unwind};
 
-        use soma_kernel::model_key::WindowKey;
+        use soma_id::model_key::WindowKey;
 
         use super::CoreState;
         use crate::test_fixtures::issued_key;
@@ -1829,9 +1970,9 @@ mod tests {
         /// Companion records follow externally issued generations and can be registered again after retirement.
         #[test]
         fn registration_access_and_retirement_round_trip() {
-            use soma_kernel::border::BoxLines;
-            use soma_kernel::geometry::{Point, Size};
-            use soma_kernel::target::ResolvedTarget;
+            use soma_cell::border::BoxLines;
+            use soma_cell::geometry::{Point, Size};
+            use soma_id::resolved_target::ResolvedTarget;
             use soma_server::window_menu;
             use soma_ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
 
@@ -1961,9 +2102,9 @@ mod tests {
         /// Menu removal and record retirement leave no live menu and allow repeated cleanup.
         #[test]
         fn menu_teardown_allows_cancel_to_reenter_ui_and_models() {
-            use soma_kernel::border::BoxLines;
-            use soma_kernel::geometry::{Point, Size};
-            use soma_kernel::target::ResolvedTarget;
+            use soma_cell::border::BoxLines;
+            use soma_cell::geometry::{Point, Size};
+            use soma_id::resolved_target::ResolvedTarget;
             use soma_mux::window::windows::Windows;
             use soma_server::window_menu;
             use soma_ui::overlay::menu;

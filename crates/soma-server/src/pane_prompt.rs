@@ -1,5 +1,5 @@
 use soma_events::payload::window_notifications::{PanePromptNotification, pane_prompt_notification};
-use soma_kernel::model_key::PaneKey;
+use soma_id::model_key::PaneKey;
 use soma_mux::window::flags::PaneFlags;
 use soma_ui::prompt::prompt_kind::PromptKind;
 

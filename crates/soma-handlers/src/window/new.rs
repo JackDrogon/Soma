@@ -1,21 +1,21 @@
 //! New-window creation and select-existing policy from tmux `cmd-new-window.c`.
 
 use bstr::BString;
+use soma_char::name::check_name;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::target::find_state::FindState;
+use soma_error::error::{CommandError, Error, MuxError, Result};
 use soma_format::format_tree::FormatTree;
+use soma_id::model_key::WinLinkKey;
+use soma_id::queue_item::QueueFlow;
 use soma_interaction::spawn::spawn_context::{SpawnContext, spawn_window};
-use soma_kernel::error::{CommandError, Error, MuxError, Result};
-use soma_kernel::model_key::WinLinkKey;
-use soma_kernel::name::check_name;
-use soma_kernel::queue_item::QueueFlow;
-use soma_kernel::target::FindFlags;
 use soma_language::arg_value::ArgValue;
 use soma_language::command::Command;
+use soma_language::target::FindFlags;
+use soma_log::text_diagnostics::clean_name;
 use soma_mux::session::sessions::WindowSelection;
 use soma_mux::spawn::flags::SpawnFlags;
-use soma_platform::text_diagnostics::clean_name;
 use soma_server::server_actions::ServerActions;
 use soma_server::session_links;
 use soma_server::window_resizes::WindowResizes;
@@ -378,14 +378,14 @@ mod tests {
         use std::os::unix::net;
         use std::rc::Rc;
 
+        use soma_cell::geometry::Size;
         use soma_command::queue::queues::cmdq_next;
         use soma_command::target::find_state::FindState;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::target::FindFlags;
         use soma_language::arg_string::ArgString;
         use soma_language::arg_value::ArgValue;
         use soma_language::catalogue::registration;
         use soma_language::cmd_list::CmdList;
+        use soma_language::target::FindFlags;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_queue::queue_state::{QueueState, QueueStateFlags};
         use soma_server::client_session::set_client_session;
@@ -579,11 +579,11 @@ mod tests {
     mod selection {
         use std::rc::Rc;
 
+        use soma_client::client_flags::ClientFlags;
         use soma_client::client_view::ClientView;
         use soma_command::queue::queues::cmdq_next;
         use soma_command::target::find_state::FindState;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::target::FindFlags;
+        use soma_language::target::FindFlags;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_queue::queue_state::{QueueState, QueueStateFlags};
         use soma_server::client_session::set_client_session;

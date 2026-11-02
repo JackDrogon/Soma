@@ -1,5 +1,5 @@
-use soma_kernel::cell::Cell;
-use soma_kernel::colour::colour::Colour;
+use soma_cell::cell::Cell;
+use soma_colour::colour::Colour;
 
 /// A text run or clear covering columns `x..x + used` on one collected line.
 /// Mirrors `struct screen_write_citem`; text uses the line's byte storage and a shared cell style.

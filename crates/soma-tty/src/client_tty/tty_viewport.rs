@@ -1,5 +1,5 @@
-use soma_kernel::geometry::{Point, Rect, Size};
-use soma_kernel::model_key::WindowKey;
+use soma_cell::geometry::{Point, Rect, Size};
+use soma_id::model_key::WindowKey;
 
 use crate::client_tty::tty::Tty;
 
@@ -188,7 +188,7 @@ impl TtyViewport {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::owners::pinned_owners::PinnedOwners;
+    use soma_slots::slot_map::SlotMap;
 
     use super::*;
     use crate::client_tty::tty::Tty;
@@ -200,7 +200,7 @@ mod tests {
         #[test]
         fn pan_is_clamped_after_reserving_status_rows() {
             // Given
-            let window = PinnedOwners::<WindowKey, ()>::default().insert(());
+            let window = SlotMap::<WindowKey, ()>::default().insert(());
             let input = ViewportInput {
                 size: Size {
                     width: 40,
@@ -250,7 +250,7 @@ mod tests {
         #[test]
         fn fitting_window_clears_retained_pan() {
             // Given
-            let window = PinnedOwners::<WindowKey, ()>::default().insert(());
+            let window = SlotMap::<WindowKey, ()>::default().insert(());
             let input = ViewportInput {
                 size: Size {
                     width: 100,
@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn cursor_following_preserves_horizontal_and_vertical_rules() {
-        let mut windows = PinnedOwners::<WindowKey, ()>::default();
+        let mut windows = SlotMap::<WindowKey, ()>::default();
         let window = windows.insert(());
         let previous_window = windows.insert(());
         for (cursor, expected) in [

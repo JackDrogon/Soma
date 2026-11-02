@@ -6,10 +6,9 @@ use std::{mem, result};
 
 use bstr::{BStr, BString};
 use smallvec::SmallVec;
-use soma_kernel::error::{CommandError, NumberRefusal, Result};
-use soma_kernel::number::{parse_number, parse_percentage};
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log_debug;
+use soma_error::error::{CommandError, NumberRefusal, Result};
+use soma_log::log_bytes::LogBytes;
+use soma_log::log_debug;
 use soma_text::width::width_table::WidthTable;
 
 use super::arg_string::ArgString;
@@ -18,6 +17,7 @@ use super::args_copy_frame::ArgsCopyFrame;
 use super::cmd_list::CmdList;
 use super::command_printer::CommandPrinter;
 use super::list_group_issuer::ListGroupIssuer;
+use crate::number::{parse_number, parse_percentage};
 
 /// One flag as it was given: how many times, and with which values.
 /// Mirrors `struct args_entry`; the first occurrence fixes the optional-value mark.
@@ -364,10 +364,8 @@ mod tests {
     use std::result;
 
     use smallvec::smallvec;
-    use soma_kernel::error::Message;
-    use soma_kernel::number::{parse_number, parse_percentage};
-    use soma_platform::command_words::{args_escape, args_escape_into};
-    use soma_platform::text_diagnostics::WidthTableExt;
+    use soma_error::error::Message;
+    use soma_log::text_diagnostics::WidthTableExt;
     use soma_text::c_string::c_string_bytes;
     use soma_text::vis::VisFlags;
 
@@ -375,6 +373,8 @@ mod tests {
     use crate::argument_parse_spec::{ArgumentParseKind, ArgumentParseSpec};
     use crate::cmd_list::CmdListPrint;
     use crate::command::Command;
+    use crate::command_words::{args_escape, args_escape_into};
+    use crate::number::{parse_number, parse_percentage};
     use crate::test_fixtures::LanguageFixture;
 
     fn positional_words(args: &Args) -> Vec<&BStr> {

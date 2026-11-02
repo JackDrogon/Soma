@@ -2,11 +2,11 @@
 
 use std::iter;
 
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey};
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey};
+use soma_id::resolved_target::ResolvedTarget;
 use soma_mux::model_registry::ModelRegistry;
+use soma_mux::pane_companions::PaneCompanions;
 use soma_mux::target_navigator::SessionChoice;
-use soma_process::pane::pane_process_registry::PaneProcessRegistry;
 
 use crate::client::Client;
 use crate::client_registry::ClientRegistry;
@@ -15,17 +15,13 @@ use crate::client_registry::ClientRegistry;
 #[must_use]
 pub struct ClientTargets<'a> {
     models: &'a ModelRegistry,
-    processes: &'a PaneProcessRegistry,
+    processes: PaneCompanions<'a>,
     clients: &'a ClientRegistry,
 }
 
 impl<'a> ClientTargets<'a> {
     /// Borrows the stores used by client-relative target selection; never invokes callbacks.
-    pub fn new(
-        models: &'a ModelRegistry,
-        processes: &'a PaneProcessRegistry,
-        clients: &'a ClientRegistry,
-    ) -> Self {
+    pub fn new(models: &'a ModelRegistry, processes: PaneCompanions<'a>, clients: &'a ClientRegistry) -> Self {
         Self {
             models,
             processes,
@@ -213,9 +209,8 @@ impl<'a> ClientTargets<'a> {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::client_flags::ClientFlags;
-
     use super::*;
+    use crate::client_flags::ClientFlags;
     use crate::test_fixtures::{ClientFixture, install_non_command_defaults};
 
     #[test]
@@ -365,7 +360,7 @@ mod tests {
     fn derivation_logs_keep_their_bytes_and_order() {
         use std::env;
 
-        use soma_platform::log;
+        use soma_log::logger;
         use soma_test_harness::child_run;
         const CHILD: &str = "SOMA_TARGET_LOG_CHILD";
         if env::var_os(CHILD).is_some() {
@@ -378,8 +373,8 @@ mod tests {
             );
             let link = fixture.link_window(session, 7, b"window");
             let client = fixture.client_with(b"client", ClientFlags::empty(), Some(session));
-            log::logger::log_add_level();
-            log::logger::log_open(b"targets");
+            logger::log_add_level();
+            logger::log_open(b"targets");
             fixture
                 .mux()
                 .with_registry_and_pane_process(|models, processes| {
@@ -414,7 +409,7 @@ mod tests {
                             );
                         });
                 });
-            log::logger::log_close();
+            logger::log_close();
             return;
         }
         let root = child_run::new_run_root("target-logs");

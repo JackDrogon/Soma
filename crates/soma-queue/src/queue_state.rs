@@ -2,10 +2,11 @@ use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::BTreeMap;
 
 use bstr::BString;
-use soma_kernel::error::bytes::{ByteWriter, build_bytes};
-use soma_kernel::key_event::KeyEvent;
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::target::{FindFlags, ResolvedTarget};
+use soma_error::error::bytes::{ByteWriter, build_bytes};
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key_event::KeyEvent;
+use soma_key::mouse::MouseEvent;
+use soma_language::target::FindFlags;
 use soma_text::c_string::c_string_bytes;
 
 /// What the items made from one command list share: the state flags, formats
@@ -296,8 +297,8 @@ mod tests {
     mod copy_snapshots {
         use std::rc::Rc;
 
-        use soma_kernel::key::key::Key;
-        use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+        use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+        use soma_key::key::Key;
         use soma_slots::slot_map::SlotMap;
 
         use super::super::*;

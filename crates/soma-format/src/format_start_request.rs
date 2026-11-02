@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use soma_kernel::model_key::FormatJobKey;
+use soma_id::model_key::FormatJobKey;
 
 /// Nonzero, role-local serial for a queued format-job start; serials are not reused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

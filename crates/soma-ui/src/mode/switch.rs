@@ -1,22 +1,22 @@
 use std::cmp;
 
 use bstr::BString;
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_colour::colour::Colour;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::screen::screen::{Screen, ScreenMode};
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
 use soma_emulator::style_links::StyleHyperlinkStore;
-use soma_format::draw::drawing::{FormatDrawInputs, format_draw};
 use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::fuzzy::fuzzy_match;
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::style_options::apply_style;
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::model_key::{SessionKey, WinLinkKey};
-use soma_kernel::sort::{SortCriteria, SortOrder};
+use soma_id::model_key::{SessionKey, WinLinkKey};
 use soma_mux::sort::sort_get_sessions;
+use soma_sort::sort::{SortCriteria, SortOrder};
 use soma_text::width::width_table::WidthTable;
 
+use crate::format_draw::{FormatDrawInputs, format_draw};
 use crate::mode::descriptor::WindowModeDescriptor;
 use crate::mode::kind::ModeKind;
 use crate::mode::mode_borrow::ModeBorrow;
@@ -779,8 +779,8 @@ mod tests {
     use super::*;
 
     mod rendering {
-        use soma_kernel::attributes::CellAttributes;
-        use soma_kernel::colour::colour::AnsiColour;
+        use soma_cell::attributes::CellAttributes;
+        use soma_colour::colour::AnsiColour;
 
         use super::*;
         use crate::test_fixtures::{ScreenOptions, render, row_bytes};

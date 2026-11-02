@@ -1,7 +1,7 @@
 use soma_command::command_borrow::CommandBorrow;
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::PaneKey;
+use soma_id::queue_item::QueueItemId;
+use soma_id::resolved_target::ResolvedTarget;
 use soma_language::args::Args;
 use soma_server::pane_mode::enter;
 use soma_ui::mode::descriptor::{ModeInitArgs, WindowModeDescriptor};
@@ -176,10 +176,10 @@ mod tests {
     /// Copy/view transitions publish redraw flags before their two synchronous notifications.
     #[test]
     fn copy_and_view_redraw_displayed_borders_and_all_containing_status_before_notifications() {
+        use soma_client::client_flags::ClientFlags;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
-        use soma_kernel::client_flags::ClientFlags;
         use soma_mux::options::option_views::OptionViews;
         use soma_runtime::runtime_startup;
         use soma_server::event_dispatch::SinkExecutor;
@@ -301,9 +301,9 @@ mod tests {
         }
     }
 
+    use soma_colour::colour::{AnsiColour, Colour};
     use soma_emulator::screen::default_cursor::CursorStyle;
     use soma_emulator::screen::screen::ScreenMode;
-    use soma_kernel::colour::colour::{AnsiColour, Colour};
 
     use crate::test_fixtures::root::PaneFixture;
 

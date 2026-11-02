@@ -19,9 +19,14 @@ pub mod command_id;
 mod command_printer;
 /// Pure command metadata for argument validation, target lookup and queue policy.
 pub mod command_spec;
+pub mod command_words;
 pub(crate) mod flag_rules;
 /// Role-local serial allocation for command-list error-pruning groups.
 pub mod list_group_issuer;
+/// Parses bounded numbers and percentages using tmux argument rules.
+pub mod number;
+/// Target kinds, lookup flags and resolved command targets.
+pub mod target;
 
 /// Fixtures for this crate's tests and other crates' unit tests through `test-support`; absent from ordinary builds.
 #[cfg(test)]

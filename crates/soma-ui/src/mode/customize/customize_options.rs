@@ -14,9 +14,9 @@ use soma_events::hooks::hook_monitor::HookMonitor;
 use soma_events::monitor::monitor_ref::MonitorRef;
 use soma_format::format_tree::FormatTree;
 use soma_format::syntax::format_true;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_mux::mux_state::MuxState;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
 
 use super::customize_item::{CustomizeItemKind, CustomizeOptionKind, CustomizeScope};
 use super::customize_mode_state::CustomizeModeState;

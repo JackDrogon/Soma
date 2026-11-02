@@ -4,13 +4,13 @@
 //! from upstream `control.c`; native endpoint admission and close barriers run on the owning turn.
 
 use smallvec::SmallVec;
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_state::ClientState;
+use soma_error::error::{Error, Message};
 use soma_events::monitor::monitor_ref::MonitorRef;
 use soma_events::monitor::monitor_set::monitor_create_client;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{Error, Message};
-use soma_kernel::model_key::ClientKey;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_id::model_key::ClientKey;
+use soma_log::log_bytes::LogBytes;
 use soma_resource_probe::recorder::imp;
 use soma_runtime::flow::write_protocol::ResourceEpoch;
 use soma_runtime::io_context::IoContext;
@@ -158,7 +158,7 @@ pub fn control_endpoint_event(
                 core.mux()
                     .mux(),
                 core.mux()
-                    .process(),
+                    .streams(),
                 key,
             )
             .encode_at_low_watermark();
@@ -443,7 +443,7 @@ impl<'a> ControlTransport<'a> {
                     .mux(),
                 self.core
                     .mux()
-                    .process(),
+                    .streams(),
                 self.client,
             )
             .encode_at_low_watermark();
@@ -518,7 +518,7 @@ impl<'a> ControlTransport<'a> {
                 .monitors(),
             self.core
                 .mux()
-                .deadlines(),
+                .ranks(),
             self.client,
         );
 
@@ -744,11 +744,7 @@ pub fn next_control_line(
             }
             Vec::from(client.name())
         };
-        soma_platform::log_debug!(
-            "control_read_callback: {}: {}",
-            LogBytes::new(&client_name),
-            LogBytes::new(&text)
-        );
+        soma_log::log_debug!("control_read_callback: {}: {}", LogBytes::new(&client_name), LogBytes::new(&text));
         if text.is_empty() {
             return None;
         }
@@ -878,7 +874,7 @@ mod tests {
     }
 
     mod read_lines {
-        use soma_kernel::client_flags::ClientFlags;
+        use soma_client::client_flags::ClientFlags;
 
         use super::super::next_control_line;
         use crate::test_fixtures::ControlFixture;

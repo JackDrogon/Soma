@@ -4,12 +4,14 @@ use soma_client::client_borrow::ClientBorrow;
 use soma_format::format_borrow::FormatBorrow;
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_server::server_borrow::ServerBorrow;
+use soma_timer::timer_table::Timers;
 use soma_ui::mode::list::tree_continuations::TreeContinuations;
 use soma_ui::ui_borrow::UiBorrow;
 
 use crate::pending::copy_job::CopyJobs;
 use crate::pending::file_operation::FileOperations;
 use crate::pending::run_shell::RunShellStore;
+use crate::pending::run_shell_timer::RunShellTimers;
 use crate::pending::source_file::SourceFiles;
 use crate::queue::command_state::CommandState;
 use crate::queue::executor::Executor;
@@ -87,6 +89,18 @@ impl<'a> CommandBorrow<'a> {
     /// Returns the run-shell owner store.
     pub fn run_shells(self) -> &'a RunShellStore {
         self.run_shells
+    }
+
+    /// The run-shell start timers with the role's shared rank issuer and the turn's time.
+    pub fn run_shell_timers(self) -> RunShellTimers<'a> {
+        let mux = self.mux();
+        Timers::new(
+            self.run_shells
+                .timers(),
+            mux.ranks(),
+            mux.turn_time()
+                .now(),
+        )
     }
 
     /// Returns the command file-operation owners.

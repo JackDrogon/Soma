@@ -1,12 +1,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use soma_buffer::paste_store::BufferState;
-use soma_deadline::deadline_state::DeadlineState;
+use soma_cell::geometry::Point;
 use soma_emulator::drawing_context::DrawingContext;
 use soma_emulator::emulator_state::EmulatorState;
-use soma_emulator::grid::history_clock::HistoryClock;
-use soma_emulator::hyperlinks::HyperlinkStore;
 use soma_emulator::input_borrow::InputBorrow;
 use soma_emulator::pane_screen_store::PaneScreenStore;
 use soma_emulator::screen_output::{DrawingRanges, Redraw, ScreenOutput, ScreenOutputCommand};
@@ -15,11 +14,15 @@ use soma_emulator::screen_write::writer_screen::WriterScreen;
 use soma_emulator::style_links::StyleHyperlinkStore;
 use soma_emulator::writer_borrow::WriterBorrow;
 use soma_emulator::writer_dispatch_state::WriterDispatchState;
-use soma_kernel::geometry::Point;
-use soma_kernel::model_key::PaneKey;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
-use soma_process::process_state::ProcessState;
+use soma_grid::history_clock::HistoryClock;
+use soma_grid::hyperlinks::HyperlinkStore;
+use soma_id::model_key::PaneKey;
+use soma_log::text_diagnostics::LoggedCharacterTable;
+use soma_pane_io::pane_streams::PaneStreamState;
+use soma_pane_process::pane_processes::PaneProcessState;
 use soma_text::width::width_table::WidthTable;
+use soma_timer::deadlines::DispatchOrders;
+use soma_timer::turn_time::TurnTime;
 
 use crate::emulator_settings::default_emulator_settings;
 
@@ -31,8 +34,10 @@ pub(crate) struct EmulatorFixture {
     style_links: StyleHyperlinkStore,
     screens: PaneScreenStore,
     emulator: EmulatorState,
-    deadlines: DeadlineState,
-    process: ProcessState,
+    ranks: DispatchOrders,
+    turn_time: TurnTime,
+    process: PaneProcessState,
+    streams: PaneStreamState,
     buffers: BufferState,
 }
 
@@ -49,8 +54,10 @@ impl EmulatorFixture {
             hyperlink_store,
             screens: PaneScreenStore::default(),
             emulator: EmulatorState::new(default_emulator_settings()),
-            deadlines: DeadlineState::new(),
-            process: ProcessState::new(),
+            ranks: DispatchOrders::default(),
+            turn_time: TurnTime::new(Instant::now()),
+            process: PaneProcessState::new(),
+            streams: PaneStreamState::new(),
             buffers: BufferState::default(),
         }
     }
@@ -65,14 +72,24 @@ impl EmulatorFixture {
         &self.screens
     }
 
-    /// Role-local deadline ownership and scheduling.
-    pub(super) fn deadlines(&self) -> &DeadlineState {
-        &self.deadlines
+    /// The role's one issuer of equal-time timer ranks.
+    pub(super) fn ranks(&self) -> &DispatchOrders {
+        &self.ranks
+    }
+
+    /// The fixture's turn time, shared by emulator and model timers.
+    pub(super) fn turn_time(&self) -> &TurnTime {
+        &self.turn_time
     }
 
     /// Process companions registered alongside mux models.
-    pub(super) fn process(&self) -> &ProcessState {
+    pub(super) fn process(&self) -> &PaneProcessState {
         &self.process
+    }
+
+    /// Stream companions registered alongside mux models.
+    pub(super) fn streams(&self) -> &PaneStreamState {
+        &self.streams
     }
 
     /// Shared display-width policy for this fixture's screens.
@@ -108,7 +125,9 @@ impl EmulatorFixture {
         write(WriterBorrow::new(
             &self.screens,
             &self.emulator,
-            &self.deadlines,
+            &self.ranks,
+            self.turn_time
+                .now(),
             &DetachedOutput,
             HistoryClock {
                 current_time: 0,
@@ -120,9 +139,7 @@ impl EmulatorFixture {
 
     /// Lends real parser dependencies without pane presentation callbacks.
     pub(super) fn with_paneless_input<R>(&self, parse: impl FnOnce(InputBorrow<'_>) -> R) -> R {
-        self.with_writer(|writer| {
-            parse(InputBorrow::paneless(&self.emulator, writer, &self.process, &self.buffers))
-        })
+        self.with_writer(|writer| parse(InputBorrow::paneless(&self.emulator, writer, &self.buffers)))
     }
 }
 

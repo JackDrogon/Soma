@@ -1,11 +1,11 @@
 use bstr::BString;
 use soma_client::client_appearance::ClientAppearance;
+use soma_colour::theme::ClientTheme;
 use soma_config::options::option_owner::OptionOwner;
 use soma_events::payload::notification::Notification;
 use soma_format::format_borrow::FormatBorrow;
 use soma_format::format_tree::FormatTree;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::theme::ClientTheme;
+use soma_id::model_key::ClientKey;
 use soma_text::c_string::c_string_bytes;
 use soma_tty::client_tty::tty::TtyFlags;
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
@@ -153,8 +153,8 @@ pub(crate) fn update_theme_colours(borrow: FormatBorrow<'_>, key: ClientKey) {
 #[cfg(test)]
 mod tests {
     use soma_client::client::Client;
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::colour::colour::{Colour, ThemeColour};
+    use soma_client::client_flags::ClientFlags;
+    use soma_colour::colour::{Colour, ThemeColour};
 
     use super::*;
     use crate::test_fixtures as S;
@@ -357,7 +357,7 @@ mod tests {
     fn theme_colour_expansion_observes_the_incremental_palette() {
         use std::cmp::Ordering;
 
-        use soma_kernel::colour::colour::AnsiColour;
+        use soma_colour::colour::AnsiColour;
 
         let fixture = S::ServerFixture::new();
         S::install_non_command_defaults(

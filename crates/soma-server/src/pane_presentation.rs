@@ -1,19 +1,20 @@
+use soma_cell::cell::Cell;
 use soma_client::client::Client;
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_registry::ClientRegistry;
+use soma_colour::colour::Colour;
+use soma_colour::theme::{ClientTheme, ColourComponent};
 use soma_emulator::input::parser::input_request::InputRequestId;
 use soma_emulator::pane_presentation_query::PanePresentationQuery;
 use soma_emulator::pane_screens::ScreenFlags;
 use soma_emulator::screen::screen::ScreenMode;
 use soma_emulator::screen_write::writer_screen::WriterScreen;
 use soma_format::pane_styles::PaneStyles;
-use soma_kernel::cell::Cell;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::model_key::{ClientKey, PaneKey, WindowKey};
-use soma_kernel::theme::{ClientTheme, ColourComponent};
+use soma_id::model_key::{ClientKey, PaneKey, WindowKey};
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::window::appearance::default_cursor_value;
-use soma_process::pane::pane_io::PaneIo;
+use soma_mux::window::pane_stream_facts::PaneStreamFacts;
+use soma_pane_io::pane_io::PaneIo;
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
 use soma_tty::term::TtyCode;
 use soma_ui::pane::visible_screen::with_pane_screen;
@@ -162,9 +163,10 @@ impl<'a> PanePresentation<'a> {
                 .expect("theme pane disappeared");
             let empty = PaneIo::default();
             let io = processes
+                .streams()
                 .get(key)
-                .map_or(&empty, |record| record.io());
-            !pane.has_exited(io)
+                .unwrap_or(&empty);
+            !pane.has_exited(PaneStreamFacts::of(io))
                 && mux
                     .screens()
                     .flags(key)
@@ -401,11 +403,11 @@ mod tests {
     /// Given pane cursor options and a visible mode, applying the defaults changes only the mode screen.
     #[test]
     fn default_cursor_reaches_the_visible_screen() {
+        use soma_colour::colour::AnsiColour;
         use soma_config::options::option_def::OptionDef;
         use soma_emulator::screen::default_cursor::CursorStyle;
         use soma_emulator::screen::screen::Screen;
         use soma_emulator::screen_output::ScreenAppearance;
-        use soma_kernel::colour::colour::AnsiColour;
         use soma_ui::mode::clock::clock_mode::{ClockMode, WINDOW_CLOCK_MODE};
         use soma_ui::mode::descriptor::ModeInitArgs;
         use tokio::runtime;
@@ -459,8 +461,8 @@ mod tests {
                 );
                 let order = server
                     .mux()
-                    .deadlines()
-                    .new_deadline_order();
+                    .ranks()
+                    .next();
                 context.install_state(
                     ClockMode::new(
                         Some(Box::new(screen)),
@@ -519,10 +521,10 @@ mod tests {
     }
 
     mod input_request_lifetimes {
+        use soma_client::client_flags::ClientFlags;
         use soma_client::client_view::ClientView;
         use soma_emulator::input::parser::input_parser_handle::InputParserHandle;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::model_key::ClientKey;
+        use soma_id::model_key::ClientKey;
         use soma_mux::target_navigator::SessionChoice;
         use soma_tty::client_tty::tty::TtyFlags;
 
@@ -648,8 +650,8 @@ mod tests {
 
         #[test]
         fn client_teardown_removes_its_requests_from_the_parser_owner() {
+            use soma_colour::colour::Colour;
             use soma_emulator::input::parser::reply_dispatch::{self, InputReply};
-            use soma_kernel::colour::colour::Colour;
             use soma_runtime::runtime_startup;
 
             let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
@@ -708,8 +710,8 @@ mod tests {
         /// Given earlier and queued queries, when a later palette reply arrives, then replies keep parser order.
         #[test]
         fn client_reply_discards_earlier_queries_then_releases_queued_replies_in_parser_order() {
+            use soma_colour::colour::Colour;
             use soma_emulator::input::parser::reply_dispatch::{self, InputReply};
-            use soma_kernel::colour::colour::Colour;
             use soma_runtime::runtime_startup;
 
             // Given
@@ -848,9 +850,9 @@ mod tests {
                     .pane_mut(key)
                     .unwrap();
                 processes
+                    .streams_mut()
                     .get_mut(key)
                     .unwrap()
-                    .io_mut()
                     .install_endpoint(NativeEndpoint::create(endpoint.into(), true, true));
                 mux.screens()
                     .with_pane_mut(key, |screens| {

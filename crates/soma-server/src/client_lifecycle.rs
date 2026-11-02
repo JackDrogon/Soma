@@ -1,6 +1,6 @@
 use soma_client::lifecycle;
-use soma_kernel::model_key::ClientKey;
-use soma_process::process_io::ProcessIo;
+use soma_id::model_key::ClientKey;
+use soma_job::job_io::JobIo;
 use soma_tmux_transport::accepted_connection::AcceptedConnection;
 use soma_tmux_transport::peers::Peers;
 
@@ -12,7 +12,7 @@ pub fn create(
     server: ServerBorrow<'_>,
     connection: AcceptedConnection,
     peers: &mut Peers,
-    io: &mut ProcessIo<'_>,
+    io: &mut JobIo<'_>,
 ) -> ClientKey {
     let key = lifecycle::create_client(server.clients(), connection, peers, io);
     initialize_view(server, key);
@@ -25,8 +25,8 @@ pub fn initialize_view(server: ServerBorrow<'_>, key: ClientKey) {
     let ui = server.ui();
     // Step 1: finish the six-token creation sequence after repeat, click and exit.
     let [status, message, cycle] = [(); 3].map(|()| {
-        mux.deadlines()
-            .new_deadline_order()
+        mux.ranks()
+            .next()
     });
     ui.views()
         .register(key);
@@ -58,7 +58,7 @@ pub fn free_deferred(server: ServerBorrow<'_>, key: ClientKey) {
         let references = clients
             .client_pins(key)
             .expect("client model registration missing");
-        soma_platform::log_debug!("free client {key:#x} ({references} references)");
+        soma_log::log_debug!("free client {key:#x} ({references} references)");
         ui.with_client_view_mut(key, |view| view.take_redraw_scene())
             .expect("deferred client view disappeared")
     });
@@ -89,8 +89,8 @@ mod tests {
 
     mod references {
         use soma_client::client_view::ClientView;
-        use soma_kernel::deferred_free::DeferredFree;
-        use soma_kernel::model_key::ClientKey;
+        use soma_id::model_key::ClientKey;
+        use soma_mux::deferred_free::DeferredFree;
 
         use super::S;
         use crate::server_borrow::ServerBorrow;
@@ -115,10 +115,7 @@ mod tests {
             let clients = fixture
                 .borrow()
                 .clients();
-            let deferred = fixture
-                .borrow()
-                .mux()
-                .deferred_frees();
+            let deferred = fixture.deferred_frees();
             ClientView::new(clients, key).retain();
 
             // When / Then
@@ -159,10 +156,7 @@ mod tests {
                 key,
             )
             .release();
-            let deferred = fixture
-                .borrow()
-                .mux()
-                .deferred_frees();
+            let deferred = fixture.deferred_frees();
             let mut cutoff = deferred.turn_cutoff(64);
             assert_eq!(deferred.pop(&mut cutoff), Some(DeferredFree::Client(key)));
 
@@ -203,7 +197,7 @@ mod tests {
         fn switching_and_freeing_release_client_table_owners_before_the_last_snapshot() {
             use std::rc::Rc;
 
-            use soma_kernel::key::key::Key;
+            use soma_key::key::Key;
             use soma_language::cmd_list::CmdList;
 
             use crate::client_lifecycle;
@@ -292,7 +286,7 @@ mod tests {
             use std::os::unix::net::UnixStream;
 
             use soma_client::file::client_files::FileAdmission;
-            use soma_kernel::deferred_free::DeferredFree;
+            use soma_mux::deferred_free::DeferredFree;
             use soma_runtime::runtime_startup;
 
             use crate::{client_lifecycle, client_loss};
@@ -354,10 +348,7 @@ mod tests {
                         .contains(&client)
                 );
             });
-            let deferred = fixture
-                .borrow()
-                .mux()
-                .deferred_frees();
+            let deferred = fixture.deferred_frees();
             assert_eq!(deferred.turn_cutoff(64), 0);
             assert!(
                 files
@@ -401,9 +392,9 @@ mod tests {
         use std::rc::Rc;
 
         use soma_client::client_view::ClientView;
-        use soma_kernel::deferred_free::DeferredFree;
         use soma_language::cmd_list::CmdList;
         use soma_language::list_group_issuer::ListGroupIssuer;
+        use soma_mux::deferred_free::DeferredFree;
         use soma_queue::prepared_command::PreparedCommand;
         use soma_runtime::runtime_startup;
         use soma_text::width::width_table::WidthTable;
@@ -491,10 +482,7 @@ mod tests {
         assert_eq!(ui.with_client_view(key, |_| ()), Some(()));
         assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
         ClientView::new(clients, key).release();
-        let deferred = fixture
-            .borrow()
-            .mux()
-            .deferred_frees();
+        let deferred = fixture.deferred_frees();
         let mut cutoff = deferred.turn_cutoff(64);
         assert_eq!(deferred.pop(&mut cutoff), Some(DeferredFree::Client(key)));
         assert_eq!(deferred.pop(&mut cutoff), None);

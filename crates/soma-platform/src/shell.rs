@@ -1,17 +1,14 @@
+use std::env;
 use std::ffi::OsStr;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
-use std::{env, fs};
 
-use bstr::{BString, ByteSlice};
+use bstr::BString;
 use rustix::fs::{Access, access};
 use rustix::process;
-use soma_kernel::environment::environment::Environment;
 use soma_text::c_string::c_string_bytes;
 
 use crate::account;
-use crate::bytes::error_text;
-use crate::log::log_bytes::LogBytes;
 
 /// Port of `getshell()`: tries executable non-tmux shells from SHELL, then NSS, then `/bin/sh`.
 /// Environment and account paths retain raw bytes; the fallback is not checked again.
@@ -65,77 +62,6 @@ pub fn basename(path: &[u8]) -> &[u8] {
         Some(slash) => &path[slash + 1..],
         None => path,
     }
-}
-
-/// Port of `expand_path()`: expands only a leading `~/` or `$NAME` prefix up to the first slash.
-/// Missing home or variable yields `None`; cleared variables become `(null)`, and other bytes stay literal.
-fn expand_path(path: &[u8], home: Option<&[u8]>, environment: &Environment) -> Option<BString> {
-    if let Some(suffix) = path.strip_prefix(b"~/") {
-        let mut expanded = home?.to_vec();
-        expanded.push(b'/');
-        expanded.extend_from_slice(suffix);
-        return Some(expanded.into());
-    }
-    if path.first() != Some(&b'$') {
-        return Some(path.into());
-    }
-
-    let slash = match path.find_byte(b'/') {
-        Some(slash) => slash,
-        None => path.len(),
-    };
-    let value = environment.find(&path[1..slash])?;
-    let mut expanded = match value.value() {
-        Some(value) => value.to_vec(),
-        None => b"(null)".to_vec(),
-    };
-    expanded.extend_from_slice(&path[slash..]);
-    Some(expanded.into())
-}
-
-/// Port of `expand_paths()`: expands a colon-separated list and keeps the first occurrence of each path.
-/// Optional canonicalization performs filesystem I/O; failed expansions, resolution errors and duplicates
-/// are debug-logged and skipped while surviving raw-byte paths retain input order.
-pub fn expand_paths(
-    list: &[u8],
-    home: Option<&[u8]>,
-    environment: &Environment,
-    canonicalize: bool,
-) -> Vec<BString> {
-    let mut paths = Vec::new();
-    for candidate in list.split(|byte| *byte == b':') {
-        let Some(expanded) = expand_path(candidate, home, environment) else {
-            crate::log_debug!("expand_paths: invalid path: {}", LogBytes::new(candidate));
-            continue;
-        };
-        let path = if canonicalize {
-            let path = Path::new(OsStr::from_bytes(&expanded));
-            let resolved = match fs::canonicalize(path) {
-                Ok(resolved) => resolved,
-                Err(error) => {
-                    crate::log_debug!(
-                        "expand_paths: realpath(\"{}\") failed: {}",
-                        LogBytes::new(&expanded),
-                        error_text(&error)
-                    );
-                    continue;
-                }
-            };
-            BString::from(
-                resolved
-                    .into_os_string()
-                    .into_vec(),
-            )
-        } else {
-            expanded
-        };
-        if paths.contains(&path) {
-            crate::log_debug!("expand_paths: duplicate path: {}", LogBytes::new(&path));
-        } else {
-            paths.push(path);
-        }
-    }
-    paths
 }
 
 /// Returns the shell basename, except that a trailing slash keeps the full path.

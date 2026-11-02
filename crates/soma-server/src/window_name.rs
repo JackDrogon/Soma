@@ -3,11 +3,11 @@ use soma_config::options::option_owner::OptionOwner;
 use soma_events::payload::window_notifications::prepare_window_renamed;
 use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
-use soma_kernel::model_key::WindowKey;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::WindowKey;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_log::text_diagnostics;
 use soma_mux::target_navigator::SessionChoice;
 use soma_mux::window::windows::Windows;
-use soma_platform::text_diagnostics;
 use soma_text::c_string;
 
 use super::server_borrow::ServerBorrow;
@@ -54,10 +54,10 @@ pub(crate) fn check_name(server: ServerBorrow<'_>, key: WindowKey) {
         return;
     }
     if !changed {
-        soma_platform::log_debug!("@{} active pane not changed", id.get());
+        soma_log::log_debug!("@{} active pane not changed", id.get());
         return;
     }
-    soma_platform::log_debug!("@{} active pane changed", id.get());
+    soma_log::log_debug!("@{} active pane changed", id.get());
 
     // Step 2: debounce once, or commit the due check before format callbacks can re-enter.
     let now = Timestamp::now();
@@ -87,8 +87,7 @@ pub(crate) fn check_name(server: ServerBorrow<'_>, key: WindowKey) {
 
 #[cfg(test)]
 mod tests {
-    use soma_deadline::deadline_kind::DeadlineKind;
-    use soma_deadline::deadline_owner::DeadlineOwner;
+    use soma_mux::mux_timer::{MuxTimer, MuxTimerOwner};
     use soma_mux::window::flags::PaneFlags;
     use soma_mux::window::windows::Windows;
 
@@ -97,7 +96,7 @@ mod tests {
 
     mod lifecycle {
         mod orchestration {
-            use soma_kernel::geometry::Size;
+            use soma_cell::geometry::Size;
             use soma_mux::window::windows::Windows;
 
             use crate::test_fixtures as S;
@@ -140,11 +139,11 @@ mod tests {
     /// Rename delivery sees the committed name and an owned copy of the previous name.
     #[test]
     fn explicit_rename_publishes_old_and_new_names_after_commit() {
+        use soma_cell::geometry::Size;
         use soma_config::options::option_owner::OptionOwner;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
-        use soma_kernel::geometry::Size;
 
         use crate::event_dispatch;
         use crate::event_dispatch::SinkExecutor;
@@ -246,8 +245,8 @@ mod tests {
                     );
                 });
                 assert!(
-                    !mux.deadlines()
-                        .is_armed(DeadlineOwner::Window(window), DeadlineKind::WindowName)
+                    !mux.timers()
+                        .is_armed(MuxTimerOwner::Window(window), MuxTimer::WindowName)
                 );
                 let globals = mux.globals();
                 globals
@@ -457,8 +456,8 @@ mod tests {
 
             // Then
             assert!(
-                mux.deadlines()
-                    .is_armed(DeadlineOwner::Window(window), DeadlineKind::WindowName),
+                mux.timers()
+                    .is_armed(MuxTimerOwner::Window(window), MuxTimer::WindowName),
                 "rename timer"
             );
             mux.with_registry(|registry| {

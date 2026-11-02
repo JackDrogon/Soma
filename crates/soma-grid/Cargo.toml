@@ -1,0 +1,23 @@
+[package]
+name = "soma-grid"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+soma-text.workspace = true
+soma-char.workspace = true
+soma-colour.workspace = true
+soma-cell.workspace = true
+soma-log.workspace = true
+bitflags.workspace = true
+bstr.workspace = true
+smallvec.workspace = true
+
+[lints]
+workspace = true

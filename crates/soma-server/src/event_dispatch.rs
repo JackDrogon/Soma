@@ -4,10 +4,10 @@ use soma_control::control_clients;
 use soma_events::event_registry::SinkKind;
 use soma_events::hooks;
 use soma_events::payload::notification::Notification;
-use soma_kernel::model_key::HookMonitorKey;
-use soma_kernel::queue_item::QueueItemId;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log::logger::log_get_level;
+use soma_id::model_key::HookMonitorKey;
+use soma_id::queue_item::QueueItemId;
+use soma_log::log_bytes::LogBytes;
+use soma_log::logger::log_get_level;
 use soma_text::c_string;
 
 use super::server_borrow::ServerBorrow;
@@ -94,7 +94,7 @@ pub fn fire(server: ServerBorrow<'_>, mut notification: Notification) {
                     .control()
                     .events(),
             );
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "events_fire: {}: {}",
             LogBytes::new(name),
             LogBytes::new(c_string::c_string_bytes(&values)),
@@ -125,7 +125,7 @@ pub(crate) mod tests {
     use soma_events::events::Events;
     use soma_events::payload::notification::Notification;
     use soma_events::payload::notification_data::NotificationData;
-    use soma_kernel::queue_item::QueueItemId;
+    use soma_id::queue_item::QueueItemId;
 
     use crate::event_dispatch::SinkExecutor;
     use crate::server_borrow::ServerBorrow;
@@ -522,10 +522,10 @@ pub(crate) mod tests {
         /// A fired payload is never the last owner: every count returns to its pre-fire value.
         #[test]
         fn fire_returns_every_reference_count_to_its_pre_fire_value() {
+            use soma_client::client_flags::ClientFlags;
             use soma_client::client_view::ClientView;
             use soma_events::payload::notification::Notification;
             use soma_events::payload::notification_data::NotificationData;
-            use soma_kernel::client_flags::ClientFlags;
             use soma_runtime::runtime_startup;
 
             use crate::{event_dispatch, pane_create, session_links, test_fixtures as S};
@@ -601,8 +601,6 @@ pub(crate) mod tests {
     mod cleanup {
         use soma_config::option_monitor::OptionMonitor;
         use soma_config::options::schema::OptionScope;
-        use soma_deadline::deadline_kind::DeadlineKind;
-        use soma_deadline::deadline_owner::DeadlineOwner;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::events_borrow;
@@ -610,11 +608,12 @@ pub(crate) mod tests {
         use soma_events::hooks::hook_monitor_state::release_hook_monitor;
         use soma_events::hooks::hooks::{HookMonitorSpec, Hooks};
         use soma_events::monitor::monitor_ref::MonitorRef;
+        use soma_events::monitor::monitor_timer::MonitorTimer;
         use soma_events::monitor::subscription::{MonitorNotifyFlags, MonitorTargetKind};
         use soma_events::payload::notification::Notification;
         use soma_events::payload::notification_data::NotificationData;
-        use soma_kernel::model_key::{HookMonitorKey, MonitorKey};
-        use soma_kernel::target::ResolvedTarget;
+        use soma_id::model_key::{HookMonitorKey, MonitorKey};
+        use soma_id::resolved_target::ResolvedTarget;
         use soma_runtime::runtime_startup::build_current_thread;
 
         use crate::event_dispatch::SinkExecutor;
@@ -672,14 +671,11 @@ pub(crate) mod tests {
                 b"value",
                 MonitorNotifyFlags::empty(),
             );
-            let deadlines = events
-                .mux()
-                .deadlines()
-                .records();
             assert!(
-                !deadlines
-                    .borrow()
-                    .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
+                !events
+                    .monitors()
+                    .timers()
+                    .is_armed(key, MonitorTimer::Subscriptions)
             );
         }
 
@@ -742,6 +738,8 @@ pub(crate) mod tests {
     }
 
     mod notifications {
+        use soma_cell::geometry::Size;
+        use soma_client::client_flags::ClientFlags;
         use soma_config::options::option_store::OptionStore;
         use soma_config::options::schema::OptionScope;
         use soma_control::control_clients::ControlClients;
@@ -751,9 +749,7 @@ pub(crate) mod tests {
         use soma_events::payload::notification_data::NotificationData;
         use soma_format::format_tree::{FormatFlags, FormatTree};
         use soma_format::jobs::cache_identity::FormatTag;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
+        use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
         use soma_mux::layout::layout_tree;
         use soma_mux::mux_borrow::MuxBorrow;
         use soma_mux::session::sessions::{SessionInit, Sessions};

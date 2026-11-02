@@ -2,14 +2,14 @@ use std::ops;
 use std::time::Duration;
 
 use bstr::{BStr, BString, ByteSlice};
-use soma_emulator::grid::grid::Grid;
-use soma_emulator::grid::line::LineFlags;
+use soma_cell::cell::{CellFlags, GRID_DEFAULT_CELL};
+use soma_cell::geometry::Point;
+use soma_config::option_choices::ModeKeys;
 use soma_emulator::screen::screen::Screen;
 use soma_emulator::screen_write::message_units::screen_write_strlen;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
-use soma_kernel::cell::{CellFlags, GRID_DEFAULT_CELL};
-use soma_kernel::geometry::Point;
-use soma_kernel::option_choices::ModeKeys;
+use soma_grid::grid::Grid;
+use soma_grid::line::LineFlags;
 use soma_platform::osdep_linux::get_timer;
 use soma_text::utf8::utf8_char::Utf8Char;
 
@@ -858,7 +858,7 @@ pub mod test_hooks {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::cell::Cell;
+    use soma_cell::cell::Cell;
 
     use super::super::test_fixtures;
     use super::super::test_fixtures::{history_grid, text_grid, write_grid_cell};

@@ -1,16 +1,15 @@
 use std::io;
 
 use rustix::io as rustix_io;
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_view::ClientView;
 use soma_client::file::client_file_registry::FileScope;
 use soma_client::file::client_files::ClientFiles;
-use soma_deadline::deadline_owner::DeadlineOwner;
 use soma_emulator::input::parser::reply_dispatch::input_cancel_requests;
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
 use soma_format::format_tree::FormatTree;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
 use soma_ui::status::view::StatusView;
 
 use crate::client_session::replace_lost_latest_client;
@@ -40,8 +39,9 @@ pub(crate) fn finish_client_loss(server: ServerBorrow<'_>, key: ClientKey) {
     }
     // Step 1: cancel config, timers, prompts and files before leaving the active client order.
     cfg_client_lost(server, key);
-    mux.deadlines()
-        .remove_owner(DeadlineOwner::Client(key));
+    clients
+        .timers()
+        .remove_owner(key);
     StatusView::new(server.ui()).clear_prompt(key);
     StatusView::new(server.ui()).clear_message(key);
     let files = ClientFiles::new(clients);
@@ -100,7 +100,7 @@ pub(crate) fn cfg_client_lost(server: ServerBorrow<'_>, key: ClientKey) {
 fn release_waits_and_notify(server: ServerBorrow<'_>, key: ClientKey) {
     let client = ClientView::new(server.clients(), key);
     let attached = client.read(|client| {
-        soma_platform::log_debug!("lost client {key:#x}");
+        soma_log::log_debug!("lost client {key:#x}");
         client
             .flags()
             .contains(ClientFlags::ATTACHED)
@@ -193,14 +193,14 @@ fn close_loss_resources(server: ServerBorrow<'_>, key: ClientKey) {
 
 #[cfg(test)]
 mod tests {
+    use soma_client::client_flags::ClientFlags;
     use soma_client::client_messages::ClientIdentify;
     use soma_client::client_view::ClientView;
     use soma_client::file::client_file_registry::FileScope;
     use soma_client::file::client_files::ClientFiles;
     use soma_control::control_clients::ControlClients;
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::deferred_free::DeferredFree;
-    use soma_kernel::model_key::ClientKey;
+    use soma_id::model_key::ClientKey;
+    use soma_mux::deferred_free::DeferredFree;
     use soma_queue::prepared_command::PreparedCommand;
     use soma_tmux_ipc::message;
     use soma_ui::prompt::continuation::{CommandPromptState, PromptContinuation};
@@ -321,10 +321,7 @@ mod tests {
             ErrorKind::WouldBlock
         );
         assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(2));
-        let deferred = fixture
-            .borrow()
-            .mux()
-            .deferred_frees();
+        let deferred = fixture.deferred_frees();
         assert_eq!(deferred.turn_cutoff(64), 0);
         control_transport::control_lifecycle_dispatch(
             fixture
@@ -504,10 +501,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(2));
-        let deferred = fixture
-            .borrow()
-            .mux()
-            .deferred_frees();
+        let deferred = fixture.deferred_frees();
         assert_eq!(deferred.turn_cutoff(64), 0);
         assert_eq!(S::tags(fixture.borrow()), [b"ClientDetached".to_vec(), b"ClientClosed".to_vec()]);
         let mut file_budget = 64;
@@ -602,11 +596,11 @@ mod tests {
             use std::io::{ErrorKind, Read};
             use std::os::unix::net::UnixStream;
 
+            use soma_client::client_flags::ClientFlags;
             use soma_client::client_messages::ClientIdentify;
             use soma_client::client_view::ClientView;
             use soma_control::transport::control_transport;
-            use soma_kernel::client_flags::ClientFlags;
-            use soma_kernel::deferred_free::DeferredFree;
+            use soma_mux::deferred_free::DeferredFree;
             use soma_runtime::runtime_startup;
             use soma_runtime::witness::descriptor::Descriptor;
 
@@ -721,10 +715,7 @@ mod tests {
                 );
             }
             log.push(("close requested", snapshot()));
-            let deferred = fixture
-                .borrow()
-                .mux()
-                .deferred_frees();
+            let deferred = fixture.deferred_frees();
             assert_eq!(deferred.turn_cutoff(64), 0);
 
             control_transport::control_lifecycle_dispatch(

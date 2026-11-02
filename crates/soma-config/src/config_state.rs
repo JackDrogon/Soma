@@ -2,8 +2,8 @@ use std::cell::{Cell, RefCell};
 use std::mem;
 
 use bstr::BString;
-use soma_kernel::error::{Error, Message};
-use soma_kernel::queue_item::QueueItemId;
+use soma_error::error::{Error, Message};
+use soma_id::queue_item::QueueItemId;
 use soma_text::c_string::c_string_bytes;
 
 /// Config loading state owned by one client or server role root.
@@ -134,8 +134,8 @@ impl Default for ConfigState {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use soma_kernel::error::ConfigError;
-    use soma_kernel::error::bytes::{ByteWriter, build_bytes};
+    use soma_error::error::ConfigError;
+    use soma_error::error::bytes::{ByteWriter, build_bytes};
 
     use super::*;
 

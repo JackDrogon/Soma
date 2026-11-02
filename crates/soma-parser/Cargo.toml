@@ -12,12 +12,14 @@ bench = false
 
 [dependencies]
 soma-text.workspace = true
-soma-kernel.workspace = true
 soma-platform.workspace = true
 soma-language.workspace = true
 bstr.workspace = true
 rustix.workspace = true
 smallvec.workspace = true
+soma-environ.workspace = true
+soma-error.workspace = true
+soma-log.workspace = true
 
 [dev-dependencies]
 soma-test-harness.workspace = true

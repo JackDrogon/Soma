@@ -1,5 +1,5 @@
 use soma_client::client_view::ClientView;
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
 use soma_tmux_ipc::message;
 
 use super::server_borrow::ServerBorrow;
@@ -28,7 +28,7 @@ pub fn set_flags(server: ServerBorrow<'_>, key: ClientKey, flags: &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::client_flags::ClientFlags;
+    use soma_client::client_flags::ClientFlags;
 
     use crate::test_fixtures as S;
 
@@ -78,8 +78,8 @@ mod tests {
         use std::time::Duration;
 
         use soma_client::client::Client;
+        use soma_client::client_flags::ClientFlags;
         use soma_client::client_view::ClientView;
-        use soma_kernel::client_flags::ClientFlags;
         use soma_tmux_ipc::frame;
         use soma_tmux_ipc::message_type::MessageType;
 

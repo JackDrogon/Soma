@@ -1,8 +1,8 @@
 use rustix::process::getuid;
 use soma_client::client::Client;
 use soma_client::client_state::ClientState;
-use soma_kernel::error::bytes::ByteWriter;
-use soma_kernel::error::{Error, Message, ServerError};
+use soma_error::error::bytes::ByteWriter;
+use soma_error::error::{Error, Message, ServerError};
 
 use super::server_acl_map::ServerAclMap;
 use super::server_acl_principal::ServerAclPrincipal;
@@ -287,8 +287,8 @@ mod tests {
         /// Unavailable credentials are denied; denied live clients receive the fixed exit message.
         #[test]
         fn clients_without_peer_credentials_are_rejected_and_flagged_for_exit() {
+            use soma_client::client_flags::ClientFlags;
             use soma_client::exit_reply::ExitReply;
-            use soma_kernel::client_flags::ClientFlags;
 
             use crate::test_fixtures as S;
             // Given
@@ -361,7 +361,7 @@ mod tests {
     }
 
     mod display {
-        use soma_kernel::error::bytes::build_bytes;
+        use soma_error::error::bytes::build_bytes;
 
         use super::*;
 

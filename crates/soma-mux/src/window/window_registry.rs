@@ -1,4 +1,4 @@
-use soma_kernel::model_key::{PaneKey, WindowKey};
+use soma_id::model_key::{PaneKey, WindowKey};
 
 use crate::model_registry::ModelRegistry;
 
@@ -55,7 +55,7 @@ impl<'a> WindowRegistry<'a> {
 /// Test hooks other crates' tests use as well, so they sit outside `mod tests`; nothing here is widened for them.
 #[cfg(test)]
 pub mod test_hooks {
-    use soma_kernel::model_key::WindowKey;
+    use soma_id::model_key::WindowKey;
 
     use super::WindowRegistry;
 
@@ -67,8 +67,8 @@ pub mod test_hooks {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::geometry::Size;
-    use soma_kernel::mux_id::WindowId;
+    use soma_cell::geometry::Size;
+    use soma_id::mux_id::WindowId;
 
     use super::*;
     use crate::test_fixtures;

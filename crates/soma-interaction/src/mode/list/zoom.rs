@@ -1,5 +1,5 @@
 use soma_command::command_borrow::CommandBorrow;
-use soma_kernel::model_key::{PaneKey, WindowKey};
+use soma_id::model_key::{PaneKey, WindowKey};
 use soma_language::args::Args;
 use soma_mux::window::flags::WindowFlags;
 use soma_server::server_actions::ServerActions;
@@ -59,7 +59,7 @@ mod tests {
     /// The mode zoom use case marks the displayed window for a full redraw after changing its layout.
     #[test]
     fn mode_zoom_requests_a_full_window_redraw() {
-        use soma_kernel::client_flags::ClientFlags;
+        use soma_client::client_flags::ClientFlags;
         use soma_runtime::runtime_startup;
         use soma_server::pane_create;
 

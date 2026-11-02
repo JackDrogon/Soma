@@ -1,18 +1,20 @@
 //! The emulator-owned screen companion of one pane, keyed by its model generation.
 //! Owns the base-screen slot taken by writers and restored to its exact owner, the status screen,
-//! colour palette, synchronized-output dirty rows and deadline order, and the input parser handle.
+//! colour palette, synchronized-output dirty rows and deadline order, OSC 133 shell marks, and the input parser
+//! handle.
 //! Parser registration and lifecycle remain with `InputContexts`; this component owns only its handle.
 
-use soma_deadline::deadline_owner::InputDeadlineOwner;
-use soma_kernel::cell::Cell;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::colour::colour_palette::ColourPalette;
-use soma_runtime::deadlines::DeadlineDispatchOrder;
+use soma_cell::cell::Cell;
+use soma_colour::colour::Colour;
+use soma_colour::colour_palette::ColourPalette;
+use soma_timer::deadlines::DeadlineDispatchOrder;
 
+use crate::emulator_timer::InputDeadlineOwner;
 use crate::input::parser::input_parser_handle::InputParserHandle;
 use crate::pane_settings::PaneSettings;
 use crate::screen::screen::Screen;
 use crate::screen_write::dirty_rows::DirtyRows;
+use crate::shell_marks::ShellMarks;
 
 bitflags::bitflags! {
     /// Live output suppression and presentation invalidation owned by the pane's screens.
@@ -45,6 +47,7 @@ pub struct PaneScreens {
     cached_active_gc: Cell,
     cached_dim: u32,
     cached_active_dim: u32,
+    shell_marks: ShellMarks,
 }
 
 impl PaneScreens {
@@ -63,7 +66,18 @@ impl PaneScreens {
             cached_active_gc: Cell::ZEROED,
             cached_dim: 0,
             cached_active_dim: 0,
+            shell_marks: ShellMarks::default(),
         }
+    }
+
+    /// What the pane's shell last reported through OSC 133.
+    pub fn shell_marks(&self) -> ShellMarks {
+        self.shell_marks
+    }
+
+    /// The OSC 133 marks the pane's input parser updates.
+    pub(crate) fn shell_marks_mut(&mut self) -> &mut ShellMarks {
+        &mut self.shell_marks
     }
 
     /// Returns maintained pane policies even while a writer owns the base-screen slot.
@@ -238,9 +252,9 @@ impl PaneScreens {
 mod tests {
     use std::ptr;
 
-    use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-    use soma_kernel::colour::colour::Colour;
-    use soma_kernel::geometry::Point;
+    use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+    use soma_cell::geometry::Point;
+    use soma_colour::colour::Colour;
 
     use super::PaneScreens;
     use crate::input::parser::input_parser::InputOwner;

@@ -2,7 +2,7 @@ use soma_emulator::pane_screen_store::PaneScreenStore;
 use soma_emulator::pane_screens::PaneScreens;
 use soma_emulator::screen::screen::Screen;
 use soma_emulator::screen_write::writer_screen::WriterScreen;
-use soma_kernel::model_key::PaneKey;
+use soma_id::model_key::PaneKey;
 use soma_mux::mux_state::MuxState;
 
 use super::pane_ui::PaneUi;
@@ -144,8 +144,8 @@ impl<'a> VisibleScreens<'a> {
 
 #[cfg(test)]
 mod tests {
+    use soma_cell::geometry::Point;
     use soma_emulator::screen_write::screen_writer::ScreenWriter;
-    use soma_kernel::geometry::Point;
 
     mod exact_owner {
         use std::cell::RefCell;
@@ -496,7 +496,7 @@ mod tests {
     mod moved {
         use std::panic::{AssertUnwindSafe, catch_unwind};
 
-        use soma_kernel::cell::GRID_DEFAULT_CELL;
+        use soma_cell::cell::GRID_DEFAULT_CELL;
 
         use super::*;
         use crate::test_fixtures::PaneFixture;

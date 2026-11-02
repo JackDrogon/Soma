@@ -10,7 +10,7 @@ use bstr::BString;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use soma_command::parser;
 use soma_command::parser::command_parse_input::CommandParseInput;
-use soma_kernel::error::Message;
+use soma_error::error::Message;
 use soma_language::arg_value::ArgValue;
 use soma_language::catalogue::registration;
 use soma_language::cmd_list::{CmdList, CmdListPrint};

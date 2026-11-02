@@ -34,10 +34,13 @@ pub mod client_session;
 /// Client terminal discovery, lifecycle, capability queries, and state restoration.
 pub mod client_terminal;
 pub mod custom_layout;
+/// Temporary file retained until editor delivery or final storage reclamation.
+pub mod editor_file;
 pub mod event_dispatch;
 pub mod hook_invocations;
 pub(crate) mod input_effects;
-pub(crate) mod job_launch;
+/// Job requests and the environment, shell and home the server resolves for them before fork.
+pub mod job_launch;
 pub mod layout_fix;
 /// Deadline-driven delivery of monitor changes to control clients and hooks.
 pub mod monitor_reports;
@@ -75,8 +78,10 @@ pub mod server_io;
 pub mod server_sessions;
 /// Listening-socket attachment state and permission updates.
 pub mod server_socket;
-/// Role-owned server state for ACLs, socket attachment, and exit requests.
+/// Role-owned server state for ACLs, socket attachment, exit requests, and the server's timers.
 pub mod server_state;
+/// The server's timers: hourly tidy, deferred redraw, and pane resize delays.
+pub mod server_timer;
 /// Session-group membership changes and window-link synchronization.
 pub mod session_groups;
 pub mod session_lifecycle;

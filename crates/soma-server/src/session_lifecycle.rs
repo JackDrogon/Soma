@@ -1,7 +1,7 @@
 //! Session creation and explicit disposal at the deferred-free boundary.
 
 use soma_events::hooks::hook_monitor_state::release_hook_monitor;
-use soma_kernel::model_key::SessionKey;
+use soma_id::model_key::SessionKey;
 use soma_mux::session::sessions::{SessionInit, Sessions};
 use soma_ui::status::view::StatusView;
 

@@ -1,17 +1,17 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use soma_cell::geometry::Point;
 use soma_config::cursor_colour::{CURSOR_COLOUR, CURSOR_STYLE, default_cursor_values};
+use soma_config::option_choices::ModeKeys;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::input::parser::input_parser::InputOwner;
 use soma_emulator::input::parser::input_parser_handle::InputParserHandle;
 use soma_emulator::screen::default_cursor::DefaultCursor;
 use soma_emulator::screen::screen::Screen;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
-use soma_kernel::error::bytes::{ByteWriter, build_bytes};
-use soma_kernel::geometry::Point;
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::option_choices::ModeKeys;
+use soma_error::error::bytes::{ByteWriter, build_bytes};
+use soma_id::model_key::PaneKey;
 use soma_text::c_string::c_string_bytes;
 
 use super::copy_mode_state::{CopyBacking, CopyModeState};
@@ -39,9 +39,9 @@ pub fn window_copy_common_init(context: &ModeCtx<'_>, viewmode: bool) -> Rc<RefC
     // Step 1: allocate independent timers and read the destination's remembered search.
     let ui = context.ui();
     let mux = ui.mux();
-    let deadlines = mux.deadlines();
-    let drag_deadline_order = deadlines.new_deadline_order();
-    let refresh_deadline_order = deadlines.new_deadline_order();
+    let timers = ui.timers();
+    let drag_deadline_order = timers.new_order();
+    let refresh_deadline_order = timers.new_order();
     let (width, height) = mux
         .screens()
         .with_pane(context.pane_key(), |pane| {
@@ -169,10 +169,9 @@ pub fn window_copy_mode_is_current(context: &ModeCtx<'_>) -> bool {
 /// Port of `window_copy_free()`.
 pub(crate) fn window_copy_mode_teardown(context: &mut ModeCtx<'_>) {
     let (_, owner) = context.deadline_owner();
-    let mux = context
+    context
         .ui()
-        .mux();
-    mux.deadlines()
+        .timers()
         .remove_owner(owner);
     let state = context.state::<CopyModeState>();
     let mut state = state.borrow_mut();
@@ -304,9 +303,9 @@ mod tests {
         );
         assert_eq!(cursor, (0, 0));
     }
+    use soma_cell::cell::Cell;
+    use soma_cell::geometry::Point;
     use soma_emulator::screen::screen::Screen;
-    use soma_kernel::cell::Cell;
-    use soma_kernel::geometry::Point;
     use soma_text::utf8::utf8_char::Utf8Char;
 
     use super::super::test_fixtures;

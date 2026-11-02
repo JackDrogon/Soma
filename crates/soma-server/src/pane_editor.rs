@@ -1,11 +1,41 @@
-use rustix::process::Signal;
-use soma_kernel::model_key::PaneKey;
-use soma_mux::window::flags::PaneFlags;
-use soma_mux::window::panes::Panes;
-use soma_process::pane::editor_file::EditorFile;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use soma_id::model_key::PaneKey;
 use soma_ui::pane::editor_completion::EditorContinuation;
 
 use super::server_borrow::ServerBorrow;
+use crate::editor_file::EditorFile;
+use crate::pane_wait;
+
+/// The temporary file of each pane running an editor, kept until delivery or the pane's teardown.
+#[derive(Default)]
+pub struct PaneEditors {
+    files: RefCell<HashMap<PaneKey, Box<EditorFile>>>,
+}
+
+impl PaneEditors {
+    /// Whether `pane`'s editor file still awaits delivery or reclamation.
+    pub fn is_pending(&self, pane: PaneKey) -> bool {
+        self.files
+            .borrow()
+            .contains_key(&pane)
+    }
+
+    /// Installs `pane`'s editor file, returning any replaced owner for cleanup outside this table's borrow.
+    pub fn install(&self, pane: PaneKey, file: Box<EditorFile>) -> Option<Box<EditorFile>> {
+        self.files
+            .borrow_mut()
+            .insert(pane, file)
+    }
+
+    /// Transfers `pane`'s editor file once, for delivery and unlink outside this table's borrow.
+    pub fn take(&self, pane: PaneKey) -> Option<Box<EditorFile>> {
+        self.files
+            .borrow_mut()
+            .remove(&pane)
+    }
+}
 
 /// Owned output and continuation whose file must remain linked through command-side delivery.
 pub struct EditorDelivery {
@@ -21,22 +51,18 @@ pub struct EditorDelivery {
 /// Empty or discarded output releases its owners here; successful business output retains the file until delivery.
 pub fn finish_editor(server: ServerBorrow<'_>, pane: PaneKey) -> Option<EditorDelivery> {
     // Step 1: take both owners before file I/O or a reentrant completion callback.
-    let (file, flags, exit_status) = Panes::new(server.mux()).finish_editor(pane)?;
+    let file = server
+        .state()
+        .pane_editors()
+        .take(pane)?;
     let ui = server.ui();
     let completion = ui
         .with_pane_ui_mut(pane, |ui| ui.take_editor_completion())
         .flatten()
         .expect("editor completion is installed");
 
-    // Step 2: preserve the original wait-status decoding and fixed-length file read.
-    let mut status = 128 + Signal::HUP.as_raw();
-    if flags.contains(PaneFlags::STATUSREADY) {
-        if exit_status & 0x7f == 0 {
-            status = (exit_status & 0xff00) >> 8;
-        } else if ((exit_status & 0x7f) + 1) as i8 as i32 >> 1 > 0 {
-            status = (exit_status & 0x7f) + 128;
-        }
-    }
+    // Step 2: decode the exit status as `spawn_editor_finish()` does, then read the file at its sampled length.
+    let status = pane_wait::exit_status_value(server, pane);
     let continuation = completion
         .borrow_mut()
         .take();
@@ -104,16 +130,13 @@ mod tests {
             )),
             Some(42),
         ));
-        server
-            .mux()
-            .with_pane_process_mut(pane, |record| {
-                assert!(
-                    record
-                        .process_mut()
-                        .install_editor(file)
-                        .is_none()
-                )
-            });
+        assert!(
+            server
+                .state()
+                .pane_editors()
+                .install(pane, file)
+                .is_none()
+        );
         let continuation = EditorContinuation::BufferEdit(BufferEditState {
             mode: Weak::new(),
             name: BString::from("buffer0"),
@@ -127,16 +150,15 @@ mod tests {
         server
             .mux()
             .with_registry_and_pane_process_mut(|registry, processes| {
-                registry
+                let owner = registry
                     .pane_mut(pane)
-                    .unwrap()
-                    .record_exit_status(
-                        processes
-                            .get_mut(pane)
-                            .unwrap()
-                            .process_mut(),
-                        0,
-                    );
+                    .unwrap();
+                let process = processes
+                    .processes_mut()
+                    .get_mut(pane)
+                    .unwrap();
+                process.record_exit_status(0);
+                owner.mark_exit_status_ready();
             });
         path
     }
@@ -151,11 +173,9 @@ mod tests {
         );
         assert!(
             !server
-                .mux()
-                .with_pane_process_mut(pane, |record| record
-                    .process()
-                    .editor_pending())
-                .unwrap()
+                .state()
+                .pane_editors()
+                .is_pending(pane)
         );
         assert!(finish_editor(server, pane).is_none());
     }
@@ -218,11 +238,9 @@ mod tests {
         );
         assert!(
             !server
-                .mux()
-                .with_pane_process_mut(pane, |record| record
-                    .process()
-                    .editor_pending())
-                .unwrap()
+                .state()
+                .pane_editors()
+                .is_pending(pane)
         );
     }
 }

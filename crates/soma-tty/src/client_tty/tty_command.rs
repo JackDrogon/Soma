@@ -1,8 +1,8 @@
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::geometry::{Point, Rect, Size};
+use soma_colour::colour::Colour;
 use soma_emulator::drawing_context::DrawingFacts;
 use soma_emulator::screen_output::{DrawingFlags, ScreenOutputCommand};
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::geometry::{Point, Rect, Size};
 
 use super::tty::TtyFlags;
 use super::tty_output_context::{TtyEffects, TtyOutputContext};

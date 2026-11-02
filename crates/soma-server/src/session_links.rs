@@ -1,10 +1,10 @@
 use soma_config::options::option_owner::OptionOwner;
+use soma_error::error::Result;
 use soma_events::payload::window_notifications::{
     prepare_session_closed, prepare_session_window_changed, prepare_session_window_linked,
     prepare_session_window_unlinked,
 };
-use soma_kernel::error::Result;
-use soma_kernel::model_key::{SessionKey, WinLinkKey, WindowKey};
+use soma_id::model_key::{SessionKey, WinLinkKey, WindowKey};
 use soma_mux::mux_effects as soma_mux_mux_effects;
 use soma_mux::session::session_records::SessionRecords;
 use soma_mux::session::sessions::{Sessions, WindowSelection};
@@ -270,12 +270,12 @@ pub fn renumber_windows(server: ServerBorrow<'_>, session: SessionKey) {
 mod tests {
     use std::fmt::Debug;
 
+    use soma_cell::geometry::Size;
     use soma_config::options::option_def::OptionDef;
+    use soma_error::error::Message;
     use soma_events::payload::notification::Notification;
-    use soma_kernel::error::Message;
-    use soma_kernel::geometry::Size;
-    use soma_kernel::queue_item::QueueItemId;
-    use soma_kernel::target::ResolvedTarget;
+    use soma_id::queue_item::QueueItemId;
+    use soma_id::resolved_target::ResolvedTarget;
     use soma_mux::alerts::{ALERT_RULES, Alerts};
     use soma_mux::mux_borrow::MuxBorrow;
     use soma_mux::mux_effects::MuxEffects;
@@ -819,7 +819,7 @@ mod tests {
             use soma_events::event_registry::SinkKind;
             use soma_events::events::Events;
             use soma_events::payload::notification::Notification;
-            use soma_kernel::target;
+            use soma_id::resolved_target::ResolvedTarget;
 
             use super::add_alerts;
             use crate::event_dispatch::{self, SinkExecutor};
@@ -942,7 +942,7 @@ mod tests {
                     mux.mux()
                         .marked()
                         .snapshot(),
-                    target::ResolvedTarget {
+                    ResolvedTarget {
                         winlink: Some(replacements[1]),
                         ..mark
                     }
@@ -1034,7 +1034,7 @@ mod tests {
     }
 
     mod alerts {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
         use soma_mux::session::sessions::Sessions;
         use soma_mux::window::flags::WinLinkFlags;
 
@@ -1097,11 +1097,11 @@ mod tests {
                 use std::fs::{self, File};
                 use std::os::unix::ffi::OsStrExt;
 
+                use soma_client::client_flags::ClientFlags;
                 use soma_client::client_messages::ClientIdentify;
                 use soma_control::control_clients::ControlClients;
                 use soma_events::events::Events;
                 use soma_events::payload::notification::Notification;
-                use soma_kernel::client_flags::ClientFlags;
                 use soma_mux::session::sessions::WindowSelection;
                 use soma_runtime::witness::descriptor::Descriptor;
                 use soma_test_harness::child_run;

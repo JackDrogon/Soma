@@ -6,31 +6,28 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bstr::BString;
+use soma_cell::geometry::Size;
 use soma_command::args::prepared_command_state::{args_make_commands_prepare, commands, release_prepared};
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::queues::CommandQueues;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DueDeadline;
-use soma_kernel::error::{CommandError, Error, NumberArgument, Result};
-use soma_kernel::geometry::Size;
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::pane_id::PaneId;
+use soma_error::error::{CommandError, Error, NumberArgument, Result};
+use soma_id::model_key::ClientKey;
+use soma_id::pane_id::PaneId;
+use soma_key::key::Key;
 use soma_language::cmd_list::CmdList;
 use soma_mux::window::flags::WindowFlags;
 use soma_queue::prepared_command::PreparedCommand;
 use soma_queue::queue_item_batch::{cmdq_get_command, cmdq_get_error};
-use soma_runtime::deadlines::DeadlineDispatchOrder;
 use soma_server::pane_mode::reset_pane;
 use soma_server::server_actions::ServerActions;
 use soma_server::window_zoom;
+use soma_timer::deadlines::DeadlineDispatchOrder;
 use soma_ui::mode::descriptor::{ModeInitArgs, ModeKeyArgs};
 use soma_ui::mode::id::ModeId;
 use soma_ui::mode::mode_ctx::ModeCtx;
 use soma_ui::mode::modes::Modes;
 use soma_ui::mode::panes::display_panes_mode_state::DisplayPanesModeState;
-use tokio::time::Instant;
+use soma_ui::ui_timer::{UiDue, UiTimer, UiTimerOwner};
 
 use super::list::zoom::zoom_pane;
 
@@ -40,8 +37,8 @@ const DEFAULT_SELECTION_COMMAND: &[u8] = b"select-pane -t \"%%%\"";
 /// Resets only the matching live display-panes entry when its display timer expires.
 /// Port of `window_panes_timer_callback()`; mismatched owner/kind deadlines do nothing.
 /// Reset may run teardown and reenter registry services.
-pub fn window_panes_handle_deadline(command: CommandBorrow<'_>, id: ModeId, due: DueDeadline) {
-    if due.owner != id.deadline_owner() || due.kind != DeadlineKind::DisplayPanes {
+pub fn window_panes_handle_deadline(command: CommandBorrow<'_>, id: ModeId, due: UiDue) {
+    if due.owner != id.deadline_owner() || due.kind != UiTimer::DisplayPanes {
         return;
     }
     Modes::new(command.ui()).with_mode(id, |context| reset_pane(command.server(), context.pane_key()));
@@ -97,9 +94,9 @@ pub(crate) fn window_panes_init(
 
     // Step 2: allocate the screen before command preparation, then record the parsed options.
     let deadline_order = command
-        .mux()
-        .deadlines()
-        .new_deadline_order();
+        .ui()
+        .timers()
+        .new_order();
     let mut data = DisplayPanesModeState::with_screen(
         command.ui(),
         mode_pane,
@@ -143,7 +140,7 @@ fn window_panes_activate(
     context: &mut ModeCtx<'_>,
     zoomed: Option<bool>,
     delay: u32,
-    deadline_owner: DeadlineOwner,
+    deadline_owner: UiTimerOwner,
     deadline_order: DeadlineDispatchOrder,
 ) {
     if zoomed == Some(false) {
@@ -151,15 +148,15 @@ fn window_panes_activate(
         zoom_pane(command, context.pane_key(), context.window_key());
     }
     if delay != 0 {
-        command
-            .mux()
-            .deadlines()
-            .arm(
-                deadline_owner,
-                DeadlineKind::DisplayPanes,
-                deadline_order,
-                Instant::now() + Duration::from_millis(u64::from(delay)),
-            );
+        let timers = command
+            .ui()
+            .timers();
+        timers.arm(
+            deadline_owner,
+            UiTimer::DisplayPanes,
+            deadline_order,
+            timers.now() + Duration::from_millis(u64::from(delay)),
+        );
     }
     DisplayPanesModeState::draw_screen(context);
 }
@@ -295,8 +292,8 @@ mod tests {
 
     use soma_command::parser;
     use soma_command::queue::queues::cmdq_next;
-    use soma_kernel::model_key::PaneKey;
-    use soma_kernel::target::ResolvedTarget;
+    use soma_id::model_key::PaneKey;
+    use soma_id::resolved_target::ResolvedTarget;
     use soma_queue::queue_item_batch::cmdq_get_command;
     use soma_server::pane_mode;
     use soma_test_harness::local_runtime::run_local as run_role;
@@ -437,9 +434,9 @@ mod tests {
         use bstr::BString;
         use soma_command::queue::cmd_ctx::CmdCtx;
         use soma_command::queue::executor::{CmdResult, Executor};
-        use soma_kernel::model_key::ClientKey;
-        use soma_kernel::pane_id::PaneId;
-        use soma_kernel::queue_item::QueueFlow;
+        use soma_id::model_key::ClientKey;
+        use soma_id::pane_id::PaneId;
+        use soma_id::queue_item::QueueFlow;
         use soma_language::command::Command;
         use soma_language::command_id::CommandId;
 

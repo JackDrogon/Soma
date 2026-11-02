@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use soma_kernel::key::key::Key;
-use soma_kernel::mouse::MouseEvent;
+use soma_key::key::Key;
+use soma_key::mouse::MouseEvent;
 
 /// Decoded terminal input whose bytes outlive the terminal borrow, before client routing.
 pub struct TerminalKeyInput {
@@ -36,8 +36,8 @@ impl TerminalKeyInput {
 pub mod test_hooks {
     use std::rc::Rc;
 
-    use soma_kernel::key::key::Key;
-    use soma_kernel::mouse::MouseEvent;
+    use soma_key::key::Key;
+    use soma_key::mouse::MouseEvent;
 
     use super::TerminalKeyInput;
 

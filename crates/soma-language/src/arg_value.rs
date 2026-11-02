@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use bstr::BStr;
-use soma_kernel::error::{CommandError, Result};
+use soma_error::error::{CommandError, Result};
 
 use super::arg_string::ArgString;
 use super::argument_parse_spec::ArgumentParseKind;
@@ -61,7 +61,7 @@ impl ArgValue {
     #[inline(never)]
     pub(super) fn parsed_as(self, kind: ArgumentParseKind, number: usize) -> Result<Self> {
         match kind {
-            ArgumentParseKind::ARGS_PARSE_INVALID => soma_platform::fatalx!("unexpected argument type"),
+            ArgumentParseKind::ARGS_PARSE_INVALID => soma_log::fatalx!("unexpected argument type"),
             ArgumentParseKind::ARGS_PARSE_STRING if !matches!(self, Self::String(_)) => {
                 Err(CommandError::ArgumentsStringRequired {
                     position: number,
@@ -98,7 +98,7 @@ impl<T: AsRef<[u8]> + ?Sized> From<&T> for ArgValue {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::error::Message;
+    use soma_error::error::Message;
 
     use super::{ArgString, ArgValue, ArgumentParseKind, BStr, CmdList, Rc};
     use crate::test_fixtures::{LanguageFixture, parse_command};

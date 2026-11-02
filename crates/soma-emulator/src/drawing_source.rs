@@ -1,7 +1,7 @@
-use soma_kernel::cell::Cell;
+use soma_cell::cell::Cell;
+use soma_grid::hyperlinks::Hyperlinks;
+use soma_grid::line::LineFlags;
 
-use crate::grid::line::LineFlags;
-use crate::hyperlinks::Hyperlinks;
 use crate::screen::screen::Screen;
 use crate::screen_output::ScreenAppearance;
 

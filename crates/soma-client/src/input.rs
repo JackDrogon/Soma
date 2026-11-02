@@ -4,17 +4,17 @@
 use std::collections::VecDeque;
 
 use jiff::{SignedDuration, Timestamp};
+use soma_cell::geometry::Point;
 use soma_config::key_bindings::key_table_ref::KeyTableRef;
 use soma_emulator::input::parser::input_request::InputRequestId;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::geometry::Point;
-use soma_kernel::key::key::{Key, MouseLocation};
-use soma_kernel::model_key::WindowKey;
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::pane_id::PaneId;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_runtime::deadlines::DeadlineDispatchOrder;
+use soma_id::model_key::WindowKey;
+use soma_id::pane_id::PaneId;
+use soma_key::key::{Key, MouseLocation};
+use soma_key::mouse::MouseEvent;
+use soma_log::log_bytes::LogBytes;
+use soma_timer::deadlines::DeadlineDispatchOrder;
 
+use crate::client_flags::ClientFlags;
 use crate::client_keys::ClientKeys;
 
 const PASTE_TIME_LIMIT_SECONDS: i64 = 5;
@@ -40,12 +40,12 @@ impl ClientPaste {
         if key.base() == Key::PASTE_START {
             flags.insert(ClientFlags::BRACKET_PASTING);
             self.since = now;
-            soma_platform::log_debug!("{}: bracket paste on", LogBytes::new(name));
+            soma_log::log_debug!("{}: bracket paste on", LogBytes::new(name));
             return false;
         }
         if key.base() == Key::PASTE_END {
             flags.remove(ClientFlags::BRACKET_PASTING);
-            soma_platform::log_debug!("{}: bracket paste off", LogBytes::new(name));
+            soma_log::log_debug!("{}: bracket paste off", LogBytes::new(name));
             return false;
         }
         flags.intersects(ClientFlags::BRACKET_PASTING)
@@ -86,12 +86,12 @@ impl ClientPaste {
             }
             flags.insert(ClientFlags::ASSUME_PASTING);
             self.since = now;
-            soma_platform::log_debug!("{}: assume paste on", LogBytes::new(name));
+            soma_log::log_debug!("{}: assume paste on", LogBytes::new(name));
             return false;
         }
         if flags.intersects(ClientFlags::ASSUME_PASTING) {
             flags.remove(ClientFlags::ASSUME_PASTING);
-            soma_platform::log_debug!("{}: assume paste off", LogBytes::new(name));
+            soma_log::log_debug!("{}: assume paste off", LogBytes::new(name));
         }
         false
     }
@@ -404,14 +404,14 @@ mod tests {
     }
 
     use jiff::Timestamp;
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::geometry::Point;
-    use soma_kernel::key::key::{Key, MouseLocation};
-    use soma_kernel::model_key::WindowKey;
-    use soma_kernel::mouse::MouseEvent;
-    use soma_runtime::deadlines::DeadlineDispatchOrder;
+    use soma_cell::geometry::Point;
+    use soma_id::model_key::WindowKey;
+    use soma_key::key::{Key, MouseLocation};
+    use soma_key::mouse::MouseEvent;
+    use soma_timer::deadlines::DeadlineDispatchOrder;
 
     use super::Input;
+    use crate::client_flags::ClientFlags;
 
     #[test]
     fn new_matches_empty_input_defaults() {
@@ -498,7 +498,7 @@ mod tests {
 
     #[test]
     fn clicks_match_only_the_recorded_button_region_and_pane() {
-        use soma_kernel::pane_id;
+        use soma_id::pane_id;
         let mut input = Input::new();
         let order = DeadlineDispatchOrder::new(2).unwrap();
         input.set_click_deadline_order(order);

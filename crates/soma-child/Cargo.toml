@@ -1,0 +1,31 @@
+[package]
+name = "soma-child"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Unit tests run in this crate's own lib target (docs/test-placement-design.md).
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[features]
+usdt-probes = ["dep:soma-runtime", "soma-runtime/usdt-probes"]
+
+[dependencies]
+soma-environ.workspace = true
+soma-error.workspace = true
+soma-log.workspace = true
+soma-platform.workspace = true
+soma-runtime = { workspace = true, optional = true }
+soma-text.workspace = true
+nix.workspace = true
+rustix.workspace = true
+
+[dev-dependencies]
+soma-runtime.workspace = true
+soma-test-harness.workspace = true
+
+[lints]
+workspace = true

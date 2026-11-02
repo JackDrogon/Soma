@@ -7,9 +7,9 @@ use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::queue::queues::CommandQueues;
 use soma_config::key_bindings;
-use soma_kernel::error::{Error, KernelError};
-use soma_kernel::key::key::Key;
-use soma_kernel::queue_item::QueueFlow;
+use soma_error::error::{Error, ValueError};
+use soma_id::queue_item::QueueFlow;
+use soma_key::key::Key;
 use soma_language::arg_value::ArgValue;
 use soma_language::cmd_list::CmdList;
 use soma_language::command::Command;
@@ -18,8 +18,8 @@ pub(crate) const CMD_BIND_KEY_EXEC: CmdExec = cmd_bind_key_exec;
 /// Compiles built-in scripts in override order, then queues the post-execution defaults snapshot.
 /// Invalid built-in scripts retain the startup fatal diagnostic.
 pub fn key_bindings_init(command: CommandBorrow<'_>) {
-    use soma_kernel::error::Message;
-    use soma_platform::log::log_bytes::LogBytes;
+    use soma_error::error::Message;
+    use soma_log::log_bytes::LogBytes;
 
     let queues = CommandQueues::new(command);
     // Step 1: compile and queue each script before admitting the next one.
@@ -27,8 +27,8 @@ pub fn key_bindings_init(command: CommandBorrow<'_>) {
         let list = match parser::entry::parse(command, binding.as_bytes(), None) {
             Ok(list) => list,
             Err(error) => {
-                soma_platform::log_debug!("{}", LogBytes::new(&error.message()));
-                soma_platform::fatalx!("bad default key: {}", LogBytes::new(binding.as_bytes()));
+                soma_log::log_debug!("{}", LogBytes::new(&error.message()));
+                soma_log::fatalx!("bad default key: {}", LogBytes::new(binding.as_bytes()));
             }
         };
         queues.queue_default_binding(list);
@@ -58,7 +58,7 @@ fn cmd_bind_key_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
     )
     .unwrap_or(Key::UNKNOWN);
     if key == Key::NONE || key == Key::UNKNOWN {
-        let error = Error::from(KernelError::KeyUnknown {
+        let error = Error::from(ValueError::KeyUnknown {
             name: BString::from(key_name),
         });
         ctx.report(&error);

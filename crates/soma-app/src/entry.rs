@@ -10,24 +10,26 @@ use std::{env, process as std_process, result};
 
 use bstr::{BString, ByteSlice};
 use rustix::process;
+use soma_client::client_flags::ClientFlags;
 use soma_command::parser;
+use soma_config::option_choices::ModeKeys;
 use soma_config::options::schema::OptionScope;
 use soma_config::options::table::OPTIONS_TABLE;
+use soma_environ::environment::Environment;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_error::error::{Message, Result, ServerError};
 use soma_handlers::table;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::error::{Message, Result, ServerError};
-use soma_kernel::option_choices::ModeKeys;
-use soma_kernel::version::getversion;
-use soma_platform::bytes::built_bytes;
+use soma_log::log_bytes::LogBytes;
+use soma_log::logger::log_add_level;
 use soma_platform::get_opt::GetOpt;
-use soma_platform::log::logger::log_add_level;
+use soma_platform::os_error::error_text;
 use soma_platform::process_name::getprogname;
-use soma_platform::shell::{basename, expand_paths, get_shell};
+use soma_platform::shell::{basename, get_shell};
 use soma_platform::stdio::{write_stderr, write_stdout};
 use soma_server::event_dispatch;
 use soma_time::time_locale::TimeLocale;
 use soma_tty::features::{TerminalFeatures, tty_parse_features};
+use soma_version::version::getversion;
 
 use crate::core::CoreState;
 use crate::core_owner::CoreOwner;
@@ -152,6 +154,77 @@ fn print_usage(status: i32) {
 struct SocketPathSelection {
     path: BString,
     is_default: bool,
+}
+
+/// Port of `expand_path()`: expands only a leading `~/` or `$NAME` prefix up to the first slash.
+/// Missing home or variable yields `None`; cleared variables become `(null)`, and other bytes stay literal.
+fn expand_path(path: &[u8], home: Option<&[u8]>, environment: &Environment) -> Option<BString> {
+    if let Some(suffix) = path.strip_prefix(b"~/") {
+        let mut expanded = home?.to_vec();
+        expanded.push(b'/');
+        expanded.extend_from_slice(suffix);
+        return Some(expanded.into());
+    }
+    if path.first() != Some(&b'$') {
+        return Some(path.into());
+    }
+
+    let slash = match path.find_byte(b'/') {
+        Some(slash) => slash,
+        None => path.len(),
+    };
+    let value = environment.find(&path[1..slash])?;
+    let mut expanded = match value.value() {
+        Some(value) => value.to_vec(),
+        None => b"(null)".to_vec(),
+    };
+    expanded.extend_from_slice(&path[slash..]);
+    Some(expanded.into())
+}
+
+/// Port of `expand_paths()`: expands a colon-separated list and keeps the first occurrence of each path.
+/// Optional canonicalization performs filesystem I/O; failed expansions, resolution errors and duplicates
+/// are debug-logged and skipped while surviving raw-byte paths retain input order.
+fn expand_paths(
+    list: &[u8],
+    home: Option<&[u8]>,
+    environment: &Environment,
+    canonicalize: bool,
+) -> Vec<BString> {
+    let mut paths = Vec::new();
+    for candidate in list.split(|byte| *byte == b':') {
+        let Some(expanded) = expand_path(candidate, home, environment) else {
+            soma_log::log_debug!("expand_paths: invalid path: {}", LogBytes::new(candidate));
+            continue;
+        };
+        let path = if canonicalize {
+            let path = Path::new(OsStr::from_bytes(&expanded));
+            let resolved = match fs::canonicalize(path) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    soma_log::log_debug!(
+                        "expand_paths: realpath(\"{}\") failed: {}",
+                        LogBytes::new(&expanded),
+                        error_text(&error)
+                    );
+                    continue;
+                }
+            };
+            BString::from(
+                resolved
+                    .into_os_string()
+                    .into_vec(),
+            )
+        } else {
+            expanded
+        };
+        if paths.contains(&path) {
+            soma_log::log_debug!("expand_paths: duplicate path: {}", LogBytes::new(&path));
+        } else {
+            paths.push(path);
+        }
+    }
+    paths
 }
 
 /// Port of `make_label()`: validates and resolves the first nonempty socket base, then appends a label or `default`.
@@ -572,7 +645,7 @@ mod tests {
 
     mod startup_options {
         use bstr::BString;
-        use soma_kernel::client_flags::ClientFlags;
+        use soma_client::client_flags::ClientFlags;
 
         use super::StartupOptions;
 

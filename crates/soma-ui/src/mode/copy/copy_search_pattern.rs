@@ -1,7 +1,7 @@
 use std::ops;
 
-use soma_emulator::grid::grid::Grid;
-use soma_platform::posix_regex::PosixRegex;
+use soma_grid::grid::Grid;
+use soma_text::posix_regex::PosixRegex;
 
 use super::grid_text::GridText;
 
@@ -118,7 +118,7 @@ impl<'a> CopySearchPattern<'a> {
 
 #[cfg(test)]
 mod tests {
-    use soma_emulator::grid::line::LineFlags;
+    use soma_grid::line::LineFlags;
 
     use super::super::test_fixtures::text_grid;
     use super::CopySearchPattern;

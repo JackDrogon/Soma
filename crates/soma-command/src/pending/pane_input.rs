@@ -3,13 +3,13 @@ use std::io;
 use std::rc::Rc;
 
 use soma_client::client_borrow::ClientBorrow;
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_view::ClientView;
 use soma_client::file::client_file::ClientFileEvent;
 use soma_client::file::client_files::ClientFiles;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{MuxError, Result};
-use soma_kernel::model_key::{ClientFileKey, ClientKey, PaneKey};
-use soma_kernel::queue_item::QueueItemId;
+use soma_error::error::{MuxError, Result};
+use soma_id::model_key::{ClientFileKey, ClientKey, PaneKey};
+use soma_id::queue_item::QueueItemId;
 use soma_mux::window::flags::PaneFlags;
 use soma_server::pane_input;
 
@@ -186,9 +186,9 @@ pub(crate) fn on_file_input(
 
 #[cfg(test)]
 mod tests {
+    use soma_cell::geometry::Size;
     use soma_client::exit_reply::ExitReply;
-    use soma_kernel::error::Message;
-    use soma_kernel::geometry::Size;
+    use soma_error::error::Message;
     use soma_mux::window::panes::Panes;
 
     use super::*;

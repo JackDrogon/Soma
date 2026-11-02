@@ -1,11 +1,11 @@
 use std::borrow::Cow;
 
 use bstr::BString;
-use soma_format::draw::width::format_width;
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::style::{Align, Style};
 use soma_format::format_tree::FormatTree;
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::style::{Align, Style};
-use soma_kernel::target::ResolvedTarget;
+use soma_format::width::format_width;
+use soma_id::resolved_target::ResolvedTarget;
 use soma_text::width::width_table::WidthTable;
 
 use super::prompt_flags::PromptFlags;

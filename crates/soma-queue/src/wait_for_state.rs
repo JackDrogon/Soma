@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use bstr::BString;
 use smallvec::SmallVec;
-use soma_kernel::error::{CommandError, Error, Result};
-use soma_kernel::model_key::EventSinkKey;
-use soma_kernel::queue_item::{QueueFlow, QueueItemId};
-use soma_platform::log::log_bytes::LogBytes;
+use soma_error::error::{CommandError, Error, Result};
+use soma_id::model_key::EventSinkKey;
+use soma_id::queue_item::{QueueFlow, QueueItemId};
+use soma_log::log_bytes::LogBytes;
 
 /// Named wait/lock state corresponding to `struct wait_channel` in `cmd-wait-for.c`.
 /// Ordinary waiters and contending lockers are independent FIFOs; `woken` retains a pending signal
@@ -104,7 +104,7 @@ impl WaitForState {
                     });
                 }
                 if channel.is_empty() {
-                    soma_platform::log_debug!("remove empty wait channel {}", LogBytes::new(name));
+                    soma_log::log_debug!("remove empty wait channel {}", LogBytes::new(name));
                     return false;
                 }
                 true
@@ -234,11 +234,11 @@ impl WaitForState {
                 .is_empty()
                 && !channel.woken
             {
-                soma_platform::log_debug!("signal wait channel {}, no waiters", LogBytes::new(name));
+                soma_log::log_debug!("signal wait channel {}, no waiters", LogBytes::new(name));
                 channel.woken = true;
                 return None;
             }
-            soma_platform::log_debug!("signal wait channel {}, with waiters", LogBytes::new(name));
+            soma_log::log_debug!("signal wait channel {}, with waiters", LogBytes::new(name));
             // Keep the channel's FIFO allocation for its next set of waiters.
             Some(
                 channel
@@ -322,7 +322,7 @@ impl WaitForState {
         {
             return update(channel);
         }
-        soma_platform::log_debug!("add wait channel {}", LogBytes::new(name));
+        soma_log::log_debug!("add wait channel {}", LogBytes::new(name));
         update(
             self.channels
                 .entry(BString::from(name))
@@ -347,7 +347,7 @@ impl WaitForState {
         {
             return;
         }
-        soma_platform::log_debug!("remove wait channel {}", LogBytes::new(name));
+        soma_log::log_debug!("remove wait channel {}", LogBytes::new(name));
         self.channels
             .remove::<[u8]>(name);
     }
@@ -364,7 +364,7 @@ impl WaitForState {
         if !channel.is_empty() {
             return;
         }
-        soma_platform::log_debug!("remove empty wait channel {}", LogBytes::new(name));
+        soma_log::log_debug!("remove empty wait channel {}", LogBytes::new(name));
         self.channels
             .remove::<[u8]>(name);
     }
@@ -372,7 +372,7 @@ impl WaitForState {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::error::Message;
+    use soma_error::error::Message;
 
     use super::*;
     use crate::test_fixtures::item_ids;

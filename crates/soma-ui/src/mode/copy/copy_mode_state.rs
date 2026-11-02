@@ -2,10 +2,11 @@ use std::rc::Rc;
 use std::{mem, ops};
 
 use bstr::BString;
+use soma_cell::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
+use soma_cell::geometry::Point;
+use soma_colour::colour::Colour;
+use soma_config::option_choices::ModeKeys;
 use soma_emulator::drawing_context::DrawingContext;
-use soma_emulator::grid::grid::{Grid, GridFlags};
-use soma_emulator::grid::grid_reader::GridReader;
-use soma_emulator::grid::line::LineFlags;
 use soma_emulator::input::parser::input_parser_handle::InputParserHandle;
 use soma_emulator::input::parser::pane::input_parse_screen;
 use soma_emulator::input_borrow::InputBorrow;
@@ -15,13 +16,12 @@ use soma_emulator::screen_resources::ScreenResources;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
 use soma_emulator::screen_write::target::WriterTarget;
 use soma_format::format_lookup::format_grid_word;
-use soma_kernel::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::geometry::Point;
-use soma_kernel::option_choices::ModeKeys;
+use soma_grid::grid::{Grid, GridFlags};
+use soma_grid::grid_reader::GridReader;
+use soma_grid::line::LineFlags;
 use soma_mux::options::option_view::OptionView;
-use soma_runtime::deadlines::DeadlineDispatchOrder;
 use soma_text::utf8::utf8_char::Utf8Char;
+use soma_timer::deadlines::DeadlineDispatchOrder;
 
 use super::copy_cursor::{CopyCursor, CopyCursorMove, CopyCursorUpdate, CopyMotion, CopyVerticalMove};
 use super::copy_jump::CopyJump;
@@ -1938,7 +1938,7 @@ impl CopyModeState {
             2 => CopyLineNumberMode::Absolute,
             3 => CopyLineNumberMode::Relative,
             4 => CopyLineNumberMode::Hybrid,
-            _ => soma_platform::fatalx!("bad line number mode"),
+            _ => soma_log::fatalx!("bad line number mode"),
         }
     }
 
@@ -2474,7 +2474,7 @@ pub mod test_hooks {
 #[cfg(test)]
 mod tests {
     mod bracket_matching {
-        use soma_emulator::grid::line::LineFlags;
+        use soma_grid::line::LineFlags;
 
         use super::super::{Cell, MatchingBracketMove, ModeKeys, Point, Utf8Char};
         use crate::mode::copy::test_fixtures;
@@ -2662,8 +2662,8 @@ mod tests {
     mod copy_jump_state {
         use std::ptr;
 
-        use soma_emulator::grid::line::LineFlags;
-        use soma_kernel::cell::Cell;
+        use soma_cell::cell::Cell;
+        use soma_grid::line::LineFlags;
 
         use super::super::{CopyJump, CopyModeState, CopySearchOrJump, Point, Utf8Char};
         use crate::mode::copy::test_fixtures;
@@ -3725,12 +3725,11 @@ mod tests {
         fn mode_initialization_keeps_display_orders_and_search_sentinels() {
             // Given
             let (core, fixture) = test_fixtures::copy_state(8, 4);
-            let deadlines = core
+            let timers = core
                 .borrow()
-                .mux()
-                .deadlines();
-            let drag_order = deadlines.new_deadline_order();
-            let refresh_order = deadlines.new_deadline_order();
+                .timers();
+            let drag_order = timers.new_order();
+            let refresh_order = timers.new_order();
 
             // When
             let state = CopyModeState::new(

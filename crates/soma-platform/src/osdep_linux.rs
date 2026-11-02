@@ -9,7 +9,6 @@ use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io as rustix_io;
 use rustix::termios::{Winsize, tcgetpgrp, tcgetsid, tcsetwinsize};
 use rustix::time::{ClockId, DynamicClockId, clock_gettime_dynamic};
-use soma_kernel::geometry::Size;
 
 // Keep the fixed Linux baseline's path-byte limit when reading process directories.
 const PATH_MAX: usize = 4096;
@@ -68,14 +67,15 @@ pub fn osdep_get_cwd(fd: Option<BorrowedFd<'_>>) -> Option<BString> {
 
 /// Applies the kernel's 16-bit size representation, including tmux's truncated pixel products.
 /// Updates the borrowed terminal descriptor's window size and propagates the OS error on failure.
-pub fn set_terminal_size(fd: BorrowedFd<'_>, size: Size, pixels: Size) -> io::Result<()> {
-    let columns = size.width as u16;
-    let rows = size.height as u16;
+/// `cells` is `(columns, rows)`; `cell_pixels` is one cell's `(width, height)` in pixels.
+pub fn set_terminal_size(fd: BorrowedFd<'_>, cells: (u32, u32), cell_pixels: (u32, u32)) -> io::Result<()> {
+    let columns = cells.0 as u16;
+    let rows = cells.1 as u16;
     let size = Winsize {
         ws_row: rows,
         ws_col: columns,
-        ws_xpixel: (u64::from(pixels.width) * u64::from(columns)) as u16,
-        ws_ypixel: (u64::from(pixels.height) * u64::from(rows)) as u16,
+        ws_xpixel: (u64::from(cell_pixels.0) * u64::from(columns)) as u16,
+        ws_ypixel: (u64::from(cell_pixels.1) * u64::from(rows)) as u16,
     };
     tcsetwinsize(fd, size).map_err(io::Error::from)
 }
@@ -326,46 +326,19 @@ mod tests {
                 .expect("sizing PTY")
                 .into_parts();
             let cases = [
-                (
-                    Size {
-                        width: 120,
-                        height: 40,
-                    },
-                    Size {
-                        width: 9,
-                        height: 18,
-                    },
-                    (120, 40, 1080, 720),
-                ),
-                (
-                    Size::default(),
-                    Size {
-                        width: 9,
-                        height: 18,
-                    },
-                    (0, 0, 0, 0),
-                ),
-                (
-                    Size {
-                        width: 65537,
-                        height: 65538,
-                    },
-                    Size {
-                        width: 65537,
-                        height: 32769,
-                    },
-                    (1, 2, 1, 2),
-                ),
+                ((120, 40), (9, 18), (120, 40, 1080, 720)),
+                ((0, 0), (9, 18), (0, 0, 0, 0)),
+                ((65537, 65538), (65537, 32769), (1, 2, 1, 2)),
             ];
-            for (size, pixels, expected) in cases {
+            for (cells, cell_pixels, expected) in cases {
                 // When
-                set_terminal_size(master.as_fd(), size, pixels).expect("set PTY size");
+                set_terminal_size(master.as_fd(), cells, cell_pixels).expect("set PTY size");
                 let actual = termios::tcgetwinsize(slave.as_fd()).expect("read PTY size");
                 // Then
                 assert_eq!(
                     (actual.ws_col, actual.ws_row, actual.ws_xpixel, actual.ws_ypixel),
                     expected,
-                    "size={size:?}, pixels={pixels:?}"
+                    "cells={cells:?}, cell_pixels={cell_pixels:?}"
                 );
             }
         }
@@ -377,7 +350,7 @@ mod tests {
             // Given
             let file = File::open("/dev/null").expect("non-terminal descriptor");
             // When / Then
-            let error = set_terminal_size(file.as_fd(), Size::default(), Size::default()).unwrap_err();
+            let error = set_terminal_size(file.as_fd(), (0, 0), (0, 0)).unwrap_err();
             assert_eq!(error.raw_os_error(), Some(io::Errno::NOTTY.raw_os_error()));
         }
     }

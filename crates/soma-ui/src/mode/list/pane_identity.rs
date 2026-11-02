@@ -1,4 +1,4 @@
-use soma_kernel::model_key::PaneKey;
+use soma_id::model_key::PaneKey;
 use soma_mux::window::pane::Pane;
 
 /// Non-owning registry identity of the pane hosting a mode tree.

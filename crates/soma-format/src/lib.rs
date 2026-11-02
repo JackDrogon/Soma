@@ -1,10 +1,9 @@
-//! `#{...}` format expansion, styled drawing and width trimming.
+//! `#{...}` format expansion and width trimming. Drawing `#[...]` styles onto a screen is in `soma-ui`.
 //!
 //! This crate's own `time` module shares its name with `soma_time`, which is therefore named by its crate name.
 
 #![feature(gethostname)]
 
-pub mod draw;
 /// Byte-oriented fuzzy query scoring and styled-text highlight placement.
 pub mod fuzzy;
 /// POSIX-compatible regular-expression matching and format substitutions.
@@ -43,6 +42,8 @@ pub mod style_options;
 pub mod syntax;
 mod time;
 mod value;
+/// Display widths of styled format text and trimming that keeps `#[...]` markers intact.
+pub mod width;
 
 /// Shared format fixtures and named access to private steps for dependent-crate tests.
 #[cfg(test)]

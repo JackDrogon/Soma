@@ -5,36 +5,33 @@ use std::{array, mem};
 
 use bstr::{BStr, BString};
 use jiff::Timestamp;
+use soma_cell::attributes::CellAttributes;
+use soma_cell::geometry::{Point, Size};
+use soma_cell::style::StyleRange;
+use soma_cell::style_line::StyleLine;
+use soma_colour::colour::{Colour, ColourEscapeFacts, ThemeColour};
+use soma_colour::theme::ClientTheme;
 use soma_config::key_bindings::key_binding::KeyBinding;
 use soma_config::key_bindings::key_table_ref::KeyTableRef;
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DeadlineState;
 use soma_emulator::drawing_context::DrawingContext;
 use soma_emulator::input::parser::input_request::InputRequestId;
-use soma_emulator::screen_output::ScreenOutputCommand;
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::colour::colour::{Colour, ColourEscapeFacts, ThemeColour};
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::geometry::{Point, Size};
-use soma_kernel::log_key::LogKey;
-use soma_kernel::model_key::{ClientKey, SessionKey, WindowKey};
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::pane_id::PaneId;
-use soma_kernel::root_id::RootId;
-use soma_kernel::style::StyleRange;
-use soma_kernel::style_line::StyleLine;
-use soma_kernel::theme::ClientTheme;
+use soma_emulator::screen_output::{DrawingFlags, ScreenOutputCommand};
+use soma_environ::environment::Environment;
+use soma_id::log_key::LogKey;
+use soma_id::model_key::{ClientKey, SessionKey, WindowKey};
+use soma_id::pane_id::PaneId;
+use soma_id::root_id::RootId;
+use soma_key::mouse::MouseEvent;
+use soma_log::log_bytes::LogBytes;
+use soma_mux::model_registry::ModelRegistry;
 use soma_mux::options::option_view::OptionView;
 use soma_mux::session::session::Session;
-use soma_platform::log::log_bytes::LogBytes;
 use soma_platform::shell::checkshell;
-use soma_runtime::deadlines::DeadlineDispatchOrder;
 use soma_runtime::witness::descriptor::Descriptor;
 use soma_text::c_string::c_string_bytes;
 use soma_text::number::scan_unsigned_prefix;
+use soma_timer::deadlines::DeadlineDispatchOrder;
 use soma_tmux_transport::peer_sender::PeerSender;
 use soma_tmux_transport::peers::PeerId;
 use soma_tty::client_terminal::ClientTerminal;
@@ -47,10 +44,12 @@ use soma_tty::features::TerminalFeatures;
 use soma_tty::keys::key_trie::tty_keys_build;
 use soma_tty::term::{TermFlags, TtyCode};
 use soma_tty::tty_state::TtyState;
-use tokio::time::Instant;
+use soma_tty::tty_timer::TtyTimers;
 
 use super::client_borrow::ClientBorrow;
+use crate::client_flags::ClientFlags;
 use crate::client_state::ClientState;
+use crate::client_timer::{ClientTimer, ClientTimers};
 
 /// stdin and stdout as identification handed them over.
 ///
@@ -507,7 +506,7 @@ impl Client {
     pub(super) fn identify_name(&mut self, terminal_name: Option<BString>) {
         self.peer_identity
             .identify_name(terminal_name);
-        soma_platform::log_debug!("client {} name is {}", LogKey::new(self.key()), LogBytes::new(self.name()));
+        soma_log::log_debug!("client {} name is {}", LogKey::new(self.key()), LogBytes::new(self.name()));
     }
 
     /// Borrows the identified terminal path, or empty bytes when none was
@@ -635,26 +634,18 @@ impl Client {
     ///
     /// # Panics
     /// Panics if registration has not supplied the client key or exit order, or deadline storage is borrowed.
-    pub fn start_exit_timer(&self, deadlines: &DeadlineState) {
+    pub fn start_exit_timer(&self, timers: ClientTimers<'_>) {
         let key = self
             .model_key
             .expect("client missing model key");
-        let owner = DeadlineOwner::Client(key);
-        let records = deadlines.records();
-        if records
-            .borrow()
-            .is_armed(owner, DeadlineKind::ClientExit)
-        {
+        if timers.is_armed(key, ClientTimer::Exit) {
             return;
         }
         let order = self
             .peer_identity
             .exit_deadline_order()
             .expect("client missing exit deadline order");
-        let at = Instant::now() + Duration::from_secs(10);
-        records
-            .borrow_mut()
-            .register(owner, DeadlineKind::ClientExit, order, at);
+        timers.arm(key, ClientTimer::Exit, order, timers.now() + Duration::from_secs(10));
     }
 
     /// Releases the client's counted key-table reference at client teardown.
@@ -786,7 +777,7 @@ impl Client {
                 let user_keys = globals
                     .global_options()
                     .borrow()
-                    .array_items(b"user-keys");
+                    .array_indexed_values(b"user-keys");
                 tty_keys_build(core.characters(), user_keys, client.tty_mut());
             }
         });
@@ -841,7 +832,8 @@ impl Client {
         features::tty_feature_present(
             self.tty()
                 .term(),
-            self.flags(),
+            self.flags
+                .contains(ClientFlags::UTF8),
             name,
         )
     }
@@ -1150,6 +1142,41 @@ impl Client {
     /// Snapshot of protocol, lifecycle and redraw bits, including unknown retained wire bits; not just user flags.
     pub fn flags(&self) -> ClientFlags {
         self.flags
+    }
+
+    /// Tests whether an attached, initialized and unsuspended client can receive incremental output.
+    /// `INVISIBLE_PANES` bypasses redraw/freeze suppression, but not session or terminal readiness.
+    pub fn ready_for_output(&self, context: &DrawingContext, registry: &ModelRegistry) -> bool {
+        let tty = self.tty();
+        if self
+            .session
+            .is_none_or(|session| {
+                registry
+                    .session(session)
+                    .is_none()
+            })
+            || !tty.has_term()
+        {
+            return false;
+        }
+        if self
+            .flags
+            .intersects(ClientFlags::SUSPENDED)
+        {
+            return false;
+        }
+        if context
+            .flags()
+            .contains(DrawingFlags::INVISIBLE_PANES)
+        {
+            return true;
+        }
+        !self
+            .flags
+            .intersects(ClientFlags::REDRAW_WINDOW)
+            && !tty
+                .flags()
+                .contains(TtyFlags::FREEZE)
     }
 
     /// Port of `server_client_get_flags()`: renders only user-visible flags in fixed order, without a trailing comma.
@@ -1521,22 +1548,22 @@ impl Client {
 pub struct ClientOutput<'a> {
     clients: &'a ClientState,
     tty: &'a TtyState,
-    deadlines: &'a DeadlineState,
+    tty_timers: TtyTimers<'a>,
     options: OptionView<'a>,
 }
 
 impl<'a> ClientOutput<'a> {
-    /// Combines output stores and the global option view without sampling their values.
+    /// Combines output stores, the role's terminal timers and the global option view without sampling them.
     pub(crate) fn new(
         clients: &'a ClientState,
         tty: &'a TtyState,
-        deadlines: &'a DeadlineState,
+        tty_timers: TtyTimers<'a>,
         options: OptionView<'a>,
     ) -> Self {
         Self {
             clients,
             tty,
-            deadlines,
+            tty_timers,
             options,
         }
     }
@@ -1605,7 +1632,9 @@ impl<'a> ClientOutput<'a> {
             let client = clients
                 .client_mut(key)
                 .expect("TTY client is not registered");
-            let flags = client.flags;
+            let utf8 = client
+                .flags
+                .contains(ClientFlags::UTF8);
             let name = client
                 .peer_identity
                 .name();
@@ -1614,15 +1643,8 @@ impl<'a> ClientOutput<'a> {
                 .terminal
                 .output_parts();
             let theme_colours = &client.theme_colours;
-            let mut out = TtyOutputContext::new(
-                self.tty,
-                name,
-                flags,
-                theme,
-                theme_colours,
-                (written, discarded),
-                options,
-            );
+            let mut out =
+                TtyOutputContext::new(self.tty, name, utf8, theme, theme_colours, (written, discarded), options);
             let result = tty.execute_output(&mut out, command);
             (result, out.effects())
         };
@@ -1640,12 +1662,12 @@ impl<'a> ClientOutput<'a> {
         }
         client
             .tty_mut()
-            .apply_output_effects(self.deadlines, effects);
+            .apply_output_effects(self.tty_timers, effects);
         (result, effects.target_redraw)
     }
 }
 
-use soma_kernel::key::key::{Key, MouseLocation};
+use soma_key::key::{Key, MouseLocation};
 use soma_platform::defaults::PATH_BSHELL;
 
 use super::exit_reply::{DetachMode, ExitReply};
@@ -1654,7 +1676,7 @@ use super::input::Input;
 #[cfg(test)]
 mod tests {
     mod tty_cursor {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
         use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
 
         use crate::test_fixtures::{ClientFixture, empty_term};
@@ -1727,12 +1749,12 @@ mod tests {
     }
 
     mod raw_output {
+        use soma_cell::attributes::CellAttributes;
+        use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+        use soma_cell::geometry::Size;
         use soma_emulator::drawing_context::DrawingContext;
         use soma_emulator::screen_output::{CellStyle, ScreenOutputCommand};
-        use soma_kernel::attributes::CellAttributes;
-        use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-        use soma_kernel::geometry::Size;
-        use soma_kernel::model_key::ClientKey;
+        use soma_id::model_key::ClientKey;
         use soma_tty::client_tty::tty::TtyFlags;
         use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
 
@@ -1807,14 +1829,14 @@ mod tests {
     }
 
     mod drawing_output {
+        use soma_cell::attributes::CellAttributes;
+        use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+        use soma_cell::geometry::{Point, Size};
+        use soma_colour::colour::{AnsiColour, Colour};
         use soma_config::options;
         use soma_emulator::screen::screen::Screen;
         use soma_emulator::screen_output::CellStyle;
-        use soma_kernel::attributes::CellAttributes;
-        use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-        use soma_kernel::colour::colour::{AnsiColour, Colour};
-        use soma_kernel::geometry::{Point, Size};
-        use soma_kernel::model_key::ClientKey;
+        use soma_id::model_key::ClientKey;
         use soma_text::utf8::utf8_char::Utf8Char;
         use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
 
@@ -2217,14 +2239,14 @@ mod tests {
     }
 
     mod output_families {
+        use soma_cell::attributes::CellAttributes;
+        use soma_cell::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
+        use soma_cell::geometry::Size;
+        use soma_colour::colour::Colour;
         use soma_config::options;
         use soma_emulator::screen::screen::{Screen, ScreenMode};
         use soma_emulator::screen_output::CellStyle;
-        use soma_kernel::attributes::CellAttributes;
-        use soma_kernel::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
-        use soma_kernel::colour::colour::Colour;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::model_key::ClientKey;
+        use soma_id::model_key::ClientKey;
         use soma_text::utf8::utf8_char::Utf8Char;
         use soma_tty::client_tty::tty::TtyFlags;
         use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
@@ -2558,13 +2580,13 @@ mod tests {
     }
 
     mod drawing_capture {
+        use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+        use soma_cell::geometry::{Point, Size};
+        use soma_colour::colour::{AnsiColour, Colour};
         use soma_emulator::drawing_source::DrawingSource;
         use soma_emulator::screen::screen::Screen;
         use soma_emulator::screen_output::CellStyle;
         use soma_emulator::screen_write::drawing_screen::DrawingScreen;
-        use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-        use soma_kernel::colour::colour::{AnsiColour, Colour};
-        use soma_kernel::geometry::{Point, Size};
         use soma_text::utf8::utf8_char::Utf8Char;
         use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
 
@@ -2780,8 +2802,8 @@ mod tests {
     }
 
     mod client_view_values {
-        use soma_kernel::colour::colour::{Colour, ThemeColour};
-        use soma_kernel::theme::ClientTheme;
+        use soma_colour::colour::{Colour, ThemeColour};
+        use soma_colour::theme::ClientTheme;
 
         use super::super::Client;
 
@@ -2815,11 +2837,11 @@ mod tests {
 
         #[test]
         fn redraw_ack_saturates_and_cancellation_does_not_restart_teardown() {
-            use soma_kernel::client_flags::ClientFlags;
             use soma_tty::client_tty::tty::TtyFlags;
             use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
             use soma_tty::driver::tty_transport::{TtyDriverEvent, TtyTerminalCause};
 
+            use crate::client_flags::ClientFlags;
             use crate::client_tty_events::ClientTtyEvents;
             use crate::test_fixtures::ClientFixture;
 
@@ -3081,8 +3103,8 @@ mod tests {
 
         use bstr::{BStr, BString};
         use jiff::Timestamp;
-        use soma_runtime::deadlines::DeadlineDispatchOrder;
         use soma_runtime::witness::descriptor::Descriptor;
+        use soma_timer::deadlines::DeadlineDispatchOrder;
 
         use super::super::{DetachMode, ExitReply, PeerIdentity};
 
@@ -3288,9 +3310,8 @@ mod tests {
     use crate::test_fixtures::ClientFixture;
 
     mod visible_flags {
-        use soma_kernel::client_flags::ClientFlags;
-
         use super::ClientFixture;
+        use crate::client_flags::ClientFlags;
 
         /// Given only internal flags, when rendered for users, then no label or separator is emitted.
         #[test]

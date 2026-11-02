@@ -1,10 +1,10 @@
 use std::rc::Rc;
 
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_state::ClientState;
 use soma_client::queue_admission::QueueAdmission;
 use soma_command::queue::queues::CommandQueues;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
 use soma_queue::queue_item_batch::cmdq_get_command;
 use soma_queue::queue_store::QueueStore;
 use soma_ui::prompt::continuation::ConfirmBeforeState;
@@ -148,7 +148,7 @@ mod tests {
             use soma_client::exit_reply::ExitReply;
             use soma_command::queue::cmd_ctx::CmdCtx;
             use soma_command::queue::executor::{CmdResult, Executor};
-            use soma_kernel::queue_item::QueueFlow;
+            use soma_id::queue_item::QueueFlow;
             use soma_language::command::Command;
             use soma_language::command_id::CommandId;
 

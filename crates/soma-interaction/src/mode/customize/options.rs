@@ -8,10 +8,10 @@ use soma_config::options::option_name::OptionName;
 use soma_config::options::option_store::OptionStore;
 use soma_config::options::schema::{OptionFlags, OptionKind};
 use soma_config::options::value::option_value::OptionValue;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_error::error::{Error, Message, Result, UiError};
 use soma_events::{events, hooks};
-use soma_kernel::error::{Error, Message, Result, UiError};
-use soma_kernel::model_key::ClientKey;
-use soma_platform::bytes::built_bytes;
+use soma_id::model_key::ClientKey;
 use soma_server::option_changes::OptionChanges;
 use soma_ui::mode::customize::customize_item::{
     CustomizeItem, CustomizeItemKind, CustomizeOptionKind, CustomizeScope,
@@ -734,13 +734,12 @@ mod tests {
             use soma_command::target::find_state::FindState;
             use soma_config::options;
             use soma_config::options::option_owner::OptionOwner;
-            use soma_deadline::deadline_kind::DeadlineKind;
-            use soma_deadline::deadline_owner::DeadlineOwner;
             use soma_events::events::Events;
             use soma_events::monitor;
-            use soma_kernel::key::key::Key;
-            use soma_kernel::target::FindFlags;
+            use soma_events::monitor::monitor_timer::MonitorTimer;
+            use soma_key::key::Key;
             use soma_language::args::Args;
+            use soma_language::target::FindFlags;
             use soma_runtime::runtime_startup;
             use soma_server::pane_mode;
             use soma_ui::mode::customize::customize_mode_state::{CustomizeChange, OPTIONS_TABLE_SERVER};
@@ -1079,8 +1078,10 @@ mod tests {
                             registrations - 1
                         );
                         assert!(
-                            !mux.deadlines()
-                                .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions,)
+                            !events
+                                .monitors()
+                                .timers()
+                                .is_armed(key, MonitorTimer::Subscriptions)
                         );
                     }
 

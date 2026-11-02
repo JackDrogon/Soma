@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 
 use soma_client::client_view::ClientView;
-use soma_kernel::model_key::{ClientPin, IfShellKey};
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::model_key::{ClientPin, IfShellKey};
+use soma_id::queue_item::QueueItemId;
 use soma_queue::prepared_command::PreparedCommand;
 use soma_slots::slot_map::SlotMap;
 
@@ -122,19 +122,20 @@ impl IfShellState {
 pub(crate) mod tests {
     use std::rc::Rc;
 
-    use soma_kernel::deferred_free::DeferredFree;
-    use soma_kernel::model_key::{ClientKey, SessionKey};
-    use soma_kernel::queue_item::QueueFlow;
+    use soma_id::model_key::{ClientKey, SessionKey};
+    use soma_id::queue_item::QueueFlow;
+    use soma_job::job::JobNotifications;
     use soma_language::command_id::CommandId;
-    use soma_process::job::{JobNotifications, JobOwner};
-    use soma_process::job_launch::{JobCommand, JobSpec};
+    use soma_mux::deferred_free::DeferredFree;
     use soma_queue::queue_item_batch::cmdq_get_command;
     use soma_server::client_lifecycle;
+    use soma_server::job_launch::JobSpec;
     use soma_server::server_io::ServerIo;
     use soma_test_harness::local_runtime::run_local as run_role;
 
     use super::*;
     use crate::args::prepared_command_state::args_make_commands_prepare;
+    use crate::pending::job_owner::JobOwner;
     use crate::queue::executor::Executor;
     use crate::queue::queues::cmdq_next;
     use crate::test_fixtures;
@@ -253,7 +254,7 @@ pub(crate) mod tests {
 
     #[test]
     fn failed_start_returns_release_without_running_completion() {
-        use soma_process::job_registry;
+        use soma_job::job_registry;
 
         use crate::pending::jobs;
         with_state_fixture(|core, io, key, clients| {
@@ -261,12 +262,11 @@ pub(crate) mod tests {
                 io.process_io()
                     .jobs_mut(),
             );
-            let job = io.run_job(
-                core.server_borrow(),
-                JobSpec {
-                    owner: JobOwner::IfShell(key),
-                    ..JobSpec::new(JobCommand::Shell(b"true"))
-                },
+            let job = jobs::start(
+                core.command_borrow(),
+                io,
+                JobSpec::new(b"true"),
+                JobOwner::IfShell(key),
                 JobNotifications::COMPLETE,
             );
             let released = job.expect_err("shutdown rejects launch");
@@ -299,22 +299,6 @@ pub(crate) mod tests {
                     .is_empty(),
                 "release cannot deliver completion"
             );
-        });
-    }
-
-    #[test]
-    fn release_fact_drop_has_no_cross_registry_side_effects() {
-        use soma_process::job;
-        with_state_fixture(|core, _, key, clients| {
-            drop(job::JobReleased::new(JobOwner::IfShell(key)));
-            assert_eq!(
-                clients.map(|client| core
-                    .client_borrow()
-                    .with_clients(|owners| owners.client_pins(client))),
-                [Some(1); 3]
-            );
-            IfShellState::release(core.command_borrow(), key);
-            assert_drop_trace(core, clients);
         });
     }
 

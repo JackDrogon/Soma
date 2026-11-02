@@ -1,11 +1,11 @@
 use bstr::BString;
-use soma_platform::command_words::template_replace;
-use soma_platform::log::logger::log_argv_bytes;
+use soma_log::logger::log_argv_bytes;
 
 use super::arg_string::ArgString;
 use super::arg_value::ArgValue;
 use super::args::{ArgEntry, Args};
 use super::cmd_list::CmdList;
+use crate::command_words::template_replace;
 
 /// Where an Args copy has got to: each flag's values in byte order, then the positional values.
 /// The explicit cursor replaces `args_copy()`'s local iterators and only borrows the source entries.

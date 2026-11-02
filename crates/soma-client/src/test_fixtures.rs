@@ -9,10 +9,13 @@ use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bstr::BString;
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+use soma_cell::cell::GRID_DEFAULT_CELL;
+use soma_cell::geometry::{Point, Size};
+use soma_cell::style::Style;
 use soma_config::config_globals::ConfigGlobals;
 use soma_config::config_state::ConfigState;
 use soma_config::key_bindings::key_bindings::KeyBindings;
@@ -20,11 +23,9 @@ use soma_config::options::option_owner::OptionOwner;
 use soma_config::options::option_store::OptionStore;
 use soma_config::options::schema::OptionScope;
 use soma_config::options::table::OPTIONS_TABLE;
-use soma_deadline::deadline_state::DeadlineState;
 use soma_emulator::drawing_context::DrawingContext;
 use soma_emulator::emulator_state::EmulatorState;
-use soma_emulator::grid::history_clock::HistoryClock;
-use soma_emulator::hyperlinks::HyperlinkStore;
+use soma_emulator::option_choices::ExtendedKeys;
 use soma_emulator::pane_facts::PaneFacts;
 use soma_emulator::pane_screen_store::PaneScreenStore;
 use soma_emulator::screen::screen::Screen;
@@ -34,14 +35,15 @@ use soma_emulator::screen_write::screen_writer::ScreenWriter;
 use soma_emulator::screen_write::writer_screen::WriterScreen;
 use soma_emulator::writer_borrow::WriterBorrow;
 use soma_emulator::writer_dispatch_state::WriterDispatchState;
-use soma_kernel::cell::GRID_DEFAULT_CELL;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::deferred_free::DeferredFree;
-use soma_kernel::geometry::{Point, Size};
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::option_choices::ExtendedKeys;
-use soma_kernel::root_id::RootId;
-use soma_kernel::style::Style;
+use soma_grid::history_clock::HistoryClock;
+use soma_grid::hyperlinks::HyperlinkStore;
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::root_id::RootId;
+use soma_job::job_io::JobIo;
+use soma_job::job_registry::JobRegistry;
+use soma_job::job_transport::{JobEventReceiver, JobEventSender, job_event_channel};
+use soma_log::text_diagnostics::LoggedCharacterTable;
+use soma_mux::deferred_free::{DeferredFree, DeferredFreeQueue};
 use soma_mux::emulator_settings::default_emulator_settings;
 use soma_mux::mux_borrow::{MuxBorrow, MuxBorrowInit};
 use soma_mux::mux_state::MuxState;
@@ -50,13 +52,9 @@ use soma_mux::options::option_views::OptionViews;
 use soma_mux::session::sessions::{SessionInit, Sessions};
 use soma_mux::window::panes::Panes;
 use soma_mux::window::windows::Windows;
+use soma_pane_io::pane_streams::PaneStreamState;
+use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
-use soma_process::job_registry::JobRegistry;
-use soma_process::job_transport::{JobEventReceiver, JobEventSender, job_event_channel};
-use soma_process::process::Process;
-use soma_process::process_io::ProcessIo;
-use soma_process::process_state::ProcessState;
 use soma_queue::queue_store::QueueStore;
 use soma_runtime::deferred_frees::DeferredFrees;
 use soma_runtime::flow::core_flow_state::IoTaskExit;
@@ -72,6 +70,8 @@ use soma_runtime::turn_clock::TurnClock;
 use soma_runtime::witness::descriptor::Descriptor;
 use soma_test_harness::local_runtime;
 use soma_text::width::width_table::WidthTable;
+use soma_timer::deadlines::DispatchOrders;
+use soma_timer::turn_time::TurnTime;
 use soma_tmux_ipc::frame::FrameHeader;
 use soma_tmux_transport::peer_link::PeerRead;
 use soma_tmux_transport::peer_message::PeerMessage;
@@ -93,6 +93,7 @@ use super::client_borrow::{ClientBorrow, ClientBorrowInit};
 use super::client_state::ClientState;
 use super::file::client_file_owners::ClientFileOwners;
 use super::file::file_transport::{FileEventReceiver, FileEventSender, file_event_channel};
+use crate::client_flags::ClientFlags;
 
 /// The client layer's own fixture: production model stores plus every store the client bundle lends (client records,
 /// file owners, command queue, key bindings, config state, the role's tty state, turn clock, home directory) under one
@@ -116,7 +117,7 @@ pub(crate) struct ClientIoFixture {
 
 /// The process/runtime I/O and file-event views used by the client's wire tests, without server facilities.
 pub(crate) struct FixtureIo<'a> {
-    process_io: ProcessIo<'a>,
+    process_io: JobIo<'a>,
     file_events: &'a FileEventSender,
 }
 
@@ -129,7 +130,7 @@ impl<'a> FixtureIo<'a> {
     }
 
     /// Borrows process facilities for a narrower operation.
-    pub(crate) fn process_io(&mut self) -> &mut ProcessIo<'a> {
+    pub(crate) fn process_io(&mut self) -> &mut JobIo<'a> {
         &mut self.process_io
     }
 
@@ -148,8 +149,9 @@ impl<'a> FixtureIo<'a> {
 /// Store borrowing is independent of mutable transport state, so connecting never borrows the whole fixture.
 struct ClientStores {
     mux: MuxState,
-    process: ProcessState,
-    deadlines: DeadlineState,
+    process: PaneProcessState,
+    streams: PaneStreamState,
+    ranks: DispatchOrders,
     globals: ConfigGlobals,
     screens: PaneScreenStore,
     screen_resources: ScreenResources,
@@ -163,8 +165,16 @@ struct ClientStores {
     bindings: KeyBindings,
     config: ConfigState,
     clock: TurnClock,
+    turn_time: TurnTime,
     home: HomeDirectory,
     root: RootId,
+}
+
+impl DeferredFreeQueue for ClientStores {
+    fn defer_free(&self, deferred: DeferredFree) {
+        self.deferred_frees
+            .push(deferred, &self.pending_work);
+    }
 }
 
 impl ClientStores {
@@ -172,8 +182,9 @@ impl ClientStores {
         let widths = Rc::new(WidthTable::default());
         Self {
             mux: MuxState::new(),
-            process: ProcessState::new(),
-            deadlines: DeadlineState::new(),
+            process: PaneProcessState::new(),
+            streams: PaneStreamState::new(),
+            ranks: DispatchOrders::default(),
             globals: ConfigGlobals::new(),
             screens: PaneScreenStore::default(),
             screen_resources: ScreenResources {
@@ -192,6 +203,7 @@ impl ClientStores {
             bindings: KeyBindings::new(),
             config: ConfigState::new(),
             clock: TurnClock::default(),
+            turn_time: TurnTime::new(Instant::now()),
             home: HomeDirectory::default(),
             root: RootId::from_raw(NonZeroU64::MIN),
         }
@@ -209,6 +221,7 @@ impl ClientStores {
                 .characters,
             config: &self.config,
             tty: &self.tty,
+            pending_work: &self.pending_work,
             clock: &self.clock,
             home: &self.home,
             root: self.root,
@@ -219,14 +232,15 @@ impl ClientStores {
         MuxBorrow::new(MuxBorrowInit {
             mux: &self.mux,
             process: &self.process,
-            deadlines: &self.deadlines,
+            streams: &self.streams,
+            ranks: &self.ranks,
+            turn_time: &self.turn_time,
             globals: &self.globals,
             screens: &self.screens,
             widths: &self
                 .screen_resources
                 .widths,
-            deferred_frees: &self.deferred_frees,
-            pending_work: &self.pending_work,
+            deferred_frees: self,
         })
     }
 }
@@ -259,6 +273,20 @@ impl ClientFixture {
     pub(crate) fn mux(&self) -> MuxBorrow<'_> {
         self.stores
             .mux()
+    }
+
+    /// The reclamation queue the driver would drain at its next safe point.
+    pub(crate) fn deferred_frees(&self) -> &DeferredFrees<DeferredFree> {
+        &self
+            .stores
+            .deferred_frees
+    }
+
+    /// The role's wakeup and shutdown state.
+    pub(crate) fn pending_work(&self) -> &PendingWork {
+        &self
+            .stores
+            .pending_work
     }
 
     /// Reads inherited options from this fixture's own model and global stores.
@@ -428,7 +456,10 @@ impl ClientFixture {
             &emulator,
             &self
                 .stores
-                .deadlines,
+                .ranks,
+            self.stores
+                .turn_time
+                .now(),
             &output,
             HistoryClock {
                 current_time: 0,
@@ -482,12 +513,13 @@ impl ClientFixture {
             let (cancel, cancelled) = watch::channel(false);
             let (events, _events_received) = tty_event_channel();
             let (data, _data_received) = data_entry();
+            let timers = self
+                .borrow()
+                .tty_timers();
             self.with_tty(key, |tty| {
                 TtyDriver::commit_start(
                     tty,
-                    &self
-                        .stores
-                        .deadlines,
+                    timers,
                     source,
                     sender,
                     Rc::clone(&progress),
@@ -755,7 +787,6 @@ pub(crate) fn install_non_command_defaults(globals: &ConfigGlobals) {
 
 /// Private backing for the public process-I/O constructor; channel receivers keep their routes open.
 struct ProcessIoState {
-    process: Process,
     resources: IoResources,
     data_sender: DataEntrySender,
     _data_receiver: DataEntryReceiver,
@@ -772,7 +803,6 @@ impl ProcessIoState {
         let (data_sender, data_receiver) = data_entry();
         let (job_sender, job_receiver) = job_event_channel();
         Self {
-            process: Process::default(),
             resources: IoResources::default(),
             data_sender,
             _data_receiver: data_receiver,
@@ -785,7 +815,7 @@ impl ProcessIoState {
         }
     }
 
-    fn io(&mut self) -> ProcessIo<'_> {
+    fn io(&mut self) -> JobIo<'_> {
         let io = IoContext::new(
             &mut self.resources,
             &mut self.tasks,
@@ -793,7 +823,7 @@ impl ProcessIoState {
             &self.endpoint_ready,
             &mut self.turn_requested,
         );
-        ProcessIo::new(io, &mut self.process, &mut self.jobs, &self.job_sender)
+        JobIo::new(io, &mut self.jobs, &self.job_sender)
     }
 
     fn endpoint_ready(&self) -> &Arc<EndpointReadyQueue> {

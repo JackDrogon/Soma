@@ -2,7 +2,7 @@
 //! Trie construction consumes this private entry vocabulary; these tables
 //! preserve the raw sequences, xterm modifier templates and terminfo precedence.
 
-use soma_kernel::key::key::{Key, KeyModifiers};
+use soma_key::key::{Key, KeyModifiers};
 
 use crate::term::TtyCode;
 

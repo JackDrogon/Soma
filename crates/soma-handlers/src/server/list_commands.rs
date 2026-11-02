@@ -4,11 +4,11 @@ use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::queue_item::QueueFlow;
 use soma_language::catalogue::registration::{CMD_TABLE, cmd_find};
 use soma_language::command::Command;
 use soma_language::command_spec::CommandSpec;
-use soma_platform::text_diagnostics::WidthTableExt;
+use soma_log::text_diagnostics::WidthTableExt;
 
 pub(crate) const LIST_COMMANDS_TEMPLATE: &[u8] =
     b"#{command_list_name}#{?command_list_alias, (#{command_list_alias}),} #{command_list_usage}";
@@ -115,9 +115,9 @@ fn cmd_list_commands(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
 
 #[cfg(test)]
 mod tests {
+    use soma_client::client_flags::ClientFlags;
     use soma_command::parser;
     use soma_command::queue::queues::cmdq_next;
-    use soma_kernel::client_flags::ClientFlags;
     use soma_queue::queue_item_batch::cmdq_get_command;
     use soma_test_harness::local_runtime::run_local as run_role;
 

@@ -1,29 +1,27 @@
 use std::rc;
 use std::time::Duration;
 
+use soma_cell::cell::Cell;
+use soma_cell::geometry::{Point, Size};
+use soma_cell::style::{Align, Style};
+use soma_cell::style_line::StyleLine;
+use soma_client::client_flags::ClientFlags;
+use soma_client::client_timer::ClientTimer;
+use soma_colour::colour::Colour;
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
 use soma_emulator::screen::screen::Screen;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
-use soma_format::draw::drawing::{FormatDrawInputs, format_draw};
+use soma_error::error::bytes::build_bytes;
 use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::style_options::apply_style;
-use soma_kernel::cell::Cell;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::error::bytes::build_bytes;
-use soma_kernel::geometry::{Point, Size};
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::{ClientKey, SessionKey};
-use soma_kernel::mouse::{MouseEvent, mouse_button};
-use soma_kernel::queue_item;
-use soma_kernel::style::{Align, Style};
-use soma_kernel::style_line::StyleLine;
+use soma_id::model_key::{ClientKey, SessionKey};
+use soma_id::queue_item;
+use soma_key::key::Key;
+use soma_key::mouse::{MouseEvent, mouse_button};
 use soma_tty::client_tty::tty::TtyFlags;
-use tokio::time::Instant;
 
+use crate::format_draw::{FormatDrawInputs, format_draw};
 use crate::prompt::continuation::{PromptClient, PromptContinuation};
 use crate::prompt::identity::PromptIdentity;
 use crate::prompt::options::PromptOptions;
@@ -162,9 +160,9 @@ impl<'a> StatusView<'a> {
                     .session_key()
             });
         self.ui
-            .mux()
-            .deadlines()
-            .disarm(DeadlineOwner::Client(client), DeadlineKind::ClientStatus);
+            .clients()
+            .timers()
+            .disarm(client, ClientTimer::Status);
         if let Some(session) = session
             && self
                 .ui
@@ -246,14 +244,14 @@ impl<'a> StatusView<'a> {
     pub(crate) fn redraw(&self, key: ClientKey) -> i32 {
         // Step 1: validate the active screen and sample geometry before expanding client formats.
         let ui = self.ui;
-        soma_platform::log_debug!("status_redraw enter");
+        soma_log::log_debug!("status_redraw enter");
         let (width, height, session, force_format) = ui
             .with_client_and_view_mut(key, |client, view| {
                 if !view
                     .status_line()
                     .is_base_screen_active()
                 {
-                    soma_platform::fatalx!("not the active screen");
+                    soma_log::fatalx!("not the active screen");
                 }
                 let size = client
                     .tty()
@@ -287,11 +285,7 @@ impl<'a> StatusView<'a> {
             formats,
         );
         self.restore_status(key, status, entries);
-        soma_platform::log_debug!(
-            "status_redraw exit: force={}, changed={}",
-            i32::from(force),
-            i32::from(changed)
-        );
+        soma_log::log_debug!("status_redraw exit: force={}, changed={}", i32::from(force), i32::from(changed));
         i32::from(force || changed)
     }
 
@@ -569,29 +563,25 @@ impl<'a> StatusView<'a> {
             .expect(missing_client);
     }
 
-    /// Identifies the client-owned status and message deadlines.
-    pub(super) fn deadline_owner(&self, client: ClientKey) -> DeadlineOwner {
-        DeadlineOwner::Client(client)
-    }
-
     /// Arms the existing deadline rank after releasing the client borrow.
-    /// Requires a registered client with an initialized status/message rank; other deadline kinds panic.
-    pub(super) fn arm_deadline(&self, client_key: ClientKey, kind: DeadlineKind, after: Duration) {
+    /// Requires a registered client with an initialized status/message rank; other timer kinds panic.
+    pub(super) fn arm_deadline(&self, client_key: ClientKey, kind: ClientTimer, after: Duration) {
         let order = self
             .ui
             .with_client_view(client_key, |view| {
                 match kind {
-                    DeadlineKind::ClientStatus => view.status_deadline_order(),
-                    DeadlineKind::ClientMessage => view.message_deadline_order(),
+                    ClientTimer::Status => view.status_deadline_order(),
+                    ClientTimer::Message => view.message_deadline_order(),
                     _ => panic!("unexpected status deadline kind: {kind:?}"),
                 }
                 .expect("client missing status deadline order")
             })
             .expect("status deadline client disappeared");
-        self.ui
-            .mux()
-            .deadlines()
-            .arm(self.deadline_owner(client_key), kind, order, Instant::now() + after);
+        let timers = self
+            .ui
+            .clients()
+            .timers();
+        timers.arm(client_key, kind, order, timers.now() + after);
     }
 
     /// Marks status dirty and schedules the next interval in the original order.
@@ -621,17 +611,18 @@ impl<'a> StatusView<'a> {
             .options(OptionOwner::Session(session))
             .number(b"status-interval");
         if interval != 0 {
-            self.ui
-                .mux()
-                .deadlines()
-                .arm(
-                    self.deadline_owner(client_key),
-                    DeadlineKind::ClientStatus,
-                    order.expect("client missing status deadline order"),
-                    Instant::now() + Duration::from_secs(interval as u64),
-                );
+            let timers = self
+                .ui
+                .clients()
+                .timers();
+            timers.arm(
+                client_key,
+                ClientTimer::Status,
+                order.expect("client missing status deadline order"),
+                timers.now() + Duration::from_secs(interval as u64),
+            );
         }
-        soma_platform::log_debug!("client {client_key:#x}, status interval {}", interval as i32);
+        soma_log::log_debug!("client {client_key:#x}, status interval {}", interval as i32);
     }
 
     /// Computes message geometry without holding a client borrow during style expansion.
@@ -1186,7 +1177,7 @@ pub mod test_hooks {
 mod tests {
     mod status_storage {
         use bstr::BString;
-        use soma_kernel::style::{RangeType, StyleRange};
+        use soma_cell::style::{RangeType, StyleRange};
 
         use super::super::StatusView;
         use crate::test_fixtures::ScreenOptions;
@@ -1301,7 +1292,7 @@ mod tests {
     }
 
     mod message_area {
-        use soma_kernel::cell::GRID_DEFAULT_CELL;
+        use soma_cell::cell::GRID_DEFAULT_CELL;
 
         use super::super::{Align, MessageArea, Style};
 
@@ -1457,7 +1448,7 @@ mod tests {
     use super::*;
 
     mod mouse_geometry {
-        use soma_kernel::client_flags::ClientFlags;
+        use soma_client::client_flags::ClientFlags;
 
         use super::*;
         use crate::test_fixtures::UiFixture;

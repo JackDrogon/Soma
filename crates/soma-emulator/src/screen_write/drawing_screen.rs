@@ -2,12 +2,12 @@ use std::fmt;
 use std::rc::Rc;
 
 use smallvec::SmallVec;
-use soma_kernel::cell::Cell;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
+use soma_cell::cell::Cell;
+use soma_grid::hyperlinks::Hyperlinks;
+use soma_grid::line::{Line, LineFlags};
+use soma_log::text_diagnostics::LoggedCharacterTable;
 
 use crate::drawing_source::DrawingSource;
-use crate::grid::line::{Line, LineFlags};
-use crate::hyperlinks::Hyperlinks;
 use crate::screen::screen::Screen;
 use crate::screen::selection::Selection;
 use crate::screen_output::ScreenAppearance;
@@ -141,10 +141,10 @@ impl DrawingSource for DrawingScreen {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::attributes::CellAttributes;
-    use soma_kernel::cell::GRID_DEFAULT_CELL;
-    use soma_kernel::colour::colour::{AnsiColour, Colour};
-    use soma_kernel::geometry::Point;
+    use soma_cell::attributes::CellAttributes;
+    use soma_cell::cell::GRID_DEFAULT_CELL;
+    use soma_cell::geometry::Point;
+    use soma_colour::colour::{AnsiColour, Colour};
     use soma_text::utf8::utf8_char::Utf8Char;
 
     use super::*;
@@ -208,7 +208,7 @@ mod tests {
     }
 
     mod capture_state {
-        use soma_kernel::option_choices::ModeKeys;
+        use soma_config::option_choices::ModeKeys;
 
         use super::*;
         use crate::screen::default_cursor::CursorStyle;

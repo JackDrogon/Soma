@@ -1,12 +1,12 @@
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
+use soma_error::error::{CommandError, Error};
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::syntax::format_true;
-use soma_kernel::error::{CommandError, Error};
-use soma_kernel::queue_item::QueueFlow;
-use soma_kernel::sort::{SortCriteria, SortOrder};
+use soma_id::queue_item::QueueFlow;
 use soma_language::command::Command;
+use soma_sort::sort::{SortCriteria, SortOrder};
 use soma_ui::sort::{sort_get_clients, sort_order_from_string};
 
 pub(crate) const LIST_CLIENTS_TEMPLATE: &[u8] = b"#{client_name}: #{session_name} [#{client_width}x#{client_height} #{client_termname}] #{?#{!=:#{client_uid},#{uid}},[user #{?client_user,#{client_user},#{client_uid},}] ,}#{?client_flags,(,}#{client_flags}#{?client_flags,),}";

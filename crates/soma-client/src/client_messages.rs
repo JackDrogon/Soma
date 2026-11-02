@@ -2,11 +2,10 @@ use std::os::fd::{AsRawFd, OwnedFd};
 
 use bstr::BString;
 use rustix::fs;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{ClientError, Result};
-use soma_kernel::model_key::{ClientKey, SessionKey};
+use soma_error::error::{ClientError, Result};
+use soma_id::model_key::{ClientKey, SessionKey};
+use soma_log::log_bytes::LogBytes;
 use soma_mux::session::session::SessionTime;
-use soma_platform::log::log_bytes::LogBytes;
 use soma_runtime::io_context::IoContext;
 use soma_runtime::io_resources::io_resources::UnregisteredResource;
 use soma_runtime::io_resources::lifecycle::QuiesceIntent;
@@ -17,6 +16,7 @@ use soma_tty::features::{TerminalFeatures, tty_get_features};
 use super::client::Client;
 use super::client_borrow::ClientBorrow;
 use super::client_view::ClientView;
+use crate::client_flags::ClientFlags;
 
 /// Committed identify facts; connection starts control or installs the transferred terminal input next.
 pub enum IdentifiedClient {
@@ -74,7 +74,7 @@ impl<'a> ClientIdentify<'a> {
                 client
                     .terminal_mut()
                     .add_features(features);
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "client {:#x} IDENTIFY_FEATURES {}",
                     self.client
                         .key(),
@@ -90,7 +90,7 @@ impl<'a> ClientIdentify<'a> {
         self.client
             .update(|client| {
                 client.apply_flags(flags, ClientFlags::empty());
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "client {:#x} IDENTIFY_FLAGS {logged:#x}",
                     self.client
                         .key()
@@ -103,7 +103,7 @@ impl<'a> ClientIdentify<'a> {
         self.client
             .update(|client| {
                 client.apply_flags(flags, ClientFlags::empty());
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "client {:#x} IDENTIFY_LONGFLAGS {:#x}",
                     self.client
                         .key(),
@@ -117,7 +117,7 @@ impl<'a> ClientIdentify<'a> {
         let name = BString::from(name);
         self.client
             .update(|client| {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "client {:#x} IDENTIFY_TERM {}",
                     self.client
                         .key(),
@@ -134,7 +134,7 @@ impl<'a> ClientIdentify<'a> {
         let capability = BString::from(capability);
         self.client
             .update(|client| {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "client {:#x} IDENTIFY_TERMINFO {}",
                     self.client
                         .key(),
@@ -151,7 +151,7 @@ impl<'a> ClientIdentify<'a> {
         let name = BString::from(name);
         self.client
             .update(|client| {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "client {:#x} IDENTIFY_TTYNAME {}",
                     self.client
                         .key(),
@@ -180,7 +180,7 @@ impl<'a> ClientIdentify<'a> {
             )
         };
         client.update(|client| {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "client {:#x} IDENTIFY_CWD {}",
                 self.client
                     .key(),
@@ -200,7 +200,7 @@ impl<'a> ClientIdentify<'a> {
                 client
                     .identified()
                     .replace_stdin(descriptor);
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "client {:#x} IDENTIFY_STDIN {fd}",
                     self.client
                         .key()
@@ -218,7 +218,7 @@ impl<'a> ClientIdentify<'a> {
                 client
                     .identified()
                     .replace_stdout(descriptor);
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "client {:#x} IDENTIFY_STDOUT {fd}",
                     self.client
                         .key()
@@ -236,7 +236,7 @@ impl<'a> ClientIdentify<'a> {
                         .environ_mut()
                         .put(&entry, false);
                 }
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "client {:#x} IDENTIFY_ENVIRON {}",
                     self.client
                         .key(),
@@ -252,7 +252,7 @@ impl<'a> ClientIdentify<'a> {
                 client
                     .peer_identity_mut()
                     .set_pid(pid);
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "client {:#x} IDENTIFY_CLIENTPID {pid}",
                     self.client
                         .key()
@@ -382,7 +382,7 @@ pub fn finish_identified_client(client: &ClientView<'_>) -> bool {
                 .input_mut()
                 .paste_expired(now)
         {
-            soma_platform::log_debug!("{}: paste time limit exceeded", LogBytes::new(client.name()));
+            soma_log::log_debug!("{}: paste time limit exceeded", LogBytes::new(client.name()));
             client.apply_flags(ClientFlags::empty(), ClientFlags::BRACKET_PASTING | ClientFlags::ASSUME_PASTING);
         }
         !client

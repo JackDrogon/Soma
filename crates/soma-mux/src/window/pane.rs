@@ -3,6 +3,11 @@ use std::mem;
 use std::os::fd::OwnedFd;
 
 use bstr::BString;
+use soma_cell::border::PaneBorderLines;
+use soma_cell::cell::Cell;
+use soma_cell::geometry::{Point, Rect, Size};
+use soma_cell::style::Style;
+use soma_colour::theme::ClientTheme;
 use soma_config::options::option_store::OptionStore;
 use soma_config::options::schema::OptionScope;
 use soma_emulator::input::parser::input_parser::InputOwner;
@@ -11,26 +16,16 @@ use soma_emulator::input_borrow::InputBorrow;
 use soma_emulator::pane_screens::{PaneScreens, ScreenFlags};
 use soma_emulator::pane_settings::PaneSettings;
 use soma_emulator::screen::screen::Screen;
-use soma_kernel::border::PaneBorderLines;
-use soma_kernel::cell::Cell;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::geometry::{Point, Rect, Size};
-use soma_kernel::model_key::{LayoutNodeKey, PaneKey, SessionKey, WindowKey};
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::pane_id::PaneId;
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::style::Style;
-use soma_kernel::theme::ClientTheme;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::posix_regex::PosixRegex;
-use soma_platform::{fnmatch, osdep_linux};
-use soma_process::pane::pane_io::PaneIo;
-use soma_process::pane::pane_process::PaneProcess;
-use soma_process::pane::pane_resizes::PaneResize;
-use soma_resource_probe::recorder::imp;
-use soma_runtime::deadlines::DeadlineDispatchOrder;
+use soma_id::model_key::{LayoutNodeKey, PaneKey, SessionKey, WindowKey};
+use soma_id::pane_id::PaneId;
+use soma_key::mouse::MouseEvent;
+use soma_log::log_bytes::LogBytes;
+use soma_pane_io::pane_io::PaneIo;
 use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
 use soma_text::c_string::c_string_bytes;
+use soma_text::fnmatch;
+use soma_text::posix_regex::PosixRegex;
+use soma_timer::deadlines::DeadlineDispatchOrder;
 
 use super::appearance::{PaneStatus, ScrollbarMode, ScrollbarPosition};
 use super::flags::{PaneFlags, WindowFlags};
@@ -39,14 +34,15 @@ use super::window::Window;
 use crate::layout::layout_tree::LayoutTree;
 use crate::model_registry::ModelRegistry;
 use crate::mux_borrow;
+use crate::window::pane_stream_facts::PaneStreamFacts;
 
 /// Only the client-owned values read by the pane focus rule, in accept order.
 #[derive(Clone, Copy)]
 pub struct PaneClientFacts {
     /// Session attached to the sampled client, or `None` when it is unattached.
     pub session: Option<SessionKey>,
-    /// Sampled client flags used to exclude ineligible clients from focus decisions.
-    pub flags: ClientFlags,
+    /// The sampled client's terminal has focus; unfocused clients never make a pane focused.
+    pub focused: bool,
 }
 
 /// Terminal-pane aggregate mirroring tmux's `struct window_pane` in `window.c`.
@@ -70,6 +66,7 @@ pub struct Pane {
     yoff: i32,
     flags: PaneFlags,
     scrollbar_style: Style,
+    resize_order: Option<DeadlineDispatchOrder>,
     scrollbar_order: Option<DeadlineDispatchOrder>,
     scrollbar_facts: ScrollbarFacts,
     scrollbar_mode: PaneScrollbarMode,
@@ -118,9 +115,9 @@ impl PanePendingLifecycle {
     }
 
     /// Installs the first owned action with an unstarted endpoint snapshot and an empty FIFO.
-    fn new(pane: &Pane, io: &PaneIo, action: PaneCloseAction) -> Self {
+    fn new(pane: &Pane, facts: PaneStreamFacts, action: PaneCloseAction) -> Self {
         Self {
-            close: Some(action.close_set(pane, io)),
+            close: Some(action.close_set(pane, facts)),
             action: Some(action),
             queued: VecDeque::new(),
         }
@@ -139,9 +136,9 @@ impl PanePendingLifecycle {
     }
 
     /// Only owner-field reads occur during advancement; the same allocation keeps the remaining queue.
-    fn advance(mut self: Box<Self>, pane: &Pane, io: &PaneIo) -> Option<Box<Self>> {
+    fn advance(mut self: Box<Self>, pane: &Pane, facts: PaneStreamFacts) -> Option<Box<Self>> {
         let action = self.next_action()?;
-        self.close = Some(action.close_set(pane, io));
+        self.close = Some(action.close_set(pane, facts));
         self.action = Some(action);
         Some(self)
     }
@@ -170,33 +167,35 @@ impl PanePendingLifecycle {
 impl Pane {
     /// Ports owner initialization in `window_pane_create()` without registry insertion or PTY spawning.
     /// Records the parent and cell size, allocating resize/sync/scrollbar deadline orders in that order.
-    /// Returns screen ownership and resize/scrollbar ranks for same-generation companion registration.
+    /// Returns screen ownership and the scrollbar rank for same-generation companion registration.
     pub(crate) fn new(
         input: mux_borrow::MuxBorrow<'_>,
         window: WindowKey,
         width: u32,
         height: u32,
         settings: PaneSettings,
-    ) -> (Self, PaneScreens, DeadlineDispatchOrder, DeadlineDispatchOrder) {
+    ) -> (Self, PaneScreens, DeadlineDispatchOrder) {
         let mut pane = Self::empty();
         pane.window = Some(window);
-        let resize_order = input
-            .deadlines()
-            .new_deadline_order();
+        pane.resize_order = Some(
+            input
+                .timers()
+                .new_order(),
+        );
         let mut screens = PaneScreens::new(settings);
         screens.set_sync_deadline_order(
             input
-                .deadlines()
-                .new_deadline_order(),
+                .timers()
+                .new_order(),
         );
         let scrollbar_order = input
-            .deadlines()
-            .new_deadline_order();
+            .timers()
+            .new_order();
         pane.scrollbar_order = Some(scrollbar_order);
         screens.insert_flags(ScreenFlags::STYLECHANGED);
         pane.sx = width;
         pane.sy = height;
-        (pane, screens, resize_order, scrollbar_order)
+        (pane, screens, scrollbar_order)
     }
 
     /// Builds an unregistered, parentless model owner without companion allocation.
@@ -217,6 +216,7 @@ impl Pane {
             yoff: 0,
             flags: PaneFlags::empty(),
             scrollbar_style: Style::default(),
+            resize_order: None,
             scrollbar_order: None,
             scrollbar_facts: ScrollbarFacts::default(),
             scrollbar_mode: PaneScrollbarMode::default(),
@@ -260,40 +260,23 @@ impl Pane {
             .expect("registered pane must have a key")
     }
 
-    /// Ports the size commit in `window_pane_resize()`; queues old/new dimensions before updating cell size.
-    /// Returns the same transition for notification payloads; screen reflow and PTY ioctl happen elsewhere.
-    pub(super) fn queue_resize(&mut self, io: &mut PaneIo, width: u32, height: u32) -> PaneResize {
-        let resize = PaneResize::new(width, height, self.sx, self.sy);
-        io.queue_resize(resize);
+    /// Ports the size commit in `window_pane_resize()`; returns the old dimensions for the caller's queue.
+    /// Screen reflow and PTY ioctl happen elsewhere.
+    pub(super) fn commit_size(&mut self, width: u32, height: u32) -> Size {
+        let old = self.size();
         self.sx = width;
         self.sy = height;
-        resize
+        old
     }
     /// Whether exit status, PTY data and pipe output allow this pane to be destroyed.
-    /// Port of `window_pane_destroy_ready()`; queries pending kernel PTY bytes and requires wait/editor
-    /// exit status when needed. The caller supplies the process companion's pending wait/editor facts.
+    /// Port of `window_pane_destroy_ready()`; uses sampled pending kernel PTY bytes and, when a waiting command or
+    /// editor still needs the exit status (`awaits_status`), requires that status to have arrived.
     /// Unsupported pending-data queries do not prevent destruction.
-    pub fn is_destroy_ready(&self, io: &PaneIo, wait_item: Option<QueueItemId>, editor_pending: bool) -> bool {
-        imp::observe_pipe_queue(
-            self.id
-                .get(),
-            "destroy_ready",
-            || {
-                io.pipe_descriptor()?;
-                Some(io.pipe_queue())
-            },
-        );
-        if io
-            .pipe_descriptor()
-            .is_some()
-            && io.pipe_queue() != 0
-        {
+    pub fn is_destroy_ready(&self, facts: PaneStreamFacts, awaits_status: bool) -> bool {
+        if facts.contains(PaneStreamFacts::PIPE_BACKLOG) {
             return false;
         }
-        if io
-            .descriptor()
-            .is_some_and(osdep_linux::has_pending_data)
-        {
+        if facts.contains(PaneStreamFacts::PTY_PENDING) {
             return false;
         }
         if !self
@@ -302,35 +285,18 @@ impl Pane {
         {
             return false;
         }
-        if wait_item.is_some()
-            && !self
+        !awaits_status
+            || self
                 .flags
                 .contains(PaneFlags::STATUSREADY)
-        {
-            return false;
-        }
-        if editor_pending
-            && !self
-                .flags
-                .contains(PaneFlags::STATUSREADY)
-        {
-            return false;
-        }
-        true
     }
 
     /// Port of `window_pane_exited()`; true for the exit flag or an absent/retired PTY descriptor.
     /// Does not imply buffered output is drained or child wait status is available.
-    pub fn has_exited(&self, io: &PaneIo) -> bool {
+    pub fn has_exited(&self, facts: PaneStreamFacts) -> bool {
         self.flags
             .contains(PaneFlags::EXITED)
-            || io
-                .endpoint()
-                .is_none_or(|endpoint| {
-                    endpoint
-                        .descriptor()
-                        .is_none()
-                })
+            || !facts.contains(PaneStreamFacts::PTY_LIVE)
     }
 
     /// Port of `window_pane_is_floating()`; an absent current layout cell is not floating.
@@ -400,7 +366,7 @@ impl Pane {
         // Terminal reports can use any unsigned position, including one whose viewport offset wraps.
         let x = x.wrapping_add(mouse.offset_x);
         let mut y = y.wrapping_add(mouse.offset_y);
-        soma_platform::log_debug!("cmd_mouse_at: x={}, y={}{}", x, y, if last { " (last)" } else { "" });
+        soma_log::log_debug!("cmd_mouse_at: x={}, y={}{}", x, y, if last { " (last)" } else { "" });
         if mouse.status_at == Some(0) && y >= mouse.status_lines {
             y -= mouse.status_lines;
         }
@@ -465,9 +431,7 @@ impl Pane {
                 .current_key()
                 .and_then(|key| models.winlink(key));
             if session.attached() != 0
-                && client
-                    .flags
-                    .contains(ClientFlags::FOCUSED)
+                && client.focused
                 && current.is_some_and(|link| link.window_key() == Some(window_key))
             {
                 return true;
@@ -496,40 +460,46 @@ impl Pane {
             && self.is_floating(layout)
     }
 
-    /// Ports the flag/write phase after the caller records a changed theme through the presentation port.
-    /// Queues the light/dark reply after the caller clears the screen's theme invalidation.
-    pub(super) fn send_theme_update(&mut self, io: &mut PaneIo, theme: ClientTheme) {
+    /// Ports `window_pane_send_theme_update()` after the caller records a changed theme.
+    /// Returns the light/dark reply for writing after the caller clears the screen's theme invalidation.
+    pub(super) fn theme_report(&self, theme: ClientTheme) -> Option<&'static [u8]> {
         match theme {
             ClientTheme::THEME_LIGHT => {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "window_pane_send_theme_update: %{} light theme",
                     self.id
                         .get()
                 );
-                io.write(b"\x1B[?997;2n");
+                Some(b"\x1B[?997;2n")
             }
             ClientTheme::THEME_DARK => {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "window_pane_send_theme_update: %{} dark theme",
                     self.id
                         .get()
                 );
-                io.write(b"\x1B[?997;1n");
+                Some(b"\x1B[?997;1n")
             }
             ClientTheme::THEME_UNKNOWN => {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "window_pane_send_theme_update: %{} unknown theme",
                     self.id
                         .get()
                 );
+                None
             }
-            _ => {}
+            _ => None,
         }
     }
 
     /// Registration order used to break ties between scrollbar deadlines; empty fixtures have no order.
     pub(crate) fn scrollbar_deadline_order(&self) -> Option<DeadlineDispatchOrder> {
         self.scrollbar_order
+    }
+
+    /// Registration order used to break ties between this pane's resize deadlines; empty fixtures have no order.
+    pub fn resize_deadline_order(&self) -> Option<DeadlineDispatchOrder> {
+        self.resize_order
     }
 
     /// Reads the model's auto-hide latch and hover state without borrowing presentation storage.
@@ -651,32 +621,34 @@ impl Pane {
 
     /// Replaces a completed lifecycle with its next FIFO action, or clears exhausted state.
     /// Captures remaining endpoint slots only; does not close resources or execute continuations.
-    pub(super) fn advance_lifecycle(&mut self, io: &PaneIo) {
+    pub(super) fn advance_lifecycle(&mut self, facts: PaneStreamFacts) {
         self.pending_lifecycle = self
             .take_pending_lifecycle()
-            .and_then(|pending| pending.advance(self, io));
+            .and_then(|pending| pending.advance(self, facts));
     }
 
     /// Tests owner-local pending work and PTY endpoint presence, even if a descriptor already retired.
     /// The pipe does not count: a respawn keeps it open (C `spawn_pane()`). Parent-window lifecycle checks,
     /// and the pipes of panes a window respawn destroys, are added by the registry query view.
-    pub(super) fn respawn_needs_close(&self, io: &PaneIo) -> bool {
+    pub(super) fn respawn_needs_close(&self, facts: PaneStreamFacts) -> bool {
         self.pending_lifecycle
             .is_some()
-            || io
-                .endpoint()
-                .is_some()
+            || facts.contains(PaneStreamFacts::PTY_OPEN)
     }
 
     /// Owns an action in the existing FIFO or creates the first unstarted endpoint close barrier.
     /// Always returns `Pending`; root orchestration dispatches the barrier and continuation later.
-    pub(super) fn enqueue_lifecycle(&mut self, io: &PaneIo, action: PaneCloseAction) -> PaneLifecycleResult {
+    pub(super) fn enqueue_lifecycle(
+        &mut self,
+        facts: PaneStreamFacts,
+        action: PaneCloseAction,
+    ) -> PaneLifecycleResult {
         match self
             .pending_lifecycle
             .as_mut()
         {
             Some(pending) => pending.enqueue(action),
-            None => self.pending_lifecycle = Some(Box::new(PanePendingLifecycle::new(self, io, action))),
+            None => self.pending_lifecycle = Some(Box::new(PanePendingLifecycle::new(self, facts, action))),
         }
         PaneLifecycleResult::Pending
     }
@@ -774,20 +746,18 @@ impl Pane {
             .take()
     }
 
-    /// Stores the raw wait status before making it available to exit handlers.
-    /// Registered callers commit both stores in one joint borrow, before running handlers.
-    pub fn record_exit_status(&mut self, process: &mut PaneProcess, status: i32) {
-        process.record_exit_status(status);
+    /// Makes a recorded raw wait status available to exit handlers.
+    /// Registered callers record the process status immediately before this in the same joint borrow.
+    pub fn mark_exit_status_ready(&mut self) {
         self.flags
             .insert(PaneFlags::STATUSREADY | PaneFlags::EXITED);
     }
 
     /// Remain-on-exit drawing is distinct from receiving the child's wait status.
-    /// Registered callers mark both stores in one joint borrow before the first draw.
-    pub fn mark_dead(&mut self, process: &mut PaneProcess, now: i64) {
+    /// Registered callers mark the process dead immediately after this in the same joint borrow.
+    pub fn mark_status_drawn(&mut self) {
         self.flags
             .insert(PaneFlags::STATUSDRAWN);
-        process.mark_dead(now);
     }
 
     /// Ports pane snapshotting in `window_zoom()`; saves the current cell and clears zoom visibility.
@@ -852,7 +822,7 @@ impl Pane {
             {
                 line.pop();
             }
-            soma_platform::log_debug!("window_pane_search: {}", LogBytes::new(&line));
+            soma_log::log_debug!("window_pane_search: {}", LogBytes::new(&line));
             let found = if let Some(expression) = &mut expression {
                 expression.exec_at(&line, 0, &mut [], false)
             } else {
@@ -955,11 +925,11 @@ impl Pane {
 pub mod test_hooks {
     use std::collections;
 
-    use soma_process::pane::pane_io::PaneIo;
-    use soma_process::pane::pane_resizes::PaneResize;
+    use soma_cell::geometry::Size;
 
     use super::{Pane, PanePendingLifecycle};
     use crate::window::pane_close_set::{PaneCloseAction, PaneCloseSet, PaneLifecycleResult};
+    use crate::window::pane_stream_facts::PaneStreamFacts;
 
     /// The pane's current close barrier and queued actions, if any.
     pub fn pending_lifecycle(pane: &Pane) -> Option<&PanePendingLifecycle> {
@@ -971,19 +941,23 @@ pub mod test_hooks {
         pane.pending_lifecycle_mut()
     }
 
-    /// Queues a resize for the pane's process and commits the model size.
-    pub fn queue_resize(pane: &mut Pane, io: &mut PaneIo, width: u32, height: u32) -> PaneResize {
-        pane.queue_resize(io, width, height)
+    /// Commits the model size and returns its previous dimensions.
+    pub fn commit_size(pane: &mut Pane, width: u32, height: u32) -> Size {
+        pane.commit_size(width, height)
     }
 
     /// Advances the pane's lifecycle to its next queued action.
-    pub fn advance_lifecycle(pane: &mut Pane, io: &PaneIo) {
-        pane.advance_lifecycle(io);
+    pub fn advance_lifecycle(pane: &mut Pane, facts: PaneStreamFacts) {
+        pane.advance_lifecycle(facts);
     }
 
     /// Starts `action` or queues it behind the pane's current barrier.
-    pub fn enqueue_lifecycle(pane: &mut Pane, io: &PaneIo, action: PaneCloseAction) -> PaneLifecycleResult {
-        pane.enqueue_lifecycle(io, action)
+    pub fn enqueue_lifecycle(
+        pane: &mut Pane,
+        facts: PaneStreamFacts,
+        action: PaneCloseAction,
+    ) -> PaneLifecycleResult {
+        pane.enqueue_lifecycle(facts, action)
     }
 
     /// Temporarily transfers the current close barrier for inspection.
@@ -1009,19 +983,20 @@ pub mod test_hooks {
 
 #[cfg(test)]
 mod tests {
-    use soma_deadline::deadline_kind::DeadlineKind;
-    use soma_deadline::deadline_owner::DeadlineOwner;
-    use soma_kernel::pane_buffer_offset::PaneBufferOffset;
+    use soma_pane_io::pane_buffer_offset::PaneBufferOffset;
+    use soma_pane_io::pane_resizes::PaneResize;
+    use soma_pane_process::pane_process::PaneProcess;
 
     use super::*;
+    use crate::mux_timer::{MuxTimer, MuxTimerOwner};
     use crate::test_fixtures;
     use crate::test_fixtures::{MuxFixture, window_empty};
     use crate::window::panes::Panes;
 
     mod mouse_positions {
-        use soma_kernel::geometry::{Point, Size};
-        use soma_kernel::model_key::PaneKey;
-        use soma_kernel::mouse::MouseEvent;
+        use soma_cell::geometry::{Point, Size};
+        use soma_id::model_key::PaneKey;
+        use soma_key::mouse::MouseEvent;
 
         use crate::test_fixtures::MuxFixture;
 
@@ -1261,8 +1236,6 @@ mod tests {
     }
 
     mod full_geometry {
-        use soma_process::pane::pane_io::PaneIo;
-
         use super::{MuxFixture, Pane, Point, Rect, Size};
         use crate::test_fixtures;
 
@@ -1282,7 +1255,7 @@ mod tests {
                 height: 4,
             };
             pane.set_position(position);
-            pane.queue_resize(&mut PaneIo::default(), size.width, size.height);
+            pane.commit_size(size.width, size.height);
 
             // When
             let geometry = fixture
@@ -1301,7 +1274,7 @@ mod tests {
     }
 
     mod terminal_resize {
-        use soma_process::pane::pane_io::PaneIo;
+        use soma_pane_io::pane_io::PaneIo;
         use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
 
         use super::Size;
@@ -1472,7 +1445,8 @@ mod tests {
                 pane.flags = PaneFlags::ACTIVITY;
 
                 // When
-                pane.record_exit_status(&mut process, status);
+                process.record_exit_status(status);
+                pane.mark_exit_status_ready();
 
                 // Then
                 assert_eq!(process.exit_status(), status, "wait status was decoded instead of stored");
@@ -1497,7 +1471,8 @@ mod tests {
             process.mark_dead(10);
 
             // When
-            pane.mark_dead(&mut process, 30);
+            pane.mark_status_drawn();
+            process.mark_dead(30);
 
             // Then
             assert_eq!(pane.flags(), retained | PaneFlags::STATUSDRAWN);
@@ -1717,7 +1692,6 @@ mod tests {
         #[test]
         fn expiry_clears_visibility_hover_and_timer() {
             use soma_runtime::runtime_startup;
-            use tokio::time;
 
             use crate::mux_effects;
 
@@ -1736,9 +1710,9 @@ mod tests {
                     .scrollbar_deadline_order()
                     .unwrap()
             });
-            let now = time::Instant::now();
-            mux.deadlines()
-                .arm(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar, order, now);
+            let timers = mux.timers();
+            let now = timers.now();
+            timers.arm(MuxTimerOwner::Pane(key), MuxTimer::PaneScrollbar, order, now);
             let due = fixture
                 .pop_due(now)
                 .unwrap();
@@ -1750,8 +1724,8 @@ mod tests {
 
             // Then
             assert!(
-                !mux.deadlines()
-                    .is_armed(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar)
+                !mux.timers()
+                    .is_armed(MuxTimerOwner::Pane(key), MuxTimer::PaneScrollbar)
             );
             let facts = mux.with_registry(|registry| {
                 registry
@@ -1841,41 +1815,26 @@ mod tests {
     mod lifetime {
         use super::*;
 
-        /// Given an exited pane, when a waiter or editor lacks its status, then destruction waits.
+        /// Given an exited pane, when a waiter or editor still needs its status, then destruction waits for it.
         #[test]
         fn status_waiters_block_destruction_until_status_is_ready() {
-            use std::num;
             // Given
             let mut pane = Pane::empty();
             pane.flags
                 .insert(PaneFlags::EXITED);
-            let mut process = PaneProcess::default();
-            process.set_wait_item(Some(QueueItemId::from_raw(num::NonZeroU64::new(7).unwrap())));
 
             // When / Then
+            assert!(pane.is_destroy_ready(PaneStreamFacts::default(), false));
             assert!(
-                !pane.is_destroy_ready(&PaneIo::default(), process.wait_item(), process.editor_pending()),
-                "waiter must retain the pane until status arrives"
+                !pane.is_destroy_ready(PaneStreamFacts::default(), true),
+                "a waiter must retain the pane until status arrives"
             );
             pane.flags
                 .insert(PaneFlags::STATUSREADY);
             assert!(
-                pane.is_destroy_ready(&PaneIo::default(), process.wait_item(), process.editor_pending()),
+                pane.is_destroy_ready(PaneStreamFacts::default(), true),
                 "status-ready waiter must not block destruction"
             );
-        }
-
-        /// A pending editor blocks an exited pane even without a wait item, until raw status is ready.
-        #[test]
-        fn pending_editor_blocks_destruction_until_status_is_ready() {
-            let mut pane = Pane::empty();
-            pane.flags
-                .insert(PaneFlags::EXITED);
-            assert!(pane.is_destroy_ready(&PaneIo::default(), None, false));
-            assert!(!pane.is_destroy_ready(&PaneIo::default(), None, true));
-            pane.flags
-                .insert(PaneFlags::STATUSREADY);
-            assert!(pane.is_destroy_ready(&PaneIo::default(), None, true));
         }
     }
 
@@ -1924,9 +1883,12 @@ mod tests {
     fn queue_resize_commits_dimensions_and_returns_the_io_transition() {
         let mut pane = Pane::empty();
         let mut io = PaneIo::default();
-        pane.queue_resize(&mut io, 80, 24);
+        let old = pane.commit_size(80, 24);
+        io.queue_resize(PaneResize::new(80, 24, old.width, old.height));
         io.clear_pending_resizes();
-        let resize = pane.queue_resize(&mut io, 90, 30);
+        let old = pane.commit_size(90, 30);
+        let resize = PaneResize::new(90, 30, old.width, old.height);
+        io.queue_resize(resize);
         assert_eq!(resize.old_size(), (80, 24));
         assert_eq!(resize.size(), (90, 30));
         assert_eq!(

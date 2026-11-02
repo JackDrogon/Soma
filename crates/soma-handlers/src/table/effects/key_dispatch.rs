@@ -2,7 +2,7 @@
 
 use bstr::BString;
 use soma_client::client_view::ClientView;
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
 use soma_tty::client_terminal::ClientTerminal;
 use soma_tty::term::{TermDiscoveryInput, tty_term_create};
 
@@ -38,10 +38,10 @@ fn install_terminal(core: &CommandFixture, client: ClientKey) {
 mod binding_dispatch {
     use std::rc::Rc;
 
+    use soma_client::client_flags::ClientFlags;
     use soma_client::client_view::remove_key_table;
     use soma_config::options::option_owner::OptionOwner;
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::key::key::Key;
+    use soma_key::key::Key;
     use soma_language::cmd_list::CmdList;
 
     use super::install_terminal;
@@ -56,7 +56,7 @@ mod binding_dispatch {
         use soma_command::parser;
         use soma_command::queue::queues::cmdq_next;
         use soma_interaction::continuations;
-        use soma_kernel::key_event::KeyEvent;
+        use soma_key::key_event::KeyEvent;
         use soma_queue::continuation::Continuation;
         use soma_runtime::runtime_startup;
         use soma_server::{layout_fix, pane_create, session_links, window_lifecycle};
@@ -183,17 +183,17 @@ mod binding_dispatch {
 mod dispatch_witnesses {
     use std::os::unix::net::UnixStream;
 
+    use soma_cell::border::BoxLines;
+    use soma_cell::geometry::{Point, Size};
+    use soma_client::client_flags::ClientFlags;
     use soma_client::client_view::ClientView;
     use soma_command::queue::queues::cmdq_next;
     use soma_config::options::schema::OptionScope;
     use soma_config::options::table::OPTIONS_TABLE;
+    use soma_id::model_key::{ClientKey, PaneKey, WindowKey};
     use soma_interaction::key_dispatch::server_client_handle_key;
-    use soma_kernel::border::BoxLines;
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::geometry::{Point, Size};
-    use soma_kernel::key::key::Key;
-    use soma_kernel::key_event::KeyEvent;
-    use soma_kernel::model_key::{ClientKey, PaneKey, WindowKey};
+    use soma_key::key::Key;
+    use soma_key::key_event::KeyEvent;
     use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     use soma_server::window_menu::display_menu as menu_display;
     use soma_server::{layout_fix, pane_create, session_links, terminal_viewport, window_lifecycle};
@@ -295,18 +295,17 @@ mod dispatch_witnesses {
         use std::rc::Rc;
 
         use jiff::Timestamp;
+        use soma_client::client_flags::ClientFlags;
+        use soma_client::client_timer::ClientTimer;
         use soma_client::client_view::ClientView;
         use soma_command::parser;
         use soma_command::queue::queues::cmdq_next;
         use soma_config::options::option_owner::OptionOwner;
-        use soma_deadline::deadline_kind::DeadlineKind;
-        use soma_deadline::deadline_owner::DeadlineOwner;
+        use soma_id::model_key::{ClientKey, PaneKey};
+        use soma_id::queue_item::QueueFlow;
         use soma_interaction::continuations;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::key::key::Key;
-        use soma_kernel::key_event::KeyEvent;
-        use soma_kernel::model_key::{ClientKey, PaneKey};
-        use soma_kernel::queue_item::QueueFlow;
+        use soma_key::key::Key;
+        use soma_key::key_event::KeyEvent;
         use soma_queue::continuation::Continuation;
         use soma_runtime::runtime_startup;
 
@@ -570,20 +569,16 @@ mod dispatch_witnesses {
                     .set_key_table(Some(b"prefix"));
                 // A separate share of the root, so the dispatch below can borrow the fixture mutably.
                 let core = Rc::clone(&fixture.core);
-                let deadlines = core
-                    .mux_borrow()
-                    .deadlines();
-                assert!(
-                    !deadlines.is_armed(DeadlineOwner::Client(fixture.client), DeadlineKind::ClientKeyRepeat)
-                );
+                let timers = core
+                    .client_borrow()
+                    .timers();
+                assert!(!timers.is_armed(fixture.client, ClientTimer::KeyRepeat));
 
                 // When
                 fixture.dispatch(key);
 
                 // Then
-                assert!(
-                    deadlines.is_armed(DeadlineOwner::Client(fixture.client), DeadlineKind::ClientKeyRepeat)
-                );
+                assert!(timers.is_armed(fixture.client, ClientTimer::KeyRepeat));
                 fixture.assert_outcome(b"prefix", true, b"repeat", 0, 1);
             });
         }
@@ -604,12 +599,10 @@ mod dispatch_witnesses {
                 // Then
                 // A separate share of the root, so the dispatch below can borrow the fixture mutably.
                 let core = Rc::clone(&fixture.core);
-                let deadlines = core
-                    .mux_borrow()
-                    .deadlines();
-                assert!(
-                    !deadlines.is_armed(DeadlineOwner::Client(fixture.client), DeadlineKind::ClientKeyRepeat)
-                );
+                let timers = core
+                    .client_borrow()
+                    .timers();
+                assert!(!timers.is_armed(fixture.client, ClientTimer::KeyRepeat));
                 fixture.assert_outcome(b"root", false, b"once", 0, 1);
             });
         }
@@ -634,12 +627,10 @@ mod dispatch_witnesses {
                 // Then
                 // A separate share of the root, so the dispatch below can borrow the fixture mutably.
                 let core = Rc::clone(&fixture.core);
-                let deadlines = core
-                    .mux_borrow()
-                    .deadlines();
-                assert!(
-                    !deadlines.is_armed(DeadlineOwner::Client(fixture.client), DeadlineKind::ClientKeyRepeat)
-                );
+                let timers = core
+                    .client_borrow()
+                    .timers();
+                assert!(!timers.is_armed(fixture.client, ClientTimer::KeyRepeat));
                 fixture.assert_outcome(b"root", false, b"once", 0, 1);
             });
         }

@@ -1,30 +1,22 @@
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::deferred_free::DeferredFree;
-use soma_kernel::model_key::{ClientKey, ClientPin};
-use soma_runtime::deferred_frees::DeferredFrees;
-use soma_runtime::pending_work::PendingWork;
+use soma_id::model_key::{ClientKey, ClientPin};
+use soma_mux::deferred_free::{DeferredFree, DeferredFreeQueue};
 
 use super::client_state::ClientState;
+use crate::client_flags::ClientFlags;
 
 /// Issues client keep-alive pins and defers reclamation until the driver's safe point.
 #[derive(Clone, Copy)]
 pub struct ClientPins<'a> {
     clients: &'a ClientState,
-    deferred: &'a DeferredFrees<DeferredFree>,
-    pending: &'a PendingWork,
+    deferred: &'a dyn DeferredFreeQueue,
 }
 
 impl<'a> ClientPins<'a> {
     /// Borrows the pin issuer and reclamation queue without borrowing their cells.
-    pub fn new(
-        clients: &'a ClientState,
-        deferred: &'a DeferredFrees<DeferredFree>,
-        pending: &'a PendingWork,
-    ) -> Self {
+    pub fn new(clients: &'a ClientState, deferred: &'a dyn DeferredFreeQueue) -> Self {
         Self {
             clients,
             deferred,
-            pending,
         }
     }
 
@@ -36,7 +28,7 @@ impl<'a> ClientPins<'a> {
             .borrow_mut();
         clients
             .retain(key)
-            .unwrap_or_else(|_| soma_platform::fatalx!("failed to pin client"))
+            .unwrap_or_else(|_| soma_log::fatalx!("failed to pin client"))
     }
 
     /// Consumes one pin, queuing reclamation only after the final owner releases it.
@@ -51,15 +43,15 @@ impl<'a> ClientPins<'a> {
             let references = clients
                 .client_pins(key)
                 .expect("client model registration missing");
-            soma_platform::log_debug!("unref client {key:#x} ({references} references)");
+            soma_log::log_debug!("unref client {key:#x} ({references} references)");
             clients
                 .unpin_client(key)
-                .unwrap_or_else(|_| soma_platform::fatalx!("failed to unpin client"))
+                .unwrap_or_else(|_| soma_log::fatalx!("failed to unpin client"))
         };
         // Step 2: publish reclamation and wake the driver outside the client borrow.
         if remaining == 0 {
             self.deferred
-                .push(DeferredFree::Client(key), self.pending);
+                .defer_free(DeferredFree::Client(key));
         }
     }
 

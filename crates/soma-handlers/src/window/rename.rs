@@ -1,9 +1,9 @@
+use soma_char::name::check_name;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
+use soma_error::error::{Error, MuxError};
 use soma_format::expander::format_single_from_target;
-use soma_kernel::error::{Error, MuxError};
-use soma_kernel::name::check_name;
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::queue_item::QueueFlow;
 use soma_language::command::Command;
 use soma_server::server_actions::ServerActions;
 use soma_server::window_name;

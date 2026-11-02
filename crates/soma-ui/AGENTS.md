@@ -20,8 +20,10 @@ prompt 策略在 `soma-command`，进入/退出模式与关闭 prompt 的编排�
 | `window_ui.rs`、`window_ui_state.rs` | 每个 window 的表现状态与伴随表 |
 | `client_view.rs`、`client_view_store.rs` | 每个 client 的表现状态与伴随仓库 |
 | `pane_ui_state.rs` | pane UI 伴随表，实现 format 的呈现查询端口 |
+| `format_draw.rs` | 把展开后的 `#[...]` 样式文本画到屏幕：对齐 list、mouse range 与光标列（上游 `format-draw.c`；宽度与裁剪在 format） |
 | `screen_dispatch.rs` | emulator `ScreenOutput` 端口的实现：把写屏输出路由给 client |
 | `box_drawing.rs`、`sort.rs` | 方框边框与标题绘制；非 session 对象的排序查询 |
+| `ui_timer.rs` | 呈现层的定时器（window 偏移、时钟与 display-panes 模式、copy mode 拖动与刷新），在 ui 自己的表里 |
 
 ## 设计约束
 

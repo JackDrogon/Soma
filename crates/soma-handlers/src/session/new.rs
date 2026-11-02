@@ -2,6 +2,8 @@ use std::ptr;
 
 use bstr::BString;
 use rustix::termios::{Termios, tcgetattr};
+use soma_char::name::check_name;
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_view::{ClientView, server_client_get_cwd};
 use soma_command::configuration::causes::cfg_show_causes;
 use soma_command::queue::cmd_ctx::CmdCtx;
@@ -11,25 +13,23 @@ use soma_config::environment::{UPDATE_ENVIRONMENT, update_environment};
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::options::option_store::OptionStore;
 use soma_config::options::schema::OptionScope;
+use soma_environ::environment::Environment;
+use soma_error::error::{ClientError, CommandError, Error, MuxError, NumberArgument, Result, TtyError};
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
 use soma_format::format_tree::FormatTree;
+use soma_id::model_key::{SessionGroupKey, SessionKey};
+use soma_id::queue_item::QueueFlow;
 use soma_interaction::spawn::spawn_context::{SpawnContext, spawn_window};
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::error::{ClientError, CommandError, Error, MuxError, NumberArgument, Result, TtyError};
-use soma_kernel::model_key::{SessionGroupKey, SessionKey};
-use soma_kernel::name::check_name;
-use soma_kernel::queue_item::QueueFlow;
-use soma_kernel::target::FindFlags;
 use soma_language::arg_value::ArgValue;
 use soma_language::args::Args;
 use soma_language::catalogue::session::CMD_HAS_SESSION_ENTRY;
 use soma_language::command::Command;
+use soma_language::target::FindFlags;
+use soma_log::fatal;
+use soma_log::text_diagnostics::clean_name;
 use soma_mux::session::session_groups::SessionGroups;
 use soma_mux::session::sessions::{SessionInit, Sessions};
-use soma_platform::fatal;
-use soma_platform::text_diagnostics::clean_name;
 use soma_queue::queue_state::QueueStateFlags;
 use soma_server::client_session::set_client_session;
 use soma_server::window_resizes::parse_window_size;
@@ -746,12 +746,12 @@ pub(crate) mod tests {
     pub(crate) mod session_grouping {
         use std::rc::Rc;
 
+        use soma_cell::geometry::Size;
         use soma_client::client_view::ClientView;
         use soma_command::queue::cmd_ctx::CmdCtx;
         use soma_command::queue::executor::{CmdResult, Executor};
         use soma_command::queue::queues::cmdq_next;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::queue_item::QueueFlow;
+        use soma_id::queue_item::QueueFlow;
         use soma_language::arg_string::ArgString;
         use soma_language::arg_value::ArgValue;
         use soma_language::args::Args;
@@ -1121,7 +1121,7 @@ pub(crate) mod tests {
     }
 
     mod session_lookup {
-        use soma_kernel::target::ResolvedTarget;
+        use soma_id::resolved_target::ResolvedTarget;
 
         use super::*;
 

@@ -1,11 +1,11 @@
 use std::collections::VecDeque;
 use std::mem;
 
-use soma_kernel::model_key::MonitorKey;
-use soma_kernel::mux_id::WindowId;
-use soma_kernel::pane_buffer_offset::PaneBufferOffset;
-use soma_kernel::pane_id::PaneId;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_id::model_key::MonitorKey;
+use soma_id::mux_id::WindowId;
+use soma_id::pane_id::PaneId;
+use soma_log::log_bytes::LogBytes;
+use soma_pane_io::pane_buffer_offset::PaneBufferOffset;
 use soma_platform::osdep_linux::get_timer;
 use soma_resource_probe::recorder::imp;
 use soma_runtime::native_endpoint::native_endpoint::{EndpointCloseError, NativeEndpoint};
@@ -425,7 +425,7 @@ impl ControlState {
                 .queued_bytes()
             + line.charge();
         if size >= CONTROL_MAXIMUM_REPLY_BUFFER {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "control_check_reply_buffer: {}: {size} bytes of replies buffered",
                 LogBytes::new(name)
             );
@@ -434,7 +434,7 @@ impl ControlState {
         let line_bytes = line.as_bytes();
         let logged_line = c_string_bytes(&line_bytes[..control_log_precision(line_bytes.len()) as usize]);
         if !self.has_blocks() {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "control_write_line: {}: writing line: {}",
                 LogBytes::new(name),
                 LogBytes::new(logged_line)
@@ -442,7 +442,7 @@ impl ControlState {
             self.queue_bytes(line_bytes);
             self.queue_bytes(b"\n");
         } else {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "control_write_line: {}: storing line: {}",
                 LogBytes::new(name),
                 LogBytes::new(logged_line)
@@ -460,7 +460,7 @@ impl ControlState {
         while let Some(line) = self.take_ready_reply() {
             let bytes = line.as_bytes();
             let logged_line = c_string_bytes(&bytes[..control_log_precision(bytes.len()) as usize]);
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "control_flush_all_blocks: {}: flushing line: {}",
                 LogBytes::new(name),
                 LogBytes::new(logged_line)
@@ -476,11 +476,7 @@ impl ControlState {
         let probe_before = imp::measure(|| self.write_queue_bytes());
         let bytes = message.as_bytes();
         let logged_message = c_string_bytes(&bytes[..control_log_precision(bytes.len()) as usize]);
-        soma_platform::log_debug!(
-            "control_write_data: {}: {}",
-            LogBytes::new(name),
-            LogBytes::new(logged_message)
-        );
+        soma_log::log_debug!("control_write_data: {}: {}", LogBytes::new(name), LogBytes::new(logged_message));
         let mut bytes = message.into_bytes();
         bytes.push(b'\n');
         self.queue_bytes(&bytes);
@@ -500,7 +496,7 @@ impl ControlState {
             return None;
         }
         let age = now - block_time;
-        soma_platform::log_debug!("control_check_age: {}: {pane} is {age} behind", LogBytes::new(name));
+        soma_log::log_debug!("control_check_age: {}: {pane} is {age} behind", LogBytes::new(name));
         if let Some(pause_age) = pause_age {
             if age < u64::from(pause_age) {
                 return None;
@@ -989,7 +985,7 @@ impl ControlState {
 mod tests {
     use std::collections::VecDeque;
 
-    use soma_kernel::pane_id::PaneId;
+    use soma_id::pane_id::PaneId;
 
     use super::{ControlBlockKind, ControlPane, ControlPaneFlags, ControlState, PaneBufferOffset};
     use crate::control_replies::ControlLine;

@@ -2,11 +2,11 @@
 
 use std::iter;
 
-use soma_kernel::model_key::{PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::target::ResolvedTarget;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log_debug;
+use soma_id::model_key::{PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::mouse::MouseEvent;
+use soma_log::log_bytes::LogBytes;
+use soma_log::log_debug;
 
 use crate::model_registry::ModelRegistry;
 use crate::session::session::Session;

@@ -5,7 +5,7 @@ use bstr::BString;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::queues::CommandQueues;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
 use soma_text::c_string::c_string_bytes;
 use soma_ui::mode::list::mode_tree::{ModeTree, TreePromptSpec};
 use soma_ui::mode::mode_ctx::ModeCtx;

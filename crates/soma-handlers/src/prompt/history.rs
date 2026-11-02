@@ -3,8 +3,8 @@ use std::{ptr, slice};
 use bstr::BString;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
-use soma_kernel::error::{Error, UiError};
-use soma_kernel::queue_item::QueueFlow;
+use soma_error::error::{Error, UiError};
+use soma_id::queue_item::QueueFlow;
 use soma_language::catalogue::prompt::CMD_CLEAR_PROMPT_HISTORY_ENTRY;
 use soma_language::command::Command;
 use soma_text::c_string::c_string_bytes;
@@ -96,12 +96,12 @@ mod tests {
         use std::rc::Rc;
 
         use bstr::BString;
+        use soma_client::client_flags::ClientFlags;
         use soma_client::exit_reply::ExitReply;
         use soma_command::parser;
         use soma_command::queue::queues::cmdq_next;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::key::key::Key;
-        use soma_kernel::model_key::ClientKey;
+        use soma_id::model_key::ClientKey;
+        use soma_key::key::Key;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_test_harness::local_runtime::run_local as run_role;
         use soma_ui::prompt::continuation::{CommandPromptState, PromptContinuation};

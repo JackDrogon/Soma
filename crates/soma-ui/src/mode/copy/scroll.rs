@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
+use soma_colour::colour::Colour;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
-use soma_kernel::colour::colour::Colour;
 
 use super::copy_mode_state::CopyModeState;
 use super::copy_render_state::{window_copy_write_line_ctx, window_copy_write_mode_line_ctx};

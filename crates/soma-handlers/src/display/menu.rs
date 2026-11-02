@@ -1,34 +1,34 @@
 use bstr::BString;
+use soma_cell::border::{BoxLines, PaneBorderLines};
+use soma_cell::geometry::{Point, Rect, Size};
+use soma_cell::style::RangeType;
 use soma_client::client::Client;
+use soma_client::client_flags::ClientFlags;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::target::find_state::FindState;
 use soma_config::options::option_def::OptionDef;
 use soma_config::options::option_owner::OptionOwner;
+use soma_error::error::{CommandError, Error, MuxError, NumberArgument, Result, UiError};
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
 use soma_format::expander::format_single_from_target;
 use soma_format::format_tree::FormatTree;
+use soma_id::model_key::{ClientKey, PaneKey, WindowKey};
+use soma_id::queue_item::QueueFlow;
 use soma_interaction::spawn::spawn_context::{SpawnContext, spawn_pane};
-use soma_kernel::border::{BoxLines, PaneBorderLines};
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{CommandError, Error, MuxError, NumberArgument, Result, UiError};
-use soma_kernel::geometry::{Point, Rect, Size};
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::{ClientKey, PaneKey, WindowKey};
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::queue_item::QueueFlow;
-use soma_kernel::style::RangeType;
-use soma_kernel::target::FindFlags;
+use soma_key::key::Key;
+use soma_key::mouse::MouseEvent;
 use soma_language::arg_value::ArgValue;
 use soma_language::args::Args;
 use soma_language::command::Command;
+use soma_language::target::FindFlags;
+use soma_log::log_bytes::LogBytes;
+use soma_log::log_debug;
 use soma_mux::layout::layout_tree::layout_floating_pane;
 use soma_mux::spawn::flags::SpawnFlags;
 use soma_mux::window::flags::PaneFlags;
 use soma_mux::window::layout_types::LayoutGeometry;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log_debug;
 use soma_server::server_actions::ServerActions;
 use soma_server::window_menu::display_menu as menu_display;
 use soma_server::{event_dispatch, window_zoom};
@@ -697,12 +697,11 @@ fn cmd_display_popup_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdRes
 
     // Step 3: commit appearance and its title event before tying queue completion to the pane lifetime.
     configure_popup(ctx, arguments, pane, window, lines);
-    mux.with_pane_process_mut(pane, |record| {
-        record
-            .process_mut()
-            .set_wait_item(Some(ctx.item_id()))
-    })
-    .expect("new floating pane process is live");
+    command_pack
+        .server()
+        .state()
+        .pane_waits()
+        .set(pane, Some(ctx.item_id()));
     ServerActions::new(command_pack.server()).redraw_session(session);
     Ok(QueueFlow::Wait)
 }
@@ -936,7 +935,7 @@ fn commit_popup_title(ctx: &CmdCtx<'_, '_>, key: PaneKey, title: &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::error::Message;
+    use soma_error::error::Message;
 
     use super::*;
 
@@ -1016,11 +1015,11 @@ mod tests {
         }
         use std::rc::Rc;
 
+        use soma_cell::geometry::Size;
+        use soma_client::client_flags::ClientFlags;
         use soma_command::queue::queues::cmdq_next;
         use soma_command::target::find_state::FindState;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::target::FindFlags;
+        use soma_language::target::FindFlags;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_queue::queue_state::{QueueState, QueueStateFlags};
         use soma_test_harness::local_runtime::run_local as run_role;
@@ -1201,11 +1200,11 @@ menu_close(core.server_borrow(), window);
     mod status_position {
         use std::rc::Rc;
 
+        use soma_client::client_flags::ClientFlags;
         use soma_command::queue::queues::cmdq_next;
         use soma_command::target::find_state::FindState;
         use soma_config::options::schema::OptionScope;
         use soma_config::options::table::OPTIONS_TABLE;
-        use soma_kernel::client_flags::ClientFlags;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_queue::queue_state::{QueueState, QueueStateFlags};
         use soma_server::window_menu::close_menu as menu_close;

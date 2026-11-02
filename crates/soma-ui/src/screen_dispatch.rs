@@ -2,8 +2,9 @@ use std::ops::Range;
 use std::time::Duration;
 
 use smallvec::SmallVec;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
+use soma_cell::cell::{Cell, CellFlags};
+use soma_cell::geometry::{Point, Rect, Size};
+use soma_client::client_flags::ClientFlags;
 use soma_emulator::drawing_context::{ClientRoute, DrawingContext, DrawingTarget, RedrawRoute};
 use soma_emulator::pane_screens::ScreenFlags;
 use soma_emulator::screen_output::{
@@ -12,19 +13,16 @@ use soma_emulator::screen_output::{
 use soma_emulator::screen_write::writer_screen::WriterScreen;
 use soma_emulator::writer_dispatch_state::WriterDispatchState;
 use soma_format::pane_styles::PaneStyles;
-use soma_kernel::cell::{Cell, CellFlags};
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::geometry::{Point, Rect, Size};
-use soma_kernel::model_key::{ClientKey, PaneKey, WindowKey};
-use soma_kernel::pane_id::PaneId;
+use soma_id::model_key::{ClientKey, PaneKey, WindowKey};
+use soma_id::pane_id::PaneId;
 use soma_mux::window::panes::Panes;
 use soma_mux::window::visible::{VisibleRange, window_visible_ranges};
-use soma_tty::client_tty::tty_command_context::{PreparedTtyDispatch, client_ready};
-use tokio::time::Instant;
+use soma_tty::client_tty::tty_command_context::PreparedTtyDispatch;
 
 use crate::pane::pane_ui::PaneUi;
 use crate::status::view::StatusView;
 use crate::ui_borrow::UiBorrow;
+use crate::ui_timer::{UiTimer, UiTimerOwner};
 
 /// Stack-local output orchestration for emulator-owned writer state and prepared drawing contexts.
 pub(crate) struct ScreenDispatch<'a> {
@@ -93,14 +91,13 @@ impl ScreenOutput for ScreenDispatch<'_> {
                     .expect("writer window is not registered");
                 (key, window.offset_deadline_order())
             });
-        let owner = DeadlineOwner::Window(key);
-        let deadlines = self
+        let owner = UiTimerOwner::Window(key);
+        let timers = self
             .ui
-            .mux()
-            .deadlines();
-        if !deadlines.is_armed(owner, DeadlineKind::WindowOffset) {
+            .timers();
+        if !timers.is_armed(owner, UiTimer::WindowOffset) {
             let order = order.expect("registered window has no offset deadline order");
-            deadlines.arm(owner, DeadlineKind::WindowOffset, order, Instant::now() + Duration::from_millis(10));
+            timers.arm(owner, UiTimer::WindowOffset, order, timers.now() + Duration::from_millis(10));
         }
     }
 
@@ -426,7 +423,7 @@ impl<'a> ScreenDispatch<'a> {
                 .clients()
                 .with_registry_and_clients(|models, clients| {
                     let client = clients.client(client)?;
-                    Some(client_ready(context, client.flags(), client.session_key(), client.tty(), models))
+                    Some(client.ready_for_output(context, models))
                 })
                 .unwrap_or(false);
             if !ready {
@@ -613,7 +610,7 @@ impl<'a> ScreenDispatch<'a> {
             .client_flags
             .intersects(ClientFlags::REDRAW_WINDOW)
         {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "screen_write_set_client_cb: adding %{} to deferred redraw",
                 placement
                     .pane_id
@@ -755,7 +752,7 @@ mod tests {
     use std::fs::File;
     use std::rc::Rc;
 
-    use soma_kernel::cell::GRID_DEFAULT_CELL;
+    use soma_cell::cell::GRID_DEFAULT_CELL;
     use soma_mux::layout;
     use soma_runtime::flow::transport_progress::TransportProgress;
     use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
@@ -839,14 +836,14 @@ mod tests {
     mod tty_output_effects {
         use std::panic::{AssertUnwindSafe, catch_unwind};
 
-        use soma_deadline::deadline_kind::DeadlineKind;
+        use soma_cell::geometry::{Point, Rect, Size};
+        use soma_client::client_flags::ClientFlags;
         use soma_emulator::drawing_context::{DrawingContext, DrawingTarget, RedrawRoute};
         use soma_emulator::screen_output::{DrawingFlags, ScreenOutput, ScreenOutputCommand};
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::geometry::{Point, Rect, Size};
         use soma_runtime::runtime_startup;
         use soma_tty::client_tty::tty::TtyFlags;
         use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
+        use soma_tty::tty_timer::TtyTimer;
 
         use super::{TerminalFixture, empty_term};
         use crate::screen_dispatch::ScreenDispatch;
@@ -880,11 +877,8 @@ mod tests {
                 .send(key, TtyOutputCommand::Bytes(b"discarded"));
 
             // Step 1: stop at the real deadline commit, after the client redraw has been committed.
-            let mux = fixture
-                .borrow()
-                .mux();
-            let deadlines = mux
-                .deadlines()
+            let timers = clients.tty_timers();
+            let deadlines = timers
                 .records()
                 .borrow();
             let result = catch_unwind(AssertUnwindSafe(|| {
@@ -904,7 +898,7 @@ mod tests {
                 );
                 assert_eq!(client.discarded(), 9);
             });
-            assert!(!deadlines.is_armed(owner, DeadlineKind::TtyBlock));
+            assert!(!deadlines.is_armed(owner, TtyTimer::Block));
             drop(deadlines);
 
             // Step 2: without the borrow conflict, the deadline is armed before the call returns.
@@ -917,11 +911,7 @@ mod tests {
                     .send(key, TtyOutputCommand::BlockExpired),
                 0
             );
-            let deadlines = mux
-                .deadlines()
-                .records()
-                .borrow();
-            assert!(deadlines.is_armed(owner, DeadlineKind::TtyBlock));
+            assert!(timers.is_armed(owner, TtyTimer::Block));
         }
 
         fn pane_damage_precedes_return() {
@@ -1290,9 +1280,9 @@ mod tests {
         #[test]
         fn full_redraw_is_requested_once_without_terminal_output() {
             // Given
+            use soma_colour::colour::{Colour, ThemeColour};
+            use soma_colour::theme::ClientTheme;
             use soma_emulator::drawing_context::{DrawingTarget, RedrawRoute};
-            use soma_kernel::colour::colour::{Colour, ThemeColour};
-            use soma_kernel::theme::ClientTheme;
             use soma_tty::client_tty::tty_output_context::TtyOutputContext;
             use soma_tty::client_tty::tty_output_options::TtyOutputOptions;
             let fixture = PaneFixture::new(1);
@@ -1329,7 +1319,7 @@ mod tests {
                 let mut output = TtyOutputContext::new(
                     clients.tty(),
                     b"redraw",
-                    ClientFlags::empty(),
+                    false,
                     ClientTheme::THEME_UNKNOWN,
                     &colours,
                     (&mut written, &mut discarded),
@@ -1420,8 +1410,8 @@ mod tests {
     }
 
     fn display_menu(fixture: &PaneFixture) {
-        use soma_kernel::border::BoxLines;
-        use soma_kernel::geometry::Point;
+        use soma_cell::border::BoxLines;
+        use soma_cell::geometry::Point;
 
         use crate::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags, install_menu, prepare_window_menu};
 
@@ -1504,12 +1494,12 @@ mod tests {
 
             use std::cell;
 
+            use soma_cell::geometry::Point;
             use soma_emulator::drawing_context::DrawingContext;
             use soma_emulator::screen_output::{DrawingRanges, Redraw, ScreenOutput, ScreenOutputCommand};
             use soma_emulator::screen_write::writer_screen::WriterScreen;
             use soma_emulator::writer_dispatch_state::WriterDispatchState;
-            use soma_kernel::geometry::Point;
-            use soma_kernel::model_key::PaneKey;
+            use soma_id::model_key::PaneKey;
 
             use crate::screen_dispatch;
             use crate::screen_dispatch::tests::TerminalFixture;
@@ -1609,11 +1599,11 @@ mod tests {
             fn collected_bytes_and_grid_keep_order_and_clipping() {
                 use std::io::{self, Write};
 
+                use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
                 use soma_emulator::input::parser::pane::input_parse_buffer;
                 use soma_emulator::input_borrow::InputBorrow;
                 use soma_emulator::input_effects::InputEffects;
                 use soma_emulator::screen_write::screen_writer::ScreenWriter;
-                use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
 
                 use crate::test_fixtures::PaneFixture;
 
@@ -1656,8 +1646,8 @@ mod tests {
                         })
                 }
 
+                use soma_cell::geometry::Size;
                 use soma_emulator::pane_screens;
-                use soma_kernel::geometry::Size;
                 use soma_mux::window::windows::Windows;
                 use soma_runtime::runtime_startup;
 
@@ -1772,8 +1762,7 @@ mod tests {
                     let emulator = fixture
                         .ui()
                         .emulator();
-                    let input_borrow =
-                        InputBorrow::paneless(ui.emulator(), borrow, emulator.process(), emulator.buffers());
+                    let input_borrow = InputBorrow::paneless(ui.emulator(), borrow, emulator.buffers());
                     input_parse_buffer(
                         input_borrow,
                         fixture.pane(),
@@ -1820,24 +1809,29 @@ mod tests {
             #[test]
             fn reply_precedes_collected_output() {
                 use std::cell;
-                use std::future::poll_fn;
-                use std::io::Read;
-                use std::os::unix::net;
-                use std::sync::Arc;
-                use std::time::Duration;
 
                 use soma_emulator::input::parser::pane::input_parse_buffer;
                 use soma_emulator::input_borrow::InputBorrow;
                 use soma_emulator::input_effects::InputEffects;
+                use soma_emulator::reply_output::ReplyOutput;
                 use soma_emulator::writer_borrow::WriterBorrow;
-                use soma_runtime::io_resources::io_resources::IoResources;
-                use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
-                use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
                 use soma_runtime::runtime_startup;
-                use tokio::time;
 
                 use crate::test_fixtures;
                 use crate::test_fixtures::PaneFixture;
+
+                /// Records replies in the order the parser sends them.
+                struct RecordedReplies {
+                    sent: cell::RefCell<Vec<(PaneKey, Vec<u8>)>>,
+                }
+
+                impl ReplyOutput for RecordedReplies {
+                    fn write_reply(&self, pane: PaneKey, bytes: &[u8]) {
+                        self.sent
+                            .borrow_mut()
+                            .push((pane, bytes.to_vec()));
+                    }
+                }
 
                 // Given
                 let runtime = runtime_startup::build_current_thread().unwrap();
@@ -1846,21 +1840,10 @@ mod tests {
                 let ui = fixture
                     .ui()
                     .borrow();
-                let (stream, mut peer) = net::UnixStream::pair().unwrap();
-                peer.set_read_timeout(Some(Duration::from_secs(1)))
-                    .unwrap();
-                let mut resources = IoResources::default();
-                // The endpoint and this test share the readiness queue while writes are drained.
-                let ready = Arc::new(EndpointReadyQueue::default());
-                let mut endpoint = NativeEndpoint::create(stream.into(), true, true);
-                endpoint.open(&mut resources, &ready);
-                ui.mux()
-                    .with_pane_process_mut(fixture.pane(), |record| {
-                        record
-                            .io_mut()
-                            .install_endpoint(endpoint)
-                    })
-                    .unwrap();
+                let replies = RecordedReplies {
+                    sent: cell::RefCell::default(),
+                };
+                let expected = vec![(fixture.pane(), b"\x1b[1;2R".to_vec())];
                 let client = ui
                     .clients()
                     .with_clients(|clients| clients.client_keys()[0]);
@@ -1892,19 +1875,13 @@ mod tests {
                             "text escaped before the observed flush"
                         );
                     }
-                    ui.mux()
-                        .with_pane_process(fixture.pane(), |record| {
-                            assert_eq!(
-                                record
-                                    .io()
-                                    .endpoint()
-                                    .unwrap()
-                                    .pending_write_bytes(),
-                                6,
-                                "the reply must be queued before terminal output"
-                            );
-                        })
-                        .unwrap();
+                    assert_eq!(
+                        *replies
+                            .sent
+                            .borrow(),
+                        expected,
+                        "the reply must be sent before terminal output"
+                    );
                 };
                 let output = ObservedOutput {
                     dispatch: screen_dispatch::ScreenDispatch::new(ui),
@@ -1918,16 +1895,21 @@ mod tests {
                     let writer = WriterBorrow::new(
                         borrow.screens(),
                         borrow.emulator(),
-                        borrow.deadlines(),
+                        borrow.ranks(),
+                        borrow
+                            .timers()
+                            .now(),
                         &output,
                         borrow.history(),
                         Some(facts),
                     );
-                    let emulator = fixture
+                    let buffers = fixture
                         .ui()
-                        .emulator();
-                    let input =
-                        InputBorrow::paneless(ui.emulator(), writer, emulator.process(), emulator.buffers());
+                        .emulator()
+                        .buffers();
+                    // A cursor-position query never asks for presentation, so the paneless port stands in for it.
+                    let presentation = InputBorrow::paneless(ui.emulator(), writer, buffers).presentation();
+                    let input = InputBorrow::new(writer, &replies, buffers, presentation);
                     input_parse_buffer(
                         input,
                         fixture.pane(),
@@ -1950,41 +1932,19 @@ mod tests {
                     .clients()
                     .bytes(client);
                 assert_eq!(output, b"C1;1;ZAB", "collected bytes changed");
-                let mut endpoint = ui
-                    .mux()
-                    .with_pane_process_mut(fixture.pane(), |record| {
-                        record
-                            .io_mut()
-                            .take_endpoint()
-                            .unwrap()
-                    })
-                    .unwrap();
-                runtime.block_on(async {
-                    time::timeout(Duration::from_secs(1), async {
-                        while endpoint.pending_write_bytes() != 0 {
-                            poll_fn(|context| ready.poll_ready(context)).await;
-                            while ready
-                                .pop()
-                                .is_some()
-                            {
-                                endpoint.service();
-                            }
-                        }
-                    })
-                    .await
-                    .unwrap();
-                });
-                let mut reply = [0; 6];
-                peer.read_exact(&mut reply)
-                    .unwrap();
-                assert_eq!(&reply, b"\x1b[1;2R", "reply bytes changed");
-                NativeEndpoint::begin_close_set(&mut resources, &mut [&mut endpoint]).unwrap();
+                assert_eq!(
+                    *replies
+                        .sent
+                        .borrow(),
+                    expected,
+                    "reply bytes changed"
+                );
             }
         }
 
         mod screen_access {
+            use soma_cell::cell::GRID_DEFAULT_CELL;
             use soma_emulator::screen_write::screen_writer::ScreenWriter;
-            use soma_kernel::cell::GRID_DEFAULT_CELL;
 
             use crate::test_fixtures::PaneFixture;
 
@@ -2090,7 +2050,10 @@ mod tests {
                     let writer = WriterBorrow::new(
                         borrow.screens(),
                         borrow.emulator(),
-                        borrow.deadlines(),
+                        borrow.ranks(),
+                        borrow
+                            .timers()
+                            .now(),
                         &output,
                         borrow.history(),
                         Some(facts),
@@ -2098,8 +2061,7 @@ mod tests {
                     let emulator = fixture
                         .ui()
                         .emulator();
-                    let input =
-                        InputBorrow::paneless(ui.emulator(), writer, emulator.process(), emulator.buffers());
+                    let input = InputBorrow::paneless(ui.emulator(), writer, emulator.buffers());
                     input_parse_buffer(input, key, facts.id, b"A", facts, &mut InputEffects::new());
                 });
                 assert!(
@@ -2129,7 +2091,7 @@ mod tests {
 
         use soma_config::options::option_def::OptionDef;
         use soma_emulator::screen::screen::Screen;
-        use soma_kernel::model_key::SessionKey;
+        use soma_id::model_key::SessionKey;
 
         use super::*;
 
@@ -2486,9 +2448,9 @@ mod tests {
 
     /// Gives each row a distinct terminal-visible value before synchronized redraw is requested.
     fn prepare_sync_rows(ui: UiBorrow<'_>, pane: PaneKey) {
+        use soma_cell::cell::GRID_DEFAULT_CELL;
         use soma_emulator::screen::screen::{Screen, ScreenMode};
         use soma_emulator::screen_write::screen_writer::ScreenWriter;
-        use soma_kernel::cell::GRID_DEFAULT_CELL;
 
         let mut screen = Screen::default();
         screen.init(ui.screen_resources(), 20, 5, 0);
@@ -2598,7 +2560,7 @@ mod tests {
 
     #[test]
     fn enclosing_floating_pane_obscures_the_tiled_pane() {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
         use soma_mux::layout::layout_tree;
         use soma_mux::spawn::flags::SpawnFlags;
         use soma_mux::window::layout_types::LayoutGeometry;

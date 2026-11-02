@@ -1,17 +1,17 @@
 use std::mem;
 
+use soma_cell::geometry::{Point, Size};
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::palette;
+use soma_error::error;
+use soma_error::error::{Error, MuxError};
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
 use soma_events::payload::window_notifications::pane_moved_notification;
-use soma_kernel::error;
-use soma_kernel::error::{Error, MuxError};
-use soma_kernel::geometry::{Point, Size};
-use soma_kernel::model_key::{PaneKey, WindowKey};
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::model_key::{PaneKey, WindowKey};
+use soma_id::queue_item::QueueFlow;
 use soma_language::args::Args;
 use soma_language::command::Command;
 use soma_mux::model_registry::ModelRegistry;

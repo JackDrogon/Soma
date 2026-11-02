@@ -1,8 +1,7 @@
-use soma_kernel::target::{FindFlags, TargetKind};
-
 use crate::argument_parse_spec::ArgumentParseSpec;
 use crate::command_id::CommandId;
 use crate::command_spec::{CmdEntryFlags, CommandSpec, CommandTargetSpec};
+use crate::target::{FindFlags, TargetKind};
 
 /// Defines `break-pane` with a source pane and a destination window index that need not exist yet.
 pub static CMD_BREAK_PANE_ENTRY: CommandSpec = CommandSpec {

@@ -1,7 +1,7 @@
 use bstr::BString;
-use soma_kernel::identity::JobId;
-use soma_kernel::model_key::{ClientKey, FormatJobKey};
-use soma_process::job_registry::JobRequest;
+use soma_id::identity::JobId;
+use soma_id::model_key::{ClientKey, FormatJobKey};
+use soma_job::job_registry::JobRequest;
 
 use super::cache_identity::FormatJobScope;
 use super::format_job::{FormatJob, FormatJobState, OwnedFormatBytes, enqueue_format_start};
@@ -122,7 +122,7 @@ impl<'e, 'tree, 'core> JobExpander<'e, 'tree, 'core> {
             });
             let key = match inserted {
                 Ok(key) => key,
-                Err(_) => soma_platform::fatalx!("format job registry allocation failed"),
+                Err(_) => soma_log::fatalx!("format job registry allocation failed"),
             };
             (key, true)
         }
@@ -220,8 +220,8 @@ impl<'e, 'tree, 'core> JobExpander<'e, 'tree, 'core> {
                 });
             }
             RequestAction::Close(job) => borrow
-                .process()
-                .enqueue_job_request(JobRequest::Close(job), borrow.pending()),
+                .job_requests()
+                .enqueue(JobRequest::Close(job), borrow.pending()),
         }
     }
 }

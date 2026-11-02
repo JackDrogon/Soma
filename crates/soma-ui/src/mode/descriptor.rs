@@ -1,8 +1,8 @@
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::{ClientKey, SessionKey, WinLinkKey};
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::{ClientKey, SessionKey, WinLinkKey};
+use soma_id::queue_item::QueueItemId;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::Key;
+use soma_key::mouse::MouseEvent;
 use soma_language::args::Args;
 
 use crate::mode::kind::ModeKind;

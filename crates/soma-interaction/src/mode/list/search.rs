@@ -141,9 +141,9 @@ mod tests {
 
     #[test]
     fn search_callbacks_observe_later_rows_without_reborrowing_live_state() {
-        use soma_kernel::sort::SortCriteria;
         use soma_language::arg_value::ArgValue;
         use soma_language::args::Args;
+        use soma_sort::sort::SortCriteria;
         use soma_ui::mode::buffer::buffer_mode_state::BufferModeState;
         use soma_ui::mode::list::nodes::ObjectTag;
         use soma_ui::mode::list::tree_item::TreeItem;

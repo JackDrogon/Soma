@@ -1,6 +1,6 @@
-use soma_kernel::cell::GRID_DEFAULT_CELL;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::style::Style;
+use soma_cell::cell::GRID_DEFAULT_CELL;
+use soma_cell::style::Style;
+use soma_colour::colour::Colour;
 
 /// Option name for the default pane cursor colour.
 pub const CURSOR_COLOUR: &[u8] = b"cursor-colour";

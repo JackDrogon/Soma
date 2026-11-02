@@ -1,4 +1,6 @@
+use soma_cell::geometry::Size;
 use soma_client::client::Client;
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_state::ClientState;
 use soma_client::client_view::ClientView;
 use soma_command::command_borrow::CommandBorrow;
@@ -9,20 +11,18 @@ use soma_control::control_clients::ControlClients;
 use soma_control::control_state::ControlWindowSize;
 use soma_control::control_store;
 use soma_emulator::pane_screens::ScreenFlags;
+use soma_error::error::{ClientError, CommandError, Error, NumberArgument};
 use soma_events::monitor::subscription::monitor_parse;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{ClientError, CommandError, Error, NumberArgument};
-use soma_kernel::geometry::Size;
-use soma_kernel::model_key::{ClientKey, WindowKey};
-use soma_kernel::mux_id::WindowId;
-use soma_kernel::number::parse_number;
-use soma_kernel::pane_id::PaneId;
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::model_key::{ClientKey, WindowKey};
+use soma_id::mux_id::WindowId;
+use soma_id::pane_id::PaneId;
+use soma_id::queue_item::QueueFlow;
 use soma_language::args::Args;
 use soma_language::command::Command;
+use soma_language::number::parse_number;
+use soma_log::log_bytes::LogBytes;
 use soma_mux::mux_state::MuxState;
 use soma_mux::window::window::{WINDOW_MAXIMUM, WINDOW_MINIMUM};
-use soma_platform::log::log_bytes::LogBytes;
 use soma_server::window_resizes::WindowResizes;
 use soma_server::{client_flags, client_terminal, terminal_viewport};
 use soma_text::c_string::c_string_bytes;
@@ -180,7 +180,7 @@ fn apply_control_size_update(
 ) {
     match update {
         ControlSizeUpdate::Window(window, Some(size)) => {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "cmd_refresh_client_control_client_size: client {} window @{}: size {}x{}",
                 LogBytes::new(client.name()),
                 window.get(),
@@ -203,7 +203,7 @@ fn apply_control_size_update(
             client.note_window_size_changed();
         }
         ControlSizeUpdate::Window(window, None) => {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "cmd_refresh_client_control_client_size: client {} window @{}: no size",
                 LogBytes::new(client.name()),
                 window.get()
@@ -620,7 +620,7 @@ mod tests {
     }
 
     mod control_panes {
-        use soma_kernel::colour::colour::Colour;
+        use soma_colour::colour::Colour;
 
         use super::*;
         use crate::test_fixtures::root::clients::register_test_client;

@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use bstr::{BStr, BString};
 use jiff::Timestamp;
-use soma_kernel::key::key::Key;
-use soma_kernel::sort::{SortCriteria, SortOrder, sort_qsort};
+use soma_key::key::Key;
+use soma_sort::sort::{SortCriteria, SortOrder, sort_qsort};
 use soma_text::c_string::c_string_bytes;
 
 use super::key_binding::KeyBinding;
@@ -196,7 +196,7 @@ mod tests {
     use std::rc::Rc;
 
     use bstr::BString;
-    use soma_kernel::key::key::KeyModifiers;
+    use soma_key::key::KeyModifiers;
     use soma_language::cmd_list::CmdList;
 
     use super::{Key, KeyBinding, SortCriteria, SortOrder, key_binding_order, sort_qsort};

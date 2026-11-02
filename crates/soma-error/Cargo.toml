@@ -1,0 +1,18 @@
+[package]
+name = "soma-error"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+bstr.workspace = true
+soma-text.workspace = true
+xerror.workspace = true
+
+[lints]
+workspace = true

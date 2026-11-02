@@ -1,4 +1,4 @@
-use soma_deadline::deadline_state::DueDeadline;
+use soma_mux::mux_timer::MuxDue;
 use soma_mux::session::sessions::Sessions;
 
 use super::server_borrow::ServerBorrow;
@@ -7,7 +7,7 @@ use crate::window_resizes::WindowResizes;
 
 /// Locks a due attached session before recalculating sizes, as in `session_lock_timer()`.
 /// Unrelated deadlines and missing or unattached sessions have no effects.
-pub fn handle_deadline(server: ServerBorrow<'_>, due: DueDeadline) {
+pub fn handle_deadline(server: ServerBorrow<'_>, due: MuxDue) {
     let Some(key) = Sessions::new(server.mux()).due_lock_session(due) else {
         return;
     };
@@ -19,12 +19,9 @@ pub fn handle_deadline(server: ServerBorrow<'_>, due: DueDeadline) {
 mod tests {
     use soma_config::options::option_store::OptionStore;
     use soma_config::options::schema::OptionScope;
-    use soma_deadline::deadline_kind::DeadlineKind;
-    use soma_deadline::deadline_owner::DeadlineOwner;
-    use soma_deadline::deadline_state::{Deadlines, DueDeadline};
+    use soma_mux::mux_timer::{MuxDue, MuxTimer, MuxTimerOwner, MuxTimerTable};
     use soma_mux::session::sessions::{SessionInit, Sessions};
     use soma_slots::key::Key;
-    use tokio::time::Instant;
 
     use crate::test_fixtures as S;
     use crate::test_fixtures::RegisteredSession;
@@ -56,37 +53,31 @@ mod tests {
         let mux = fixture
             .borrow()
             .mux();
-        let order = mux
-            .deadlines()
-            .new_deadline_order();
-        let owner = DeadlineOwner::Session(key);
-        let revision = mux
-            .deadlines()
-            .arm(owner, DeadlineKind::SessionLock, order, Instant::now());
-        let due = DueDeadline {
+        let timers = mux.timers();
+        let order = timers.new_order();
+        let owner = MuxTimerOwner::Session(key);
+        let revision = timers.arm(owner, MuxTimer::SessionLock, order, timers.now());
+        let due = MuxDue {
             owner,
-            kind: DeadlineKind::SessionLock,
+            kind: MuxTimer::SessionLock,
             revision,
         };
         session_lock::handle_deadline(
             fixture.borrow(),
-            DueDeadline {
-                owner: DeadlineOwner::Role,
+            MuxDue {
+                owner: MuxTimerOwner::AlertQueue,
                 ..due
             },
         );
         session_lock::handle_deadline(
             fixture.borrow(),
-            DueDeadline {
-                kind: DeadlineKind::ServerTidy,
+            MuxDue {
+                kind: MuxTimer::WindowName,
                 ..due
             },
         );
         session_lock::handle_deadline(fixture.borrow(), due);
-        assert!(
-            mux.deadlines()
-                .is_armed(owner, DeadlineKind::SessionLock)
-        );
+        assert!(timers.is_armed(owner, MuxTimer::SessionLock));
         mux.with_registry(|registry| {
             assert_eq!(
                 registry
@@ -111,14 +102,17 @@ mod tests {
             .fixture()
             .borrow();
         let mux = server.mux();
-        let old_order = mux
-            .deadlines()
-            .new_deadline_order();
-        let now = Instant::now();
-        let mut deadlines = Deadlines::default();
-        deadlines.register(DeadlineOwner::Session(old_key), DeadlineKind::SessionLock, old_order, now);
-        let cutoff = deadlines.revision_cutoff();
-        let due = deadlines
+        let timers = mux.timers();
+        let old_order = timers.new_order();
+        let now = timers.now();
+        let table = MuxTimerTable::default();
+        table.arm(MuxTimerOwner::Session(old_key), MuxTimer::SessionLock, old_order, now);
+        let records = table.records();
+        let cutoff = records
+            .borrow()
+            .revision_cutoff();
+        let due = records
+            .borrow_mut()
             .pop_due(now, cutoff)
             .unwrap();
 

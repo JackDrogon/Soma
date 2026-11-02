@@ -5,16 +5,16 @@ use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::target::find_state::FindState;
 use soma_config::options::option_owner::OptionOwner;
+use soma_error::error::{CommandError, Error};
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
 use soma_format::expander::format_single_from_target;
-use soma_kernel::error::{CommandError, Error};
-use soma_kernel::model_key::{PaneKey, WinLinkKey, WindowKey};
-use soma_kernel::queue_item::QueueFlow;
-use soma_kernel::target::FindFlags;
+use soma_id::model_key::{PaneKey, WinLinkKey, WindowKey};
+use soma_id::queue_item::QueueFlow;
 use soma_language::args::Args;
 use soma_language::catalogue::pane::CMD_LAST_PANE_ENTRY;
 use soma_language::command::Command;
+use soma_language::target::FindFlags;
 use soma_mux::window::flags::PaneFlags;
 use soma_mux::window::window::Direction;
 use soma_mux::window::windows::Windows;
@@ -174,7 +174,7 @@ impl PaneSelection<'_> {
     /// Requests full redraw for undersized clients viewing this window, otherwise borders/status
     /// where relevant. Status geometry is queried outside registry borrows; control clients are skipped.
     fn redraw(&self) {
-        use soma_kernel::client_flags::ClientFlags;
+        use soma_client::client_flags::ClientFlags;
 
         let command = self.command;
         let clients = command.clients();
@@ -498,8 +498,8 @@ mod tests {
         use super::super::PaneSelection;
 
         mod redraw {
-            use soma_kernel::client_flags::ClientFlags;
-            use soma_kernel::geometry::Size;
+            use soma_cell::geometry::Size;
+            use soma_client::client_flags::ClientFlags;
             use soma_server::{session_links, window_lifecycle};
 
             use super::*;

@@ -1,17 +1,17 @@
 use std::cell::RefCell;
 
 use bstr::BString;
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_view::ClientView;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_error::error::{ConfigError, Error, Result};
 use soma_format::expander::format_single_from_target;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{ConfigError, Error, Result};
-use soma_kernel::model_key::{ClientKey, ClientPin, SourceFileId, SourceFileKey};
-use soma_kernel::queue_item::{QueueFlow, QueueItemId};
+use soma_id::model_key::{ClientKey, ClientPin, SourceFileId, SourceFileKey};
+use soma_id::queue_item::{QueueFlow, QueueItemId};
 use soma_language::cmd_parse_flags::CmdParseFlags;
 use soma_language::command::Command;
-use soma_platform::bytes::built_bytes;
+use soma_log::log_bytes::LogBytes;
 use soma_platform::glob::glob_matches;
-use soma_platform::log::log_bytes::LogBytes;
 use soma_slots::slot_map::SlotMap;
 use soma_text::c_string::c_string_bytes;
 
@@ -94,12 +94,12 @@ pub(crate) fn complete_continuation(command: CommandBorrow<'_>, item: QueueItemI
                     .expect("source-file retains its client");
                 client.leave_source_file()
             });
-        soma_platform::log_debug!("cmd_source_file_complete_cb: depth now {depth}");
+        soma_log::log_debug!("cmd_source_file_complete_cb: depth now {depth}");
     } else {
         let depth = command
             .command_state()
             .finish_source_file();
-        soma_platform::log_debug!("cmd_source_file_complete_cb: depth now {depth}");
+        soma_log::log_debug!("cmd_source_file_complete_cb: depth now {depth}");
     }
     cfg_print_causes_by_id(command, item);
     completion.release(command);
@@ -217,7 +217,7 @@ impl SourceFileState {
                 ctx.report(&error);
                 return Err(error);
             };
-            soma_platform::log_debug!("cmd_source_file_exec: depth now {depth}");
+            soma_log::log_debug!("cmd_source_file_exec: depth now {depth}");
             return Ok(false);
         };
         let depth = clients.with_clients_mut(|clients| {
@@ -239,11 +239,11 @@ impl SourceFileState {
             ctx.report(&error);
             return Err(error);
         };
-        soma_platform::log_debug!("cmd_source_file_exec: depth now {depth}");
+        soma_log::log_debug!("cmd_source_file_exec: depth now {depth}");
         self._client_pin = Some(
             clients
                 .with_clients_mut(|clients| clients.retain(key))
-                .unwrap_or_else(|_| soma_platform::fatalx!("failed to pin client")),
+                .unwrap_or_else(|_| soma_log::fatalx!("failed to pin client")),
         );
         Ok(control)
     }
@@ -285,7 +285,7 @@ impl SourceFileState {
                     output.bytes(relative);
                 })
             };
-            soma_platform::log_debug!("cmd_source_file_exec: {}", LogBytes::new(&pattern));
+            soma_log::log_debug!("cmd_source_file_exec: {}", LogBytes::new(&pattern));
             if let Err(error) = self.append_glob_matches(&pattern, path)
                 && !self
                     .flags
@@ -300,7 +300,7 @@ impl SourceFileState {
 
     /// Port of `cmd_source_file_add()`: logs and appends one owned path in source execution order.
     fn add_path(&mut self, path: BString) {
-        soma_platform::log_debug!("cmd_source_file_add: {}", LogBytes::new(&path));
+        soma_log::log_debug!("cmd_source_file_add: {}", LogBytes::new(&path));
         self.files
             .push(path);
     }
@@ -331,7 +331,7 @@ mod tests {
     fn nesting_limit_reported() {
         use std::rc::Rc;
 
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
         use soma_language::command_id::CommandId;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_test_harness::local_runtime;
@@ -487,7 +487,7 @@ mod tests {
     mod glob_paths {
         use std::os::unix::ffi::OsStrExt;
 
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
 
         use super::*;
         use crate::test_fixtures::completed_item;

@@ -1,8 +1,8 @@
 use bstr::BString;
 use soma_client::client::Client;
+use soma_client::client_flags::ClientFlags;
+use soma_colour::theme::ClientTheme;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::theme::ClientTheme;
 use soma_mux::model_registry::ModelRegistry;
 use soma_platform::account::user_name;
 
@@ -345,8 +345,8 @@ mod tests {
     }
 
     mod target_reads {
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
+        use soma_client::client_flags::ClientFlags;
         use soma_tty::client_tty::tty::TtyFlags;
         use soma_tty::term::TermFlags;
 
@@ -359,7 +359,7 @@ mod tests {
         /// C format.c:1541,1616,1783,1801 reads each builtin live, with absent TTY values distinct from width.
         #[test]
         fn client_builtins_remain_live_on_one_tree_across_terminal_startup() {
-            use soma_kernel::theme::ClientTheme;
+            use soma_colour::theme::ClientTheme;
 
             use super::super::{
                 format_cb_client_cell_height, format_cb_client_colours, format_cb_client_theme,

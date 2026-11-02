@@ -4,8 +4,8 @@ use std::cell::Ref;
 
 use bstr::BString;
 use soma_config::option_monitor::OptionMonitor;
-use soma_kernel::model_key::MonitorKey;
-use soma_platform::bytes::built_bytes;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_id::model_key::MonitorKey;
 
 use super::hook_monitor_registry::HookMonitorRegistry;
 use super::hook_monitor_state::HookMonitorState;

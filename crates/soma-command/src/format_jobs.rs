@@ -1,13 +1,15 @@
 use bstr::BString;
 use soma_format::format_start_request::FormatStartRequest;
 use soma_format::jobs::format_job::format_job_cwd;
-use soma_kernel::model_key::{ClientKey, FormatJobKey};
-use soma_process::job::{JobFlags, JobNotifications, JobOwner, JobReleased};
-use soma_process::job_launch::{JobCommand, JobSpec};
-use soma_process::job_registry::JobRequest;
+use soma_id::model_key::{ClientKey, FormatJobKey};
+use soma_job::job::{JobFlags, JobNotifications};
+use soma_job::job_registry::JobRequest;
+use soma_server::job_launch::JobSpec;
 use soma_server::server_io::ServerIo;
 
 use crate::command_borrow::CommandBorrow;
+use crate::pending::job_owner::JobOwner;
+use crate::pending::jobs;
 
 /// Launches only the ticket still held by its cache owner, at the original FIFO drain point.
 /// Failed admission caches the original diagnostic before returning the separate owner release fact.
@@ -15,7 +17,7 @@ pub fn start(
     command: CommandBorrow<'_>,
     request: FormatStartRequest,
     io: &mut ServerIo<'_>,
-) -> Option<JobReleased> {
+) -> Option<JobOwner> {
     let formats = command.formats();
     let (expanded, client) = formats
         .jobs()
@@ -31,14 +33,15 @@ pub fn start(
                 .unwrap_or_else(|| BString::from(b"/"))
         }
     };
-    let started = io.run_job(
-        command.server(),
+    let started = jobs::start(
+        command,
+        io,
         JobSpec {
-            owner: JobOwner::FormatJob(request.job),
             cwd: Some(&cwd),
             flags: JobFlags::NOWAIT,
-            ..JobSpec::new(JobCommand::Shell(expanded.payload()))
+            ..JobSpec::new(expanded.payload())
         },
+        JobOwner::FormatJob(request.job),
         JobNotifications::OUTPUT,
     );
     let job = started
@@ -49,9 +52,9 @@ pub fn start(
         .jobs()
         .with_registry_mut(|jobs| jobs.accept_start(request.job, request.id, job));
     if !accepted && let Some(job) = job {
-        let mux = command.mux();
-        mux.process()
-            .enqueue_job_request(JobRequest::Close(job), mux.pending_work());
+        formats
+            .job_requests()
+            .enqueue(JobRequest::Close(job), formats.pending());
     }
     started.err()
 }
@@ -91,7 +94,7 @@ pub(crate) fn mark_status(command: CommandBorrow<'_>, client: Option<ClientKey>)
 #[cfg(test)]
 mod tests {
     mod client_status {
-        use soma_kernel::client_flags::ClientFlags;
+        use soma_client::client_flags::ClientFlags;
 
         use crate::test_fixtures::root::clients::register_test_client_with_flags;
 
@@ -128,7 +131,7 @@ mod tests {
         use bstr::BString;
         use soma_format::format_borrow::FormatBorrow;
         use soma_format::jobs;
-        use soma_kernel::model_key::ClientKey;
+        use soma_id::model_key::ClientKey;
         use soma_test_harness::local_runtime::run_local as run_role;
 
         use crate::test_fixtures::IoFixture;

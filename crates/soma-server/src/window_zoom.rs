@@ -5,7 +5,7 @@
 use soma_events::payload::window_notifications::{
     prepare_window_layout_changed, prepare_window_unzoomed, prepare_window_zoomed,
 };
-use soma_kernel::model_key::{PaneKey, WindowKey};
+use soma_id::model_key::{PaneKey, WindowKey};
 use soma_mux::layout::layout_tree::layout_invalidate_scene;
 use soma_mux::window::windows::Windows;
 

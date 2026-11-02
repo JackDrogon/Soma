@@ -4,6 +4,8 @@
 
 /// Alert eligibility, queued window activity and ordered notification data from tmux `alerts.c`.
 pub mod alerts;
+/// Describes registry owners whose reclamation waits until dispatch returns.
+pub mod deferred_free;
 /// Emulator settings resolved from global and inherited model options.
 pub mod emulator_settings;
 /// Child-process environments assembled from global and session values.
@@ -19,8 +21,15 @@ pub mod mux_borrow;
 pub mod mux_effects;
 /// Shared model registry, marked target and pending alert state.
 pub mod mux_state;
+pub mod mux_timer;
 /// Live option views that resolve inheritance through model ownership.
 pub mod options;
+/// Owner tables whose entries outlive removal requests while uses are outstanding.
+pub mod owners;
+/// A pane's process and stream records viewed as a pair while borrowed with the model.
+pub mod pane_companions;
+/// Pane presentation facts sampled by the caller for model rules; never stored in the model.
+pub mod pane_mode_facts;
 /// Session owners, groups and window-link operations from tmux `session.c`.
 pub mod session;
 /// Session and pane ordering queries over live model snapshots.

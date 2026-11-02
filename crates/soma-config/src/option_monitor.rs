@@ -1,4 +1,4 @@
-use soma_kernel::model_key::HookMonitorKey;
+use soma_id::model_key::HookMonitorKey;
 
 /// An option's sole release authority over an events-owned hook registration.
 /// Port of `options_entry::monitor_data`; the owner releases it explicitly after its store borrow ends.

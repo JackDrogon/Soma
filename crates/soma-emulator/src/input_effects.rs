@@ -2,10 +2,10 @@ use std::thread;
 
 use bstr::BString;
 use smallvec::SmallVec;
-use soma_kernel::invalidation::Invalidation;
-use soma_kernel::model_key::WindowKey;
+use soma_id::model_key::WindowKey;
 
 use super::input_notifications::InputNotice;
+use crate::invalidation::Invalidation;
 
 /// An owned parse-time effect, applied in recorded order after the batch's writer has finished.
 /// Keys do not pin models; the initiating use case keeps their storage live until execution.
@@ -79,7 +79,7 @@ impl Drop for InputEffects {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::model_key::PaneKey;
+    use soma_id::model_key::PaneKey;
     use soma_slots::slot_map::SlotMap;
 
     use super::*;

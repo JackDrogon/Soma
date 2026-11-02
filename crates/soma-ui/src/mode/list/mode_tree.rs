@@ -2,23 +2,22 @@ use std::cell::{Cell as StdCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use bstr::{BStr, BString, ByteSlice};
+use soma_cell::border::BoxLines;
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::style::Align;
+use soma_colour::colour::Colour;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::screen::screen::{Screen, ScreenMode};
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
 use soma_emulator::writer_borrow;
-use soma_format::draw::drawing::FormatDrawInputs;
 use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::style_options::apply_style;
-use soma_kernel::border::BoxLines;
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::{ClientKey, PaneKey};
-use soma_kernel::sort::SortCriteria;
-use soma_kernel::style::Align;
+use soma_id::model_key::{ClientKey, PaneKey};
+use soma_key::key::Key;
 use soma_language::args::Args;
 use soma_mux::window::pane::Pane;
+use soma_sort::sort::SortCriteria;
 
 use super::nodes::{ObjectTag, TreeNodeId};
 use super::pane_identity::ModePane;
@@ -29,6 +28,7 @@ use super::tree_item::TreeItem;
 use super::tree_mode::{LinkSwap, ModeTreeHelp, TreeMode};
 use super::tree_model::{ModeTreeLine, ModeTreeState, SwapDirection, TreeModel, TreeSearch, WeakTreeModel};
 use crate::box_drawing::BoxDrawing;
+use crate::format_draw::FormatDrawInputs;
 use crate::mode::id::ModeId;
 use crate::mode::mode_borrow::ModeBorrow;
 use crate::mode::mode_ctx::ModeCtx;
@@ -1611,15 +1611,15 @@ mod tests {
         }
     }
 
+    use soma_cell::style::Align;
     use soma_config::options::option_owner::OptionOwner;
-    use soma_kernel::style::Align;
 
     use super::super::test_fixtures;
     use super::{ModeId, ObjectTag, TreeItem};
     use crate::test_fixtures::issued_pane;
 
     mod rendering_state {
-        use soma_emulator::grid::grid::GridStringFlags;
+        use soma_grid::grid::GridStringFlags;
 
         use super::*;
         use crate::test_fixtures::PaneFixture;
@@ -1767,7 +1767,7 @@ mod tests {
     }
 
     mod routing {
-        use soma_deadline::deadline_owner::ModeInstance;
+        use soma_id::mode_instance::ModeInstance;
 
         use super::*;
 

@@ -2,20 +2,19 @@ use std::cell::Ref;
 
 use bstr::BString;
 use soma_client::client::Client;
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_registry::ClientRegistry;
 use soma_client::client_state::ClientState;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::model_key::{ClientKey, PaneKey};
-use soma_kernel::pane_buffer_offset::PaneBufferOffset;
-use soma_kernel::pane_id::PaneId;
+use soma_id::model_key::{ClientKey, PaneKey};
+use soma_id::pane_id::PaneId;
+use soma_log::log_bytes::LogBytes;
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::mux_state::MuxState;
 use soma_mux::window::pane::Pane;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_pane_io::pane_buffer_offset::PaneBufferOffset;
+use soma_pane_io::pane_io::PaneIo;
+use soma_pane_io::pane_streams::{PaneStreamState, PaneStreams};
 use soma_platform::osdep_linux::get_timer;
-use soma_process::pane::pane_io::PaneIo;
-use soma_process::pane::pane_process_registry::PaneProcessRegistry;
-use soma_process::process_state::ProcessState;
 
 use super::control_replies::ControlReplies;
 use super::control_state::{AgedOutput, ControlBlockSequence, ControlState};
@@ -69,10 +68,10 @@ pub(super) fn borrow_clients(clients: &ClientState) -> Ref<'_, ClientRegistry> {
 }
 
 /// Retains the companion access check even for nested shared reads.
-pub(super) fn borrow_pane_process(process: &ProcessState) -> Ref<'_, PaneProcessRegistry> {
-    process.assert_pane_process_unborrowed();
-    process
-        .pane_process()
+pub(super) fn borrow_pane_streams(streams: &PaneStreamState) -> Ref<'_, PaneStreams> {
+    streams.assert_unborrowed();
+    streams
+        .streams()
         .borrow()
 }
 
@@ -82,7 +81,7 @@ pub(super) struct ControlOutputQueue<'a> {
     clients: &'a ClientState,
     store: &'a ControlStore,
     mux: &'a MuxState,
-    process: &'a ProcessState,
+    streams: &'a PaneStreamState,
     client: ClientKey,
 }
 
@@ -92,14 +91,14 @@ impl<'a> ControlOutputQueue<'a> {
         clients: &'a ClientState,
         store: &'a ControlStore,
         mux: &'a MuxState,
-        process: &'a ProcessState,
+        streams: &'a PaneStreamState,
         client: ClientKey,
     ) -> Self {
         Self {
             clients,
             store,
             mux,
-            process,
+            streams,
             client,
         }
     }
@@ -179,10 +178,10 @@ impl<'a> ControlOutputQueue<'a> {
                 )
             };
             let live = {
-                let processes = borrow_pane_process(self.process);
-                processes
+                let streams = borrow_pane_streams(self.streams);
+                streams
                     .get(pane.model_key())
-                    .map(|record| snapshot(record.io()))
+                    .map(snapshot)
             };
             live.unwrap_or_else(|| snapshot(&PaneIo::default()))
         };
@@ -243,7 +242,7 @@ impl<'a> ControlOutputQueue<'a> {
                         .is_empty()
                 {
                     control_pane.discard_new_data(offset_unread, queued_unread);
-                    soma_platform::log_debug!(
+                    soma_log::log_debug!(
                         "control_write_output: {}: ignoring pane {pane_id}",
                         LogBytes::new(client.name())
                     );
@@ -256,13 +255,13 @@ impl<'a> ControlOutputQueue<'a> {
                     return None;
                 }
                 let became_pending = state.queue_pane_output(pane_id, queued_unread, new_size);
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "control_write_output: {}: new output block of {new_size} for {}",
                     LogBytes::new(client.name()),
                     pane_id,
                 );
                 if became_pending {
-                    soma_platform::log_debug!(
+                    soma_log::log_debug!(
                         "control_write_output: {}: {pane_id} now pending",
                         LogBytes::new(client.name())
                     );
@@ -321,7 +320,7 @@ impl<'a> ControlOutputQueue<'a> {
                 let client = clients
                     .client(client_key)
                     .expect("encoding client is registered");
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "control_write_pending: {}: output block {block_size} (age {age}) for {pane_id} (used {used}/{limit})",
                     LogBytes::new(client.name()),
                 );
@@ -329,18 +328,17 @@ impl<'a> ControlOutputQueue<'a> {
             let size = block_size.min(limit - used);
             used += size;
             let pending = {
-                let processes = borrow_pane_process(self.process);
-                processes
+                let streams = borrow_pane_streams(self.streams);
+                streams
                     .get(pane)
-                    .map(|record| {
-                        let io = record.io();
+                    .map(|io| {
                         let mut output = message
                             .take()
                             .unwrap_or_else(|| OutputMessage::new(pane_id, age, extended));
                         let new_data = io.new_data(offset);
                         let new_size = new_data.len();
                         if new_size < size {
-                            soma_platform::fatalx!("not enough data: {new_size} < {size}");
+                            soma_log::fatalx!("not enough data: {new_size} < {size}");
                         }
                         output.extend(&new_data[..size]);
                         let mut offset = offset;
@@ -392,13 +390,11 @@ impl<'a> ControlOutputQueue<'a> {
         let (models, clients) = borrow_models_and_clients(self.mux, self.clients);
         let key = clients.client_pane_key(&models, client_key, pane_id);
         key.filter(|key| {
-            let processes = borrow_pane_process(self.process);
-            processes
+            let streams = borrow_pane_streams(self.streams);
+            streams
                 .get(*key)
-                .is_some_and(|record| {
-                    record
-                        .io()
-                        .descriptor()
+                .is_some_and(|io| {
+                    io.descriptor()
                         .is_some()
                 })
         })
@@ -528,7 +524,7 @@ impl<'a> ControlOutputQueue<'a> {
                     break;
                 }
                 let space = CONTROL_BUFFER_HIGH - queued;
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "control_write_callback: {}: {space} bytes available, {pending_count} panes",
                     LogBytes::new(client.name()),
                 );
@@ -629,7 +625,7 @@ mod tests {
             fixture
                 .borrow()
                 .mux()
-                .process(),
+                .streams(),
             key,
         )
         .encode_at_low_watermark();

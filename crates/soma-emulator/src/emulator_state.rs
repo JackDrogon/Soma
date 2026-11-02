@@ -1,20 +1,21 @@
 use std::cell::{Cell, RefCell};
 
-use soma_deadline::deadline_owner::{DeadlineOwner, InputDeadlineOwner};
-use soma_deadline::deadline_state::DeadlineState;
-use soma_kernel::input_limit::INPUT_BUF_DEFAULT_SIZE;
-use soma_runtime::deadlines::DeadlineDispatchOrder;
+use soma_config::input_limit::INPUT_BUF_DEFAULT_SIZE;
+use soma_timer::deadlines::{DeadlineDispatchOrder, DispatchOrders};
 
 use crate::emulator_settings::EmulatorSettings;
+use crate::emulator_timer::{EmulatorTimerOwner, EmulatorTimerTable, InputDeadlineOwner};
 use crate::input::input_contexts::InputContexts;
 use crate::input::parser::input_parser::InputParser;
 
-/// Role-owned parsers, their buffer-size policy, stable identities and unwind-safe dispatch leases.
+/// Role-owned parsers, their buffer-size policy, stable identities and unwind-safe dispatch leases, and the
+/// emulator's timers.
 pub struct EmulatorState {
     input_contexts: RefCell<InputContexts>,
     next_input_owner: Cell<u64>,
     input_buffer_size: Cell<usize>,
     settings: Cell<EmulatorSettings>,
+    timers: EmulatorTimerTable,
 }
 
 /// Returns a dispatched parser even when its callback unwinds.
@@ -39,7 +40,13 @@ impl EmulatorState {
             next_input_owner: Cell::new(1),
             input_buffer_size: Cell::new(INPUT_BUF_DEFAULT_SIZE),
             settings: Cell::new(settings),
+            timers: EmulatorTimerTable::default(),
         }
+    }
+
+    /// The emulator's timer records: parser timers and synchronized-output timers.
+    pub fn timers(&self) -> &EmulatorTimerTable {
+        &self.timers
     }
 
     /// Copies the maintained global policies without reading configuration or borrowing a registry.
@@ -71,13 +78,13 @@ impl EmulatorState {
     pub(crate) fn register_input_context(
         &self,
         context: Box<InputParser>,
-        deadlines: &DeadlineState,
+        ranks: &DispatchOrders,
     ) -> (InputDeadlineOwner, [DeadlineDispatchOrder; 2]) {
         let value = self
             .next_input_owner
             .get();
         let owner = InputDeadlineOwner::new(value).expect("input owners start at 1");
-        let orders = [deadlines.new_deadline_order(), deadlines.new_deadline_order()];
+        let orders = [ranks.next(), ranks.next()];
         self.input_contexts
             .borrow_mut()
             .register(owner, context);
@@ -116,16 +123,10 @@ impl EmulatorState {
     ///
     /// # Panics
     /// Panics if the registration is missing or being dispatched; dispatch retains and restores its parser.
-    pub(crate) fn take_input_context(
-        &self,
-        owner: InputDeadlineOwner,
-        deadlines: &DeadlineState,
-    ) -> Box<InputParser> {
+    pub(crate) fn take_input_context(&self, owner: InputDeadlineOwner) -> Box<InputParser> {
         // Step 1: disarm before removing the registration, including when dispatch rejects removal.
-        deadlines
-            .records()
-            .borrow_mut()
-            .remove_owner(DeadlineOwner::Input(owner));
+        self.timers
+            .remove_owner(EmulatorTimerOwner::Parser(owner));
         // Step 2: transfer ownership without running cross-store teardown under the registry borrow.
         self.input_contexts
             .borrow_mut()
@@ -151,8 +152,8 @@ impl Drop for InputParserLease<'_> {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::geometry::{Point, Size};
-    use soma_kernel::model_key::PaneKey;
+    use soma_cell::geometry::{Point, Size};
+    use soma_id::model_key::PaneKey;
 
     use crate::drawing_context::{DrawingContext, DrawingTarget};
     use crate::input::parser::input_parser::InputOwner;
@@ -169,11 +170,10 @@ mod tests {
         use std::cell::RefCell;
         use std::rc::Rc;
 
-        use soma_kernel::colour::colour::Colour;
-        use soma_kernel::colour::colour_palette::ColourPalette;
-        use soma_kernel::model_key::WindowKey;
-        use soma_kernel::pane_id::PaneId;
-        use soma_runtime::runtime_startup;
+        use soma_colour::colour::Colour;
+        use soma_colour::colour_palette::ColourPalette;
+        use soma_id::model_key::WindowKey;
+        use soma_id::pane_id::PaneId;
         use soma_slots::slot_map::SlotMap;
 
         use crate::input::parser::pane;
@@ -182,8 +182,6 @@ mod tests {
         use crate::screen::screen::Screen;
         use crate::screen_write::target::WriterTarget;
 
-        let runtime = runtime_startup::build_current_thread().unwrap();
-        let _entered = runtime.enter();
         let fixture = EmulatorFixture::new();
         let pane = fixture.register_pane();
         let pane_parser =

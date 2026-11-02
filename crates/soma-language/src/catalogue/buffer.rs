@@ -1,9 +1,8 @@
-use soma_kernel::target::{FindFlags, TargetKind};
-
 use super::usage::CMD_BUFFER_USAGE;
 use crate::argument_parse_spec::ArgumentParseSpec;
 use crate::command_id::CommandId;
 use crate::command_spec::{CmdEntryFlags, CommandSpec, CommandTargetSpec};
+use crate::target::{FindFlags, TargetKind};
 
 /// The `delete-buffer` grammar and identity used to distinguish deletion from buffer updates.
 pub static CMD_DELETE_BUFFER_ENTRY: CommandSpec = CommandSpec {

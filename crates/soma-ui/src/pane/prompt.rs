@@ -2,14 +2,14 @@ use std::cell::Cell as ValueCell;
 use std::rc::Rc;
 
 use bstr::BString;
+use soma_client::client_flags::ClientFlags;
 use soma_config::options::option_owner::OptionOwner;
 use soma_format::format_borrow::FormatBorrow;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::{ClientKey, PaneKey};
-use soma_kernel::mouse::{MouseEvent, mouse_button};
-use soma_kernel::queue_item;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::{ClientKey, PaneKey};
+use soma_id::queue_item;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::Key;
+use soma_key::mouse::{MouseEvent, mouse_button};
 
 use crate::prompt;
 use crate::prompt::continuation::{PromptClient, PromptContinuation};
@@ -516,7 +516,7 @@ mod tests {
     }
 
     mod teardown {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
 
         use super::*;
 

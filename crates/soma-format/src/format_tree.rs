@@ -3,24 +3,24 @@ use std::rc::Rc;
 use bstr::{BStr, BString};
 use soma_buffer::paste_buffer::PasteBuffer;
 use soma_client::client::Client;
+use soma_colour::colour::{Colour, ThemeColour};
+use soma_colour::theme::ClientTheme;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::screen;
 use soma_emulator::style_links::StyleHyperlinkStore;
-use soma_kernel::colour::colour::{Colour, ThemeColour};
-use soma_kernel::error::bytes::ByteWriter;
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::target::ResolvedTarget;
-use soma_kernel::theme::ClientTheme;
+use soma_error::error::bytes::ByteWriter;
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::queue_item::QueueItemId;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::mouse::MouseEvent;
+use soma_log::log_bytes::LogBytes;
+use soma_log::logger::log_get_level;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::session::session::Session;
 use soma_mux::window::pane::Pane;
 use soma_mux::window::win_link::WinLink;
 use soma_mux::window::window::Window;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log::logger::log_get_level;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
 use soma_queue::queue_item::QueueItem;
 use soma_text::c_string::c_string_bytes;
 
@@ -690,7 +690,7 @@ impl<'core> FormatTree<'core> {
         match item {
             FormatQueueItem::Id(item) => {
                 let FormatContext::Jobs = self.context else {
-                    soma_platform::fatalx!("queue item format tree requires a core");
+                    soma_log::fatalx!("queue item format tree requires a core");
                 };
                 let store = self
                     .borrow
@@ -748,7 +748,7 @@ impl<'core> FormatTree<'core> {
         }
         self.each(|key, value| {
             let value = value.map_or(b"(null)".as_slice(), AsRef::as_ref);
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "{}: {}={}",
                 LogBytes::new(prefix),
                 LogBytes::new(key.as_ref()),
@@ -881,7 +881,7 @@ impl<'core> FormatTree<'core> {
                     .with_item(item, |item| (item.target_client(), item.target()));
                 Self::from_state(borrow, item, target_client, target)
             }
-            FormatQueueItem::None => soma_platform::fatalx!("target format requires a queue item"),
+            FormatQueueItem::None => soma_log::fatalx!("target format requires a queue item"),
         }
     }
 
@@ -925,27 +925,27 @@ impl<'core> FormatTree<'core> {
                     (client_name, session_id, window_index, pane_id, mismatch)
                 });
             if let Some(name) = client_name {
-                soma_platform::log_debug!("format_defaults: c={}", LogBytes::new(&name));
+                soma_log::log_debug!("format_defaults: c={}", LogBytes::new(&name));
             } else {
-                soma_platform::log_debug!("format_defaults: c=none");
+                soma_log::log_debug!("format_defaults: c=none");
             }
             if let Some(id) = session_id {
-                soma_platform::log_debug!("format_defaults: s=${id}");
+                soma_log::log_debug!("format_defaults: s=${id}");
             } else {
-                soma_platform::log_debug!("format_defaults: s=none");
+                soma_log::log_debug!("format_defaults: s=none");
             }
             if let Some(index) = window_index {
-                soma_platform::log_debug!("format_defaults: wl={index}");
+                soma_log::log_debug!("format_defaults: wl={index}");
             } else {
-                soma_platform::log_debug!("format_defaults: wl=none");
+                soma_log::log_debug!("format_defaults: wl=none");
             }
             if let Some(id) = pane_id {
-                soma_platform::log_debug!("format_defaults: wp=%{id}");
+                soma_log::log_debug!("format_defaults: wp=%{id}");
             } else {
-                soma_platform::log_debug!("format_defaults: wp=none");
+                soma_log::log_debug!("format_defaults: wp=none");
             }
             if mismatch {
-                soma_platform::log_debug!("format_defaults: session does not match");
+                soma_log::log_debug!("format_defaults: session does not match");
             }
         }
         self.defaults_by_key(client, session, winlink, pane);
@@ -1075,8 +1075,8 @@ impl<'core> FormatTree<'core> {
 /// is widened for them.
 #[cfg(test)]
 pub mod test_hooks {
-    use soma_kernel::model_key::ClientKey;
-    use soma_kernel::queue_item::QueueItemId;
+    use soma_id::model_key::ClientKey;
+    use soma_id::queue_item::QueueItemId;
 
     use super::{FormatContext, FormatFlags, FormatTree};
     use crate::jobs::cache_identity::FormatTag;
@@ -1124,15 +1124,15 @@ mod tests {
         use std::collections::BTreeMap;
 
         use bstr::{BStr, BString};
+        use soma_cell::geometry::Size;
         use soma_emulator::pane_screen_store::PaneScreenStore;
         use soma_emulator::pane_screens::PaneScreens;
         use soma_emulator::screen::screen::Screen;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::model_key::PaneKey;
-        use soma_kernel::pane_mode_facts::PaneModeFacts;
+        use soma_id::model_key::PaneKey;
         use soma_mux::model_registry::ModelRegistry;
         use soma_mux::mux_state::MuxState;
         use soma_mux::options::option_view::OptionView;
+        use soma_mux::pane_mode_facts::PaneModeFacts;
         use soma_slots::companion_slots::CompanionSlots;
 
         use crate::format_tree::{FormatFlags, FormatTree};
@@ -1372,7 +1372,7 @@ mod tests {
         #[test]
         fn activity_and_creation_print_only_whole_seconds() {
             use jiff::Timestamp;
-            use soma_kernel::geometry::Size;
+            use soma_cell::geometry::Size;
             use soma_mux::window::windows::Windows;
 
             use crate::test_fixtures::FormatFixture;
@@ -1492,7 +1492,7 @@ mod tests {
     }
 
     mod model_fields {
-        use soma_kernel::model_key::WindowKey;
+        use soma_id::model_key::WindowKey;
         use soma_mux::mux_borrow::MuxBorrow;
         use soma_mux::session::sessions::Sessions;
         use soma_mux::window::flags::WinLinkFlags;
@@ -1625,8 +1625,8 @@ mod tests {
         use std::task::{Context, Wake, Waker};
 
         use soma_client::client_view::ClientView;
-        use soma_kernel::deferred_free::DeferredFree;
-        use soma_kernel::pane_id::PaneId;
+        use soma_id::pane_id::PaneId;
+        use soma_mux::deferred_free::DeferredFree;
 
         use super::{FormatFixture, FormatFlags, FormatTag, FormatTree};
 
@@ -1741,7 +1741,6 @@ mod tests {
                     assert_eq!(clients.with_clients(|clients| clients.client_pins(owner)), Some(1));
                     assert_eq!(
                         fixture
-                            .mux()
                             .deferred_frees()
                             .turn_cutoff(1),
                         0
@@ -1760,7 +1759,6 @@ mod tests {
                     assert_eq!(clients.with_clients(|clients| clients.client_pins(owner)), Some(1));
                     assert_eq!(
                         fixture
-                            .mux()
                             .deferred_frees()
                             .turn_cutoff(1),
                         0
@@ -1780,7 +1778,6 @@ mod tests {
                 assert_eq!(clients.with_clients(|clients| clients.client_pins(target)), Some(1));
                 assert_eq!(
                     fixture
-                        .mux()
                         .deferred_frees()
                         .turn_cutoff(1),
                     0
@@ -1831,7 +1828,6 @@ mod tests {
             assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(1));
             assert_eq!(
                 fixture
-                    .mux()
                     .deferred_frees()
                     .turn_cutoff(1),
                 0
@@ -1852,19 +1848,16 @@ mod tests {
                 1
             );
             let mut remaining = fixture
-                .mux()
                 .deferred_frees()
                 .turn_cutoff(2);
             assert_eq!(
                 fixture
-                    .mux()
                     .deferred_frees()
                     .pop(&mut remaining),
                 Some(DeferredFree::Client(client))
             );
             assert_eq!(
                 fixture
-                    .mux()
                     .deferred_frees()
                     .pop(&mut remaining),
                 None
@@ -2037,7 +2030,7 @@ mod tests {
     }
 
     mod mouse_status {
-        use soma_kernel::mouse::MouseEvent;
+        use soma_key::mouse::MouseEvent;
         use soma_tty::client_tty::tty::TtyFlags;
 
         use super::FormatFixture;

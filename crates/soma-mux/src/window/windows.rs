@@ -3,26 +3,22 @@ use std::time::Duration;
 
 use bstr::BString;
 use jiff::Timestamp;
+use soma_cell::border::PaneBorderLines;
+use soma_cell::geometry::{Point, Rect, Size};
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::options::option_store::OptionStore;
 use soma_config::options::schema::OptionScope;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
+use soma_emulator::invalidation::Invalidation;
 use soma_emulator::pane_screens;
-use soma_kernel::border::PaneBorderLines;
-use soma_kernel::geometry::{Point, Rect, Size};
-use soma_kernel::invalidation::Invalidation;
-use soma_kernel::model_key::{LayoutNodeKey, PaneKey, WinLinkKey, WindowKey};
-use soma_kernel::mux_id::WindowId;
-use soma_platform::command_words::cmd_stringify_words;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::text_diagnostics::clean_name;
-use soma_process::pane::pane_io::PaneIo;
-use soma_process::pane::pane_process::PaneProcess;
+use soma_id::model_key::{LayoutNodeKey, PaneKey, WinLinkKey, WindowKey};
+use soma_id::mux_id::WindowId;
+use soma_language::command_words::cmd_stringify_words;
+use soma_log::log_bytes::LogBytes;
+use soma_log::text_diagnostics::clean_name;
+use soma_pane_process::pane_process::PaneProcess;
 use soma_runtime::io_resources::io_resources::IoResources;
 use soma_text::c_string::c_string_bytes;
 use soma_text::width::width_table::WidthTable;
-use tokio::time::Instant;
 
 use super::appearance::{PaneStatus, ScrollbarMode, ScrollbarPosition};
 use super::flags::{PaneFlags, WinLinkFlags, WindowFlags};
@@ -39,8 +35,10 @@ use crate::alerts;
 use crate::layout::layout_tree::{LayoutTree, layout_floating_pane};
 use crate::mux_borrow::MuxBorrow;
 use crate::mux_effects::{MuxEffect, MuxEffects};
+use crate::mux_timer::{MuxTimer, MuxTimerOwner};
 use crate::options::option_views::OptionViews;
 use crate::spawn::owned_respawn_request::OwnedRespawnRequest;
+use crate::window::pane_stream_facts::PaneStreamFacts;
 
 /// Window data steps over live mux segments; effects run outside registry borrows.
 /// Borrows data rather than retaining it. Splits tmux `window.c` operations into
@@ -73,7 +71,7 @@ impl<'a> Windows<'a> {
                     .link_window(key);
                 registry
                     .retain_window_link(key)
-                    .unwrap_or_else(|_| soma_platform::fatalx!("failed to retain window link"));
+                    .unwrap_or_else(|_| soma_log::fatalx!("failed to retain window link"));
             });
     }
 
@@ -205,8 +203,8 @@ impl<'a> Windows<'a> {
                 .touch_name_time(now)
         });
         input
-            .deadlines()
-            .disarm(DeadlineOwner::Window(key), DeadlineKind::WindowName);
+            .timers()
+            .disarm(MuxTimerOwner::Window(key), MuxTimer::WindowName);
         input.with_registry_mut(|registry| {
             registry
                 .pane_mut(active)
@@ -222,14 +220,10 @@ impl<'a> Windows<'a> {
                 .window(key)
                 .expect("named window must be live");
             if new_name == window.name() {
-                soma_platform::log_debug!(
-                    "@{} name not changed (still {})",
-                    id.get(),
-                    LogBytes::new(window.name())
-                );
+                soma_log::log_debug!("@{} name not changed (still {})", id.get(), LogBytes::new(window.name()));
                 return false;
             }
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "@{} new name {} (was {})",
                 id.get(),
                 LogBytes::new(new_name),
@@ -241,19 +235,15 @@ impl<'a> Windows<'a> {
 
     /// Arms the remaining debounce interval without replacing an already queued name check.
     pub fn defer_name_check(input: MuxBorrow<'_>, key: WindowKey, id: WindowId, time_left: i64) {
-        let deadline_owner = DeadlineOwner::Window(key);
-        let armed = {
-            let deadlines = input
-                .deadlines()
-                .records()
-                .borrow();
-            deadlines.is_armed(deadline_owner, DeadlineKind::WindowName)
-        };
+        let deadline_owner = MuxTimerOwner::Window(key);
+        let armed = input
+            .timers()
+            .is_armed(deadline_owner, MuxTimer::WindowName);
         if armed {
-            soma_platform::log_debug!("@{} name timer already queued ({} left)", id.get(), time_left);
+            soma_log::log_debug!("@{} name timer already queued ({} left)", id.get(), time_left);
             return;
         }
-        soma_platform::log_debug!("@{} name timer queued ({} left)", id.get(), time_left);
+        soma_log::log_debug!("@{} name timer queued ({} left)", id.get(), time_left);
         let order = input.with_registry(|registry| {
             let window = registry
                 .window(key)
@@ -262,10 +252,9 @@ impl<'a> Windows<'a> {
                 .name_deadline_order()
                 .expect("registered window has no name deadline order")
         });
-        let deadline = Instant::now() + Duration::from_micros(time_left as u64);
-        input
-            .deadlines()
-            .arm(deadline_owner, DeadlineKind::WindowName, order, deadline);
+        let timers = input.timers();
+        let deadline = timers.now() + Duration::from_micros(time_left as u64);
+        timers.arm(deadline_owner, MuxTimer::WindowName, order, deadline);
     }
 
     /// Derives the initial name from the active pane's command, falling back to its shell.
@@ -284,8 +273,8 @@ impl<'a> Windows<'a> {
                 .expect("active pane must be live");
             let empty = PaneProcess::default();
             let process = processes
+                .processes()
                 .get(active)
-                .map(|record| record.process())
                 .unwrap_or(&empty);
             let command = cmd_stringify_words(
                 input.widths(),
@@ -325,7 +314,7 @@ impl<'a> Windows<'a> {
                 let window = registry
                     .window_mut(key)
                     .expect("resized window disappeared");
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "window_resize: @{} resize {}x{} ({}x{})",
                     window
                         .id()
@@ -386,7 +375,7 @@ impl<'a> Windows<'a> {
                 .expect("pinned window disappeared");
             (window.id(), WindowRegistry::new(&registry).window_references(key))
         };
-        soma_platform::log_debug!("window_add_ref: @{} {}, now {}", id.get(), LogBytes::new(source), references);
+        soma_log::log_debug!("window_add_ref: @{} {}, now {}", id.get(), LogBytes::new(source), references);
     }
 
     /// Samples public identity and total link/pin ownership at a `window_remove_ref()` boundary.
@@ -434,7 +423,12 @@ impl<'a> Windows<'a> {
     pub fn respawn_needs_close(&self, key: WindowKey) -> bool {
         self.input
             .with_registry_and_pane_process(|registry, processes| {
-                PaneRecords::new(registry).window_respawn_needs_close(key, processes)
+                PaneRecords::new(registry).window_respawn_needs_close(key, |key| {
+                    processes
+                        .streams()
+                        .get(key)
+                        .map_or_else(PaneStreamFacts::default, PaneStreamFacts::of)
+                })
             })
     }
 
@@ -482,13 +476,13 @@ impl<'a> Windows<'a> {
     ) -> Option<OwnedRespawnRequest> {
         let input = self.input;
         let mut close = input.with_registry_and_pane_process_mut(|registry, processes| {
-            PaneRecordsMut::new(registry).take_window_respawn_close(key, processes)
+            PaneRecordsMut::new(registry).take_window_respawn_close(key, processes.streams())
         })?;
         let step = close.step(
             self.input
                 .mux(),
             self.input
-                .process(),
+                .streams(),
             resources,
         );
         if !matches!(step, Ok(())) {
@@ -568,11 +562,11 @@ impl<'a> Windows<'a> {
                 let Some(pane) = registry.pane_mut(key) else {
                     return Some(action);
                 };
-                let empty = PaneIo::default();
-                let pane_io = processes
+                let facts = processes
+                    .streams()
                     .get(pane.model_key())
-                    .map_or(&empty, |record| record.io());
-                pane.enqueue_lifecycle(pane_io, action);
+                    .map_or_else(PaneStreamFacts::default, PaneStreamFacts::of);
+                pane.enqueue_lifecycle(facts, action);
                 None
             })
     }
@@ -615,14 +609,14 @@ impl<'a> Windows<'a> {
         // Step 1: allocate timer ranks before sampling inherited window options.
         let orders = (
             input
-                .deadlines()
-                .new_deadline_order(),
+                .timers()
+                .new_order(),
             input
-                .deadlines()
-                .new_deadline_order(),
+                .timers()
+                .new_order(),
             input
-                .deadlines()
-                .new_deadline_order(),
+                .timers()
+                .new_order(),
         );
         let options = OptionViews::new(input.mux(), input.globals());
         let owner = OptionOwner::GlobalWindow;
@@ -661,7 +655,7 @@ impl<'a> Windows<'a> {
                 let window = registry
                     .window(key)
                     .expect("new window disappeared");
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "window_create: @{} create {}x{} ({}x{})",
                     window
                         .id()
@@ -691,7 +685,7 @@ impl<'a> Windows<'a> {
             .with_registry_mut(|registry| registry.take_destroyed_window_if_orphaned(key));
         match removed {
             Ok(owner) => owner,
-            Err(_) => soma_platform::fatalx!("failed to remove window root"),
+            Err(_) => soma_log::fatalx!("failed to remove window root"),
         }
     }
 
@@ -846,7 +840,7 @@ impl<'a> Windows<'a> {
             let pane = registry
                 .pane(pane_key)
                 .expect("lost pane disappeared");
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "window_lost_pane: @{} pane %{}",
                 window
                     .id()
@@ -883,7 +877,7 @@ impl<'a> Windows<'a> {
                 let pane = registry
                     .pane(pane_key)
                     .expect("selected pane disappeared");
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "window_set_active_pane: pane %{}",
                     pane.id()
                         .get()
@@ -1244,7 +1238,7 @@ impl<'a> Windows<'a> {
                     .window(window_key)
                     .expect("zoom window disappeared");
                 let target = window.zoomed_pane(registry);
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "window_push_zoom: @{} {}",
                     window
                         .id()
@@ -1273,7 +1267,7 @@ impl<'a> Windows<'a> {
                 let window = registry
                     .window(window_key)
                     .expect("zoom window disappeared");
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "window_pop_zoom: @{} {}",
                     window
                         .id()
@@ -1392,11 +1386,11 @@ impl<'a> Windows<'a> {
                 .pending_lifecycle()
                 .is_some()
             {
-                soma_platform::fatalx!("destroying window with pending lifecycle");
+                soma_log::fatalx!("destroying window with pending lifecycle");
             }
             (window.id(), references)
         });
-        soma_platform::log_debug!("window @{} destroyed ({} references)", id.get(), references);
+        soma_log::log_debug!("window @{} destroyed ({} references)", id.get(), references);
         // Step 2: discard zoom snapshots; restoring geometry would publish notifications and re-enter teardown.
         input.with_registry_mut(|registry| {
             let window = registry
@@ -1778,10 +1772,10 @@ fn contains_point(
 
 #[cfg(test)]
 mod tests {
+    use soma_cell::geometry::Point;
     use soma_emulator::screen::screen::Screen;
-    use soma_kernel::geometry::Point;
-    use soma_kernel::mux_id::WindowId;
-    use soma_process::pane::pane_process_registry::PaneProcessRegistry;
+    use soma_id::mux_id::WindowId;
+    use soma_pane_io::pane_streams::PaneStreams;
 
     use super::*;
     use crate::test_fixtures;
@@ -1930,7 +1924,7 @@ mod tests {
     }
 
     mod window_naming {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
 
         use super::*;
 
@@ -1961,7 +1955,7 @@ mod tests {
     }
 
     mod rename_interval {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
 
         use super::*;
 
@@ -2207,10 +2201,9 @@ mod tests {
     }
 
     mod lifecycle {
-        use soma_kernel::owners::window_owners::WindowRemoveError;
-
         use super::*;
         use crate::model_registry::ModelRegistry;
+        use crate::owners::window_owners::WindowRemoveError;
         use crate::test_fixtures::window_empty;
 
         mod link_retention {
@@ -2452,9 +2445,12 @@ mod tests {
                     .window_mut(window)
                     .unwrap()
                     .insert_pane_at(0, 0, pane);
-                let processes = PaneProcessRegistry::default();
-                assert!(!PaneRecords::new(&registry).pane_respawn_needs_close(pane, &processes));
-                assert!(!PaneRecords::new(&registry).window_respawn_needs_close(window, &processes));
+                let processes = PaneStreams::default();
+                assert!(!PaneRecords::new(&registry).pane_respawn_needs_close(pane, PaneStreamFacts::default()));
+                assert!(
+                    !PaneRecords::new(&registry)
+                        .window_respawn_needs_close(window, |_| PaneStreamFacts::default())
+                );
 
                 // When
                 registry
@@ -2463,8 +2459,11 @@ mod tests {
                     .start_pending_lifecycle(WindowPendingLifecycle::new(window, None));
 
                 // Then
-                assert!(PaneRecords::new(&registry).pane_respawn_needs_close(pane, &processes));
-                assert!(PaneRecords::new(&registry).window_respawn_needs_close(window, &processes));
+                assert!(PaneRecords::new(&registry).pane_respawn_needs_close(pane, PaneStreamFacts::default()));
+                assert!(
+                    PaneRecords::new(&registry)
+                        .window_respawn_needs_close(window, |_| PaneStreamFacts::default())
+                );
                 assert!(
                     PaneRecordsMut::new(&mut registry)
                         .take_window_respawn_close(window, &processes)

@@ -1,14 +1,17 @@
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::model_key::PaneKey;
+use soma_client::client_flags::ClientFlags;
+use soma_emulator::reply_output::ReplyOutput;
+use soma_id::model_key::PaneKey;
+use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::window::flags::PaneFlags;
+use soma_mux::window::pane_stream_facts::PaneStreamFacts;
 use soma_runtime::flow::write_protocol::ResourceEpoch;
 use soma_runtime::native_endpoint::native_endpoint::EndpointEvent;
 #[cfg(feature = "usdt-probes")]
 use soma_runtime::trace;
 
-use crate::pane_input;
 use crate::server_actions::ServerActions;
 use crate::server_borrow::ServerBorrow;
+use crate::{pane_input, pane_wait};
 
 /// Route an endpoint event to the pane owning `source`.
 /// Ports `window_pane_read_callback()`/`window_pane_error_callback()`; stale keys/epochs are ignored.
@@ -26,9 +29,10 @@ pub fn window_pane_endpoint_event(
 ) {
     // Step 1: validate the endpoint epoch and commit pipe/exit state under the joint borrow.
     let mux = server.mux();
+    let awaits_status = pane_wait::awaits_exit_status(server, key);
     let destroy = mux.with_registry_and_pane_process_mut(|registry, processes| {
         let pane = registry.pane_mut(key)?;
-        let record = processes.get_mut(key)?;
+        let mut record = processes.get_mut(key)?;
         if !record
             .io()
             .endpoint()
@@ -69,7 +73,7 @@ pub fn window_pane_endpoint_event(
             EndpointEvent::Terminal {
                 ..
             } => {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "%{} error",
                     pane.id()
                         .get()
@@ -77,13 +81,12 @@ pub fn window_pane_endpoint_event(
                 pane.insert_flags(PaneFlags::EXITED);
                 Some(
                     pane.is_destroy_ready(
-                        record.io(),
-                        record
-                            .process()
-                            .wait_item(),
-                        record
-                            .process()
-                            .editor_pending(),
+                        PaneStreamFacts::for_destroy_check(
+                            pane.id()
+                                .get(),
+                            record.io(),
+                        ),
+                        awaits_status,
                     ),
                 )
             }
@@ -98,6 +101,32 @@ pub fn window_pane_endpoint_event(
     // Step 3: destruction runs only after output handling and its endpoint recheck have finished.
     if destroy {
         ServerActions::new(server).destroy_pane(key, true);
+    }
+}
+
+/// Sends parser replies to the pane's endpoint.
+pub(crate) struct PaneReplies<'a> {
+    mux: MuxBorrow<'a>,
+}
+
+impl<'a> PaneReplies<'a> {
+    /// Assembles the adapter without borrowing the process store.
+    pub(crate) fn new(mux: MuxBorrow<'a>) -> Self {
+        Self {
+            mux,
+        }
+    }
+}
+
+impl ReplyOutput for PaneReplies<'_> {
+    /// Endpoint writes only enqueue bytes, so no registry borrow is held when the parser continues.
+    fn write_reply(&self, pane: PaneKey, bytes: &[u8]) {
+        self.mux
+            .with_pane_process_mut(pane, |record| {
+                record
+                    .io_mut()
+                    .write(bytes)
+            });
     }
 }
 
@@ -147,11 +176,11 @@ fn write_control_output(server: ServerBorrow<'_>, pane: PaneKey) {
 #[cfg(test)]
 mod tests {
     mod notifications {
+        use soma_client::client_flags::ClientFlags;
         use soma_control::control_clients::ControlClients;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
-        use soma_kernel::client_flags::ClientFlags;
 
         use crate::event_dispatch;
         use crate::event_dispatch::SinkExecutor;

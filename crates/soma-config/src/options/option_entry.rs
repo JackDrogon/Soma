@@ -2,13 +2,13 @@ use std::collections::btree_map::Entry;
 use std::rc::Rc;
 
 use bstr::{BStr, BString};
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::error::bytes::build_bytes;
-use soma_kernel::error::{ConfigError, KernelError, OptionName as ErrorOptionName, Result};
-use soma_kernel::style::Style;
+use soma_cell::style::Style;
+use soma_colour::colour::Colour;
+use soma_error::error::bytes::build_bytes;
+use soma_error::error::{ConfigError, OptionName as ErrorOptionName, Result, ValueError};
 use soma_language::cmd_list::CmdList;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
+use soma_log::log_bytes::LogBytes;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_text::c_string::c_string_bytes;
 
 use super::option_array_item::OptionArrayItem;
@@ -331,7 +331,7 @@ impl OptionEntry {
                 OptionValue::String(text)
             }
             Some(OptionKind::Colour) => OptionValue::Number(Colour::parse_option(value).map_err(|_| {
-                KernelError::ColourOptionInvalid {
+                ValueError::ColourOptionInvalid {
                     value: value.into(),
                 }
             })?),
@@ -505,7 +505,7 @@ impl OptionEntry {
 /// Enforces the internal schema-kind contract with tmux's fatal wrong-kind diagnostic.
 fn require_kind(name: &[u8], matches_kind: bool, kind: &str) {
     if !matches_kind {
-        soma_platform::fatalx!("option {} is not a {}", LogBytes::new(name), kind);
+        soma_log::fatalx!("option {} is not a {}", LogBytes::new(name), kind);
     }
 }
 
@@ -534,7 +534,7 @@ mod tests {
 
         use std::io::Write as _;
 
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
 
         use super::super::*;
         use crate::options::option_def::OptionDef;

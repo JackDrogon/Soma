@@ -12,11 +12,11 @@ bench = false
 
 [dependencies]
 soma-text.workspace = true
-soma-kernel.workspace = true
-soma-platform.workspace = true
 bitflags.workspace = true
 bstr.workspace = true
 smallvec.workspace = true
+soma-error.workspace = true
+soma-log.workspace = true
 
 [dev-dependencies]
 soma-test-harness.workspace = true

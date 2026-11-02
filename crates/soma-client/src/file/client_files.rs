@@ -6,9 +6,8 @@ use std::{fs, mem};
 use bstr::BString;
 use rustix::fs::OFlags;
 use rustix::io as rustix_io;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::model_key;
-use soma_kernel::model_key::{ClientFileKey, ClientKey};
+use soma_id::model_key;
+use soma_id::model_key::{ClientFileKey, ClientKey};
 use soma_runtime::flow::write_protocol::ResourceEpoch;
 use soma_text::c_string::c_string_bytes;
 use soma_tmux_ipc::message;
@@ -22,6 +21,7 @@ use super::client_file_registry::FileScope;
 use super::file_protocol::{STDERR_FD, STDIN_FD, STDOUT_FD, file_append, file_drain};
 use super::file_stream::FileStream;
 use crate::client_borrow::ClientBorrow;
+use crate::client_flags::ClientFlags;
 use crate::client_view::server_client_get_cwd;
 
 /// Persistent command-output stream selector, using fixed stdout/stderr wire
@@ -339,7 +339,6 @@ impl<'a> ClientFiles<'a> {
         assert!(
             !self
                 .borrow
-                .mux()
                 .pending_work()
                 .is_shutting_down(),
             "client file admitted during shutdown"
@@ -351,7 +350,7 @@ impl<'a> ClientFiles<'a> {
             })
             .unwrap_or_else(|file| {
                 drop(file);
-                soma_platform::fatalx!("failed to register client file")
+                soma_log::fatalx!("failed to register client file")
             })
     }
 
@@ -368,7 +367,6 @@ impl<'a> ClientFiles<'a> {
         assert!(
             !self
                 .borrow
-                .mux()
                 .pending_work()
                 .is_shutting_down(),
             "client file admitted during shutdown"
@@ -395,12 +393,12 @@ impl<'a> ClientFiles<'a> {
             .with_registry_mut(|registry| registry.try_insert_client_file(scope, stream.into_inner(), file))
             .unwrap_or_else(|file| {
                 drop(file);
-                soma_platform::fatalx!("failed to register client file")
+                soma_log::fatalx!("failed to register client file")
             });
         if let Some(client) = client {
             self.borrow
                 .with_clients_mut(|clients| clients.pin_client(client))
-                .unwrap_or_else(|_| soma_platform::fatalx!("failed to pin client"));
+                .unwrap_or_else(|_| soma_log::fatalx!("failed to pin client"));
         }
         key
     }
@@ -436,7 +434,6 @@ impl<'a> ClientFiles<'a> {
             .enqueue_done(
                 key,
                 self.borrow
-                    .mux()
                     .pending_work(),
             );
         true
@@ -639,7 +636,7 @@ impl<'a> ClientFiles<'a> {
                     }
                     let length = end - sent;
                     sent = end;
-                    soma_platform::log_debug!("file {stream} sent {length}, left {}", bytes.len() - sent);
+                    soma_log::log_debug!("file {stream} sent {length}, left {}", bytes.len() - sent);
                 }
                 sent
             });
@@ -792,7 +789,6 @@ impl<'a> ClientFiles<'a> {
         let path = c_string_bytes(path);
         if self
             .borrow
-            .mux()
             .pending_work()
             .is_shutting_down()
         {
@@ -804,7 +800,7 @@ impl<'a> ClientFiles<'a> {
         let stream = FileStream::new(
             self.owners
                 .allocate_file_stream()
-                .unwrap_or_else(|_| soma_platform::fatalx!("file stream exhausted")),
+                .unwrap_or_else(|_| soma_log::fatalx!("file stream exhausted")),
         );
         let key = self.create_with_client(client, stream, continuation);
         let admitted = FileAdmission::Admitted {
@@ -871,7 +867,6 @@ impl<'a> ClientFiles<'a> {
         let path = c_string_bytes(path);
         if self
             .borrow
-            .mux()
             .pending_work()
             .is_shutting_down()
         {
@@ -883,7 +878,7 @@ impl<'a> ClientFiles<'a> {
         let stream = FileStream::new(
             self.owners
                 .allocate_file_stream()
-                .unwrap_or_else(|_| soma_platform::fatalx!("file stream exhausted")),
+                .unwrap_or_else(|_| soma_log::fatalx!("file stream exhausted")),
         );
         let key = self.create_with_client(client, stream, continuation);
         let admitted = FileAdmission::Admitted {
@@ -966,7 +961,7 @@ impl<'a> ClientFiles<'a> {
         else {
             return;
         };
-        soma_platform::log_debug!("read cancel file {stream}");
+        soma_log::log_debug!("read cancel file {stream}");
         let message = message::file::ReadCancel {
             stream: stream.into_inner(),
         }
@@ -983,7 +978,6 @@ impl<'a> ClientFiles<'a> {
         let stream = FileStream::new(fd);
         if self
             .borrow
-            .mux()
             .pending_work()
             .is_shutting_down()
         {
@@ -1437,7 +1431,6 @@ mod tests {
             // Given
             let fixture = ClientFixture::new();
             fixture
-                .mux()
                 .pending_work()
                 .begin_shutdown();
             let clients = fixture.borrow();

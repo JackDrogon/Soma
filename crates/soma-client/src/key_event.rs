@@ -1,4 +1,4 @@
-use soma_kernel::key_event::KeyEvent;
+use soma_key::key_event::KeyEvent;
 use soma_tty::terminal_key_input::TerminalKeyInput;
 
 /// Consumes decoded terminal input, retaining its original byte owner for queued routing.
@@ -23,8 +23,8 @@ pub const KEYC_MOUSE_BUTTON_SHIFT: i32 = 8;
 mod tests {
     use std::rc::Rc;
 
-    use soma_kernel::key::key::Key;
-    use soma_kernel::mouse::MouseEvent;
+    use soma_key::key::Key;
+    use soma_key::mouse::MouseEvent;
     use soma_test_harness::allocator;
     use soma_tty::keys::key_trie::KeyTrie;
     use soma_tty::keys::tty_keys::TtyKeys;
@@ -41,13 +41,7 @@ mod tests {
         let clients = fixture.borrow();
         let term = empty_term(clients.tty(), b"keys");
         let trie = KeyTrie::for_terminal(&resources.characters, Vec::new(), &term);
-        let decoder = TtyKeys::new(
-            fixture
-                .mux()
-                .deadlines(),
-            &resources.widths,
-            &resources.characters,
-        );
+        let decoder = TtyKeys::new(clients.tty_timers(), &resources.widths, &resources.characters);
         fixture.with_tty(key, |tty| {
             tty.replace_key_trie(trie);
             tty.feed_input(bytes);

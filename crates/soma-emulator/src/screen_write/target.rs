@@ -1,5 +1,5 @@
-use soma_deadline::deadline_owner::ModeInstance;
-use soma_kernel::model_key::PaneKey;
+use soma_id::mode_instance::ModeInstance;
+use soma_id::model_key::PaneKey;
 
 use crate::drawing_context::DrawingContext;
 

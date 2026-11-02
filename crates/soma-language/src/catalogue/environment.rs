@@ -1,8 +1,7 @@
-use soma_kernel::target::{FindFlags, TargetKind};
-
 use crate::argument_parse_spec::ArgumentParseSpec;
 use crate::command_id::CommandId;
 use crate::command_spec::{CmdEntryFlags, CommandSpec, CommandTargetSpec};
+use crate::target::{FindFlags, TargetKind};
 
 pub(crate) static CMD_SET_ENVIRONMENT_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::SetEnvironment,

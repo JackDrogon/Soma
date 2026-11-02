@@ -1,8 +1,8 @@
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::queues::CommandQueues;
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::{ClientKey, PaneKey};
-use soma_kernel::mouse::MouseEvent;
+use soma_id::model_key::{ClientKey, PaneKey};
+use soma_key::key::Key;
+use soma_key::mouse::MouseEvent;
 use soma_text::c_string::c_string_bytes;
 use soma_ui::mode::modes::Modes;
 use soma_ui::pane::prompt;
@@ -260,7 +260,7 @@ pub(crate) fn action<F: FnMut(&mut dyn FnMut(&mut Prompt))>(
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::model_key::ClientKey;
+    use soma_id::model_key::ClientKey;
     use soma_queue::prepared_command::PreparedCommand;
     use soma_ui::prompt::continuation::{CommandPromptEntry, CommandPromptState, PromptContinuation};
     use soma_ui::prompt::prompt_flags::PromptFlags;
@@ -294,8 +294,8 @@ mod tests {
     }
 
     mod admission {
-        use soma_kernel::geometry::Size;
-        use soma_kernel::key::key::Key;
+        use soma_cell::geometry::Size;
+        use soma_key::key::Key;
         use soma_ui::pane::prompt::PanePrompts;
         use soma_ui::prompt::prompt::PromptKeyResult;
 
@@ -390,11 +390,11 @@ mod tests {
         fn the_free_callback_precedes_the_reentrant_close_notification() {
             use std::rc::Rc;
 
+            use soma_cell::geometry::Size;
             use soma_config::options::option_owner::OptionOwner;
             use soma_events::event_registry::SinkKind;
             use soma_events::events::Events;
             use soma_events::payload::notification::Notification;
-            use soma_kernel::geometry::Size;
             use soma_server::event_dispatch::SinkExecutor;
             use soma_server::server_borrow::ServerBorrow;
             use soma_server::{event_dispatch, pane_prompt};
@@ -504,8 +504,8 @@ mod tests {
             use soma_command::command_borrow::CommandBorrow;
             use soma_command::queue::executor::Executor;
             use soma_config::options::option_owner::OptionOwner;
-            use soma_kernel::key::key::Key;
-            use soma_kernel::model_key::ClientKey;
+            use soma_id::model_key::ClientKey;
+            use soma_key::key::Key;
             use soma_mux::options::option_views::OptionViews;
             use soma_ui::prompt::prompt::{PromptKeyResult, PromptResult};
             use soma_ui::prompt::prompt_flags::PromptFlags;
@@ -647,8 +647,8 @@ mod tests {
             use soma_command::command_borrow::CommandBorrow;
             use soma_command::queue::executor::Executor;
             use soma_config::options::option_owner::OptionOwner;
-            use soma_kernel::key::key::Key;
-            use soma_kernel::model_key::ClientKey;
+            use soma_id::model_key::ClientKey;
+            use soma_key::key::Key;
             use soma_ui::prompt::continuation::{CommandPromptState, PromptContinuation};
             use soma_ui::prompt::prompt::{PromptKeyResult, PromptResult};
             use soma_ui::prompt::prompt_flags::PromptFlags;
@@ -818,8 +818,8 @@ mod tests {
             use soma_command::command_borrow::CommandBorrow;
             use soma_command::queue::executor::Executor;
             use soma_config::options::option_owner::OptionOwner;
-            use soma_kernel::key::key::Key;
-            use soma_kernel::model_key::ClientKey;
+            use soma_id::model_key::ClientKey;
+            use soma_key::key::Key;
             use soma_text::c_string::c_string_bytes;
             use soma_ui::prompt::history_view::PromptHistoryView;
             use soma_ui::prompt::options::PromptOptions;
@@ -946,8 +946,8 @@ mod tests {
             use soma_command::command_borrow::CommandBorrow;
             use soma_command::queue::executor::Executor;
             use soma_config::options::option_owner::OptionOwner;
-            use soma_kernel::key::key::Key;
-            use soma_kernel::model_key::ClientKey;
+            use soma_id::model_key::ClientKey;
+            use soma_key::key::Key;
             use soma_ui::prompt::prompt::{PromptKeyResult, PromptResult};
             use soma_ui::prompt::prompt_flags::PromptFlags;
             use soma_ui::prompt::prompt_input::PromptFire;
@@ -1033,8 +1033,8 @@ mod tests {
 
             use soma_command::command_borrow::CommandBorrow;
             use soma_command::queue::executor::Executor;
-            use soma_kernel::key::key::Key;
-            use soma_kernel::model_key::ClientKey;
+            use soma_id::model_key::ClientKey;
+            use soma_key::key::Key;
             use soma_ui::prompt::continuation::PromptContinuation;
             use soma_ui::prompt::prompt::PromptResult;
             use soma_ui::prompt::prompt_flags::PromptFlags;
@@ -1135,8 +1135,8 @@ mod tests {
     }
 
     mod prompt_callbacks {
-        use soma_kernel::key::key::Key;
-        use soma_kernel::model_key::{ClientKey, ClientPin};
+        use soma_id::model_key::{ClientKey, ClientPin};
+        use soma_key::key::Key;
         use soma_ui::prompt::prompt::{PromptKeyResult, PromptResult};
         use soma_ui::prompt::prompt_flags::PromptFlags;
         use soma_ui::prompt::prompt_input::PromptKeyAction;

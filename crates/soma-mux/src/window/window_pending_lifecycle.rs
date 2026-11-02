@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use soma_kernel::model_key::{PaneKey, WindowKey};
+use soma_id::model_key::{PaneKey, WindowKey};
 
 use super::pane_close_set::PaneCloseAction;
 use super::window_close_set::WindowCloseSet;
@@ -110,7 +110,7 @@ impl WindowPendingLifecycle {
 /// Test hooks other crates' tests use as well; nothing here is widened for them.
 #[cfg(test)]
 pub mod test_hooks {
-    use soma_kernel::model_key::WindowKey;
+    use soma_id::model_key::WindowKey;
 
     use super::{WindowPendingLifecycle, WindowQueuedAction};
     use crate::spawn::owned_respawn_request::OwnedRespawnRequest;

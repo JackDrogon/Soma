@@ -3,25 +3,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bstr::BString;
 use rustix::process::getuid;
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_view::ClientView;
 use soma_client::queue_admission::cmdq_name;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::bytes::ByteWriter;
-use soma_kernel::error::{ClientError, Error, Result};
-use soma_kernel::key::key::Key;
-use soma_kernel::key_event::KeyEvent;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::queue_item::{QueueFlow, QueueItemId};
-use soma_kernel::target::ResolvedTarget;
+use soma_error::error::bytes::ByteWriter;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_error::error::{ClientError, Error, Result};
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::{QueueFlow, QueueItemId};
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::Key;
+use soma_key::key_event::KeyEvent;
 use soma_language::arg_string::ArgString;
 use soma_language::arg_value::ArgValue;
 use soma_language::cmd_list::CmdList;
 use soma_language::command::Command;
 use soma_language::command_spec::CmdEntryFlags;
+use soma_log::log_bytes::LogBytes;
 use soma_platform::account;
-use soma_platform::bytes::built_bytes;
-use soma_platform::log::log_bytes::LogBytes;
 use soma_queue::continuation::Continuation;
 use soma_queue::item_order::ItemOrder;
 use soma_queue::queue_item::{ItemLifecycle, QueueItem, QueueItemKind};
@@ -527,7 +527,7 @@ impl<'a> CommandQueues<'a> {
         let retained = client.map(|client| {
             clients
                 .with_clients_mut(|clients| clients.retain(client))
-                .unwrap_or_else(|_| soma_platform::fatalx!("failed to pin client"))
+                .unwrap_or_else(|_| soma_log::fatalx!("failed to pin client"))
         });
         commands.with_item_mut(id, |item| item.defer_completion(retained));
         true
@@ -554,7 +554,7 @@ impl<'a> CommandQueues<'a> {
         let drain_pin = queue_client.map(|client| {
             clients
                 .with_clients_mut(|clients| clients.retain(client))
-                .unwrap_or_else(|_| soma_platform::fatalx!("failed to pin client"))
+                .unwrap_or_else(|_| soma_log::fatalx!("failed to pin client"))
         });
         self.item(item)
             .finish_command(&result, completion.client(), false);
@@ -628,20 +628,20 @@ pub fn cmdq_next(command: CommandBorrow<'_>, client: Option<ClientKey>, io: &mut
             .front()
             .copied()
     }) else {
-        soma_platform::log_debug!("cmdq_next {name}: empty", name = name);
+        soma_log::log_debug!("cmdq_next {name}: empty", name = name);
         return 0;
     };
     let first_lifecycle = commands.with_item(first, |item| item.lifecycle());
     if first_lifecycle == ItemLifecycle::Waiting {
-        soma_platform::log_debug!("cmdq_next {name}: waiting", name = name);
+        soma_log::log_debug!("cmdq_next {name}: waiting", name = name);
         return 0;
     }
-    soma_platform::log_debug!("cmdq_next {name}: enter", name = name);
+    soma_log::log_debug!("cmdq_next {name}: enter", name = name);
     // Step 2: visit the live front each time, because command effects may insert or prune work.
     'waiting: {
         while let Some(id) = commands.with_queue(owner, ItemOrder::start_next) {
             let (kind, flags, lifecycle, item_name) = commands.with_item(id, QueueItem::log_snapshot);
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "cmdq_next {name}: {} ({kind}), flags {flags:x}",
                 LogBytes::new(item_name.as_slice()),
                 name = name
@@ -664,10 +664,10 @@ pub fn cmdq_next(command: CommandBorrow<'_>, client: Option<ClientKey>, io: &mut
             let item = commands.remove_item(id);
             CommandQueues::new(command).release_removed([*item]);
         }
-        soma_platform::log_debug!("cmdq_next {name}: exit (empty)", name = name);
+        soma_log::log_debug!("cmdq_next {name}: exit (empty)", name = name);
         return items;
     }
-    soma_platform::log_debug!("cmdq_next {name}: exit (wait)", name = name);
+    soma_log::log_debug!("cmdq_next {name}: exit (wait)", name = name);
     items
 }
 
@@ -729,7 +729,7 @@ fn fire_pending_item(command: CommandBorrow<'_>, id: QueueItemId, io: &mut Serve
 #[cfg(test)]
 pub(crate) mod tests {
     use rustix::process::Signal;
-    use soma_kernel::geometry::Size;
+    use soma_cell::geometry::Size;
     use soma_ui::mode::list::mode_tree::ModeTree;
 
     use super::*;
@@ -779,9 +779,9 @@ pub(crate) mod tests {
     /// submission, so selection must leave the menu installed and the queue untouched.
     #[test]
     fn selected_commands_are_submitted_while_the_menu_is_still_installed() {
-        use soma_kernel::border::BoxLines;
-        use soma_kernel::geometry::Point;
-        use soma_kernel::mouse::MouseEvent;
+        use soma_cell::border::BoxLines;
+        use soma_cell::geometry::Point;
+        use soma_key::mouse::MouseEvent;
         use soma_server::window_menu::{close_menu as menu_close, display_menu as menu_display};
         use soma_test_harness::local_runtime::run_local as run_role;
         use soma_ui::overlay::menu::{
@@ -893,12 +893,12 @@ pub(crate) mod tests {
     pub(crate) mod queue_witnesses {
         use std::rc::Rc;
 
+        use soma_client::client_flags::ClientFlags;
         use soma_config::options::option_owner::OptionOwner;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
         use soma_events::payload::notification_data::NotificationData;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::model_key;
+        use soma_id::model_key;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_queue::queue_state::{QueueState, QueueStateFlags};
         use soma_test_harness::local_runtime::run_local as run_role;
@@ -948,7 +948,6 @@ pub(crate) mod tests {
                 use soma_server::event_dispatch::{self, SinkExecutor};
                 use soma_server::monitor_reports;
                 use soma_test_harness::local_runtime::run_local as run_role;
-                use tokio::time::Instant;
 
                 use super::control_target;
                 use crate::queue::queues::{CommandQueues, cmdq_next};
@@ -1082,17 +1081,18 @@ pub(crate) mod tests {
                                 });
                                 id
                             });
-                            let deadlines = core
-                                .mux_borrow()
-                                .deadlines();
-                            let cutoff = deadlines
-                                .records()
+                            let timers = core
+                                .server_borrow()
+                                .control()
+                                .monitors()
+                                .timers();
+                            let records = timers.records();
+                            let cutoff = records
                                 .borrow()
                                 .revision_cutoff();
-                            let due = deadlines
-                                .records()
+                            let due = records
                                 .borrow_mut()
-                                .pop_due(Instant::now() + Duration::from_secs(2), cutoff)
+                                .pop_due(timers.now() + Duration::from_secs(2), cutoff)
                                 .unwrap();
                             monitor_reports::handle_deadline(core.server_borrow(), due);
                             if let Some(id) = running {
@@ -1438,7 +1438,7 @@ pub(crate) mod tests {
 
             use soma_config::options::option_owner::OptionOwner;
             use soma_events::event_registry::SinkKind;
-            use soma_kernel::queue_item::QueueFlow;
+            use soma_id::queue_item::QueueFlow;
             use soma_language::command_id::CommandId;
             use soma_server::event_dispatch::{self, SinkExecutor};
 
@@ -1720,9 +1720,9 @@ pub(crate) mod tests {
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
         use soma_events::payload::notification_data::NotificationData;
-        use soma_kernel::pane_id::PaneId;
-        use soma_kernel::queue_item::{QueueFlow, QueueItemId};
-        use soma_kernel::target::ResolvedTarget;
+        use soma_id::pane_id::PaneId;
+        use soma_id::queue_item::{QueueFlow, QueueItemId};
+        use soma_id::resolved_target::ResolvedTarget;
         use soma_language::command::Command;
         use soma_language::command_id::CommandId;
         use soma_queue::queue_item::QueueItemKind;
@@ -1953,9 +1953,9 @@ pub(crate) mod tests {
     }
 
     mod command_errors {
+        use soma_client::client_flags::ClientFlags;
         use soma_client::client_view::ClientView;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::error::{ClientError, Error};
+        use soma_error::error::{ClientError, Error};
 
         use crate::queue::queues::{CommandQueues, cmdq_next};
         use crate::test_fixtures::root::clients as test_fixtures;
@@ -2154,20 +2154,25 @@ pub(crate) mod tests {
                             b"continued",
                         ),
                     );
-                core.mux_borrow()
-                    .with_registry_and_pane_process_mut(|registry, processes| {
-                        let process = processes
-                            .get_mut(key)
-                            .unwrap()
-                            .process_mut();
-                        process.set_wait_item(Some(wait));
-                        if let Some(status) = status {
-                            registry
+                let waits = core
+                    .server_borrow()
+                    .state()
+                    .pane_waits();
+                waits.set(key, Some(wait));
+                if let Some(status) = status {
+                    core.mux_borrow()
+                        .with_registry_and_pane_process_mut(|registry, processes| {
+                            let process = processes
+                                .processes_mut()
+                                .get_mut(key)
+                                .unwrap();
+                            let pane = registry
                                 .pane_mut(key)
-                                .unwrap()
-                                .record_exit_status(process, status);
-                        }
-                    });
+                                .unwrap();
+                            process.record_exit_status(status);
+                            pane.mark_exit_status_ready();
+                        });
+                }
 
                 pane_wait::finish_wait(core.server_borrow(), key);
 
@@ -2181,13 +2186,7 @@ pub(crate) mod tests {
                         .running(QueueOwner::Client(client)),
                     Some(wait)
                 );
-                assert_eq!(
-                    core.mux_borrow()
-                        .with_pane_process(key, |record| record
-                            .process()
-                            .wait_item()),
-                    Some(None)
-                );
+                assert!(!waits.is_waiting(key));
                 assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
                 assert_eq!(test_fixtures::recorded_runs(&continued, b"continued"), 1);
                 assert_eq!(
@@ -2239,12 +2238,11 @@ pub(crate) mod tests {
                     assert_eq!(queue.start_next(), None);
                     queue.append(wait);
                 });
-            core.mux_borrow()
-                .with_pane_process_mut(key, |record| {
-                    record
-                        .process_mut()
-                        .set_wait_item(Some(wait))
-                });
+            let waits = core
+                .server_borrow()
+                .state()
+                .pane_waits();
+            waits.set(key, Some(wait));
 
             pane_wait::finish_wait(core.server_borrow(), key);
 
@@ -2257,13 +2255,7 @@ pub(crate) mod tests {
                 clients.client(client).unwrap().exit_reply(),
                 ExitReply::Exit { status: 0, .. }
             )));
-            assert_eq!(
-                core.mux_borrow()
-                    .with_pane_process(key, |record| record
-                        .process()
-                        .wait_item()),
-                Some(None)
-            );
+            assert!(!waits.is_waiting(key));
             clients
                 .queue()
                 .continue_item(wait);
@@ -2282,8 +2274,8 @@ pub(crate) mod tests {
         use bstr::BString;
         use soma_config::options::option_store::OptionStore;
         use soma_config::options::schema::OptionScope;
-        use soma_kernel::deferred_free::DeferredFree;
-        use soma_kernel::model_key::SessionKey;
+        use soma_id::model_key::SessionKey;
+        use soma_mux::deferred_free::DeferredFree;
         use soma_mux::session::sessions::{SessionInit, Sessions};
         use soma_queue::queue_item::QueueItem;
         use soma_queue::queue_owner::QueueOwner;
@@ -2529,12 +2521,12 @@ pub(crate) mod tests {
 
     pub(crate) mod lifecycle_traces {
         use soma_client::client_borrow;
+        use soma_error::error::{Error, MuxError};
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
         use soma_events::payload::notification_data::NotificationData;
-        use soma_kernel::error::{Error, MuxError};
-        use soma_kernel::key_event::KeyEvent;
+        use soma_key::key_event::KeyEvent;
         use soma_language::catalogue::registration;
         use soma_language::cmd_list::CmdList;
         use soma_language::command_id::CommandId;

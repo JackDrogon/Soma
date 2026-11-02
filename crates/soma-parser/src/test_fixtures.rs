@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use bstr::{BString, ByteSlice};
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::error::Result;
+use soma_environ::environment::Environment;
+use soma_error::error::Result;
 use soma_language::cmd_list::CmdList;
 use soma_language::cmd_parse_flags::CmdParseFlags;
 use soma_language::list_group_issuer::ListGroupIssuer;

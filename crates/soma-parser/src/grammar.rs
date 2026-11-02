@@ -12,7 +12,7 @@ use std::ops::Range;
 use std::{mem, result};
 
 use smallvec::{SmallVec, smallvec};
-use soma_kernel::error::{CommandError, Error, Result};
+use soma_error::error::{CommandError, Error, Result};
 use soma_language::arg_string::ArgString;
 use soma_language::arg_value::ArgValue;
 use soma_language::cmd_parse_flags::CmdParseFlags;
@@ -937,8 +937,8 @@ impl Condition {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::environment::environment::Environment;
-    use soma_kernel::error::Message;
+    use soma_environ::environment::Environment;
+    use soma_error::error::Message;
     use soma_language::cmd_list::CmdListPrint;
 
     use super::super::lexer::{BufferInput, FileInput};

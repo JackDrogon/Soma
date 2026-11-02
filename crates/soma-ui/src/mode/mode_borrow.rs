@@ -9,10 +9,10 @@ use soma_emulator::style_links::StyleHyperlinkStore;
 use soma_emulator::writer_borrow::WriterBorrow;
 use soma_events::event_dispatch_state::EventDispatchState;
 use soma_format::format_borrow::FormatBorrow;
-use soma_kernel::root_id::RootId;
+use soma_id::root_id::RootId;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_mux::mux_state::MuxState;
 use soma_mux::options::option_view::OptionView;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
 use soma_text::width::width_table::WidthTable;
 use soma_time::time_locale::TimeLocale;
 

@@ -2,22 +2,22 @@ use std::borrow::Cow;
 use std::rc;
 
 use bstr::BString;
+use soma_cell::attributes::CellAttributes;
+use soma_cell::cell::Cell;
+use soma_cell::style::Style;
+use soma_colour::colour::Colour;
 use soma_emulator::screen::default_cursor::CursorStyle;
 use soma_emulator::screen::screen::ScreenMode;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
-use soma_format::draw::drawing::{FormatDrawInputs, format_draw};
 use soma_format::format_borrow::FormatBorrow;
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::cell::Cell;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::style::Style;
-use soma_platform::text_diagnostics::WidthTableExt;
+use soma_log::text_diagnostics::WidthTableExt;
 use soma_text::utf8::utf8_char::Utf8Char;
 use soma_text::width::width_table::WidthTable;
 
 use super::prompt::prompt_target_formats;
 use super::prompt_flags::PromptFlags;
 use super::prompt_layout_data::{PromptLayout, PromptLayoutData};
+use crate::format_draw::{FormatDrawInputs, format_draw};
 
 /// Caller-supplied drawing area and output cursor column, in destination-screen coordinates.
 /// Mirrors `struct prompt_draw_data`; `cursor_x` is committed by drawing for the owner's later TTY cursor update.

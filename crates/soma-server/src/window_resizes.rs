@@ -1,13 +1,13 @@
 //! Window size policy and resize use cases, ported from tmux `resize.c`.
 
 use smallvec::SmallVec;
+use soma_cell::geometry::Size;
+use soma_client::client_flags::ClientFlags;
+use soma_config::option_choices::WindowSizePolicy;
 use soma_config::options::option_owner::OptionOwner;
 use soma_events::payload::window_notifications::prepare_window_resized;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::geometry::Size;
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
-use soma_kernel::option_choices::WindowSizePolicy;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
+use soma_id::resolved_target::ResolvedTarget;
 use soma_mux::target_navigator::SessionChoice;
 use soma_mux::window::window::{WINDOW_MAXIMUM, WINDOW_MINIMUM};
 use soma_mux::window::windows::Windows;
@@ -156,7 +156,7 @@ impl<'a> WindowResizes<'a> {
             xpixel,
             ypixel,
         );
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "resize_window: @{} resized to {}x{}; layout {}x{}",
             id.get(),
             width,
@@ -245,7 +245,7 @@ impl<'a> WindowResizes<'a> {
                 return;
             }
             let size = window.size();
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "recalculate_size: @{} is {}x{}",
                 window
                     .id()
@@ -280,11 +280,11 @@ impl<'a> WindowResizes<'a> {
                         height: size.height,
                     }))
         {
-            soma_platform::log_debug!("recalculate_size: @{} no size change", id.get(),);
+            soma_log::log_debug!("recalculate_size: @{} no size change", id.get(),);
             terminal_viewport::update_window(server, key);
             return;
         }
-        soma_platform::log_debug!("recalculate_size: @{} new size {}x{}", id.get(), size.width, size.height,);
+        soma_log::log_debug!("recalculate_size: @{} new size {}x{}", id.get(), size.width, size.height,);
         // Step 3: manual/now changes notify immediately; deferred changes update offsets after queueing.
         if now || policy == WindowSizePolicy::Manual {
             self.resize(
@@ -549,7 +549,7 @@ pub fn default_window_size(
     size.height = size
         .height
         .clamp(WINDOW_MINIMUM, WINDOW_MAXIMUM);
-    soma_platform::log_debug!("default_window_size: resulting size is {}x{}", size.width, size.height);
+    soma_log::log_debug!("default_window_size: resulting size is {}x{}", size.width, size.height);
     size
 }
 
@@ -821,8 +821,8 @@ mod tests {
     use crate::test_fixtures as S;
 
     mod resize {
-        use soma_kernel::geometry::{Point, Size};
-        use soma_kernel::model_key::WindowKey;
+        use soma_cell::geometry::{Point, Size};
+        use soma_id::model_key::WindowKey;
         use soma_mux::window::windows::Windows;
 
         use crate::server_borrow::ServerBorrow;
@@ -831,8 +831,8 @@ mod tests {
         /// Menu clipping requests the full redraw; the menu-free path only commits geometry and scene.
         #[test]
         fn menu_resize_requests_full_redraw_and_commits_pixels_then_scene() {
-            use soma_kernel::border::BoxLines;
-            use soma_kernel::client_flags::ClientFlags;
+            use soma_cell::border::BoxLines;
+            use soma_client::client_flags::ClientFlags;
             use soma_ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
 
             use crate::test_fixtures::PaneFixture;

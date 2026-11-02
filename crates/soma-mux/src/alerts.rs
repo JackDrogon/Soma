@@ -4,17 +4,15 @@ use std::iter;
 use std::time::Duration;
 
 use smallvec::SmallVec;
+use soma_config::option_choices::AlertAction;
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DueDeadline;
-use soma_kernel::invalidation::Invalidation;
-use soma_kernel::model_key::{SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::option_choices::AlertAction;
-use tokio::time::Instant;
+use soma_emulator::invalidation::Invalidation;
+use soma_id::model_key::{SessionKey, WinLinkKey, WindowKey};
+use soma_timer::deadlines::DeadlineDispatchOrder;
 
 use crate::mux_borrow::MuxBorrow;
 use crate::mux_effects::{MuxEffect, MuxEffects, MuxNotice};
+use crate::mux_timer::{MuxDue, MuxTimer, MuxTimerOwner, MuxTimers};
 use crate::options::option_views::OptionViews;
 use crate::window::flags::{WinLinkFlags, WindowFlags};
 use crate::window::win_link::WinLink;
@@ -109,9 +107,24 @@ pub const ALERT_RULES: [AlertRule; 3] = [
 pub struct AlertState {
     fired: Cell<bool>,
     queued_windows: RefCell<VecDeque<WindowKey>>,
+    dispatch_order: Cell<Option<DeadlineDispatchOrder>>,
 }
 
 impl AlertState {
+    /// The dispatch timer's rank, allocated on first use and kept across rearming like tmux's one static event.
+    fn dispatch_order(&self, timers: MuxTimers<'_>) -> DeadlineDispatchOrder {
+        if let Some(order) = self
+            .dispatch_order
+            .get()
+        {
+            return order;
+        }
+        let order = timers.new_order();
+        self.dispatch_order
+            .set(Some(order));
+        order
+    }
+
     /// Copies one queued identity without retaining a borrow across delivery.
     pub fn queued_window(&self, index: usize) -> Option<WindowKey> {
         self.queued_windows
@@ -144,8 +157,8 @@ impl<'a> Alerts<'a> {
 
     /// Queues silence only for this window's silence deadline.
     /// Port of `alerts_timer()`; unrelated deadlines do nothing. A matching owner must be live.
-    pub fn handle_silence_due(&self, key: WindowKey, due: DueDeadline) {
-        if due.owner != DeadlineOwner::Window(key) || due.kind != DeadlineKind::WindowSilenceAlert {
+    pub fn handle_silence_due(&self, key: WindowKey, due: MuxDue) {
+        if due.owner != MuxTimerOwner::Window(key) || due.kind != MuxTimer::WindowSilenceAlert {
             return;
         }
         self.input
@@ -153,7 +166,7 @@ impl<'a> Alerts<'a> {
                 let window = registry
                     .window(key)
                     .expect("silence alert window is registered");
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "@{} alerts timer expired",
                     window
                         .id()
@@ -194,21 +207,20 @@ impl<'a> Alerts<'a> {
             window.clear_silence();
             (window.id(), window.silence_deadline_order())
         });
-        let owner = DeadlineOwner::Window(key);
+        let owner = MuxTimerOwner::Window(key);
         input
-            .deadlines()
-            .disarm(owner, DeadlineKind::WindowSilenceAlert);
+            .timers()
+            .disarm(owner, MuxTimer::WindowSilenceAlert);
         let delay = options
             .at(OptionOwner::Window(key))
             .number(b"monitor-silence") as u64;
-        soma_platform::log_debug!("@{} alerts timer reset {}", id.get(), delay as u32);
+        soma_log::log_debug!("@{} alerts timer reset {}", id.get(), delay as u32);
         if delay == 0 {
             return;
         }
         let order = order.expect("registered window has no silence deadline order");
-        input
-            .deadlines()
-            .arm(owner, DeadlineKind::WindowSilenceAlert, order, Instant::now() + Duration::from_secs(delay));
+        let timers = input.timers();
+        timers.arm(owner, MuxTimer::WindowSilenceAlert, order, timers.now() + Duration::from_secs(delay));
     }
 
     /// Records flags and queues one retained live window for this turn's dispatch.
@@ -230,7 +242,7 @@ impl<'a> Alerts<'a> {
                 (window.id(), window.alerts_queued(), added_flags)
             });
         if added_flags {
-            soma_platform::log_debug!("@{} alerts flags added {:#x}", id.get(), flags.bits());
+            soma_log::log_debug!("@{} alerts flags added {:#x}", id.get(), flags.bits());
         }
         let options = OptionViews::new(
             self.input
@@ -267,20 +279,22 @@ impl<'a> Alerts<'a> {
                         .mark_alerts_queued();
                     registry
                         .pin_window(key)
-                        .unwrap_or_else(|_| soma_platform::fatalx!("failed to pin window"));
+                        .unwrap_or_else(|_| soma_log::fatalx!("failed to pin window"));
                 });
         }
         if state.is_fired() {
             return;
         }
-        soma_platform::log_debug!("alerts check queued (by @{})", id.get());
-        let order = self
+        soma_log::log_debug!("alerts check queued (by @{})", id.get());
+        let timers = self
             .input
-            .deadlines()
-            .role_deadline_order(DeadlineKind::AlertsDispatch);
-        self.input
-            .deadlines()
-            .arm(DeadlineOwner::Role, DeadlineKind::AlertsDispatch, order, Instant::now());
+            .timers();
+        timers.arm(
+            MuxTimerOwner::AlertQueue,
+            MuxTimer::AlertsDispatch,
+            state.dispatch_order(timers),
+            timers.now(),
+        );
         state
             .fired
             .set(true);
@@ -429,7 +443,7 @@ impl<'a> Alerts<'a> {
                 window.finish_alerts();
                 window.id()
             });
-        soma_platform::log_debug!("@{} alerts check, alerts {:#x}", id.get(), alerts.bits());
+        soma_log::log_debug!("@{} alerts check, alerts {:#x}", id.get(), alerts.bits());
         let state = self
             .input
             .mux()
@@ -461,7 +475,7 @@ mod tests {
     /// Queueing and rearming alerts reuse the role rank without allocating a second order.
     #[test]
     fn queue_rearms_with_the_cached_role_order() {
-        use soma_runtime::{deadlines, runtime_startup};
+        use soma_runtime::runtime_startup;
 
         use crate::test_fixtures;
         let runtime = runtime_startup::build_current_thread().unwrap();
@@ -476,22 +490,17 @@ mod tests {
                 .options_mut()
                 .set_number(b"monitor-bell", 1);
         });
-        let deadlines = mux.deadlines();
-        let kind = DeadlineKind::AlertsDispatch;
-        let order = deadlines.role_deadline_order(kind);
+        let timers = mux.timers();
         let alerts = Alerts::new(mux);
 
         for _ in 0..2 {
             alerts.queue(window, AlertFlags::BELL);
-            assert_eq!(deadlines.role_deadline_order(kind), order);
-            assert!(
-                mux.deadlines()
-                    .is_armed(DeadlineOwner::Role, kind)
-            );
-            assert!(deadlines.disarm(DeadlineOwner::Role, kind));
+            assert!(timers.is_armed(MuxTimerOwner::AlertQueue, MuxTimer::AlertsDispatch));
+            assert!(timers.disarm(MuxTimerOwner::AlertQueue, MuxTimer::AlertsDispatch));
             alerts.finish_dispatch();
         }
-        assert_eq!(deadlines.new_deadline_order(), deadlines::DeadlineDispatchOrder::new(5).unwrap());
+        // The window took ranks 1 to 3 and both queueings shared rank 4.
+        assert_eq!(timers.new_order(), DeadlineDispatchOrder::new(5).unwrap());
     }
 
     #[test]

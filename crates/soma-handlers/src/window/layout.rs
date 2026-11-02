@@ -1,13 +1,13 @@
 use std::ptr;
 
+use soma_client::client_flags::ClientFlags;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_config::options::option_owner::OptionOwner;
+use soma_error::error::{Error, MuxError, Result};
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{Error, MuxError, Result};
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::queue_item::QueueFlow;
 use soma_language::catalogue::window::{CMD_NEXT_LAYOUT_ENTRY, CMD_PREVIOUS_LAYOUT_ENTRY};
 use soma_language::command::Command;
 use soma_mux::layout::custom::layout_dump;
@@ -188,17 +188,17 @@ mod tests {
     use std::rc::Rc;
     use std::str;
 
+    use soma_cell::geometry::Size;
+    use soma_client::client_flags::ClientFlags;
     use soma_command::parser;
     use soma_command::queue::executor::Executor;
     use soma_command::queue::queues::cmdq_next;
     use soma_events::event_registry::SinkKind;
     use soma_events::events::Events;
     use soma_events::payload::notification::Notification;
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::geometry::Size;
-    use soma_kernel::model_key::{PaneKey, SessionKey, WindowKey};
-    use soma_kernel::queue_item::QueueItemId;
-    use soma_kernel::target::ResolvedTarget;
+    use soma_id::model_key::{PaneKey, SessionKey, WindowKey};
+    use soma_id::queue_item::QueueItemId;
+    use soma_id::resolved_target::ResolvedTarget;
     use soma_language::command_id::CommandId;
     use soma_mux::window::flags::PaneFlags;
     use soma_mux::window::windows::Windows;

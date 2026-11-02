@@ -1,12 +1,10 @@
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DueDeadline;
+use soma_cell::geometry::{Point, Size};
+use soma_client::client_flags::ClientFlags;
 use soma_emulator::screen::screen::ScreenMode;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::geometry::{Point, Size};
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
-use soma_platform::log::log_bytes::LogBytes;
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
+use soma_log::log_bytes::LogBytes;
 use soma_tty::client_tty::tty_viewport::{TtyViewport, ViewportInput};
+use soma_ui::ui_timer::{UiDue, UiTimer, UiTimerOwner};
 
 use super::server_borrow::ServerBorrow;
 
@@ -31,7 +29,7 @@ pub fn update_client(server: ServerBorrow<'_>, key: ClientKey) {
             };
             let (old_origin, old_size) = (old.origin, old.size);
             let (origin, size) = (new.origin, new.size);
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "tty_update_client_offset: {} offset has changed ({},{} {}x{} -> {},{} {}x{})",
                 LogBytes::new(client.name()),
                 old_origin.x,
@@ -165,8 +163,8 @@ pub(crate) fn update_window(server: ServerBorrow<'_>, window: WindowKey) {
 
 /// Handles only the matching window-offset deadline; arming/disarming remains with terminal dispatch.
 /// Ports `screen_write_offset_timer()` without changing its client fan-out point.
-pub fn screen_write_handle_offset_due(server: ServerBorrow<'_>, key: WindowKey, due: DueDeadline) {
-    if due.owner != DeadlineOwner::Window(key) || due.kind != DeadlineKind::WindowOffset {
+pub fn screen_write_handle_offset_due(server: ServerBorrow<'_>, key: WindowKey, due: UiDue) {
+    if due.owner != UiTimerOwner::Window(key) || due.kind != UiTimer::WindowOffset {
         return;
     }
     update_window(server, key);
@@ -174,8 +172,8 @@ pub fn screen_write_handle_offset_due(server: ServerBorrow<'_>, key: WindowKey, 
 
 #[cfg(test)]
 mod tests {
+    use soma_cell::geometry::Rect;
     use soma_emulator::screen::screen::Screen;
-    use soma_kernel::geometry::Rect;
 
     use super::*;
     use crate::test_fixtures as S;
@@ -374,8 +372,8 @@ mod tests {
                     let order = context
                         .ui()
                         .mux()
-                        .deadlines()
-                        .new_deadline_order();
+                        .ranks()
+                        .next();
                     context.install_state(
                         ClockMode::new(
                             Some(Box::new(screen)),

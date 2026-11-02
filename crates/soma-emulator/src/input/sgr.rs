@@ -1,6 +1,6 @@
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::cell::Cell;
-use soma_kernel::colour::colour::{AnsiColour, Colour};
+use soma_cell::attributes::CellAttributes;
+use soma_cell::cell::Cell;
+use soma_colour::colour::{AnsiColour, Colour};
 use soma_text::strtonum;
 
 use super::params::{InputParam, param_value};
@@ -160,7 +160,7 @@ pub(super) fn apply_sgr_sub_parameters(cell: &mut Cell, param: &[u8]) {
             return;
         }
         // tmux renders missing sub-parameters as -1 in its diagnostic log.
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "input_csi_dispatch_sgr_colon: {} = {}",
             count - 1,
             values[count - 1].map_or(-1, i64::from)
@@ -334,7 +334,7 @@ mod tests {
     }
 
     mod colours {
-        use soma_kernel::cell::GRID_DEFAULT_CELL;
+        use soma_cell::cell::GRID_DEFAULT_CELL;
 
         use super::super::*;
         use crate::input::params::InputParams;

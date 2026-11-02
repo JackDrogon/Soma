@@ -1,7 +1,10 @@
 use bstr::{BString, ByteSlice};
+use soma_cell::cell::Cell;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::cell::Cell;
+use soma_emulator::shell_marks::ShellMarks;
+use soma_language::command_words::cmd_stringify_words;
 use soma_mux::model_registry::ModelRegistry;
+use soma_mux::pane_companions::PaneCompanion;
 use soma_mux::window;
 use soma_mux::window::MIN_PANE_SIZE;
 use soma_mux::window::appearance::{PaneStatus, ScrollbarMode};
@@ -9,10 +12,10 @@ use soma_mux::window::flags::PaneFlags;
 use soma_mux::window::pane::Pane;
 use soma_mux::window::window::Window;
 use soma_mux::window::windows::parse_window_name;
-use soma_platform::command_words::cmd_stringify_words;
+use soma_pane_io::pane_io::PaneIo;
+use soma_pane_process::pane_process::PaneProcess;
 use soma_platform::osdep_linux::{osdep_get_cwd, osdep_get_name};
 use soma_platform::process_name::sig2name;
-use soma_process::pane::pane_process_registry::PaneProcessRecord;
 
 use crate::format_tree::{FormatTargetKind, FormatTree};
 use crate::joined_value::JoinedValue;
@@ -22,17 +25,25 @@ use crate::value::{bool_value, composed_value, id_value, literal_value, number_v
 
 /// Reads model and process state together; unregistered fixtures retain allocation-free empty-pane defaults.
 /// Only synchronous field reads or preparation belong here, never format expansion or notifications.
-fn with_pane_process<R>(tree: &FormatTree<'_>, read: impl FnOnce(&Pane, &PaneProcessRecord) -> R) -> Option<R> {
+fn with_pane_process<R>(tree: &FormatTree<'_>, read: impl FnOnce(&Pane, PaneCompanion<'_>) -> R) -> Option<R> {
     tree.borrow()
         .with_registry_and_pane_process(|models, processes| {
             let key = tree.pane_key()?;
             let pane = models.pane(key)?;
-            let empty = PaneProcessRecord::default();
-            let process = processes
+            let (empty_process, empty_io) = (PaneProcess::default(), PaneIo::default());
+            let record = processes
                 .get(key)
-                .unwrap_or(&empty);
-            Some(read(pane, process))
+                .unwrap_or(PaneCompanion::new(&empty_process, &empty_io));
+            Some(read(pane, record))
         })
+}
+
+/// The target pane's OSC 133 marks, kept with its screens; `None` without a target pane or its screens.
+fn shell_marks(tree: &FormatTree<'_>) -> Option<ShellMarks> {
+    tree.borrow()
+        .mux()
+        .screens()
+        .with_pane(tree.pane_key()?, |screens| screens.shell_marks())
 }
 
 /// Port of `format_cb_start_command()`; produces `#{pane_start_command}` as the stringified startup arguments.
@@ -446,52 +457,35 @@ pub(super) fn format_cb_pane_output_generation(ft: &mut FormatTree<'_>) -> Optio
 /// Port of `format_cb_pane_last_prompt_time()`; produces `#{pane_last_prompt_time}` as OSC 133 prompt Unix seconds.
 /// Returns `None` without a target pane or when no nonzero prompt timestamp is recorded.
 pub(super) fn format_cb_pane_last_prompt_time(ft: &mut FormatTree<'_>) -> Option<i64> {
-    with_pane_process(ft, |_, record| {
-        record
-            .process()
-            .last_prompt_time()
-    })
-    .filter(|time| *time != 0)
+    shell_marks(ft)
+        .map(|marks| marks.last_prompt_time())
+        .filter(|time| *time != 0)
 }
 /// Port of `format_cb_pane_command_start_time()`; produces `#{pane_command_start_time}` as OSC 133 Unix seconds.
 /// Returns `None` without a target pane or when no nonzero command-start timestamp is recorded.
 pub(super) fn format_cb_pane_command_start_time(ft: &mut FormatTree<'_>) -> Option<i64> {
-    with_pane_process(ft, |_, record| {
-        record
-            .process()
-            .command_start_time()
-    })
-    .filter(|time| *time != 0)
+    shell_marks(ft)
+        .map(|marks| marks.command_start_time())
+        .filter(|time| *time != 0)
 }
 /// Port of `format_cb_pane_command_end_time()`; produces `#{pane_command_end_time}` as OSC 133 Unix seconds.
 /// Returns `None` without a target pane or when no nonzero command-end timestamp is recorded.
 pub(super) fn format_cb_pane_command_end_time(ft: &mut FormatTree<'_>) -> Option<i64> {
-    with_pane_process(ft, |_, record| {
-        record
-            .process()
-            .command_end_time()
-    })
-    .filter(|time| *time != 0)
+    shell_marks(ft)
+        .map(|marks| marks.command_end_time())
+        .filter(|time| *time != 0)
 }
 /// Port of `format_cb_pane_command_running()`; produces `#{pane_command_running}` as `1` during OSC 133 execution.
 /// Otherwise produces `0`; returns `None` without a target pane.
 pub(super) fn format_cb_pane_command_running(ft: &mut FormatTree<'_>) -> Option<BString> {
-    with_pane_process(ft, |_, record| {
-        bool_value(
-            record
-                .process()
-                .command_running(),
-        )
-    })
+    shell_marks(ft).map(|marks| bool_value(marks.command_running()))
 }
 /// Port of `format_cb_pane_command_duration()`; produces `#{pane_command_duration}` as nonnegative seconds.
 /// Uses the current clock while the OSC 133 command runs, otherwise its end time.
 /// Returns `None` without a target pane or a nonzero command-start timestamp.
 pub(super) fn format_cb_pane_command_duration(tree: &mut FormatTree<'_>) -> Option<BString> {
-    let (running, start, end) = with_pane_process(tree, |_, process| {
-        let process = process.process();
-        (process.command_running(), process.command_start_time(), process.command_end_time())
-    })?;
+    let marks = shell_marks(tree)?;
+    let (running, start, end) = (marks.command_running(), marks.command_start_time(), marks.command_end_time());
     if start == 0 {
         return None;
     }
@@ -505,11 +499,7 @@ pub(super) fn format_cb_pane_command_duration(tree: &mut FormatTree<'_>) -> Opti
 /// Port of `format_cb_pane_command_status()`; produces `#{pane_command_status}` as the OSC 133 exit status.
 /// Returns `None` without a target pane or a recorded command result.
 pub(super) fn format_cb_pane_command_status(ft: &mut FormatTree<'_>) -> Option<BString> {
-    let status = with_pane_process(ft, |_, record| {
-        record
-            .process()
-            .command_status()
-    })??;
+    let status = shell_marks(ft)?.command_status()?;
     number_value(status)
 }
 /// Port of `format_cb_pane_format()`; produces `#{pane_format}` as `1` for a pane-format context, otherwise `0`.
@@ -671,7 +661,7 @@ pub(super) fn format_cb_pane_pipe_pid(tree: &mut FormatTree<'_>) -> Option<BStri
                 .expect("active pipe has a child"),
         )
     })??;
-    number_value(i64::from(pid.as_raw_pid()))
+    number_value(i64::from(pid))
 }
 
 /// Port of `format_cb_pane_right()`; produces `#{pane_right}` as the inclusive, zero-based right column.
@@ -900,14 +890,12 @@ mod tests {
         /// A pane without its process companion retains empty-pane process formats.
         #[test]
         fn unregistered_process_reads_keep_empty_pane_defaults() {
-            use soma_kernel::geometry::Size;
+            use soma_cell::geometry::Size;
             use soma_mux::spawn::flags::SpawnFlags;
 
             use crate::callbacks::pane::{
-                BString, format_cb_pane_command_duration, format_cb_pane_command_end_time,
-                format_cb_pane_command_start_time, format_cb_pane_command_status, format_cb_pane_dead_signal,
-                format_cb_pane_dead_status, format_cb_pane_dead_time, format_cb_pane_last_output_time,
-                format_cb_pane_last_prompt_time, format_cb_pane_output_generation, format_cb_pane_pipe_pid,
+                BString, format_cb_pane_dead_signal, format_cb_pane_dead_status, format_cb_pane_dead_time,
+                format_cb_pane_last_output_time, format_cb_pane_output_generation, format_cb_pane_pipe_pid,
             };
             use crate::test_fixtures::{self, FormatFixture};
 
@@ -927,19 +915,14 @@ mod tests {
             assert_eq!(format_cb_pane_dead_signal(&mut tree), None);
             assert_eq!(format_cb_pane_dead_time(&mut tree), None);
             assert_eq!(format_cb_pane_pipe_pid(&mut tree), None);
-            assert_eq!(format_cb_pane_last_prompt_time(&mut tree), None);
             assert_eq!(format_cb_pane_last_output_time(&mut tree), None);
             assert_eq!(format_cb_pane_output_generation(&mut tree), Some(BString::from(b"0")));
-            assert_eq!(format_cb_pane_command_start_time(&mut tree), None);
-            assert_eq!(format_cb_pane_command_end_time(&mut tree), None);
-            assert_eq!(format_cb_pane_command_duration(&mut tree), None);
-            assert_eq!(format_cb_pane_command_status(&mut tree), Some(BString::from(b"0")));
             assert_eq!(mux.with_pane_process(pane, |_| ()), None);
         }
     }
 
     mod model_reads {
-        use soma_kernel::geometry::{Point, Size};
+        use soma_cell::geometry::{Point, Size};
 
         use super::super::{BString, format_cb_pane_dead_signal};
         use crate::test_fixtures::FormatFixture;
@@ -1006,9 +989,9 @@ mod tests {
                 .mux()
                 .with_registry_and_pane_process_mut(|registry, processes| {
                     let process = processes
+                        .processes_mut()
                         .get_mut(pane)
-                        .unwrap()
-                        .process_mut();
+                        .unwrap();
                     let pane = registry
                         .pane_mut(pane)
                         .unwrap();
@@ -1019,8 +1002,10 @@ mod tests {
                     process.set_argv(vec![BString::from(b"cmd-\xff"), BString::from(b"two words")]);
                     process.set_shell(BString::from(b"/bin/sh"));
                     process.set_cwd(BString::from(b"/cwd-\xfe"));
-                    pane.record_exit_status(process, 7 << 8);
-                    pane.mark_dead(process, 123);
+                    process.record_exit_status(7 << 8);
+                    pane.mark_exit_status_ready();
+                    pane.mark_status_drawn();
+                    process.mark_dead(123);
                 });
             let mut tree = fixture.tree();
             tree.defaults_by_key(None, None, None, Some(pane));
@@ -1039,7 +1024,7 @@ mod tests {
     }
 
     mod foreground_process {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
         use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
 
         use super::super::{BString, format_cb_current_command, format_cb_current_path};

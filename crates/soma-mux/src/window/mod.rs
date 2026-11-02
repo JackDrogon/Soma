@@ -28,6 +28,8 @@ pub mod pane_close_set;
 mod pane_records;
 /// Registry-borrowed pane creation, retention and lifecycle admission.
 pub mod pane_records_mut;
+/// Caller-sampled byte-stream facts used by pane model rules.
+pub mod pane_stream_facts;
 /// Pane creation, input, resize and reclamation data steps.
 pub mod panes;
 /// Owned pipe replacement commands retained until endpoint closure completes.

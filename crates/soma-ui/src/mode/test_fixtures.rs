@@ -1,6 +1,6 @@
 use soma_emulator::screen::screen::Screen;
-use soma_kernel::model_key::PaneKey;
-use soma_runtime::deadlines::DeadlineDispatchOrder;
+use soma_id::model_key::PaneKey;
+use soma_timer::deadlines::DeadlineDispatchOrder;
 
 use crate::mode::clock::clock_mode::{ClockMode, WINDOW_CLOCK_MODE};
 use crate::mode::id::ModeId;

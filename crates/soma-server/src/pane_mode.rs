@@ -1,6 +1,6 @@
 use soma_events::payload::window_notifications::PaneModeNotification::{Changed, Entered, Exited};
 use soma_events::payload::window_notifications::pane_mode_notification;
-use soma_kernel::model_key::{PaneKey, WindowKey};
+use soma_id::model_key::{PaneKey, WindowKey};
 use soma_ui::mode::descriptor::{ModeInitArgs, WindowModeDescriptor};
 use soma_ui::mode::id::ModeId;
 use soma_ui::mode::mode_ctx::ModeCtx;
@@ -278,8 +278,8 @@ mod tests {
             |context, _| {
                 let order = server
                     .mux()
-                    .deadlines()
-                    .new_deadline_order();
+                    .ranks()
+                    .next();
                 context.install_state(
                     ClockMode::new(
                         Some(Box::new(screen)),
@@ -363,7 +363,7 @@ mod tests {
     /// Mode transitions publish scrollbar admission before initialization; hit testing reads mux, not UI storage.
     #[test]
     fn mode_enter_exit_updates_mux_scrollbar_geometry_for_pane_at() {
-        use soma_kernel::geometry::{Point, Size};
+        use soma_cell::geometry::{Point, Size};
         use soma_mux::window::appearance::{ScrollbarMode, ScrollbarPosition};
         use soma_mux::window::windows::Windows;
         use soma_runtime::runtime_startup;
@@ -498,7 +498,7 @@ mod tests {
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
         use soma_format::format_tree::FormatTree;
-        use soma_kernel::model_key::PaneKey;
+        use soma_id::model_key::PaneKey;
         use soma_mux::window::flags::PaneFlags;
         use soma_runtime::runtime_startup;
         use soma_ui::mode::clock::clock_mode::{ClockMode, WINDOW_CLOCK_MODE};
@@ -561,8 +561,8 @@ mod tests {
             set_cursor_style(server, &mut screen, b"\x1b[5 q");
             let order = ui
                 .mux()
-                .deadlines()
-                .new_deadline_order();
+                .ranks()
+                .next();
             let state = context.install_state(
                 ClockMode::new(
                     Some(Box::new(screen)),

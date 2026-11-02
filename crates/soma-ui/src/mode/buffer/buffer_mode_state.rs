@@ -6,9 +6,9 @@ use soma_emulator::screen::screen::Screen;
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::syntax::format_true;
-use soma_kernel::key::key::Key;
-use soma_kernel::sort::{SortCriteria, SortOrder};
-use soma_kernel::target::ResolvedTarget;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::Key;
+use soma_sort::sort::{SortCriteria, SortOrder};
 
 use super::buffer_mode_item::BufferModeItem;
 use crate::mode::descriptor::WindowModeDescriptor;

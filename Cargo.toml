@@ -7,16 +7,31 @@ members = [
     "crates/soma-text",
     "crates/soma-time",
     "crates/soma-terminfo",
-    "crates/soma-kernel",
+    "crates/soma-error",
+    "crates/soma-log",
+    "crates/soma-json",
+    "crates/soma-id",
+    "crates/soma-char",
+    "crates/soma-colour",
+    "crates/soma-cell",
+    "crates/soma-key",
+    "crates/soma-environ",
+    "crates/soma-grid",
+    "crates/soma-sort",
+    "crates/soma-version",
     "crates/soma-platform",
     "crates/soma-runtime",
+    "crates/soma-timer",
     "crates/soma-resource-probe",
-    "crates/soma-deadline",
     "crates/soma-buffer",
     "crates/soma-language",
     "crates/soma-config",
     "crates/soma-parser",
-    "crates/soma-process",
+    "crates/soma-child",
+    "crates/soma-proc",
+    "crates/soma-job",
+    "crates/soma-pane-process",
+    "crates/soma-pane-io",
     "crates/soma-queue",
     "crates/soma-emulator",
     "crates/soma-mux",
@@ -49,17 +64,32 @@ publish = false
 soma-text = { path = "crates/soma-text" }
 soma-time = { path = "crates/soma-time" }
 soma-terminfo = { path = "crates/soma-terminfo" }
-soma-kernel = { path = "crates/soma-kernel" }
+soma-error = { path = "crates/soma-error" }
+soma-log = { path = "crates/soma-log" }
+soma-id = { path = "crates/soma-id" }
+soma-char = { path = "crates/soma-char" }
+soma-colour = { path = "crates/soma-colour" }
+soma-cell = { path = "crates/soma-cell" }
+soma-key = { path = "crates/soma-key" }
+soma-environ = { path = "crates/soma-environ" }
+soma-grid = { path = "crates/soma-grid" }
+soma-json = { path = "crates/soma-json" }
+soma-sort = { path = "crates/soma-sort" }
+soma-version = { path = "crates/soma-version" }
 soma-platform = { path = "crates/soma-platform" }
 soma-runtime = { path = "crates/soma-runtime" }
+soma-timer = { path = "crates/soma-timer" }
 soma-resource-probe = { path = "crates/soma-resource-probe" }
-soma-deadline = { path = "crates/soma-deadline" }
 soma-buffer = { path = "crates/soma-buffer" }
 soma-tmux-transport = { path = "crates/soma-tmux-transport" }
 soma-language = { path = "crates/soma-language" }
 soma-config = { path = "crates/soma-config" }
 soma-parser = { path = "crates/soma-parser" }
-soma-process = { path = "crates/soma-process" }
+soma-child = { path = "crates/soma-child" }
+soma-proc = { path = "crates/soma-proc" }
+soma-job = { path = "crates/soma-job" }
+soma-pane-process = { path = "crates/soma-pane-process" }
+soma-pane-io = { path = "crates/soma-pane-io" }
 soma-queue = { path = "crates/soma-queue" }
 soma-emulator = { path = "crates/soma-emulator" }
 soma-mux = { path = "crates/soma-mux" }
@@ -199,7 +229,6 @@ soma-command.workspace = true
 soma-handlers.workspace = true
 soma-config.workspace = true
 soma-format.workspace = true
-soma-kernel.workspace = true
 soma-language.workspace = true
 soma-platform.workspace = true
 soma-queue.workspace = true
@@ -211,18 +240,24 @@ criterion.workspace = true
 soma-buffer.workspace = true
 soma-client.workspace = true
 soma-control.workspace = true
-soma-deadline.workspace = true
 soma-emulator.workspace = true
 soma-events.workspace = true
 soma-mux.workspace = true
 soma-parser.workspace = true
-soma-process.workspace = true
+soma-job.workspace = true
+soma-pane-io.workspace = true
+soma-pane-process.workspace = true
 soma-runtime.workspace = true
 soma-server.workspace = true
 soma-time.workspace = true
 soma-tty.workspace = true
 soma-ui.workspace = true
 jiff.workspace = true
+soma-error.workspace = true
+soma-id.workspace = true
+soma-log.workspace = true
+soma-grid.workspace = true
+soma-timer.workspace = true
 
 [[bench]]
 name = "parser"

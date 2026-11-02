@@ -11,6 +11,7 @@
 | `core.rs` | `CoreState`：按上下文分段持有状态，并是各借用包（`mux_borrow`、`server_borrow`、`command_borrow` 等）的唯一装配点 |
 | `core_owner.rs` | `CoreOwner`：持有根，在 `Drop` 中按序关闭 |
 | `driver.rs`、`driver_turns.rs` | `RoleDriver` 与 `run_role`：一个 turn 内依次服务 outbox、等待、信号、peer、I/O 与延迟释放，把事件路由给各上下文 |
+| `role_timers.rs` | 各领域的定时器表合成一个视图：driver 等最早的到期时刻，按 `(到期时刻, 次序)` 派发 |
 | `endpoint_owner.rs` | endpoint 就绪事件到其 owner 的路由 |
 | `resource_census.rs` | 根对各资源 owner 的 census 汇总 |
 | `connection/` | server 侧入站协议分发：一帧一个 `match`，解码后调一个底层操作；identify 的收尾顺序 |

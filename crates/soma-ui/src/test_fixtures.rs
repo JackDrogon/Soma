@@ -7,13 +7,16 @@ use std::num::NonZeroU64;
 use std::os::unix::net::UnixStream;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bstr::BString;
 use jiff::Timestamp;
 use soma_buffer::paste_store::BufferState;
+use soma_cell::cell;
+use soma_cell::geometry::{Point, Size};
 use soma_client::client::Client;
 use soma_client::client_borrow::{ClientBorrow, ClientBorrowInit};
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_messages::ClientIdentify;
 use soma_client::client_state::ClientState;
 use soma_client::client_view::ClientView;
@@ -28,13 +31,8 @@ use soma_config::options::option_owner::OptionOwner;
 use soma_config::options::option_store::OptionStore;
 use soma_config::options::schema::OptionScope;
 use soma_config::options::table::OPTIONS_TABLE;
-use soma_deadline::deadline_owner::ModeInstance;
-use soma_deadline::deadline_state::DeadlineState;
 use soma_emulator::drawing_context::DrawingContext;
 use soma_emulator::emulator_state::EmulatorState;
-use soma_emulator::grid::grid::Grid;
-use soma_emulator::grid::history_clock::HistoryClock;
-use soma_emulator::hyperlinks::HyperlinkStore;
 use soma_emulator::input::parser::input_parser::InputOwner;
 use soma_emulator::input::parser::input_parser_handle::InputParserHandle;
 use soma_emulator::input::parser::pane::input_parse_screen;
@@ -51,6 +49,7 @@ use soma_emulator::screen_write::writer_screen::WriterScreen;
 use soma_emulator::style_links::StyleHyperlinkStore;
 use soma_emulator::writer_borrow::WriterBorrow;
 use soma_emulator::writer_dispatch_state::WriterDispatchState;
+use soma_error::error::NumberRefusal;
 use soma_events::event_dispatch_state::EventDispatchState;
 use soma_events::event_monitor_state::EventMonitorState;
 use soma_events::events_borrow::EventsBorrow;
@@ -60,14 +59,18 @@ use soma_format::format_borrow::{FormatBorrow, FormatBorrowInit};
 use soma_format::format_start_state::FormatStartState;
 use soma_format::jobs::format_job_store::FormatJobStore;
 use soma_format::scrollbar_style::pane_scrollbar_style;
-use soma_kernel::cell;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::deferred_free::DeferredFree;
-use soma_kernel::error::NumberRefusal;
-use soma_kernel::geometry::{Point, Size};
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
-use soma_kernel::root_id::RootId;
+use soma_grid::grid::Grid;
+use soma_grid::history_clock::HistoryClock;
+use soma_grid::hyperlinks::HyperlinkStore;
+use soma_id::mode_instance::ModeInstance;
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
+use soma_id::root_id::RootId;
+use soma_job::job_io::JobIo;
+use soma_job::job_registry::JobRegistry;
+use soma_job::job_requests::JobRequests;
+use soma_job::job_transport::job_event_channel;
 use soma_language::cmd_list::CmdList;
+use soma_mux::deferred_free::{DeferredFree, DeferredFreeQueue};
 use soma_mux::emulator_settings::{default_emulator_settings, resolve_emulator_settings};
 use soma_mux::layout::layout_arguments::LayoutArguments;
 use soma_mux::layout::layout_tree::{
@@ -83,12 +86,9 @@ use soma_mux::spawn::flags::SpawnFlags;
 use soma_mux::window::layout_types::LayoutGeometry;
 use soma_mux::window::panes::{Panes, commit_pane_resize};
 use soma_mux::window::windows::Windows;
+use soma_pane_io::pane_streams::PaneStreamState;
+use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
-use soma_process::job_registry::JobRegistry;
-use soma_process::job_transport::job_event_channel;
-use soma_process::process::Process;
-use soma_process::process_io::ProcessIo;
-use soma_process::process_state::ProcessState;
 use soma_queue::prepared_command::PreparedCommand;
 use soma_queue::queue_store::QueueStore;
 use soma_runtime::deferred_frees::DeferredFrees;
@@ -103,6 +103,8 @@ use soma_runtime::turn_clock::TurnClock;
 use soma_slots::slot_map::SlotMap;
 use soma_test_harness::local_runtime;
 use soma_time::time_locale::TimeLocale;
+use soma_timer::deadlines::DispatchOrders;
+use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peers::Peers;
 use soma_tty::client_terminal::ClientTerminal;
 use soma_tty::client_tty::tty_driver::{TtyDriver, TtyTransport};
@@ -126,6 +128,7 @@ use crate::prompt::prompt_kind::PromptKind;
 use crate::status::message_log::MessageLog;
 use crate::status::view::StatusView;
 use crate::ui_borrow::{UiBorrow, UiBorrowInit};
+use crate::ui_timer::UiTimerTable;
 use crate::window_ui_state::WindowUiState;
 
 /// Owns the production stores lent by UI; format queries use the same pane presentation as drawing.
@@ -143,10 +146,10 @@ pub(crate) struct UiFixture {
     bindings: KeyBindings,
     config: ConfigState,
     tty: TtyState,
-    clock: TurnClock,
     home: HomeDirectory,
     jobs: FormatJobStore,
     starts: FormatStartState,
+    job_requests: JobRequests,
     start_time: Cell<Timestamp>,
     socket_path: RefCell<BString>,
     monitors: EventMonitorState,
@@ -159,6 +162,14 @@ pub(crate) struct UiFixture {
     history: PromptHistory,
     message_log: MessageLog,
     next_mode_instance: Cell<u64>,
+    timers: UiTimerTable,
+}
+
+impl DeferredFreeQueue for UiFixture {
+    fn defer_free(&self, deferred: DeferredFree) {
+        self.deferred
+            .push(deferred, &self.pending);
+    }
 }
 
 impl UiFixture {
@@ -177,10 +188,10 @@ impl UiFixture {
             bindings: KeyBindings::new(),
             config: ConfigState::new(),
             tty: TtyState::new(),
-            clock: TurnClock::default(),
             home: HomeDirectory::default(),
             jobs: FormatJobStore::new(),
             starts: FormatStartState::new(),
+            job_requests: JobRequests::new(),
             start_time: Cell::new(Timestamp::UNIX_EPOCH),
             socket_path: RefCell::default(),
             monitors: EventMonitorState::new(),
@@ -192,7 +203,18 @@ impl UiFixture {
             history: PromptHistory::new(),
             message_log: MessageLog::new(),
             next_mode_instance: Cell::new(1),
+            timers: UiTimerTable::default(),
         }
+    }
+
+    /// The reclamation queue the driver would drain at its next safe point.
+    pub(crate) fn deferred_frees(&self) -> &DeferredFrees<DeferredFree> {
+        &self.deferred
+    }
+
+    /// The role's wakeup and shutdown state.
+    pub(crate) fn pending_work(&self) -> &PendingWork {
+        &self.pending
     }
 
     /// The ui bundle over this fixture's stores, assembled as the role root assembles it.
@@ -209,7 +231,10 @@ impl UiFixture {
                 .characters,
             config: &self.config,
             tty: &self.tty,
-            clock: &self.clock,
+            pending_work: &self.pending,
+            clock: &self
+                .emulator
+                .clock,
             home: &self.home,
             root: RootId::from_raw(NonZeroU64::MIN),
         });
@@ -217,6 +242,7 @@ impl UiFixture {
             clients,
             jobs: &self.jobs,
             starts: &self.starts,
+            job_requests: &self.job_requests,
             buffers: &self
                 .emulator
                 .buffers,
@@ -247,6 +273,7 @@ impl UiFixture {
                 .resources
                 .hyperlink_store,
             next_mode_instance: &self.next_mode_instance,
+            timers: &self.timers,
         })
     }
 
@@ -261,9 +288,15 @@ impl UiFixture {
             process: &self
                 .emulator
                 .process,
-            deadlines: &self
+            streams: &self
                 .emulator
-                .deadlines,
+                .streams,
+            ranks: &self
+                .emulator
+                .ranks,
+            turn_time: &self
+                .emulator
+                .turn_time,
             globals: &self.globals,
             screens: &self
                 .emulator
@@ -272,8 +305,7 @@ impl UiFixture {
                 .emulator
                 .resources
                 .widths,
-            deferred_frees: &self.deferred,
-            pending_work: &self.pending,
+            deferred_frees: self,
         })
     }
 
@@ -343,6 +375,7 @@ impl UiFixture {
             let (cancel, cancelled) = watch::channel(false);
             let (events, _events_received) = tty_event_channel();
             let (data, _data_received) = data_entry();
+            let timers = clients.tty_timers();
             clients.with_clients_mut(|clients| {
                 let tty = clients
                     .client_mut(key)
@@ -350,9 +383,7 @@ impl UiFixture {
                     .tty_mut();
                 TtyDriver::commit_start(
                     tty,
-                    &self
-                        .emulator
-                        .deadlines,
+                    timers,
                     source,
                     sender,
                     Rc::clone(&progress),
@@ -776,12 +807,7 @@ impl Drop for PaneFixture {
             .flatten();
         if let Some(parser) = parser {
             ui.with_pane_writer(self.pane, |writer| {
-                parser.release(InputBorrow::paneless(
-                    emulator.emulator(),
-                    writer,
-                    emulator.process(),
-                    emulator.buffers(),
-                ))
+                parser.release(InputBorrow::paneless(emulator.emulator(), writer, emulator.buffers()))
             });
         }
         for &client in &self.clients {
@@ -882,10 +908,10 @@ pub(crate) fn pane(ui: UiBorrow<'_>, size: Size) -> PaneKey {
 /// Gives a fixture client the status and message deadline orders that `server_client_create` allocates, so a
 /// message or a status redraw can be scheduled for it (the root fixture of the same name delegates here).
 pub(crate) fn install_status_deadline_orders(ui: UiBorrow<'_>, key: ClientKey) {
-    let deadlines = ui
+    let ranks = ui
         .mux()
-        .deadlines();
-    let [status_order, message_order] = [(); 2].map(|()| deadlines.new_deadline_order());
+        .ranks();
+    let [status_order, message_order] = [(); 2].map(|()| ranks.next());
     ui.with_client_view_mut(key, |view| {
         view.set_status_deadline_order(status_order);
         view.set_message_deadline_order(message_order);
@@ -1048,7 +1074,7 @@ pub(crate) fn standalone_grid(width: u32, height: u32, history_limit: u32) -> Gr
 
 /// Reads visible text without padding or trailing spaces.
 pub(crate) fn row_bytes(row: &[cell::Cell]) -> Vec<u8> {
-    use soma_kernel::cell::CellFlags;
+    use soma_cell::cell::CellFlags;
     let mut bytes: Vec<_> = row
         .iter()
         .filter(|cell| {
@@ -1168,9 +1194,9 @@ pub(crate) fn register_client(
     let (events, _events_receiver) = job_event_channel();
     let mut requested = false;
     let io = IoContext::new(&mut resources, &mut tasks, &data, &ready, &mut requested);
-    let mut process = Process::default();
+
     let mut jobs = JobRegistry::default();
-    let mut io = ProcessIo::new(io, &mut process, &mut jobs, &events);
+    let mut io = JobIo::new(io, &mut jobs, &events);
     let (socket, _peer) = UnixStream::pair().unwrap();
     let clients = ui.clients();
     let key = create_client_from_fd(clients, socket.into(), &mut peers, &mut io);
@@ -1296,8 +1322,11 @@ pub(crate) struct EmulatorFixture {
     style_links: StyleHyperlinkStore,
     screens: PaneScreenStore,
     emulator: EmulatorState,
-    deadlines: DeadlineState,
-    process: ProcessState,
+    ranks: DispatchOrders,
+    clock: TurnClock,
+    turn_time: TurnTime,
+    process: PaneProcessState,
+    streams: PaneStreamState,
     buffers: BufferState,
 }
 
@@ -1316,8 +1345,11 @@ impl EmulatorFixture {
             style_links: StyleHyperlinkStore::with_store(hyperlinks),
             screens: PaneScreenStore::default(),
             emulator: EmulatorState::new(settings),
-            deadlines: DeadlineState::new(),
-            process: ProcessState::new(),
+            ranks: DispatchOrders::default(),
+            clock: TurnClock::default(),
+            turn_time: TurnTime::new(Instant::now()),
+            process: PaneProcessState::new(),
+            streams: PaneStreamState::new(),
             buffers: BufferState::default(),
         }
     }
@@ -1327,9 +1359,6 @@ impl EmulatorFixture {
     }
     pub(crate) fn screens(&self) -> &PaneScreenStore {
         &self.screens
-    }
-    pub(crate) fn process(&self) -> &ProcessState {
-        &self.process
     }
     pub(crate) fn buffers(&self) -> &BufferState {
         &self.buffers
@@ -1343,7 +1372,9 @@ impl EmulatorFixture {
         write(WriterBorrow::new(
             &self.screens,
             &self.emulator,
-            &self.deadlines,
+            &self.ranks,
+            self.turn_time
+                .now(),
             &DetachedOutput,
             HistoryClock {
                 current_time: 0,
@@ -1354,9 +1385,7 @@ impl EmulatorFixture {
     }
 
     pub(crate) fn with_paneless_input<R>(&self, parse: impl FnOnce(InputBorrow<'_>) -> R) -> R {
-        self.with_writer(|writer| {
-            parse(InputBorrow::paneless(&self.emulator, writer, &self.process, &self.buffers))
-        })
+        self.with_writer(|writer| parse(InputBorrow::paneless(&self.emulator, writer, &self.buffers)))
     }
 }
 

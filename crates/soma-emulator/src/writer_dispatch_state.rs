@@ -1,8 +1,8 @@
 use std::{fmt, mem};
 
-use soma_kernel::cell::GRID_DEFAULT_CELL;
-use soma_kernel::geometry::Point;
-use soma_kernel::model_key::PaneKey;
+use soma_cell::cell::GRID_DEFAULT_CELL;
+use soma_cell::geometry::Point;
+use soma_id::model_key::PaneKey;
 
 use crate::drawing_context::{DrawingContext, RedrawRoute};
 use crate::pane_screen_store::PaneScreenStore;

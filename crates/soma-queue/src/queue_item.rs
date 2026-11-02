@@ -5,12 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bstr::BString;
-use soma_kernel::error::bytes::build_bytes;
-use soma_kernel::model_key::{ClientKey, ClientPin};
-use soma_kernel::queue_item::QueueItemId;
-use soma_kernel::target::{FindFlags, ResolvedTarget};
+use soma_error::error::bytes::build_bytes;
+use soma_id::model_key::{ClientKey, ClientPin};
+use soma_id::queue_item::QueueItemId;
+use soma_id::resolved_target::ResolvedTarget;
 use soma_language::cmd_list::CmdList;
 use soma_language::command::Command;
+use soma_language::target::FindFlags;
 
 use crate::continuation::Continuation;
 use crate::queue_owner::QueueOwner;
@@ -408,7 +409,7 @@ pub(crate) fn allocate_queue_item_id() -> QueueItemId {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     let raw = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let Some(id) = NonZeroU64::new(raw) else {
-        soma_platform::fatalx!("queue item ID exhausted");
+        soma_log::fatalx!("queue item ID exhausted");
     };
     QueueItemId::from_raw(id)
 }

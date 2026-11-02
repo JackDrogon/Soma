@@ -1,11 +1,10 @@
 use soma_client::client_registry::ClientRegistry;
-use soma_kernel::error::{Code, CommandError, Result};
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
-use soma_kernel::mux_id::WindowId;
-use soma_kernel::target::FindFlags;
+use soma_error::error::{Code, CommandError, Result};
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
+use soma_id::mux_id::WindowId;
+use soma_language::target::FindFlags;
 use soma_mux::model_registry::ModelRegistry;
-use soma_platform::fnmatch;
-use soma_text::strtonum;
+use soma_text::{fnmatch, strtonum};
 
 use super::syntax::{client_target_matches, client_target_name};
 

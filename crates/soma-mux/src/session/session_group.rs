@@ -1,5 +1,5 @@
 use bstr::BString;
-use soma_kernel::model_key::SessionKey;
+use soma_id::model_key::SessionKey;
 
 /// Named, insertion-ordered session membership, mirroring `struct session_group`.
 /// Owns the name and member keys, not sessions; registry commits enforce one group per session.

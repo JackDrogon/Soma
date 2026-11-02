@@ -12,15 +12,14 @@
 
 use std::collections::BTreeMap;
 
+use soma_cell::border::PaneBorderLines;
+use soma_cell::geometry::{Point, Size};
 use soma_emulator::pane_screens;
-use soma_kernel::border::PaneBorderLines;
-use soma_kernel::error::{CommandError, Error, MuxError, NumberArgument, NumberRefusal, Result};
-use soma_kernel::geometry::{Point, Size};
-use soma_kernel::log_key::LogKey;
-use soma_kernel::model_key::{LayoutNodeKey, PaneKey, WindowKey};
-use soma_kernel::pane_mode_facts::PaneModeFacts;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::{fatalx, log_debug};
+use soma_error::error::{CommandError, Error, MuxError, NumberArgument, NumberRefusal, Result};
+use soma_id::log_key::LogKey;
+use soma_id::model_key::{LayoutNodeKey, PaneKey, WindowKey};
+use soma_log::log_bytes::LogBytes;
+use soma_log::{fatalx, log_debug};
 use soma_slots::slot_map::SlotMap;
 
 use super::layout_arguments::LayoutArguments;
@@ -28,6 +27,7 @@ use super::layout_resize_rules::LayoutResizeRules;
 use crate::model_registry::ModelRegistry;
 use crate::mux_borrow::MuxBorrow;
 use crate::options::option_views::OptionViews;
+use crate::pane_mode_facts::PaneModeFacts;
 use crate::spawn::flags::SpawnFlags;
 use crate::window;
 use crate::window::appearance::{PaneStatus, ScrollbarMode, ScrollbarPosition};
@@ -3648,7 +3648,7 @@ mod tests {
         }
     }
 
-    use soma_kernel::error::Message;
+    use soma_error::error::Message;
 
     use super::*;
     use crate::test_fixtures;
@@ -3859,7 +3859,7 @@ mod tests {
     fn floating_cascade_resets_without_visible_floats_and_wraps_at_the_outer_border() {
         use std::result;
 
-        use soma_kernel::error::NumberRefusal;
+        use soma_error::error::NumberRefusal;
 
         use crate::layout::layout_arguments::LayoutArguments;
 

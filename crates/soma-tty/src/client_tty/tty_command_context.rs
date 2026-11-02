@@ -1,15 +1,11 @@
+use soma_cell::cell::Cell;
+use soma_cell::geometry::{Point, Size};
 use soma_emulator::drawing_context::DrawingContext;
 use soma_emulator::drawing_source::DrawingSource;
 use soma_emulator::screen::progress::ProgressBar;
 use soma_emulator::screen::screen::{Screen, ScreenMode};
-use soma_emulator::screen_output::{CellStyle, DrawingFlags, ScreenAppearance, ScreenOutputCommand};
-use soma_kernel::cell::Cell;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::geometry::{Point, Size};
-use soma_kernel::model_key::SessionKey;
-use soma_mux::model_registry::ModelRegistry;
+use soma_emulator::screen_output::{CellStyle, ScreenAppearance, ScreenOutputCommand};
 
-use super::tty::{Tty, TtyFlags};
 use crate::term::TtyCode;
 
 /// Closed output vocabulary, specialized at the TTY fan-out boundary rather than in its executor.
@@ -116,45 +112,14 @@ impl<'context, 'command> PreparedTtyDispatch<'context, 'command> {
     }
 }
 
-/// Tests whether an attached, initialized and unsuspended client can receive incremental output.
-/// `INVISIBLE_PANES` bypasses redraw/freeze suppression, but not session or terminal readiness.
-pub fn client_ready(
-    context: &DrawingContext,
-    flags: ClientFlags,
-    session: Option<SessionKey>,
-    tty: &Tty,
-    registry: &ModelRegistry,
-) -> bool {
-    if session.is_none_or(|session| {
-        registry
-            .session(session)
-            .is_none()
-    }) || !tty.has_term()
-    {
-        return false;
-    }
-    if flags.intersects(ClientFlags::SUSPENDED) {
-        return false;
-    }
-    if context
-        .flags()
-        .contains(DrawingFlags::INVISIBLE_PANES)
-    {
-        return true;
-    }
-    !flags.intersects(ClientFlags::REDRAW_WINDOW)
-        && !tty
-            .flags()
-            .contains(TtyFlags::FREEZE)
-}
-
 #[cfg(test)]
 mod tests {
     mod area_clipping {
+        use soma_cell::geometry::{Point, Rect, Size};
         use soma_emulator::drawing_context::ClippedSpan;
-        use soma_kernel::geometry::{Point, Rect, Size};
+        use soma_emulator::screen_output::DrawingFlags;
 
-        use super::super::{DrawingContext, DrawingFlags};
+        use super::super::DrawingContext;
 
         #[test]
         fn area_rows_keep_top_status_with_a_nonzero_pane_origin_and_smaller_client() {
@@ -237,10 +202,10 @@ mod tests {
         }
     }
 
+    use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+    use soma_cell::geometry::{Point, Size};
+    use soma_colour::colour::{AnsiColour, Colour};
     use soma_emulator::drawing_context::DrawingTarget;
-    use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-    use soma_kernel::colour::colour::{AnsiColour, Colour};
-    use soma_kernel::geometry::{Point, Size};
 
     use super::*;
 

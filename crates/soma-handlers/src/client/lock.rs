@@ -3,7 +3,7 @@ use std::ptr;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::queue::queues::CommandQueues;
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::queue_item::QueueFlow;
 use soma_language::catalogue::client::{CMD_LOCK_SERVER_ENTRY, CMD_LOCK_SESSION_ENTRY};
 use soma_language::command::Command;
 use soma_server::server_actions::ServerActions;

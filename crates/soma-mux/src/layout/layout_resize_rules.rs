@@ -1,4 +1,4 @@
-use soma_kernel::model_key::LayoutNodeKey;
+use soma_id::model_key::LayoutNodeKey;
 
 use crate::window::appearance::PaneStatus;
 

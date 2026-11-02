@@ -3,13 +3,13 @@
 
 use std::rc::Rc;
 
-use soma_kernel::error::bytes::{ByteWriter, build_bytes};
-use soma_kernel::error::{Error, Message};
-use soma_kernel::key::key::Key;
-use soma_kernel::key_event::KeyEvent;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::queue_item::QueueItemId;
+use soma_error::error::bytes::{ByteWriter, build_bytes};
+use soma_error::error::{Error, Message};
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::QueueItemId;
+use soma_key::key::Key;
+use soma_key::key_event::KeyEvent;
+use soma_key::mouse::MouseEvent;
 use soma_language::cmd_list::CmdList;
 use soma_language::command::Command;
 use soma_queue::queue_item::{QueueItem, QueueItemKind};
@@ -44,7 +44,7 @@ impl CommandSnapshot {
             index,
         } = item.kind()
         else {
-            soma_platform::fatalx!("queue callback has no command snapshot")
+            soma_log::fatalx!("queue callback has no command snapshot")
         };
         Self {
             list: Rc::clone(list),
@@ -247,8 +247,9 @@ impl<'root, 'io> CmdCtx<'root, 'io> {
 mod tests {
     use std::rc::Rc;
 
-    use soma_kernel::error::Message;
-    use soma_kernel::target::{FindFlags, ResolvedTarget};
+    use soma_error::error::Message;
+    use soma_id::resolved_target::ResolvedTarget;
+    use soma_language::target::FindFlags;
     use soma_queue::queue_item_batch::cmdq_get_command;
     use soma_queue::queue_state::QueueState;
     use soma_test_harness::local_runtime::run_local as run_role;

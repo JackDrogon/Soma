@@ -1,18 +1,16 @@
 use std::time::Duration;
 
 use bstr::BString;
+use soma_cell::cell::Cell;
 use soma_client::client::Client;
+use soma_client::client_flags::ClientFlags;
+use soma_client::client_timer::{ClientDue, ClientTimer};
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DueDeadline;
 use soma_emulator::screen::screen::Screen;
-use soma_kernel::cell::Cell;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::bytes::ByteWriter;
-use soma_kernel::model_key::ClientKey;
-use soma_platform::bytes::built_bytes;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_error::error::bytes::ByteWriter;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_id::model_key::ClientKey;
+use soma_log::log_bytes::LogBytes;
 use soma_tty::client_tty::tty::TtyFlags;
 
 use crate::client_view::ClientViewState;
@@ -31,20 +29,20 @@ pub struct StatusLine {
 
 /// Dispatches a due status refresh or message expiry for its still-registered client owner.
 /// Ports `status_timer_callback()` and `status_message_callback()`; unexpected owners or kinds panic.
-pub fn status_handle_deadline(ui: UiBorrow<'_>, client: ClientKey, due: DueDeadline) {
-    assert_eq!(due.owner, DeadlineOwner::Client(client), "status deadline owner changed");
+pub fn status_handle_deadline(ui: UiBorrow<'_>, client: ClientKey, due: ClientDue) {
+    assert_eq!(due.owner, client, "status deadline owner changed");
     match due.kind {
-        DeadlineKind::ClientStatus => StatusView::new(ui).timer_due(client),
-        DeadlineKind::ClientMessage => StatusView::new(ui).clear_message(client),
+        ClientTimer::Status => StatusView::new(ui).timer_due(client),
+        ClientTimer::Message => StatusView::new(ui).clear_message(client),
         _ => panic!("unexpected status deadline kind: {:?}", due.kind),
     }
 }
 
 /// Requests animation status redraw unless a message or prompt currently covers the status line.
 /// The caller must supply a format-cycle deadline for this registered client; no new timer is armed here.
-pub fn format_handle_cycle_due(ui: UiBorrow<'_>, key: ClientKey, due: DueDeadline) {
-    assert_eq!(due.owner, DeadlineOwner::Client(key), "format cycle deadline owner changed");
-    assert_eq!(due.kind, DeadlineKind::ClientFormatCycle, "format cycle deadline kind changed");
+pub fn format_handle_cycle_due(ui: UiBorrow<'_>, key: ClientKey, due: ClientDue) {
+    assert_eq!(due.owner, key, "format cycle deadline owner changed");
+    assert_eq!(due.kind, ClientTimer::FormatCycle, "format cycle deadline kind changed");
     ui.with_client_and_view_mut(key, |client, view| {
         if view
             .message_string()
@@ -190,7 +188,7 @@ pub fn status_message_set(
     build: impl FnOnce(&mut ByteWriter),
 ) {
     let text = built_bytes(build);
-    soma_platform::log_debug!("status_message_set: {}", LogBytes::new(&text));
+    soma_log::log_debug!("status_message_set: {}", LogBytes::new(&text));
     let Some(client_key) = client_key else {
         log_status_message(ui, None, &text);
         return;
@@ -218,11 +216,7 @@ pub fn status_message_set(
             .number(b"display-time") as i32
     });
     if delay > 0 {
-        StatusView::new(ui).arm_deadline(
-            client_key,
-            DeadlineKind::ClientMessage,
-            Duration::from_millis(delay as u64),
-        );
+        StatusView::new(ui).arm_deadline(client_key, ClientTimer::Message, Duration::from_millis(delay as u64));
     }
     // Step 3: publish the message and freeze/redraw policy together.
     ui.with_client_and_view_mut(client_key, |client, view| {
@@ -281,7 +275,7 @@ pub mod test_hooks {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::cell::GRID_DEFAULT_CELL;
+    use soma_cell::cell::GRID_DEFAULT_CELL;
 
     use crate::status::view::StatusView;
     use crate::test_fixtures::UiFixture;
@@ -293,7 +287,6 @@ mod tests {
         #[test]
         fn format_cycle_requests_redraw_only_without_message_or_prompt_and_never_rearms() {
             use soma_runtime::runtime_startup;
-            use tokio::time;
 
             use crate::prompt::options::PromptOptions;
             use crate::prompt::prompt::Prompt;
@@ -302,8 +295,9 @@ mod tests {
             let _entered = runtime.enter();
             let fixture = UiFixture::new();
             let ui = fixture.borrow();
-            let mux = ui.mux();
-            let deadlines = mux.deadlines();
+            let timers = ui
+                .clients()
+                .timers();
             for (message, prompt) in [(false, false), (true, false), (false, true)] {
                 let key = fixture.client(b"cycle");
                 let prepared = prompt.then(|| {
@@ -324,23 +318,14 @@ mod tests {
                     }
                 })
                 .unwrap();
-                let owner = DeadlineOwner::Client(key);
-                let kind = DeadlineKind::ClientFormatCycle;
-                let now = time::Instant::now();
-                mux.deadlines()
-                    .arm(
-                        owner,
-                        kind,
-                        mux.deadlines()
-                            .new_deadline_order(),
-                        now,
-                    );
-                let cutoff = deadlines
-                    .records()
+                let kind = ClientTimer::FormatCycle;
+                let now = timers.now();
+                timers.arm(key, kind, timers.new_order(), now);
+                let records = timers.records();
+                let cutoff = records
                     .borrow()
                     .revision_cutoff();
-                let due = deadlines
-                    .records()
+                let due = records
                     .borrow_mut()
                     .pop_due(now, cutoff)
                     .unwrap();
@@ -356,10 +341,7 @@ mod tests {
                             .contains(ClientFlags::REDRAW_STATUS)),
                     !message && !prompt
                 );
-                assert!(
-                    !mux.deadlines()
-                        .is_armed(owner, kind)
-                );
+                assert!(!timers.is_armed(key, kind));
             }
         }
 
@@ -367,35 +349,22 @@ mod tests {
         #[test]
         fn clients_without_sessions_do_not_keep_status_deadlines() {
             use soma_runtime::runtime_startup;
-            use tokio::time;
 
             // Given
             let runtime = runtime_startup::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let fixture = UiFixture::new();
             let client = fixture.client(b"status-timer");
-            let mux = fixture
+            let timers = fixture
                 .borrow()
-                .mux();
-            mux.deadlines()
-                .arm(
-                    DeadlineOwner::Client(client),
-                    DeadlineKind::ClientStatus,
-                    mux.deadlines()
-                        .new_deadline_order(),
-                    time::Instant::now() + Duration::from_secs(1),
-                );
-            assert!(
-                mux.deadlines()
-                    .is_armed(DeadlineOwner::Client(client), DeadlineKind::ClientStatus)
-            );
+                .clients()
+                .timers();
+            timers.arm(client, ClientTimer::Status, timers.new_order(), timers.now() + Duration::from_secs(1));
+            assert!(timers.is_armed(client, ClientTimer::Status));
             // When
             StatusView::new(fixture.borrow()).start_timer(client);
             // Then
-            assert!(
-                !mux.deadlines()
-                    .is_armed(DeadlineOwner::Client(client), DeadlineKind::ClientStatus)
-            );
+            assert!(!timers.is_armed(client, ClientTimer::Status));
         }
     }
 
@@ -456,9 +425,9 @@ mod tests {
     }
 
     mod prompt_cursor {
+        use soma_cell::geometry::Point;
+        use soma_client::client_flags::ClientFlags;
         use soma_config::options::option_def::OptionDef;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::geometry::Point;
 
         use super::*;
 
@@ -527,13 +496,13 @@ mod tests {
     }
 
     mod mouse_ranges {
+        use soma_cell::style::RangeType;
         use soma_emulator::screen::screen::Screen;
         use soma_emulator::screen_write::screen_writer::ScreenWriter;
-        use soma_format::draw::drawing::{FormatDrawInputs, format_draw};
-        use soma_kernel::style::RangeType;
 
         use super::*;
         use crate::client_view::ClientViewState;
+        use crate::format_draw::{FormatDrawInputs, format_draw};
         use crate::test_fixtures::ScreenOptions;
 
         /// Given a styled status span, when hit-tested, then its end is excluded and a copied range survives redraw.
@@ -663,11 +632,11 @@ mod tests {
         //! read `display-time` from nor a running event loop to arm a deadline. The
         //! expiry path is not directly asserted by these tests or the existing PTY evidence.
 
+        use soma_cell::geometry::Size;
         use soma_client::client_view::ClientView;
         use soma_config::options::option_def::OptionDef;
         use soma_config::options::option_store::OptionStore;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::model_key::SessionKey;
+        use soma_id::model_key::SessionKey;
         use soma_mux::spawn::flags::SpawnFlags;
 
         use super::super::*;
@@ -1172,7 +1141,6 @@ mod tests {
         fn plain_messages_use_the_session_display_time() {
             use soma_config::options;
             use soma_runtime::runtime_startup;
-            use tokio::time;
             let runtime = runtime_startup::build_current_thread().unwrap();
             let _entered = runtime.enter();
             // Given
@@ -1233,11 +1201,13 @@ mod tests {
             });
             let key = fixture.client_with(b"plain", ClientFlags::empty(), Some(session));
             test_fixtures::install_status_deadline_orders(ui, key);
-            let before = time::Instant::now();
+            let now = ui
+                .clients()
+                .timers()
+                .now();
 
             // When
             status_message_plain(ui, Some(key), |message| message.bytes(b"#[fg=red]literal\xff"));
-            let after = time::Instant::now();
 
             // Then
             ui.with_client_view(key, |client| {
@@ -1246,25 +1216,25 @@ mod tests {
                 assert!(!client.message_ignore_keys(), "plain messages accept keys");
             })
             .unwrap();
-            let deadlines = mux.deadlines();
-            let cutoff = deadlines
-                .records()
+            let records = ui
+                .clients()
+                .timers()
+                .records();
+            let cutoff = records
                 .borrow()
                 .revision_cutoff();
             assert_eq!(
-                deadlines
-                    .records()
+                records
                     .borrow_mut()
-                    .pop_due(before + Duration::from_millis(90), cutoff),
+                    .pop_due(now + Duration::from_millis(90), cutoff),
                 None
             );
-            let due = deadlines
-                .records()
+            let due = records
                 .borrow_mut()
-                .pop_due(after + Duration::from_millis(91), cutoff)
+                .pop_due(now + Duration::from_millis(91), cutoff)
                 .unwrap();
-            assert_eq!(due.owner, DeadlineOwner::Client(key));
-            assert_eq!(due.kind, DeadlineKind::ClientMessage);
+            assert_eq!(due.owner, key);
+            assert_eq!(due.kind, ClientTimer::Message);
         }
 
         /// `no_freeze` is the one caller-selected part of the terminal state: the

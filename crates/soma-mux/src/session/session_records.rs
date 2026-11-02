@@ -1,7 +1,7 @@
 use std::ops::Bound;
 
-use soma_kernel::model_key::{SessionGroupKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::mux_id::SessionId;
+use soma_id::model_key::{SessionGroupKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::mux_id::SessionId;
 use soma_text::c_string::c_string_bytes;
 use soma_text::strtonum;
 

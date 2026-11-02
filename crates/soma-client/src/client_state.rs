@@ -4,18 +4,26 @@ use soma_mux::model_registry::ModelRegistry;
 use soma_mux::mux_state::MuxState;
 
 use crate::client_registry::ClientRegistry;
+use crate::client_timer::ClientTimerTable;
 
-/// Role-owned client sessions, borrowed independently of models and file transfers.
+/// Role-owned client sessions and their timers, borrowed independently of models and file transfers.
 pub struct ClientState {
     registry: RefCell<ClientRegistry>,
+    timers: ClientTimerTable,
 }
 
 impl ClientState {
-    /// Creates an empty role-local client owner store with no retained model identities.
+    /// Creates an empty role-local client owner store with no retained model identities and no armed timers.
     pub fn new() -> Self {
         Self {
             registry: RefCell::new(ClientRegistry::default()),
+            timers: ClientTimerTable::default(),
         }
+    }
+
+    /// The timers of every registered client.
+    pub fn timers(&self) -> &ClientTimerTable {
+        &self.timers
     }
 
     /// Lends the client cell so joint operations can acquire and release stores in order.

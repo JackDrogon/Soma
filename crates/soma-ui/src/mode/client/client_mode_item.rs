@@ -1,20 +1,20 @@
 use bstr::BStr;
+use soma_cell::border::BoxLines;
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::geometry::{Rect, Size};
+use soma_client::client_flags::ClientFlags;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::screen::screen::Screen;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
-use soma_format::draw::drawing::{FormatDrawInputs, format_draw};
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::style_options::apply_style;
-use soma_kernel::border::BoxLines;
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::geometry::{Rect, Size};
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::{ClientKey, PaneKey};
+use soma_id::model_key::{ClientKey, PaneKey};
+use soma_key::key::Key;
 use soma_text::c_string;
 use soma_tty::term::TermFlags;
 
+use crate::format_draw::{FormatDrawInputs, format_draw};
 use crate::mode::list::tree_draw::TreeDraw;
 use crate::mode::mode_ctx::ModeCtx;
 use crate::ui_borrow::UiBorrow;
@@ -405,11 +405,11 @@ mod tests {
     use crate::test_fixtures::UiFixture;
 
     mod preview {
+        use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+        use soma_cell::geometry::{Point, Rect, Size};
+        use soma_colour::colour::Colour;
         use soma_emulator::screen::screen::{Screen, ScreenMode};
         use soma_emulator::screen_write::screen_writer::ScreenWriter;
-        use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-        use soma_kernel::colour::colour::Colour;
-        use soma_kernel::geometry::{Point, Rect, Size};
 
         use super::super::ClientPreview;
         use crate::test_fixtures;
@@ -586,10 +586,7 @@ mod tests {
         assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
         drop(snapshot);
         assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
-        let deferred = fixture
-            .borrow()
-            .mux()
-            .deferred_frees();
+        let deferred = fixture.deferred_frees();
         assert_eq!(deferred.turn_cutoff(10), 0);
     }
 }

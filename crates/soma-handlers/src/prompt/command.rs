@@ -1,8 +1,8 @@
 use soma_command::args::prepared_command_state::args_make_commands_prepare;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
+use soma_id::queue_item::QueueFlow;
 use soma_interaction::prompt::command_prompt::{configure, install_command_prompt, prompt_destination_occupied};
-use soma_kernel::queue_item::QueueFlow;
 use soma_language::command::Command;
 use soma_ui::prompt::continuation::{CommandPromptState, PromptContinuation};
 use soma_ui::prompt::prompt_flags::PromptFlags;

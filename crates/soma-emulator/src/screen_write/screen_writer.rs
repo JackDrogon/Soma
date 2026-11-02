@@ -2,19 +2,18 @@ use std::ops::Range;
 use std::time::Duration;
 use std::{fmt, mem};
 
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::border::BoxLines;
-use soma_kernel::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::error::bytes::ByteWriter;
-use soma_kernel::geometry::Point;
-use soma_kernel::model_key::PaneKey;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::text_diagnostics::{WidthTableExt, character_to_wide};
+use soma_cell::attributes::CellAttributes;
+use soma_cell::border::BoxLines;
+use soma_cell::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
+use soma_cell::geometry::Point;
+use soma_colour::colour::Colour;
+use soma_error::error::bytes::ByteWriter;
+use soma_grid::grid::{Grid, GridFlags};
+use soma_grid::line::LineFlags;
+use soma_id::model_key::PaneKey;
+use soma_log::log_bytes::LogBytes;
+use soma_log::text_diagnostics::{WidthTableExt, character_to_wide};
 use soma_text::utf8::utf8_char::Utf8Char;
-use tokio::time::Instant;
 
 use super::border::{BorderCellType, border_cell};
 use super::collection::{CollectItem, CollectKind};
@@ -25,8 +24,7 @@ use super::synchronized_output::screen_write_stop_sync;
 use super::target::{InitDrawingContext, WriterTarget};
 use super::writer_screen::WriterScreen;
 use crate::drawing_context::DrawingContext;
-use crate::grid::grid::{Grid, GridFlags};
-use crate::grid::line::LineFlags;
+use crate::emulator_timer::{EmulatorTimer, EmulatorTimerOwner};
 use crate::screen::screen::{Screen, ScreenMode};
 use crate::screen_output::{
     DrawingFlags, DrawingRanges, Redraw, ScreenOutputCommand, position_is_visible, visible_width,
@@ -100,7 +98,7 @@ impl CollectBuffer {
         let width = screen
             .grid()
             .width();
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "screen_write_collect_scroll: at {},{} (region {}-{})",
             screen.cursor_x(),
             screen.cursor_y(),
@@ -175,14 +173,14 @@ impl CollectBuffer {
             if column == start {
                 background = cell_background;
             } else if cell_background != background {
-                soma_platform::log_debug!("screen_write_insert_clears: from {}, size {}", start, column - start);
+                soma_log::log_debug!("screen_write_insert_clears: from {}, size {}", start, column - start);
                 self.insert_clear(screen, start, column - start, background);
                 start = column;
                 background = cell_background;
             }
         }
         let column = end.max(x);
-        soma_platform::log_debug!("screen_write_insert_clears: from {}, size {}", start, column - start);
+        soma_log::log_debug!("screen_write_insert_clears: from {}, size {}", start, column - start);
         self.insert_clear(screen, start, column - start, background);
     }
 
@@ -209,7 +207,7 @@ impl CollectBuffer {
         let (blanked_start, blanked_width) = {
             let (grid, line) = screen.grid_and_write_line_mut(cursor_y);
             let text = line.text(columns);
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "screen_write_collect_end: {} {} (at {},{})",
                 item.used,
                 LogBytes::new(text),
@@ -229,7 +227,7 @@ impl CollectBuffer {
                         break;
                     }
                     grid.clear_cell_keeping_background(x, cursor_y);
-                    soma_platform::log_debug!(
+                    soma_log::log_debug!(
                         "screen_write_collect_end: padding erased (before) at {} (cx {})",
                         x,
                         cursor_x
@@ -244,7 +242,7 @@ impl CollectBuffer {
                     let flags = cell.flags;
                     if character.width() > 1 || flags.contains(CellFlags::PADDING) {
                         grid.clear_cell_keeping_background(x, cursor_y);
-                        soma_platform::log_debug!(
+                        soma_log::log_debug!(
                             "screen_write_collect_end: padding erased (before) at {} (cx {})",
                             x,
                             cursor_x
@@ -283,7 +281,7 @@ impl CollectBuffer {
                     break;
                 }
                 grid.clear_cell_keeping_background(x, cursor_y);
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "screen_write_collect_end: padding erased (after) at {} (cx {})",
                     x,
                     cursor_x
@@ -434,7 +432,7 @@ impl FlushState {
         }
         // Step 2: cap the scroll to its region and clip terminal output to the window's lower edge.
         let (upper, lower) = screen.scroll_region();
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "screen_write_collect_flush_scrolled: scrolled {} (region {}-{})",
             self.scroll
                 .lines(),
@@ -538,9 +536,9 @@ impl FlushState {
                 let line = screen.write_line_mut(y);
                 line.items()[index]
             };
-            soma_platform::log_debug!("collect list: x={} (last {}), y={}, used={}", item.x, last, y, item.used);
+            soma_log::log_debug!("collect list: x={} (last {}), y={}, used={}", item.x, last, y, item.used);
             if last != u32::MAX && item.x <= last {
-                soma_platform::fatalx!("collect list bad order: {} <= {}", item.x, last);
+                soma_log::fatalx!("collect list bad order: {} <= {}", item.x, last);
             }
             let mut written = false;
             let item_start = item.x as i32;
@@ -727,7 +725,7 @@ impl FlushState {
                     sent += self.flush_line(borrow, screen, dispatch, y);
                 }
                 screen.set_cursor(cursor);
-                soma_platform::log_debug!("screen_write_collect_flush: flushed {} items ({})", sent, from);
+                soma_log::log_debug!("screen_write_collect_flush: flushed {} items ({})", sent, from);
                 return;
             }
         }
@@ -1045,7 +1043,7 @@ impl<'screen> ScreenWriter<'screen> {
         let grid = writer
             .screen
             .grid();
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "screen_write_start_pane: size {}x{}, pane %{} (at {},{})",
             grid.width(),
             grid.height(),
@@ -1072,7 +1070,7 @@ impl<'screen> ScreenWriter<'screen> {
         let grid = writer
             .screen
             .grid();
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "screen_write_start_callback: size {}x{}, with callback",
             grid.width(),
             grid.height()
@@ -1087,7 +1085,7 @@ impl<'screen> ScreenWriter<'screen> {
         let grid = writer
             .screen
             .grid();
-        soma_platform::log_debug!("screen_write_start: size {}x{}, no pane", grid.width(), grid.height());
+        soma_log::log_debug!("screen_write_start: size {}x{}, no pane", grid.width(), grid.height());
         writer
     }
 
@@ -1456,17 +1454,14 @@ impl<'screen> ScreenWriter<'screen> {
                 .with_pane(key, |screens| screens.sync_deadline_order())
                 .flatten()
                 .expect("registered pane has a synchronized-output deadline order");
-            let deadlines = borrow.deadlines();
-            deadlines
-                .records()
-                .borrow_mut()
-                .register(
-                    DeadlineOwner::Pane(key),
-                    DeadlineKind::PaneSynchronizedOutput,
-                    order,
-                    Instant::now() + Duration::from_secs(1),
-                );
-            soma_platform::log_debug!("screen_write_start_sync: %{} started sync mode", id.get());
+            let timers = borrow.timers();
+            timers.arm(
+                EmulatorTimerOwner::Pane(key),
+                EmulatorTimer::SynchronizedOutput,
+                order,
+                timers.now() + Duration::from_secs(1),
+            );
+            soma_log::log_debug!("screen_write_start_sync: %{} started sync mode", id.get());
         });
     }
 
@@ -1566,7 +1561,7 @@ impl<'screen> ScreenWriter<'screen> {
             .cursor_x()
             > last_column
         {
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "screen_write_collect_add: wrapped at {},{}",
                 self.screen
                     .cursor_x(),
@@ -1616,7 +1611,7 @@ impl<'screen> ScreenWriter<'screen> {
     pub(crate) fn mode_set(&mut self, mode: ScreenMode) {
         self.screen
             .insert_mode(mode);
-        soma_platform::log_debug!("screen_write_mode_set: {}", mode);
+        soma_log::log_debug!("screen_write_mode_set: {}", mode);
     }
 
     /// Removes screen mode bits without replacing other modes or flushing output.
@@ -1624,7 +1619,7 @@ impl<'screen> ScreenWriter<'screen> {
     pub(crate) fn mode_clear(&mut self, mode: ScreenMode) {
         self.screen
             .remove_mode(mode);
-        soma_platform::log_debug!("screen_write_mode_clear: {}", mode);
+        soma_log::log_debug!("screen_write_mode_clear: {}", mode);
     }
 
     /// Moves upward by at least one row, clamped at the region top or screen top when above the region.
@@ -1784,7 +1779,7 @@ impl<'screen> ScreenWriter<'screen> {
         {
             y = Some(rows - 1);
         }
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "screen_write_cursormove: from {},{} to {},{}",
             screen.cursor_x(),
             screen.cursor_y(),
@@ -1868,7 +1863,7 @@ impl<'screen> ScreenWriter<'screen> {
                 .insert_flags(LineFlags::WRAPPED);
         }
         let (upper, lower) = screen.scroll_region();
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "screen_write_linefeed: at {},{} (region {}-{})",
             screen.cursor_x(),
             cursor_y,
@@ -2734,11 +2729,7 @@ impl<'screen> ScreenWriter<'screen> {
             && width <= columns
             && screen.cursor_x() > columns - width
         {
-            soma_platform::log_debug!(
-                "screen_write_cell: wrapped at {},{}",
-                screen.cursor_x(),
-                screen.cursor_y()
-            );
+            soma_log::log_debug!("screen_write_cell: wrapped at {},{}", screen.cursor_x(), screen.cursor_y());
             self.linefeed(true, Colour::Default);
             self.set_cursor(Some(0), None);
             self.collect_flush(false, "screen_write_cell");
@@ -2774,7 +2765,7 @@ impl<'screen> ScreenWriter<'screen> {
 
         let screen = &mut *self.screen;
         for padding_x in x + 1..x + width {
-            soma_platform::log_debug!("screen_write_cell: new padding at {},{}", padding_x, y);
+            soma_log::log_debug!("screen_write_cell: new padding at {},{}", padding_x, y);
             let grid = screen.grid_mut();
             grid.view_set_padding(padding_x, y, cell.background);
             skip = false;
@@ -2948,7 +2939,7 @@ impl<'screen> ScreenWriter<'screen> {
         if character.len() < 2 || x == 0 {
             return zero_width;
         }
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "screen_write_combine: character {} at {},{} (width {})",
             LogBytes::new(character.as_bytes()),
             x,
@@ -3028,7 +3019,7 @@ impl<'screen> ScreenWriter<'screen> {
         // Step 1: flush before updating the copied cell; widening also installs its new padding.
         self.collect_flush(false, "screen_write_combine");
         let last_character = &mut last.character;
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "screen_write_combine: {} -> {} at {},{} (offset {}, width {})",
             LogBytes::new(character.as_bytes()),
             LogBytes::new(last_character.as_bytes()),
@@ -3106,11 +3097,11 @@ impl<'screen> ScreenWriter<'screen> {
                 {
                     break;
                 }
-                soma_platform::log_debug!("screen_write_overwrite: padding at {},{}", x, y);
+                soma_log::log_debug!("screen_write_overwrite: padding at {},{}", x, y);
                 grid.clear_cell_keeping_background(x, y);
                 x -= 1;
             }
-            soma_platform::log_debug!("screen_write_overwrite: character at {},{}", x, y);
+            soma_log::log_debug!("screen_write_overwrite: character at {},{}", x, y);
             grid.clear_cell_keeping_background(x, y);
             blanked = true;
         }
@@ -3132,7 +3123,7 @@ impl<'screen> ScreenWriter<'screen> {
                 {
                     break;
                 }
-                soma_platform::log_debug!("screen_write_overwrite: overwrite at {},{}", x, y);
+                soma_log::log_debug!("screen_write_overwrite: overwrite at {},{}", x, y);
                 grid.clear_cell_keeping_background(x, y);
                 blanked = true;
                 x += 1;
@@ -3680,8 +3671,8 @@ mod test_hooks {
 mod tests {
     #[test]
     fn initializer_palette_defaults_follow_the_pure_initializer() {
-        use soma_kernel::colour::colour::AnsiColour;
-        use soma_kernel::colour::colour_palette::ColourPalette;
+        use soma_colour::colour::AnsiColour;
+        use soma_colour::colour_palette::ColourPalette;
 
         fn initialize(target: WriterTarget, context: &mut DrawingContext) {
             assert!(matches!(target, WriterTarget::Detached));
@@ -4220,7 +4211,7 @@ mod tests {
         /// Taking/clearing theme change is idempotent and does not consume style or redraw state.
         #[test]
         fn theme_change_take_and_clear_preserve_other_dirty_state() {
-            use soma_kernel::pane_id;
+            use soma_id::pane_id;
             let fixture = EmulatorFixture::new();
             let key = fixture.register_pane();
             let id = pane_id::PaneId::new(1);

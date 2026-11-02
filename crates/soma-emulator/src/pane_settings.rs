@@ -1,4 +1,4 @@
-use soma_kernel::option_choices::{AllowPassthrough, CursorStyleChoice};
+use crate::option_choices::{AllowPassthrough, CursorStyleChoice};
 
 /// Emulator rules resolved through pane, window and global-window inheritance by the upper layer.
 /// Stored with the pane's screens, independently of the base-screen slot held by a writer.

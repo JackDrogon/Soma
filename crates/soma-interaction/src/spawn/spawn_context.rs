@@ -8,24 +8,33 @@ use bstr::BString;
 use rustix::pty::ptsname;
 use rustix::termios::{Termios, Winsize};
 use smallvec::SmallVec;
+use soma_cell::geometry;
+use soma_child::exec_signal_state::ExecSignalState;
+use soma_child::prepared_argv::PreparedArgv;
+use soma_child::prepared_environment::{PreparedEnvironment, PwdMode};
+use soma_child::prepared_exec::{ChildExec, PreparedExec};
+use soma_child::prepared_shell_argv0::PreparedShellArgv0;
+use soma_child::pty_spawn::{PtySpawnData, fork_pty};
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_view::server_client_get_cwd;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::queues::CommandQueues;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::pane_screens;
 use soma_emulator::screen::screen::ScreenMode;
+use soma_environ::environment::Environment;
+use soma_error::error::{Error, MuxError, Result, WinLinkIndexFormat};
 use soma_events::payload::window_notifications::{
     SpawnPaneCreatedFacts, prepare_spawn_layout_changed, prepare_spawn_pane_created,
     prepare_spawn_window_created, prepare_spawn_window_linked, prepare_spawn_window_unlinked,
 };
 use soma_format::format_tree::FormatTree;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::error::{Error, MuxError, Result, WinLinkIndexFormat};
-use soma_kernel::geometry;
-use soma_kernel::model_key::{ClientKey, LayoutNodeKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::pane_id::PaneId;
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::model_key::{ClientKey, LayoutNodeKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::pane_id::PaneId;
+use soma_id::queue_item::QueueItemId;
+use soma_language::command_words::cmd_stringify_words;
+use soma_log::log_bytes::LogBytes;
+use soma_log::logger::log_argv_bytes;
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::options::option_views::OptionViews;
 use soma_mux::session::session::Session;
@@ -33,18 +42,8 @@ use soma_mux::spawn::flags::SpawnFlags;
 use soma_mux::window::pane::Pane;
 use soma_mux::window::win_link::WinLink;
 use soma_mux::{environment, layout, window};
-use soma_platform::command_words::cmd_stringify_words;
-use soma_platform::environment::log_environment;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log::logger::log_argv_bytes;
+use soma_pane_process::pane_process::PaneProcess;
 use soma_platform::shell::checkshell;
-use soma_process::exec_signal_state::ExecSignalState;
-use soma_process::pane::pane_process::PaneProcess;
-use soma_process::pane::pane_spawn_data::{PaneSpawnData, fork_pane_pty};
-use soma_process::prepared_argv::PreparedArgv;
-use soma_process::prepared_environment::{PreparedEnvironment, PwdMode};
-use soma_process::prepared_exec::{ChildExec, PreparedExec};
-use soma_process::prepared_shell_argv0::PreparedShellArgv0;
 use soma_server::layout_fix::{self, resize_pane};
 use soma_server::pane_create::add_pane;
 use soma_server::server_actions::ServerActions;
@@ -286,7 +285,7 @@ impl SpawnContext {
             Some(name) => name,
             None => b"none",
         };
-        soma_platform::log_debug!("{from}: name={}, flags={:#x}", LogBytes::new(name), self.flags);
+        soma_log::log_debug!("{from}: name={}, flags={:#x}", LogBytes::new(name), self.flags);
 
         let (session_id, window_index, pane_id) = input.with_registry(|registry| {
             let session_key = self
@@ -317,7 +316,7 @@ impl SpawnContext {
             .unwrap_or(-1);
         match (window_index, pane_id) {
             (Some(window_index), Some(pane_id)) => {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "{from}: s=${session_id} wl={} wp0=%{} idx={}",
                     window_index,
                     pane_id,
@@ -325,12 +324,12 @@ impl SpawnContext {
                 )
             }
             (Some(window_index), None) => {
-                soma_platform::log_debug!("{from}: s=${session_id} wl={} wp0=none idx={}", window_index, index)
+                soma_log::log_debug!("{from}: s=${session_id} wl={} wp0=none idx={}", window_index, index)
             }
             (None, Some(pane_id)) => {
-                soma_platform::log_debug!("{from}: s=${session_id} wl=none wp0=%{} idx={}", pane_id, index)
+                soma_log::log_debug!("{from}: s=${session_id} wl=none wp0=%{} idx={}", pane_id, index)
             }
-            (None, None) => soma_platform::log_debug!("{from}: s=${session_id} wl=none wp0=none idx={}", index),
+            (None, None) => soma_log::log_debug!("{from}: s=${session_id} wl=none wp0=none idx={}", index),
         }
     }
 
@@ -548,7 +547,19 @@ fn validate_window_respawn(
         let session = registry
             .session(session_key)
             .expect("spawn session is live");
-        if !flags.contains(SpawnFlags::KILL) && window.has_running_pane(processes) {
+        if !flags.contains(SpawnFlags::KILL)
+            && window
+                .pane_keys()
+                .any(|key| {
+                    processes
+                        .streams()
+                        .get(key)
+                        .is_some_and(|io| {
+                            io.descriptor()
+                                .is_some()
+                        })
+                })
+        {
             return Err(MuxError::WindowActive {
                 session: session
                     .name()
@@ -1207,9 +1218,9 @@ fn apply_spawn_command(
             .pane_mut(pane_key)
             .expect("spawn pane is live");
         let process = processes
+            .processes_mut()
             .get_mut(pane_key)
-            .expect("spawn pane process is live")
-            .process_mut();
+            .expect("spawn pane process is live");
         context.apply_command(process, default_command, cwd);
         pane.id()
     })
@@ -1254,13 +1265,13 @@ fn snapshot_spawn_command(input: MuxBorrow<'_>, pane_key: PaneKey, child: &mut E
                 .cwd()
                 .expect("spawned pane has a cwd");
             child.set(b"SHELL", shell, false);
-            soma_platform::log_debug!("spawn_pane: shell={}", LogBytes::new(shell));
+            soma_log::log_debug!("spawn_pane: shell={}", LogBytes::new(shell));
             let command = SpawnCommand::new(shell, cwd, pane.argv());
             if !pane
                 .argv()
                 .is_empty()
             {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "spawn_pane: cmd={}",
                     LogBytes::new(&cmd_stringify_words(
                         input.widths(),
@@ -1273,7 +1284,7 @@ fn snapshot_spawn_command(input: MuxBorrow<'_>, pane_key: PaneKey, child: &mut E
             command
         })
         .expect("spawn pane process is live");
-    soma_platform::log_debug!(
+    soma_log::log_debug!(
         "spawn_pane: cwd={}",
         LogBytes::new(
             command
@@ -1290,6 +1301,21 @@ fn snapshot_spawn_command(input: MuxBorrow<'_>, pane_key: PaneKey, child: &mut E
     );
     log_environment(child, "spawn_pane: environment ");
     command
+}
+
+/// Debug-logs every named variable that has a value as `<prefix>NAME=value`,
+/// hidden ones included; the log escapes the raw bytes.
+fn log_environment(environment: &Environment, prefix: &str) {
+    for variable in environment.entries() {
+        let Some(value) = variable.value() else {
+            continue;
+        };
+        let name = variable.name();
+        if name.is_empty() {
+            continue;
+        }
+        soma_log::log_debug!("{prefix}{}={}", LogBytes::new(name), LogBytes::new(&value),);
+    }
 }
 
 /// Selects a new pane after pane-created, port of `spawn_pane()`'s modal/ordinary selection phase.
@@ -1506,7 +1532,7 @@ fn fork_pane_process(
     let prepared_path = PreparedExec::prepare_path_for(exec_program, environment_view);
     let prepared_exec =
         PreparedExec::prepare(argv_view, environment_view, &prepared_path, PATH_BSHELL.as_bytes());
-    let pane_spawn_data = PaneSpawnData {
+    let pane_spawn_data = PtySpawnData {
         exec: ChildExec::borrowed(&prepared_exec),
         session_termios: setup
             .session_termios
@@ -1515,7 +1541,7 @@ fn fork_pane_process(
         signal_state,
     };
     // Step 2: fork only after every child input is prepared; failed forks retain C's cleanup order.
-    let forked = fork_pane_pty(setup.size, &pane_spawn_data);
+    let forked = fork_pty(setup.size, &pane_spawn_data);
     let (pid, master) = match forked {
         Ok(spawned) => spawned,
         Err(error) => {
@@ -1524,10 +1550,9 @@ fn fork_pane_process(
             return Err(error);
         }
     };
-    let pid = u32::try_from(pid).expect("fork returned a child pid");
     // Step 3: publish pid/TTY before restoring cwd; prepared storage drops before the caller unmasks signals.
     let tty_name =
-        ptsname(&master, Vec::new()).unwrap_or_else(|error| soma_platform::fatal!(error, "ptsname failed"));
+        ptsname(&master, Vec::new()).unwrap_or_else(|error| soma_log::fatal!(error, "ptsname failed"));
     let tty = BString::from(tty_name.into_bytes());
     command
         .mux()
@@ -1683,10 +1708,11 @@ fn reset_respawn_input(command: CommandBorrow<'_>, key: PaneKey) {
                     false,
                 );
             let input = pane.take_input_parser();
-            if let Some(record) = processes.get_mut(key) {
-                record
-                    .io_mut()
-                    .reset_output_offsets();
+            if let Some(io) = processes
+                .streams_mut()
+                .get_mut(key)
+            {
+                io.reset_output_offsets();
             }
             input
         });
@@ -1712,9 +1738,9 @@ fn install_spawn_event(command: CommandBorrow<'_>, key: PaneKey, descriptor: Opt
                 .pane_mut(key)
                 .expect("spawn pane is live");
             let io = processes
+                .streams_mut()
                 .get_mut(key)
-                .expect("spawn pane process is live")
-                .io_mut();
+                .expect("spawn pane process is live");
             let screens = records
                 .get_mut(key)
                 .expect("spawn pane screens are live");
@@ -1755,9 +1781,9 @@ mod tests {
     use std::rc::Rc;
 
     use bstr::ByteSlice;
-    use soma_kernel::error::Message;
-    use soma_kernel::geometry::Size;
-    use soma_process::pane::editor_file::EditorFile;
+    use soma_cell::geometry::Size;
+    use soma_error::error::Message;
+    use soma_server::editor_file::EditorFile;
     use soma_server::pane_editor;
     use soma_ui::pane::editor_completion::EditorContinuation;
 
@@ -1775,12 +1801,10 @@ mod tests {
         callback: Rc<RefCell<Option<EditorContinuation>>>,
     ) {
         let replaced = core
-            .mux_borrow()
-            .with_pane_process_mut(key, |process| {
-                let process = process.process_mut();
-                process.install_editor(Box::new(EditorFile::new(path, pid)))
-            })
-            .unwrap();
+            .server_borrow()
+            .state()
+            .pane_editors()
+            .install(key, Box::new(EditorFile::new(path, pid)));
         drop(replaced);
         let replaced = core
             .ui_borrow()
@@ -1978,9 +2002,9 @@ mod tests {
                         (notification.name() == b"window-layout-changed").then_some(key)
                     );
                     let process = processes
+                        .processes()
                         .get(key)
-                        .unwrap()
-                        .process();
+                        .unwrap();
                     assert_eq!(process.pid(), None);
                     assert!(
                         process
@@ -2239,8 +2263,8 @@ mod tests {
         /// Old pane state is reset before PaneCreated without replacing the pane identity.
         #[test]
         fn empty_respawn_resets_old_state_before_pane_created_without_changing_identity() {
+            use soma_cell::geometry::Point;
             use soma_control::control_clients::ControlClients;
-            use soma_kernel::geometry::Point;
             use soma_mux::window::flags::PaneFlags;
             use soma_queue::queue_owner::QueueOwner;
             use soma_runtime::runtime_startup;
@@ -2341,9 +2365,9 @@ mod tests {
                                 .as_slice()
                         );
                         let io = processes
+                            .streams()
                             .get(key)
-                            .unwrap()
-                            .io();
+                            .unwrap();
                         assert_eq!(
                             io.output_offset()
                                 .used(),
@@ -2398,9 +2422,9 @@ mod tests {
                     .pane_mut(key)
                     .unwrap();
                 let process = processes
+                    .processes_mut()
                     .get_mut(key)
-                    .unwrap()
-                    .process_mut();
+                    .unwrap();
                 process.set_shell(BString::from(b"/bin/sh"));
                 process.set_cwd(BString::from(b"/"));
                 process.set_pid(Some(12345));
@@ -2409,15 +2433,15 @@ mod tests {
                     .base_mut()
                     .set_cursor_x(7);
                 processes
+                    .streams_mut()
                     .get_mut(key)
                     .unwrap()
-                    .io_mut()
                     .output_offset_mut()
                     .set_used(17);
                 processes
+                    .streams_mut()
                     .get_mut(key)
                     .unwrap()
-                    .io_mut()
                     .set_base_offset(23);
                 pane.insert_flags(PaneFlags::STATUSREADY | PaneFlags::STATUSDRAWN);
                 (
@@ -2547,8 +2571,8 @@ mod tests {
         /// Empty window respawn restores the first pane after removing the other panes and rebuilding layout.
         #[test]
         fn empty_window_respawn_retains_first_pane_after_layout_clear_and_other_pane_cleanup() {
-            use soma_kernel::geometry::Size;
-            use soma_kernel::target::ResolvedTarget;
+            use soma_cell::geometry::Size;
+            use soma_id::resolved_target::ResolvedTarget;
             use soma_mux::window::flags::PaneFlags;
             use soma_queue::queue_owner::QueueOwner;
             use soma_runtime::runtime_startup;
@@ -2655,9 +2679,9 @@ mod tests {
                         .pane_mut(first)
                         .unwrap();
                     let process = processes
+                        .processes_mut()
                         .get_mut(first)
-                        .unwrap()
-                        .process_mut();
+                        .unwrap();
                     process.set_shell(BString::from(b"/bin/sh"));
                     process.set_cwd(BString::from(b"/"));
                     (
@@ -2954,9 +2978,9 @@ mod tests {
                     .unwrap();
                 assert_eq!(window.name(), b"window-\xff", "explicit window name changed");
                 let process = processes
+                    .processes()
                     .get(pane_key)
-                    .unwrap()
-                    .process();
+                    .unwrap();
                 assert_eq!(process.argv(), [BString::from(b"command-\xfe\0stored")], "stored argv changed");
                 assert_eq!(
                     process
@@ -3027,15 +3051,15 @@ mod tests {
                     .pane_mut(pane_key)
                     .unwrap();
                 processes
+                    .streams_mut()
                     .get_mut(pane_key)
                     .unwrap()
-                    .io_mut()
                     .output_offset_mut()
                     .set_used(17);
                 processes
+                    .streams_mut()
                     .get_mut(pane_key)
                     .unwrap()
-                    .io_mut()
                     .set_base_offset(23);
                 pane.insert_flags(window::flags::PaneFlags::STATUSREADY | window::flags::PaneFlags::STATUSDRAWN);
             });
@@ -3538,12 +3562,19 @@ mod tests {
                             .pane_mut(pane)
                             .is_some()
                     );
-                    let process = processes
-                        .get_mut(pane)
-                        .unwrap()
-                        .process();
-                    assert!(!process.editor_pending());
+                    assert!(
+                        processes
+                            .get_mut(pane)
+                            .is_some()
+                    );
                 });
+            assert!(
+                !core
+                    .server_borrow()
+                    .state()
+                    .pane_editors()
+                    .is_pending(pane)
+            );
             let completion = core
                 .ui_borrow()
                 .with_pane_ui_mut(pane, |ui| ui.take_editor_completion())
@@ -3596,13 +3627,12 @@ mod tests {
                     let pane = registry
                         .pane_mut(key)
                         .unwrap();
-                    pane.record_exit_status(
-                        processes
-                            .get_mut(key)
-                            .unwrap()
-                            .process_mut(),
-                        0,
-                    );
+                    let process = processes
+                        .processes_mut()
+                        .get_mut(key)
+                        .unwrap();
+                    process.record_exit_status(0);
+                    pane.mark_exit_status_ready();
                 });
 
             // When
@@ -3658,13 +3688,12 @@ mod tests {
                     let pane = registry
                         .pane_mut(key)
                         .unwrap();
-                    pane.record_exit_status(
-                        processes
-                            .get_mut(key)
-                            .unwrap()
-                            .process_mut(),
-                        7 << 8,
-                    );
+                    let process = processes
+                        .processes_mut()
+                        .get_mut(key)
+                        .unwrap();
+                    process.record_exit_status(7 << 8);
+                    pane.mark_exit_status_ready();
                 });
 
             // When
@@ -3722,16 +3751,15 @@ mod tests {
             );
             core.mux_borrow()
                 .with_registry_and_pane_process_mut(|registry, processes| {
-                    registry
+                    let pane = registry
                         .pane_mut(key)
-                        .unwrap()
-                        .record_exit_status(
-                            processes
-                                .get_mut(key)
-                                .unwrap()
-                                .process_mut(),
-                            0,
-                        );
+                        .unwrap();
+                    let process = processes
+                        .processes_mut()
+                        .get_mut(key)
+                        .unwrap();
+                    process.record_exit_status(0);
+                    pane.mark_exit_status_ready();
                 });
 
             // When
@@ -3780,18 +3808,18 @@ mod tests {
 
             // Then
             core.mux_borrow()
-                .with_registry_and_pane_process_mut(|registry, processes| {
+                .with_registry(|registry| {
                     registry
-                        .pane_mut(key)
+                        .pane(key)
                         .unwrap();
-                    assert!(
-                        !processes
-                            .get_mut(key)
-                            .unwrap()
-                            .process_mut()
-                            .editor_pending()
-                    )
                 });
+            assert!(
+                !core
+                    .server_borrow()
+                    .state()
+                    .pane_editors()
+                    .is_pending(key)
+            );
         }
 
         /// Given an editor-owned raw file, when a cancellation handle is dropped, then only the
@@ -3866,13 +3894,12 @@ mod tests {
                     let pane = registry
                         .pane_mut(key)
                         .unwrap();
-                    pane.record_exit_status(
-                        processes
-                            .get_mut(key)
-                            .unwrap()
-                            .process_mut(),
-                        0,
-                    );
+                    let process = processes
+                        .processes_mut()
+                        .get_mut(key)
+                        .unwrap();
+                    process.record_exit_status(0);
+                    pane.mark_exit_status_ready();
                     assert!(
                         pane.flags()
                             .contains(window::flags::PaneFlags::STATUSREADY | window::flags::PaneFlags::EXITED),
@@ -3970,16 +3997,15 @@ mod tests {
             );
             core.mux_borrow()
                 .with_registry_and_pane_process_mut(|registry, processes| {
-                    registry
+                    let pane = registry
                         .pane_mut(key)
-                        .unwrap()
-                        .record_exit_status(
-                            processes
-                                .get_mut(key)
-                                .unwrap()
-                                .process_mut(),
-                            0,
-                        );
+                        .unwrap();
+                    let process = processes
+                        .processes_mut()
+                        .get_mut(key)
+                        .unwrap();
+                    process.record_exit_status(0);
+                    pane.mark_exit_status_ready();
                 });
             drop(handle);
             assert!(path.exists());
@@ -4018,16 +4044,15 @@ mod tests {
             );
             core.mux_borrow()
                 .with_registry_and_pane_process_mut(|registry, processes| {
-                    registry
+                    let pane = registry
                         .pane_mut(key)
-                        .unwrap()
-                        .record_exit_status(
-                            processes
-                                .get_mut(key)
-                                .unwrap()
-                                .process_mut(),
-                            0,
-                        );
+                        .unwrap();
+                    let process = processes
+                        .processes_mut()
+                        .get_mut(key)
+                        .unwrap();
+                    process.record_exit_status(0);
+                    pane.mark_exit_status_ready();
                 });
             assert!(pane_editor::finish_editor(core.server_borrow(), key).is_none());
             assert!(
@@ -4151,7 +4176,7 @@ mod tests {
 
     mod spawn_targets {
         use soma_command::target::find_state::FindState;
-        use soma_kernel::target::ResolvedTarget;
+        use soma_id::resolved_target::ResolvedTarget;
 
         use super::*;
         use crate::test_fixtures::root;

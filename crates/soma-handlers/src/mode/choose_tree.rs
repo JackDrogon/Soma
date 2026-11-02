@@ -2,9 +2,9 @@ use std::ptr;
 
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
+use soma_error::error::{CommandError, Error};
+use soma_id::queue_item::QueueFlow;
 use soma_interaction::mode::entry::ModeEntry;
-use soma_kernel::error::{CommandError, Error};
-use soma_kernel::queue_item::QueueFlow;
 use soma_language::catalogue::mode::{
     CMD_CHOOSE_BUFFER_ENTRY, CMD_CHOOSE_CLIENT_ENTRY, CMD_CUSTOMIZE_MODE_ENTRY, CMD_DISPLAY_PANES_ENTRY,
     CMD_SWITCH_MODE_ENTRY,
@@ -28,7 +28,7 @@ const _: [&WindowModeDescriptor; 6] = [
     &WINDOW_CUSTOMIZE_MODE,
 ];
 
-use soma_kernel::sort::SortOrder;
+use soma_sort::sort::SortOrder;
 use soma_ui::sort::sort_order_from_string;
 pub(crate) const CMD_CHOOSE_TREE_EXEC: CmdExec = cmd_choose_tree_exec;
 /// Executes `choose-tree`, `choose-client`, `choose-buffer`, `customize-mode`, `switch-mode`, and

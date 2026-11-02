@@ -1,7 +1,7 @@
-use soma_kernel::key::key::Key;
-use soma_kernel::option_choices::{ExtendedKeys, ExtendedKeysFormat, GetClipboard, SetClipboard};
+use soma_key::key::Key;
 
 use super::pane_settings::PaneSettings;
+use crate::option_choices::{ExtendedKeys, ExtendedKeysFormat, GetClipboard, SetClipboard};
 
 /// Emulator-owned global policies, maintained synchronously by the configuration/lifecycle callers.
 /// `window_defaults` is the same resolved value type used by panes; paneless parsers read it directly.

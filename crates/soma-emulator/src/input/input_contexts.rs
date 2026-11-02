@@ -1,5 +1,4 @@
-use soma_deadline::deadline_owner::InputDeadlineOwner;
-
+use crate::emulator_timer::InputDeadlineOwner;
 use crate::input::parser::input_parser::InputParser;
 
 /// Parsers owned by the role, temporarily moved out during dispatch.

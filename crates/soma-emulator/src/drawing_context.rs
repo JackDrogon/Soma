@@ -1,13 +1,13 @@
 use std::mem;
 use std::ops::{Deref, DerefMut};
 
-use soma_kernel::cell::Cell;
-use soma_kernel::colour::colour::{AnsiColour, Colour};
-use soma_kernel::colour::colour_palette::ColourPalette;
-use soma_kernel::geometry::{Point, Rect, Size};
-use soma_kernel::model_key::PaneKey;
+use soma_cell::cell::Cell;
+use soma_cell::geometry::{Point, Rect, Size};
+use soma_colour::colour::{AnsiColour, Colour};
+use soma_colour::colour_palette::ColourPalette;
+use soma_grid::hyperlinks::Hyperlinks;
+use soma_id::model_key::PaneKey;
 
-use crate::hyperlinks::Hyperlinks;
 use crate::screen::screen::Screen;
 use crate::screen_output::{CellStyle, DrawingFlags, ScreenOutputCommand};
 use crate::screen_write::drawing_screen::DrawingScreen;
@@ -406,7 +406,7 @@ impl DrawingFacts {
                 .width,
         );
         if columns.length > nx {
-            soma_platform::fatalx!("tty_clamp_line: x too big, {} > {nx}", columns.length);
+            soma_log::fatalx!("tty_clamp_line: x too big, {} > {nx}", columns.length);
         }
         Some((columns, self.terminal_y(py)?))
     }
@@ -453,7 +453,7 @@ impl DrawingFacts {
             };
         }
         if columns.length > nx {
-            soma_platform::fatalx!("tty_clamp_area: x too big, {} > {nx}", columns.length);
+            soma_log::fatalx!("tty_clamp_area: x too big, {} > {nx}", columns.length);
         }
         // Step 3: clip rows in window coordinates, then place them below top status lines.
         let visible_y = visible_origin.y as i32;
@@ -485,7 +485,7 @@ impl DrawingFacts {
             },
         };
         if rows.length > ny {
-            soma_platform::fatalx!("tty_clamp_area: y too big, {} > {ny}", rows.length);
+            soma_log::fatalx!("tty_clamp_area: y too big, {} > {ny}", rows.length);
         }
         Some((columns, rows))
     }

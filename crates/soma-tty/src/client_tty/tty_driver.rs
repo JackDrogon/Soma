@@ -2,7 +2,6 @@ use std::io;
 use std::rc::Rc;
 
 use rustix::io::{read, write};
-use soma_deadline::deadline_state::DeadlineState;
 use soma_runtime::flow::core_flow_state::IoTaskExit;
 use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
 use soma_runtime::flow::transit_bytes::TransitBytes;
@@ -23,6 +22,7 @@ use crate::driver::tty_restore::RestorePlan;
 use crate::driver::tty_transport::{
     TtyDriverEvent, TtyEventSender, TtyOutputChunk, TtyOutputReceiver, TtyOutputSender, TtyTerminalCause,
 };
+use crate::tty_timer::TtyTimers;
 
 const TTY_READ_QUANTUM: usize = 16 * 1024;
 
@@ -460,7 +460,7 @@ impl TtyDriver {
     /// Commits handles only after task admission, before startup output or theme effects.
     pub fn commit_start(
         tty: &mut Tty,
-        deadlines: &DeadlineState,
+        deadlines: TtyTimers<'_>,
         source: ResourceEpoch,
         output: TtyOutputSender,
         progress: Rc<TransportProgress>,

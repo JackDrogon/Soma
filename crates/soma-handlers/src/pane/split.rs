@@ -1,5 +1,6 @@
 use std::ptr;
 
+use soma_cell::border::PaneBorderLines;
 use soma_command::args::args::CommandLayoutArguments;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::pending::pane_input::PaneInputRequest;
@@ -9,23 +10,23 @@ use soma_command::target::find_state::FindState;
 use soma_config::options::option_def::OptionDef;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::pane_screen_store;
+use soma_error::error;
+use soma_error::error::{CommandError, Error, MuxError, UiError};
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
 use soma_format::expander::format_single_from_target;
 use soma_format::format_tree::FormatTree;
+use soma_id::model_key;
+use soma_id::model_key::{LayoutNodeKey, PaneKey};
+use soma_id::queue_item::QueueFlow;
 use soma_interaction::drag::cmd_split_window_mouse_resize;
 use soma_interaction::spawn::spawn_context::{SpawnContext, spawn_pane};
-use soma_kernel::border::PaneBorderLines;
-use soma_kernel::error::{CommandError, Error, MuxError, UiError};
-use soma_kernel::model_key::{LayoutNodeKey, PaneKey};
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::queue_item::QueueFlow;
-use soma_kernel::target::FindFlags;
-use soma_kernel::{error, model_key};
+use soma_key::mouse::MouseEvent;
 use soma_language::arg_value::ArgValue;
 use soma_language::args::Args;
 use soma_language::catalogue::pane::CMD_NEW_PANE_ENTRY;
 use soma_language::command::Command;
+use soma_language::target::FindFlags;
 use soma_mux::layout::layout_tree::{
     allocate_floating_split, allocate_tiled_split, parse_floating_split, parse_tiled_split,
 };
@@ -580,13 +581,10 @@ fn finish_split_queue(
     }
     if arguments.flag_count(b'W') != 0 {
         command
-            .mux()
-            .with_pane_process_mut(pane_key, |record| {
-                record
-                    .process_mut()
-                    .set_wait_item(Some(ctx.item_id()))
-            })
-            .expect("new split pane process is live");
+            .server()
+            .state()
+            .pane_waits()
+            .set(pane_key, Some(ctx.item_id()));
         return Ok(QueueFlow::Wait);
     }
     Ok(QueueFlow::Normal)

@@ -1,5 +1,5 @@
 use soma_format::format_tree::FormatTree;
-use soma_kernel::model_key::PaneKey;
+use soma_id::model_key::PaneKey;
 use soma_mux::options::option_view::OptionView;
 
 use crate::mode;

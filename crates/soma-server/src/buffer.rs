@@ -1,8 +1,8 @@
 use soma_buffer::paste_store::{BufferMutation, BufferNotice, BufferState};
 use soma_config::options::option_owner::OptionOwner;
+use soma_error::error::Result;
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
-use soma_kernel::error::Result;
 use soma_mux::options::option_view::OptionView;
 use soma_text::width::width_table::WidthTable;
 

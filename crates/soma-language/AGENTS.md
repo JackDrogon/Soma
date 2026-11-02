@@ -14,7 +14,9 @@
 | `command_spec.rs`、`command_id.rs` | 不含执行函数的命令规格；命令身份 |
 | `catalogue/` | 按命令家族的规格目录、共用参数规则与 usage，以及目录注册 |
 | `command_printer.rs` | 参数、命令与列表共用的打印器 |
+| `command_words.rs` | 命令单词的转义、拼接与模板替换 |
 | `cmd_parse_flags.rs`、`list_group_issuer.rs` | 解析 flags；列表组号签发器 |
+| `target.rs`、`number.rs` | 目标种类、查找 flags 与解析出的目标；按 tmux 参数规则解析数字与百分比 |
 
 ## 设计约束
 

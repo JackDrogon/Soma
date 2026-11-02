@@ -1,4 +1,4 @@
-use soma_process::process_state::ProcessState;
+use soma_pane_io::pane_streams::PaneStreamState;
 use soma_runtime::io_resources::io_resources::IoResources;
 use soma_runtime::native_endpoint::native_endpoint::EndpointCloseError;
 
@@ -38,10 +38,10 @@ impl WindowCloseSet {
     pub(super) fn step(
         &mut self,
         mux: &MuxState,
-        process: &ProcessState,
+        streams: &PaneStreamState,
         resources: &mut IoResources,
     ) -> Result<(), EndpointCloseError> {
-        PaneCloseSet::advance_close_barrier(mux, process, resources, &self.owners, &mut self.started)
+        PaneCloseSet::advance_close_barrier(mux, streams, resources, &self.owners, &mut self.started)
     }
 
     /// Transfers ordered pane snapshots after the combined barrier; does not detach their endpoints itself.
@@ -71,6 +71,7 @@ mod tests {
     use crate::test_fixtures::{MuxFixture, window_empty};
     use crate::window::pane_close_set::tests::barriers::open_pane;
     use crate::window::pane_records::PaneRecords;
+    use crate::window::pane_stream_facts::PaneStreamFacts;
     use crate::window::windows::Windows;
 
     /// Given reversed owner order and independently blocked slots, when barriers settle in order, then retirement
@@ -78,7 +79,7 @@ mod tests {
     /// (the pane a window respawn keeps) is never part of the barrier and stays open.
     #[test]
     fn window_barrier_retires_in_owner_then_slot_order_before_releasing_detached_fields() {
-        use soma_process::pane::pane_io;
+        use soma_pane_io::pane_io;
         local_runtime::run_local(|| async {
             // Given
             let fixture = MuxFixture::bare();
@@ -107,7 +108,12 @@ mod tests {
                 window_owner.remove_pane_order(second);
                 window_owner.insert_pane_at(0, 0, second);
                 window_owner.insert_pane_at(1, 1, first);
-                let close = PaneRecords::new(registry).window_close_set(window, processes);
+                let close = PaneRecords::new(registry).window_close_set(window, |key| {
+                    processes
+                        .streams()
+                        .get(key)
+                        .map_or_else(PaneStreamFacts::default, PaneStreamFacts::of)
+                });
                 for key in [first, second] {
                     registry.detach_pane_index(key);
                 }
@@ -129,9 +135,9 @@ mod tests {
                     .map(|&(key, slot)| {
                         endpoint_source(
                             processes
+                                .streams()
                                 .get(key)
-                                .unwrap()
-                                .io(),
+                                .unwrap(),
                             slot,
                         )
                         .unwrap()
@@ -159,7 +165,7 @@ mod tests {
                 .collect::<Vec<_>>();
             let log = Rc::new(RefCell::new(Vec::new()));
             assert!(matches!(
-                close.step(mux.mux(), mux.process(), &mut resources),
+                close.step(mux.mux(), mux.streams(), &mut resources),
                 Err(EndpointCloseError::Resource(ResourceOperationError::TaskBarrierPending))
             ));
             assert!(close.started);
@@ -180,7 +186,7 @@ mod tests {
                 resources
                     .observe_task_exit(task, exit)
                     .unwrap();
-                let outcome = close.step(mux.mux(), mux.process(), &mut resources);
+                let outcome = close.step(mux.mux(), mux.streams(), &mut resources);
                 if index == retiring.len() - 1 {
                     outcome.unwrap();
                 } else {
@@ -202,15 +208,15 @@ mod tests {
                         .enumerate()
                     {
                         let io = processes
+                            .streams()
                             .get(key)
-                            .unwrap()
-                            .io();
+                            .unwrap();
                         assert_eq!(endpoint_source(io, slot).is_none(), order <= index);
                     }
                     let kept = processes
+                        .streams()
                         .get(second)
-                        .unwrap()
-                        .io();
+                        .unwrap();
                     assert!(endpoint_source(kept, 1).is_some(), "the respawned pane's pipe stays open");
                 });
                 for (order, &peer) in retiring_peers
@@ -248,9 +254,9 @@ mod tests {
             mux.with_registry_and_pane_process(|registry, processes| {
                 for key in [first, second] {
                     let pane = processes
+                        .streams()
                         .get(key)
-                        .unwrap()
-                        .io();
+                        .unwrap();
                     assert!(
                         pane.endpoint()
                             .is_none()
@@ -276,11 +282,10 @@ mod tests {
                 ]
             );
             mux.with_registry_and_pane_process_mut(|_, processes| {
-                let record = processes
+                let pipe = processes
+                    .streams_mut()
                     .get_mut(second)
-                    .unwrap();
-                let pipe = record
-                    .io_mut()
+                    .unwrap()
                     .pipe_endpoint_mut()
                     .unwrap();
                 NativeEndpoint::begin_close_set(&mut resources, &mut [pipe]).unwrap();

@@ -3,15 +3,15 @@ use std::collections::btree_map::Entry;
 use std::ops::Bound;
 
 use bstr::BString;
-use soma_kernel::model_key::{PaneKey, SessionGroupKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::mux_id::{SessionId, WindowId};
-use soma_kernel::owners::pinned_owners::{PinError, PinnedOwners};
-use soma_kernel::owners::window_owners::{WindowOwners, WindowRemoveError, WindowUsage, WindowUseError};
-use soma_kernel::pane_id::PaneId;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::{PaneKey, SessionGroupKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::mux_id::{SessionId, WindowId};
+use soma_id::pane_id::PaneId;
+use soma_id::resolved_target::ResolvedTarget;
 use soma_slots::slot_map::SlotMap;
 use soma_text::strtonum;
 
+use crate::owners::pinned_owners::{PinError, PinnedOwners};
+use crate::owners::window_owners::{WindowOwners, WindowRemoveError, WindowUsage, WindowUseError};
 use crate::session::session::Session;
 use crate::session::session_group::SessionGroup;
 use crate::target_navigator::TargetNavigator;

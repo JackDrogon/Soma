@@ -2,7 +2,7 @@
 
 use std::cell::{Ref, RefCell};
 
-use soma_kernel::model_key::HookMonitorKey;
+use soma_id::model_key::HookMonitorKey;
 use soma_slots::slot_map::SlotMap;
 
 use super::hook_monitor_state::HookMonitorState;

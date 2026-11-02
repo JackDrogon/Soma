@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 
-use soma_kernel::model_key::FormatJobKey;
+use soma_id::model_key::FormatJobKey;
 use soma_runtime::pending_work::PendingWork;
 use soma_runtime::turn_queue::TurnQueue;
 

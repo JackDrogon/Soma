@@ -1,7 +1,7 @@
 use bstr::BString;
 use soma_format::syntax::format_true;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log_debug;
+use soma_log::log_bytes::LogBytes;
+use soma_log::log_debug;
 
 use super::monitor_targets::{MonitorTargetKey, MonitorTargets};
 use super::subscription::{MonitorNotifyFlags, MonitorTargetKind};

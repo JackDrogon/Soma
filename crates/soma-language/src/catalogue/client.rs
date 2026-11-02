@@ -1,9 +1,8 @@
-use soma_kernel::target::{FindFlags, TargetKind};
-
 use super::usage::{CMD_TARGET_CLIENT_USAGE, CMD_TARGET_SESSION_USAGE};
 use crate::argument_parse_spec::ArgumentParseSpec;
 use crate::command_id::CommandId;
 use crate::command_spec::{CmdEntryFlags, CommandSpec, CommandTargetSpec};
+use crate::target::{FindFlags, TargetKind};
 
 /// The `detach-client` grammar for client or session selection, allowed to read-only clients.
 pub static CMD_DETACH_CLIENT_ENTRY: CommandSpec = CommandSpec {

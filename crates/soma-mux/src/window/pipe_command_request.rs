@@ -1,6 +1,6 @@
 use bstr::BString;
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::model_key::PaneKey;
+use soma_id::queue_item::QueueItemId;
 
 /// Owned pipe command and directions carried across asynchronous closure of a pane's previous pipe.
 /// The pane key identifies the intended owner and the queue item holds its deferred completion;

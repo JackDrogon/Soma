@@ -3,9 +3,9 @@ use std::cell::RefCell;
 use bstr::BString;
 use soma_config::config_globals::ConfigGlobals;
 use soma_config::options::option_store::OptionStore;
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::model_key::{PaneKey, SessionKey, WindowKey};
-use soma_kernel::target::ResolvedTarget;
+use soma_environ::environment::Environment;
+use soma_id::model_key::{PaneKey, SessionKey, WindowKey};
+use soma_id::resolved_target::ResolvedTarget;
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::mux_state::MuxState;
 

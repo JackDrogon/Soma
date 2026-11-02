@@ -115,9 +115,8 @@ pub(super) fn is_printable(byte: u8) -> bool {
 mod tests {
     use std::rc::Rc;
 
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::colour::colour::{Colour, ThemeColour};
-    use soma_kernel::theme::ClientTheme;
+    use soma_colour::colour::{Colour, ThemeColour};
+    use soma_colour::theme::ClientTheme;
 
     use super::*;
     use crate::client_tty::tty::Tty;
@@ -181,7 +180,7 @@ mod tests {
             let mut out = TtyOutputContext::new(
                 fixture.state(),
                 b"bytes-\xff",
-                ClientFlags::UTF8,
+                true,
                 ClientTheme::THEME_UNKNOWN,
                 &colours,
                 (&mut written, &mut discarded),

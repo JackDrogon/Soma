@@ -5,8 +5,8 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::os::unix::ffi::OsStrExt;
 
 use bstr::BString;
-use soma_platform::bytes::built_bytes;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_log::log_bytes::LogBytes;
 use soma_text::c_string::c_string_bytes;
 
 use crate::prompt::history::{PromptHistory, typed_history};
@@ -81,11 +81,11 @@ impl<'a> PromptHistoryView<'a> {
         let Some(history_file) = Self::history_file(history_file, home) else {
             return;
         };
-        soma_platform::log_debug!("loading history from {}", LogBytes::new(&history_file));
+        soma_log::log_debug!("loading history from {}", LogBytes::new(&history_file));
         let file = match File::open(OsStr::from_bytes(&history_file)) {
             Ok(file) => file,
             Err(error) => {
-                soma_platform::log_debug!("{}: {}", LogBytes::new(&history_file), error);
+                soma_log::log_debug!("{}: {}", LogBytes::new(&history_file), error);
                 return;
             }
         };
@@ -97,7 +97,7 @@ impl<'a> PromptHistoryView<'a> {
                 Ok(0) => break,
                 Ok(_) => {}
                 Err(error) => {
-                    soma_platform::log_debug!("{}: {}", LogBytes::new(&history_file), error);
+                    soma_log::log_debug!("{}: {}", LogBytes::new(&history_file), error);
                     break;
                 }
             }
@@ -117,11 +117,11 @@ impl<'a> PromptHistoryView<'a> {
         let Some(history_file) = Self::history_file(history_file, home) else {
             return;
         };
-        soma_platform::log_debug!("saving history to {}", LogBytes::new(&history_file));
+        soma_log::log_debug!("saving history to {}", LogBytes::new(&history_file));
         let file = match File::create(OsStr::from_bytes(&history_file)) {
             Ok(file) => file,
             Err(error) => {
-                soma_platform::log_debug!("{}: {}", LogBytes::new(&history_file), error);
+                soma_log::log_debug!("{}: {}", LogBytes::new(&history_file), error);
                 return;
             }
         };
@@ -142,7 +142,7 @@ impl<'a> PromptHistoryView<'a> {
             writer.flush()
         })();
         if let Err(error) = saved {
-            soma_platform::log_debug!("{}: {}", LogBytes::new(&history_file), error);
+            soma_log::log_debug!("{}: {}", LogBytes::new(&history_file), error);
         }
     }
 }

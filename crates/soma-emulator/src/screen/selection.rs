@@ -2,9 +2,9 @@
 
 use core::cmp::Ordering;
 
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::cell::Cell;
-use soma_kernel::option_choices::ModeKeys;
+use soma_cell::attributes::CellAttributes;
+use soma_cell::cell::Cell;
+use soma_config::option_choices::ModeKeys;
 
 /// The selected area of a screen (tmux `struct screen_sel`): which cells copy
 /// mode draws selected, and the cell they are drawn with. A screen owns an optional
@@ -174,9 +174,9 @@ impl Selection {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::attributes::CellAttributes;
-    use soma_kernel::cell::{Cell, CellFlags};
-    use soma_kernel::colour::colour::{AnsiColour, Colour};
+    use soma_cell::attributes::CellAttributes;
+    use soma_cell::cell::{Cell, CellFlags};
+    use soma_colour::colour::{AnsiColour, Colour};
     use soma_text::utf8::utf8_char::Utf8Char;
 
     use super::{ModeKeys, Selection};

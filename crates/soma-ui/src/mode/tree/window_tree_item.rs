@@ -1,9 +1,9 @@
 use bstr::{BStr, BString};
-use soma_kernel::model_key::{PaneKey, SessionKey};
-use soma_kernel::sort::SortCriteria;
-use soma_kernel::target::ResolvedTarget;
-use soma_platform::bytes::built_bytes;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_id::model_key::{PaneKey, SessionKey};
+use soma_id::resolved_target::ResolvedTarget;
 use soma_platform::osdep_linux::osdep_get_name;
+use soma_sort::sort::SortCriteria;
 use soma_text::c_string::c_string_bytes;
 
 use crate::mode::list::tree_mode::LinkSwap;
@@ -242,8 +242,8 @@ mod tests {
     use super::{WindowTreeItem, WindowTreeItemKind};
 
     mod selection {
-        use soma_kernel::sort::{SortCriteria, SortOrder};
         use soma_mux::session::sessions::Sessions;
+        use soma_sort::sort::{SortCriteria, SortOrder};
 
         use super::super::super::window_tree_mode_state::WINDOW_TREE_ORDER_SEQUENCE;
         use super::{WindowTreeItem, WindowTreeItemKind};
@@ -319,7 +319,7 @@ mod tests {
         /// Given a resolved row, selectors publish its snapshot only on success and clear failures.
         #[test]
         fn target_selectors_preserve_snapshots_and_clear_failed_rows() {
-            use soma_kernel::target::ResolvedTarget;
+            use soma_id::resolved_target::ResolvedTarget;
 
             let fixture = UiFixture::new();
             let ui = fixture.borrow();

@@ -1,11 +1,11 @@
-use std::{process, ptr};
+use std::ptr;
 
-use rustix::process::{Pid, Signal, kill_process};
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::queue_item::QueueFlow;
 use soma_language::catalogue::server::CMD_KILL_SERVER_ENTRY;
 use soma_language::command::Command;
+use soma_proc::self_signals;
 
 pub(crate) const CMD_KILL_SERVER_EXEC: CmdExec = cmd_kill_server_exec;
 /// Executes `kill-server` and `start-server`, port of `cmd_kill_server_exec()` in `cmd-kill-server.c`.
@@ -13,8 +13,7 @@ pub(crate) const CMD_KILL_SERVER_EXEC: CmdExec = cmd_kill_server_exec;
 /// dispatch reaches the running server. The signal-send result does not change command flow.
 fn cmd_kill_server_exec(command: &Command, _ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
     if ptr::eq(command.entry(), &CMD_KILL_SERVER_ENTRY) {
-        let this = Pid::from_raw(process::id().cast_signed()).expect("a process id is positive");
-        let _ = kill_process(this, Signal::TERM);
+        let _ = self_signals::terminate_self();
     }
     Ok(QueueFlow::Normal)
 }

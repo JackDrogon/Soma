@@ -1,5 +1,5 @@
 use bstr::BString;
-use soma_kernel::error::{ConfigError, OptionName as ErrorOptionName, Result};
+use soma_error::error::{ConfigError, OptionName as ErrorOptionName, Result};
 use soma_text::c_string::c_string_bytes;
 
 use super::value::array_key::ArrayKey;
@@ -111,7 +111,7 @@ impl OptionName {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::error::Message;
+    use soma_error::error::Message;
 
     use super::*;
 

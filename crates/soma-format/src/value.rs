@@ -1,7 +1,7 @@
 use core::fmt;
 
 use bstr::BString;
-use soma_kernel::error::bytes::{ByteWriter, build_bytes};
+use soma_error::error::bytes::{ByteWriter, build_bytes};
 use soma_text::c_string::c_string_bytes;
 
 use super::format_entry::owned_format_value;
@@ -78,7 +78,7 @@ pub(super) fn bool_value(value: bool) -> BString {
 #[cfg(test)]
 mod tests {
     use bstr::ByteSlice;
-    use soma_platform::bytes::built_bytes;
+    use soma_error::error::sink_bytes::built_bytes;
 
     use super::{BString, append_decimal, bounded_value, c_string_bytes, composed_value, nonempty_value};
 

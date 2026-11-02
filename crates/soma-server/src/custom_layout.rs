@@ -1,8 +1,8 @@
 //! Custom layout application in the order of tmux's `layout-custom.c::layout_parse()`.
 
-use soma_kernel::error::Result;
-use soma_kernel::geometry::Size;
-use soma_kernel::model_key::WindowKey;
+use soma_cell::geometry::Size;
+use soma_error::error::Result;
+use soma_id::model_key::WindowKey;
 use soma_mux::layout::custom::{
     CustomLayout, apply_candidate_history, apply_candidate_z_order, candidate_active_pane,
     commit_candidate_root, validate_candidate,
@@ -425,7 +425,7 @@ mod tests {
             use soma_events::event_registry::SinkKind;
             use soma_events::events::Events;
             use soma_events::payload::notification::Notification;
-            use soma_kernel::model_key::PaneKey;
+            use soma_id::model_key::PaneKey;
             use soma_ui::mode::clock::clock_mode::{ClockMode, WINDOW_CLOCK_MODE};
             use soma_ui::mode::descriptor::ModeInitArgs;
             use soma_ui::mode::modes::Modes;
@@ -522,8 +522,8 @@ mod tests {
                 |context, _| {
                     let order = server
                         .mux()
-                        .deadlines()
-                        .new_deadline_order();
+                        .ranks()
+                        .next();
                     let mut screen = Screen::default();
                     screen.init(
                         server

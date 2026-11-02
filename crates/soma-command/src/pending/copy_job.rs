@@ -1,17 +1,16 @@
 use std::cell::RefCell;
 
 use bstr::BString;
-use soma_kernel::model_key::{CopyJobId, CopyJobKey, SessionKey};
+use soma_id::model_key::{CopyJobId, CopyJobKey, SessionKey};
+use soma_job::job::{JobFlags, JobNotifications};
 use soma_mux::session::sessions::Sessions;
-use soma_process::job::{JobFlags, JobNotifications};
-use soma_process::job_launch::{JobCommand, JobSpec};
 use soma_queue::continuation::Continuation;
 use soma_queue::queue_item_batch::QueueItemBatch;
+use soma_server::job_launch::JobSpec;
 use soma_server::server_io::ServerIo;
 use soma_slots::slot_map::SlotMap;
 
 use crate::command_borrow::CommandBorrow;
-use crate::pending::jobs;
 
 /// Payload and session pin retained only until start or explicit cancellation, never job completion.
 struct CopyJobStart {
@@ -63,19 +62,16 @@ impl CopyJobs {
             JobSpec {
                 session: start.session,
                 flags: JobFlags::NOWAIT,
-                ..JobSpec::new(JobCommand::Shell(&start.command))
+                ..JobSpec::new(&start.command)
             },
             JobNotifications::default(),
         );
-        match job {
-            Ok(job) => {
-                // Copy-pipe has always ignored startup and payload-write errors.
-                let _ = io
-                    .process_io()
-                    .jobs_mut()
-                    .write(job, &start.bytes);
-            }
-            Err(released) => jobs::release(command, released),
+        // Copy-pipe has always ignored startup and payload-write errors; the job has no owner to release.
+        if let Some(job) = job {
+            let _ = io
+                .process_io()
+                .jobs_mut()
+                .write(job, &start.bytes);
         }
         start.release(command);
     }
@@ -119,7 +115,7 @@ mod tests {
     fn cancelling_an_unqueued_start_releases_the_record_and_session_pin() {
         use soma_config::options::option_store::OptionStore;
         use soma_config::options::schema::OptionScope;
-        use soma_kernel::deferred_free::DeferredFree;
+        use soma_mux::deferred_free::DeferredFree;
         use soma_mux::session::sessions::SessionInit;
 
         use crate::queue::queues::CommandQueues;

@@ -1,5 +1,5 @@
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::style::{Style, StyleOptionRead, style_add};
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::style::{Style, StyleOptionRead, style_add};
 use soma_mux::options::option_view::OptionView;
 
 use crate::format_tree::FormatTree;
@@ -76,10 +76,10 @@ pub fn apply_style<'options, 'tree, 'core>(
 
 #[cfg(test)]
 mod tests {
+    use soma_cell::attributes::CellAttributes;
+    use soma_colour::colour::{AnsiColour, Colour};
     use soma_config::options::option_def::OptionDef;
     use soma_config::options::option_owner::OptionOwner;
-    use soma_kernel::attributes::CellAttributes;
-    use soma_kernel::colour::colour::{AnsiColour, Colour};
 
     use super::*;
     use crate::format_tree::FormatFlags;

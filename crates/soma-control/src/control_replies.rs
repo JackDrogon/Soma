@@ -1,9 +1,9 @@
 use bstr::BString;
 use soma_client::client::Client;
 use soma_client::client_state::ClientState;
-use soma_kernel::error::bytes::{ByteWriter, build_bytes};
-use soma_kernel::model_key::ClientKey;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_error::error::bytes::{ByteWriter, build_bytes};
+use soma_id::model_key::ClientKey;
+use soma_log::log_bytes::LogBytes;
 use soma_text::c_string::c_string_bytes;
 
 use super::control_guard::ControlGuard;
@@ -16,7 +16,7 @@ use super::control_store::ControlStore;
 /// The line is owned from here on, so every exit releases it -- including the
 /// one where an over-full reply buffer drops it.
 fn write_reply_line(client: &mut Client, state: &mut ControlState, line: ControlLine) {
-    use soma_kernel::client_flags::ClientFlags;
+    use soma_client::client_flags::ClientFlags;
 
     if client
         .flags()
@@ -197,7 +197,7 @@ impl<'a> ControlReplies<'a> {
         }
         let line_bytes = line.as_bytes();
         let logged_line = c_string_bytes(&line_bytes[..control_log_precision(line_bytes.len()) as usize]);
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "ControlCtx::notify_fmt: {}: deferring notification: {}",
             LogBytes::new(client.name()),
             LogBytes::new(logged_line),
@@ -250,7 +250,7 @@ mod tests {
     }
 
     mod framing {
-        use soma_kernel::error::bytes::ByteWriter;
+        use soma_error::error::bytes::ByteWriter;
 
         use super::{ControlGuard, ControlLine};
         use crate::control_clients::ControlClients;
@@ -497,7 +497,7 @@ mod tests {
     }
 
     mod backpressure {
-        use soma_kernel::client_flags::ClientFlags;
+        use soma_client::client_flags::ClientFlags;
 
         use super::ControlLine;
         use crate::CONTROL_MAXIMUM_REPLY_BUFFER;

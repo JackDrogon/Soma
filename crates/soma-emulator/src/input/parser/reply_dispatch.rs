@@ -1,18 +1,19 @@
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::error::bytes::ByteWriter;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::theme::ClientTheme;
-use soma_platform::bytes::built_bytes;
-use soma_platform::log::log_bytes::LogBytes;
+use std::time::Duration;
+
+use soma_colour::colour::Colour;
+use soma_colour::theme::ClientTheme;
+use soma_error::error::bytes::ByteWriter;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_id::model_key::ClientKey;
+use soma_log::log_bytes::LogBytes;
 use soma_platform::osdep_linux::get_timer;
 use soma_text::c_string::c_string_bytes;
-use tokio::time::{Duration, Instant};
 
 use super::clipboard_requests::ClipboardRequests;
 use super::input_parser::InputParser;
 use super::input_request::{InputRequest, InputRequestId, InputRequestKind};
 use super::input_terminator::InputTerminator;
+use crate::emulator_timer::ParserTimer;
 use crate::input::INPUT_REQUEST_TIMEOUT;
 use crate::input_borrow::InputBorrow;
 use crate::screen_write::screen_writer::ScreenWriter;
@@ -65,8 +66,8 @@ impl<'a> ReplyDispatch<'a> {
         }
     }
 
-    /// Captures raw reply bytes when a sink is enabled; otherwise enqueues them on the live pane.
-    /// No pane means no output. Enqueueing cannot re-enter the registry and performs no direct I/O.
+    /// Captures raw reply bytes when a sink is enabled; otherwise sends them to the pane's program.
+    /// No pane means no output, as C drops replies for a parser without an event.
     pub(crate) fn write_reply(&mut self, data: &[u8]) {
         if self
             .parser
@@ -79,20 +80,16 @@ impl<'a> ReplyDispatch<'a> {
             .parser
             .pane_key()
         {
-            // Endpoint writes only enqueue bytes; they cannot re-enter the registry.
             self.input
-                .with_pane_process_mut(key, |record| {
-                    record
-                        .io_mut()
-                        .write(data)
-                });
+                .replies()
+                .write_reply(key, data);
         }
     }
 
     /// Port of `input_send_reply()`: logs up to NUL, then enqueues all supplied bytes without reentry.
     pub(crate) fn send_reply(&mut self, reply: &[u8]) {
         // C printed the reply with `%.*s`, which stops at a NUL.
-        soma_platform::log_debug!("input_send_reply: {}", LogBytes::new(c_string_bytes(reply)));
+        soma_log::log_debug!("input_send_reply: {}", LogBytes::new(c_string_bytes(reply)));
         self.write_reply(reply);
     }
 
@@ -200,7 +197,7 @@ impl<'a> ReplyDispatch<'a> {
     /// Panics if the parser has not received its deadline registration.
     pub(crate) fn start_request_timer(&self) {
         self.parser
-            .arm_deadline(self.input, DeadlineKind::InputRequest, Instant::now() + Duration::from_millis(100));
+            .arm_deadline(self.input, ParserTimer::Request, Duration::from_millis(100));
     }
 
     /// Queues a request of `request_type` on the parser, starting the timer for
@@ -303,15 +300,15 @@ impl<'a> ReplyDispatch<'a> {
         let pane_id = pane_id.get();
         match theme {
             ClientTheme::THEME_DARK => {
-                soma_platform::log_debug!("input_report_current_theme: %{pane_id} dark theme");
+                soma_log::log_debug!("input_report_current_theme: %{pane_id} dark theme");
                 self.reply(false, |reply| reply.bytes(b"\x1B[?997;1n"));
             }
             ClientTheme::THEME_LIGHT => {
-                soma_platform::log_debug!("input_report_current_theme: %{pane_id} light theme");
+                soma_log::log_debug!("input_report_current_theme: %{pane_id} light theme");
                 self.reply(false, |reply| reply.bytes(b"\x1B[?997;2n"));
             }
             ClientTheme::THEME_UNKNOWN => {
-                soma_platform::log_debug!("input_report_current_theme: %{pane_id} unknown theme");
+                soma_log::log_debug!("input_report_current_theme: %{pane_id} unknown theme");
             }
             _ => {}
         }
@@ -483,25 +480,23 @@ mod tests {
 
         use std::time::Duration;
 
-        use soma_kernel::option_choices::GetClipboard;
-        use soma_kernel::version::getversion;
+        use soma_version::version::getversion;
 
         use crate::emulator_settings::EmulatorSettings;
         use crate::input::parser::input_terminator::InputTerminator;
         use crate::input::parser::reply_dispatch::{
             Colour, INPUT_REQUEST_TIMEOUT, InputRequestKind, ReplyDispatch,
         };
+        use crate::option_choices::GetClipboard;
         use crate::screen::screen::ScreenMode;
         use crate::test_fixtures::input::fixtures::ReplyFixture;
 
         #[test]
         fn repeat_after_narrowing_in_the_alternate_screen_writes_nothing() {
-            use soma_runtime::runtime_startup;
             // A pane narrowed while in the alternate screen keeps its old cursor
             // column (no reflow, no clamp). C's `int` remainder for REP is then
             // negative, so nothing is repeated; this used to overflow in debug.
-            let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-            let _entered = runtime.enter();
+
             let mut fixture = ReplyFixture::new();
             fixture.parse(b"a\x1B[?1049h\x1B[1;71H");
             fixture
@@ -538,9 +533,6 @@ mod tests {
 
         #[test]
         fn every_immediate_reply_keeps_its_fixed_escape_sequence() {
-            use soma_runtime::runtime_startup;
-            let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-            let _entered = runtime.enter();
             let mut fixture = ReplyFixture::new();
 
             let mut version = b"\x1BP>|tmux ".to_vec();
@@ -578,9 +570,6 @@ mod tests {
         /// answer rather than from the byte stream.
         #[test]
         fn osc_colour_replies_keep_their_hex_and_terminator() {
-            use soma_runtime::runtime_startup;
-            let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-            let _entered = runtime.enter();
             let mut fixture = ReplyFixture::new();
             let colour = i32::from(Colour::Rgb(0x0a, 0xb0, 0xff));
 
@@ -613,9 +602,6 @@ mod tests {
         /// replaces the old one, and DECRQM reports what is set.
         #[test]
         fn private_modes_set_reset_and_report_the_screen_mode_bits() {
-            use soma_runtime::runtime_startup;
-            let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-            let _entered = runtime.enter();
             let mut fixture = ReplyFixture::new();
             let initial = ScreenMode::CURSOR | ScreenMode::WRAP;
             assert_eq!(
@@ -662,10 +648,6 @@ mod tests {
         fn replies_wait_behind_an_outstanding_request_and_drain_in_order() {
             use std::thread;
 
-            use soma_runtime::runtime_startup;
-
-            let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-            let _entered = runtime.enter();
             let mut fixture = ReplyFixture::new();
 
             // A palette request the terminal has not answered yet. Everything replied
@@ -716,10 +698,8 @@ mod tests {
             /// Given a C-string reply builder, when sent immediately, then bytes stop only at the first NUL.
             #[test]
             fn immediate_built_replies_preserve_non_utf8_and_stop_at_nul() {
-                use soma_runtime::runtime_startup;
                 // Given
-                let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-                let _entered = runtime.enter();
+
                 let mut fixture = ReplyFixture::new();
                 let cases: [(&[u8], &[u8]); 3] =
                     [(b"", b""), (b"\xff\x1b\\", b"\xff\x1b\\"), (b"a\xff\0tail", b"a\xff")];
@@ -741,11 +721,8 @@ mod tests {
             fn queued_built_replies_keep_c_string_bytes_and_drain_once() {
                 use std::thread;
 
-                use soma_runtime::runtime_startup;
-
                 // Given
-                let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-                let _entered = runtime.enter();
+
                 let mut fixture = ReplyFixture::new();
                 fixture.with_parser(|input, parser| {
                     ReplyDispatch::new(input, parser).make_request(InputRequestKind::INPUT_REQUEST_PALETTE)
@@ -789,10 +766,8 @@ mod tests {
             /// Given a captured reply sink, when arbitrary fragments arrive, then NUL and non-UTF-8 bytes survive.
             #[test]
             fn fragments_keep_their_exact_bytes_and_order() {
-                use soma_runtime::runtime_startup;
                 // Given
-                let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-                let _entered = runtime.enter();
+
                 let mut fixture = ReplyFixture::new();
 
                 // When
@@ -815,10 +790,8 @@ mod tests {
             /// Given clipboard capture at both, when a raw reply arrives, then its bytes reach paste and reply intact.
             #[test]
             fn clipboard_reply_preserves_binary_data_in_both_destinations() {
-                use soma_runtime::runtime_startup;
                 // Given
-                let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-                let _entered = runtime.enter();
+
                 let mut fixture = ReplyFixture::new();
                 let emulator = fixture
                     .fixture()
@@ -863,9 +836,6 @@ mod tests {
 
         #[test]
         fn a_parser_that_goes_away_releases_the_replies_it_was_holding() {
-            use soma_runtime::runtime_startup;
-            let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-            let _entered = runtime.enter();
             let mut fixture = ReplyFixture::new();
 
             fixture.with_parser(|input, parser| {

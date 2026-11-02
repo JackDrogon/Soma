@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use bstr::BString;
-use soma_kernel::sort::{SortCriteria, SortOrder};
+use soma_sort::sort::{SortCriteria, SortOrder};
 
 use super::mode_tree::{ModeTree, TreeInteractionState, TreeModeCallbacks};
 use super::pane_identity::ModePane;

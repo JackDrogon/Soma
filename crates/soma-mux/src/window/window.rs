@@ -2,17 +2,13 @@ use std::mem;
 
 use bstr::{BStr, BString, ByteSlice};
 use jiff::{SignedDuration, Timestamp};
+use soma_cell::geometry::{Point, Rect, Size};
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::options::option_store::OptionStore;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DueDeadline;
 use soma_emulator::pane_screen_store;
-use soma_kernel::geometry::{Point, Rect, Size};
-use soma_kernel::model_key::{ClientKey, LayoutNodeKey, PaneKey, WinLinkKey, WindowKey};
-use soma_kernel::mux_id::WindowId;
-use soma_process::pane::pane_process_registry::PaneProcessRegistry;
-use soma_runtime::deadlines::DeadlineDispatchOrder;
+use soma_id::model_key::{ClientKey, LayoutNodeKey, PaneKey, WinLinkKey, WindowKey};
+use soma_id::mux_id::WindowId;
+use soma_timer::deadlines::DeadlineDispatchOrder;
 
 use super::appearance::{PaneStatus, ScrollbarMode, ScrollbarPosition};
 use super::flags::WindowFlags;
@@ -23,6 +19,7 @@ use super::{DEFAULT_XPIXEL, DEFAULT_YPIXEL};
 use crate::alerts::AlertFlags;
 use crate::layout::layout_tree::LayoutTree;
 use crate::model_registry::ModelRegistry;
+use crate::mux_timer::{MuxDue, MuxTimer, MuxTimerOwner};
 
 const NAME_INTERVAL: i64 = 500_000;
 /// Smallest window dimension in cells, the lower clamp of `resize_window()` and `default_window_size()`.
@@ -138,14 +135,14 @@ impl Window {
     }
 
     /// Handles the name-timer phase without reading another registry object.
-    pub fn handle_name_deadline(&self, due: DueDeadline) {
+    pub fn handle_name_deadline(&self, due: MuxDue) {
         let Some(key) = self.key else {
             return;
         };
-        if due.owner != DeadlineOwner::Window(key) || due.kind != DeadlineKind::WindowName {
+        if due.owner != MuxTimerOwner::Window(key) || due.kind != MuxTimer::WindowName {
             return;
         }
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "@{} name timer expired",
             self.id
                 .get()
@@ -750,21 +747,6 @@ impl Window {
         }
         self.set_layout_root(None);
         detached_panes
-    }
-
-    /// Whether any pane still owns a process endpoint with a live descriptor.
-    pub fn has_running_pane(&self, processes: &PaneProcessRegistry) -> bool {
-        self.pane_keys()
-            .any(|key| {
-                processes
-                    .get(key)
-                    .is_some_and(|record| {
-                        record
-                            .io()
-                            .descriptor()
-                            .is_some()
-                    })
-            })
     }
 
     /// Original same-tree root retained during zoom, absent when no layout is saved.
@@ -1410,9 +1392,9 @@ pub mod test_hooks {
 pub(crate) mod tests {
     use std::ptr;
 
+    use soma_cell::geometry::Size;
     use soma_config::options::schema::OptionScope;
-    use soma_kernel::geometry::Size;
-    use soma_kernel::pane_id::PaneId;
+    use soma_id::pane_id::PaneId;
 
     use super::super::pane_records_mut::PaneRecordsMut;
     use super::*;
@@ -1630,7 +1612,6 @@ pub(crate) mod tests {
     }
 
     mod geometry {
-        use soma_process::pane::pane_io::PaneIo;
 
         use super::{
             Direction, ModelRegistry, Pane, PaneKey, PaneRecordsMut, PaneStatus, Point, Size, WindowId,
@@ -1661,7 +1642,7 @@ pub(crate) mod tests {
                     x,
                     y,
                 });
-                pane.queue_resize(&mut PaneIo::default(), width, height);
+                pane.commit_size(width, height);
                 let key = PaneRecordsMut::new(&mut registry).create_pane(pane);
                 keys.push(key);
             }
@@ -1990,7 +1971,7 @@ pub(crate) mod tests {
 
     mod links {
         mod reverse_links {
-            use soma_kernel::model_key::WinLinkKey;
+            use soma_id::model_key::WinLinkKey;
 
             use crate::test_fixtures::{issued_keys, window_empty};
 
@@ -2271,12 +2252,12 @@ pub(crate) mod tests {
 
                 // When
                 let orders = (
-                    mux.deadlines()
-                        .new_deadline_order(),
-                    mux.deadlines()
-                        .new_deadline_order(),
-                    mux.deadlines()
-                        .new_deadline_order(),
+                    mux.timers()
+                        .new_order(),
+                    mux.timers()
+                        .new_order(),
+                    mux.timers()
+                        .new_order(),
                 );
                 let window = Window::create(
                     Size {
@@ -2469,7 +2450,7 @@ pub(crate) mod tests {
     }
 
     mod pending_resize {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
 
         use super::*;
 

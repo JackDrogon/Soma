@@ -1,10 +1,10 @@
 use soma_config::options::option_def::OptionDef;
 use soma_emulator::emulator_settings::EmulatorSettings;
-use soma_emulator::pane_settings::PaneSettings;
-use soma_kernel::key::key::Key;
-use soma_kernel::option_choices::{
+use soma_emulator::option_choices::{
     AllowPassthrough, CursorStyleChoice, ExtendedKeys, ExtendedKeysFormat, GetClipboard, SetClipboard,
 };
+use soma_emulator::pane_settings::PaneSettings;
+use soma_key::key::Key;
 
 use crate::options::option_view::OptionView;
 

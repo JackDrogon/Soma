@@ -6,12 +6,12 @@ mod buffer_failures {
     use soma_command::parser;
     use soma_command::queue::queues::cmdq_next;
     use soma_command::target::find_state::FindState;
-    use soma_kernel::error::Message;
-    use soma_kernel::target::FindFlags;
+    use soma_error::error::Message;
     use soma_language::arg_string::ArgString;
     use soma_language::arg_value::ArgValue;
     use soma_language::catalogue::registration;
     use soma_language::cmd_list::CmdList;
+    use soma_language::target::FindFlags;
     use soma_queue::queue_item_batch::cmdq_get_command;
     use soma_queue::queue_state::{QueueState, QueueStateFlags};
     use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
@@ -154,9 +154,9 @@ mod buffer_failures {
                     .pane_mut(pane)
                     .unwrap();
                 processes
+                    .streams_mut()
                     .get_mut(pane.model_key())
                     .unwrap()
-                    .io_mut()
                     .install_endpoint(NativeEndpoint::create(socket.into(), true, true));
             });
             let session = clients::session(core, b"buffers");
@@ -205,13 +205,14 @@ mod buffer_failures {
             );
             mux.with_registry_and_pane_process_mut(|registry, processes| {
                 let process = processes
+                    .processes_mut()
                     .get_mut(pane)
-                    .unwrap()
-                    .process_mut();
-                registry
+                    .unwrap();
+                let owner = registry
                     .pane_mut(pane)
-                    .unwrap()
-                    .record_exit_status(process, 0);
+                    .unwrap();
+                process.record_exit_status(0);
+                owner.mark_exit_status_ready();
             });
             assert_failure(
                 core,
@@ -237,8 +238,8 @@ mod handler_contracts {
     use soma_command::queue::cmd_ctx::CmdCtx;
     use soma_command::queue::executor::{CmdResult, Executor};
     use soma_command::queue::queues::cmdq_next;
-    use soma_kernel::error::Message;
-    use soma_kernel::queue_item::QueueFlow;
+    use soma_error::error::Message;
+    use soma_id::queue_item::QueueFlow;
     use soma_language::command::Command;
     use soma_language::command_id::CommandId;
     use soma_queue::queue_item_batch::cmdq_get_command;
@@ -297,9 +298,9 @@ mod handler_contracts {
 
     mod pane_orders {
         use soma_command::parser;
-        use soma_kernel::model_key::PaneKey;
-        use soma_kernel::pane_id::PaneId;
-        use soma_kernel::queue_item::QueueFlow;
+        use soma_id::model_key::PaneKey;
+        use soma_id::pane_id::PaneId;
+        use soma_id::queue_item::QueueFlow;
         use soma_server::session_links;
         use soma_test_harness::local_runtime;
 
@@ -661,7 +662,7 @@ mod handler_contracts {
     }
 
     mod command_rendering {
-        use soma_kernel::queue_item::QueueFlow;
+        use soma_id::queue_item::QueueFlow;
         use soma_test_harness::local_runtime;
 
         use super::{execute, handler_core};
@@ -725,7 +726,7 @@ mod handler_contracts {
 }
 
 mod context_snapshots {
-    use soma_kernel::queue_item::QueueFlow;
+    use soma_id::queue_item::QueueFlow;
     use soma_test_harness::local_runtime;
 
     use super::handler_contracts;

@@ -1,13 +1,11 @@
 use smallvec::SmallVec;
+use soma_client::client_flags::ClientFlags;
+use soma_config::option_choices::VisualAlert;
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DueDeadline;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::model_key::{SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::option_choices::VisualAlert;
+use soma_id::model_key::{SessionKey, WinLinkKey, WindowKey};
 use soma_mux::alerts::{ALERT_RULES, AlertFlags, AlertRule, Alerts};
 use soma_mux::mux_effects::MuxEffects;
+use soma_mux::mux_timer::{MuxDue, MuxTimer, MuxTimerOwner};
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
 use soma_tty::term::TtyCode;
 use soma_ui::status::status_line::status_message_plain;
@@ -18,8 +16,8 @@ use crate::window_lifecycle;
 
 /// Dispatches queued alerts only for the role's alert deadline.
 /// Adapts `alerts_callback()` to deadline delivery; other owner/kind pairs are ignored.
-pub fn handle_dispatch_due(server: ServerBorrow<'_>, due: DueDeadline) {
-    if due.owner != DeadlineOwner::Role || due.kind != DeadlineKind::AlertsDispatch {
+pub fn handle_dispatch_due(server: ServerBorrow<'_>, due: MuxDue) {
+    if due.owner != MuxTimerOwner::AlertQueue || due.kind != MuxTimer::AlertsDispatch {
         return;
     }
     dispatch(server);
@@ -183,12 +181,12 @@ fn set_message(server: ServerBorrow<'_>, winlink: WinLinkKey, rule: &AlertRule) 
 }
 #[cfg(test)]
 mod tests {
-    use soma_deadline::deadline_state::Deadlines;
+    use soma_cell::geometry::Size;
     use soma_events::event_registry::SinkKind;
     use soma_events::events::Events;
     use soma_events::payload::notification::Notification;
-    use soma_kernel::geometry::Size;
-    use soma_kernel::model_key::SessionKey;
+    use soma_id::model_key::SessionKey;
+    use soma_mux::mux_timer::MuxTimerTable;
     use soma_mux::window::flags::{WinLinkFlags, WindowFlags};
 
     use super::*;
@@ -332,10 +330,13 @@ mod tests {
             // Given
             let fixture = ServerFixture::new();
             let (window, _, _) = linked_window(fixture.borrow());
-            let revision = Deadlines::default().revision_cutoff();
-            let due = DueDeadline {
-                owner: DeadlineOwner::Role,
-                kind: DeadlineKind::AlertsDispatch,
+            let revision = MuxTimerTable::default()
+                .records()
+                .borrow()
+                .revision_cutoff();
+            let due = MuxDue {
+                owner: MuxTimerOwner::AlertQueue,
+                kind: MuxTimer::AlertsDispatch,
                 revision,
             };
 
@@ -348,8 +349,8 @@ mod tests {
             .handle_silence_due(window, due);
             handle_dispatch_due(
                 fixture.borrow(),
-                DueDeadline {
-                    owner: DeadlineOwner::Window(window),
+                MuxDue {
+                    owner: MuxTimerOwner::Window(window),
                     ..due
                 },
             );
@@ -388,14 +389,17 @@ mod tests {
                 .borrow()
                 .mux();
             let (window, _, _) = linked_window(fixture.borrow());
-            let revision = Deadlines::default().revision_cutoff();
+            let revision = MuxTimerTable::default()
+                .records()
+                .borrow()
+                .revision_cutoff();
 
             // When
             Alerts::new(mux).handle_silence_due(
                 window,
-                DueDeadline {
-                    owner: DeadlineOwner::Window(window),
-                    kind: DeadlineKind::WindowSilenceAlert,
+                MuxDue {
+                    owner: MuxTimerOwner::Window(window),
+                    kind: MuxTimer::WindowSilenceAlert,
                     revision,
                 },
             );
@@ -407,9 +411,9 @@ mod tests {
             );
             handle_dispatch_due(
                 fixture.borrow(),
-                DueDeadline {
-                    owner: DeadlineOwner::Role,
-                    kind: DeadlineKind::AlertsDispatch,
+                MuxDue {
+                    owner: MuxTimerOwner::AlertQueue,
+                    kind: MuxTimer::AlertsDispatch,
                     revision,
                 },
             );
@@ -857,14 +861,11 @@ mod tests {
         );
         alerts.queue(window, AlertFlags::BELL);
         alerts.queue(window, AlertFlags::ACTIVITY);
-        assert!(
-            mux.deadlines()
-                .is_armed(DeadlineOwner::Window(window), DeadlineKind::WindowSilenceAlert)
-        );
-        assert!(
-            mux.deadlines()
-                .is_armed(DeadlineOwner::Role, DeadlineKind::AlertsDispatch)
-        );
+        let timers = mux.timers();
+        let silence = (MuxTimerOwner::Window(window), MuxTimer::WindowSilenceAlert);
+        let queue = (MuxTimerOwner::AlertQueue, MuxTimer::AlertsDispatch);
+        assert!(timers.is_armed(silence.0, silence.1));
+        assert!(timers.is_armed(queue.0, queue.1));
         assert_eq!(
             mux.with_registry(|registry| registry
                 .window_usage(window)
@@ -877,8 +878,7 @@ mod tests {
             .alerts();
         assert_eq!(state.queued_window(0), Some(window));
         assert_eq!(state.queued_window(1), None);
-        mux.deadlines()
-            .disarm(DeadlineOwner::Role, DeadlineKind::AlertsDispatch);
+        timers.disarm(queue.0, queue.1);
         Events::new(
             fixture
                 .borrow()
@@ -902,14 +902,8 @@ mod tests {
             assert_eq!(window.flags() & WindowFlags::ALERTFLAGS, WindowFlags::empty());
         });
         assert_eq!(state.queued_window(0), None);
-        assert!(
-            !mux.deadlines()
-                .is_armed(DeadlineOwner::Role, DeadlineKind::AlertsDispatch)
-        );
-        assert!(
-            mux.deadlines()
-                .is_armed(DeadlineOwner::Window(window), DeadlineKind::WindowSilenceAlert)
-        );
+        assert!(!timers.is_armed(queue.0, queue.1));
+        assert!(timers.is_armed(silence.0, silence.1));
         mux.with_registry_mut(|registry| {
             registry
                 .window_mut(window)
@@ -918,10 +912,7 @@ mod tests {
                 .set_number(b"monitor-silence", 0);
         });
         alerts.reset_all();
-        assert!(
-            !mux.deadlines()
-                .is_armed(DeadlineOwner::Window(window), DeadlineKind::WindowSilenceAlert)
-        );
+        assert!(!timers.is_armed(silence.0, silence.1));
     }
 
     /// Real output diagnostics witness each link's notice, then each client's bell before its message.
@@ -931,8 +922,8 @@ mod tests {
 
         use bstr::BString;
         use soma_config::options::option_def::OptionDef;
-        use soma_platform::log::log_bytes::LogBytes;
-        use soma_platform::log::logger::{log_add_level, log_close, log_open};
+        use soma_log::log_bytes::LogBytes;
+        use soma_log::logger::{log_add_level, log_close, log_open};
         use soma_test_harness::child_run::{child_log, new_run_root, run_child};
         use soma_tty::client_terminal::ClientTerminal;
         use soma_tty::term::{self, TermDiscoveryInput};
@@ -997,7 +988,7 @@ mod tests {
             {
                 if field.name() == b"window_index" {
                     let value = field.render(server.events());
-                    soma_platform::log_debug!("alert witness {}", LogBytes::new(&value));
+                    soma_log::log_debug!("alert witness {}", LogBytes::new(&value));
                 }
             }
             server

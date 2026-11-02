@@ -7,8 +7,10 @@ mod tests {
         mod teardown_order {
             use std::rc::Weak;
 
-            use soma_kernel::model_key::PaneKey;
+            use soma_id::model_key::PaneKey;
             use soma_language::cmd_list::CmdList;
+            use soma_mux::window::pane_stream_facts::PaneStreamFacts;
+            use soma_server::pane_wait;
 
             use crate::core::CoreState;
 
@@ -65,23 +67,21 @@ mod tests {
                 use std::os::unix::net::UnixStream;
                 use std::time::Duration;
 
+                use soma_cell::geometry::Size;
                 use soma_command::queue::queues::cmdq_next;
-                use soma_deadline::deadline_kind::DeadlineKind;
-                use soma_deadline::deadline_owner::DeadlineOwner;
                 use soma_emulator::input::parser::input_parser::InputOwner;
                 use soma_emulator::input::parser::input_parser_handle::InputParserHandle;
                 use soma_emulator::screen::screen::Screen;
                 use soma_handlers::pane_lifecycle as command_pane_lifecycle;
-                use soma_kernel::geometry::Size;
                 use soma_mux::window::flags::PaneFlags;
-                use soma_process::pane::pane_resizes::PaneResize;
+                use soma_pane_io::pane_resizes::PaneResize;
                 use soma_queue::queue_item_batch::cmdq_get_command;
                 use soma_queue::queue_owner::QueueOwner;
                 use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+                use soma_server::server_timer::{ServerTimer, ServerTimerOwner};
                 use soma_server::{pane_mode, window_lifecycle};
                 use soma_ui::mode::clock::clock_mode::{ClockMode, WINDOW_CLOCK_MODE};
                 use soma_ui::mode::descriptor::ModeInitArgs;
-                use tokio::time;
 
                 use crate::core::test_support::test_core;
                 use crate::driver::{RoleDriver, run_role};
@@ -134,8 +134,8 @@ mod tests {
                                 ClockMode::new(
                                     Some(Box::new(Screen::default())),
                                     0,
-                                    mux.deadlines()
-                                        .new_deadline_order(),
+                                    mux.ranks()
+                                        .next(),
                                     context
                                         .id()
                                         .deadline_owner(),
@@ -151,14 +151,15 @@ mod tests {
                         },
                         false
                     ));
-                    mux.deadlines()
-                        .arm(
-                            DeadlineOwner::Pane(key),
-                            DeadlineKind::PaneResize,
-                            mux.deadlines()
-                                .new_deadline_order(),
-                            time::Instant::now() + Duration::from_secs(60),
-                        );
+                    let server_timers = core
+                        .server_borrow()
+                        .timers();
+                    server_timers.arm(
+                        ServerTimerOwner::Pane(key),
+                        ServerTimer::PaneResize,
+                        server_timers.new_order(),
+                        server_timers.now() + Duration::from_secs(60),
+                    );
                     let mut driver = RoleDriver::start(owner).unwrap();
                     test_fixtures::finish_loading(core.command_borrow(), &mut driver.io_context());
                     let client = client_fixtures::register_test_client(&core, b"pane-wait");
@@ -173,12 +174,10 @@ mod tests {
                             .running(QueueOwner::Client(client)),
                         None
                     );
-                    mux.with_pane_process_mut(key, |record| {
-                        record
-                            .process_mut()
-                            .set_wait_item(Some(wait))
-                    })
-                    .unwrap();
+                    core.server_borrow()
+                        .state()
+                        .pane_waits()
+                        .set(key, Some(wait));
                     let prompt = pane_prompt_witness(&core, key);
 
                     // When
@@ -215,10 +214,7 @@ mod tests {
                             .with_input_parser(input, |_| ()),
                         None
                     );
-                    assert!(
-                        !mux.deadlines()
-                            .is_armed(DeadlineOwner::Pane(key), DeadlineKind::PaneResize)
-                    );
+                    assert!(!server_timers.is_armed(ServerTimerOwner::Pane(key), ServerTimer::PaneResize));
                     mux.with_registry_and_pane_process(|registry, processes| {
                         let mut screens = mux
                             .screens()
@@ -319,9 +315,9 @@ mod tests {
                                 .pane(key)
                                 .unwrap();
                             let io = processes
+                                .streams()
                                 .get(key)
-                                .unwrap()
-                                .io();
+                                .unwrap();
                             assert!(
                                 io.endpoint()
                                     .is_none()
@@ -350,9 +346,9 @@ mod tests {
                                 .find(|pane| *pane != key)
                                 .unwrap();
                             let io = processes
+                                .streams()
                                 .get(witness)
-                                .unwrap()
-                                .io();
+                                .unwrap();
                             assert_eq!(
                                 rustix_io::read(
                                     io.descriptor()
@@ -447,13 +443,12 @@ mod tests {
                             .pane_mut(key)
                             .unwrap();
                         if status_ready {
-                            pane.record_exit_status(
-                                processes
-                                    .get_mut(key)
-                                    .unwrap()
-                                    .process_mut(),
-                                7 << 8,
-                            );
+                            let process = processes
+                                .processes_mut()
+                                .get_mut(key)
+                                .unwrap();
+                            process.record_exit_status(7 << 8);
+                            pane.mark_exit_status_ready();
                         }
                         pane.options_mut()
                             .set_number(b"remain-on-exit", i64::from(remain));
@@ -777,20 +772,11 @@ mod tests {
                             .unwrap();
                         assert!(
                             !pane.is_destroy_ready(
-                                processes
-                                    .get(key)
-                                    .unwrap()
-                                    .io(),
-                                processes
-                                    .get(key)
-                                    .unwrap()
-                                    .process()
-                                    .wait_item(),
-                                processes
-                                    .get(key)
-                                    .unwrap()
-                                    .process()
-                                    .editor_pending()
+                                PaneStreamFacts::for_destroy_check(
+                                    pane.id().get(),
+                                    processes.get(key).unwrap().io(),
+                                ),
+                                false
                             ),
                             "EXITED is required"
                         );
@@ -798,18 +784,13 @@ mod tests {
                         let (resources, ready) = io
                             .io()
                             .resources_and_endpoint_ready();
-                        let record = processes
-                            .get_mut(key)
-                            .unwrap();
+                        let mut record = processes.get_mut(key).unwrap();
                         let endpoint = record
                             .io_mut()
                             .endpoint_mut()
                             .unwrap();
                         endpoint.open(resources, ready);
-                        processes
-                            .get(key)
-                            .unwrap()
-                            .io()
+                        processes.streams().get(key).unwrap()
                             .endpoint()
                             .unwrap()
                             .source()
@@ -854,6 +835,7 @@ mod tests {
                     }
                     let event = terminal.expect("real PTY-slot EOF");
                     window_pane_endpoint_event(core.server_borrow(), key, source, &event);
+                    let awaits_status = pane_wait::awaits_exit_status(core.server_borrow(), key);
                     mux.with_registry_and_pane_process(|registry, processes| {
                         let pane = registry
                             .pane(key)
@@ -867,19 +849,15 @@ mod tests {
                                 .flags()
                                 .contains(PaneFlags::STATUSREADY)
                         );
-                        let process = processes
-                            .get(key)
-                            .unwrap()
-                            .process();
+                        let process = processes.processes().get(key).unwrap();
                         assert_eq!(process.exit_status(), 0);
                         assert!(
                             pane.is_destroy_ready(
-                                processes
-                                    .get(key)
-                                    .unwrap()
-                                    .io(),
-                                process.wait_item(),
-                                process.editor_pending()
+                                PaneStreamFacts::for_destroy_check(
+                                    pane.id().get(),
+                                    processes.get(key).unwrap().io(),
+                                ),
+                                awaits_status
                             )
                         );
                     });
@@ -904,13 +882,9 @@ mod tests {
                         let pane = registry
                             .pane_mut(key)
                             .unwrap();
-                        pane.record_exit_status(
-                            processes
-                                .get_mut(key)
-                                .unwrap()
-                                .process_mut(),
-                            9 << 8,
-                        );
+                        let process = processes.processes_mut().get_mut(key).unwrap();
+                        process.record_exit_status(9 << 8);
+                        pane.mark_exit_status_ready();
                         pane.options_mut()
                             .set_number(b"remain-on-exit", 1);
                         pane.options_mut()
@@ -946,8 +920,8 @@ mod tests {
                 use std::os::unix::net::UnixStream;
                 use std::rc::Rc;
 
+                use soma_cell::geometry::Size;
                 use soma_handlers::pane_lifecycle as command_pane_lifecycle;
-                use soma_kernel::geometry::Size;
                 use soma_mux::window::pane_close_set::PaneCloseAction;
                 use soma_mux::window::panes::Panes;
                 use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
@@ -1081,11 +1055,10 @@ mod tests {
 
             use soma_config::options::option_owner::OptionOwner;
             use soma_config::options::schema::OptionScope;
-            use soma_deadline::deadline_kind::DeadlineKind;
-            use soma_deadline::deadline_owner::DeadlineOwner;
             use soma_events::hooks::hook_monitor::HookMonitor;
             use soma_events::hooks::hooks::{HookMonitorSpec, Hooks};
             use soma_events::monitor::monitor_ref::MonitorRef;
+            use soma_events::monitor::monitor_timer::MonitorTimer;
             use soma_events::monitor::subscription::{MonitorNotifyFlags, MonitorTargetKind};
             use soma_handlers::pane_lifecycle as command_pane_lifecycle;
             use soma_mux::session::sessions::Sessions;
@@ -1164,10 +1137,10 @@ mod tests {
                             .session(retained)
                             .is_some()
                     }));
-                    assert!(
-                        mux.deadlines()
-                            .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
-                    );
+                    let timers = events
+                        .monitors()
+                        .timers();
+                    assert!(timers.is_armed(key, MonitorTimer::Subscriptions));
 
                     match scope {
                         OptionScope::SESSION => {
@@ -1232,10 +1205,7 @@ mod tests {
                         b"value",
                         MonitorNotifyFlags::empty(),
                     );
-                    assert!(
-                        !mux.deadlines()
-                            .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
-                    );
+                    assert!(!timers.is_armed(key, MonitorTimer::Subscriptions));
                     driver
                         .shutdown()
                         .await
@@ -1322,9 +1292,9 @@ mod tests {
                                 .pane
                                 .unwrap();
                             processes
+                                .streams_mut()
                                 .get_mut(pane)
                                 .unwrap()
-                                .io_mut()
                                 .install_endpoint(NativeEndpoint::create(endpoint.into(), true, true));
                             registry
                                 .pane(pane)
@@ -1382,8 +1352,8 @@ mod tests {
         mod endpoint_routing {
             use std::os::unix::net;
 
-            use soma_kernel::geometry::Size;
-            use soma_kernel::model_key::PaneKey;
+            use soma_cell::geometry::Size;
+            use soma_id::model_key::PaneKey;
             use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
             use soma_server::pane_create;
 
@@ -1634,17 +1604,16 @@ mod tests {
             #[test]
             fn click_deadline_dispatches_before_clearing_pending_click_flags() {
                 use bstr::BString;
+                use soma_cell::geometry::Size;
+                use soma_client::client_flags::ClientFlags;
+                use soma_client::client_timer::ClientTimer;
                 use soma_client::client_view::ClientView;
                 use soma_command::command_borrow::CommandBorrow;
                 use soma_command::queue::executor::Executor;
                 use soma_command::queue::queues::cmdq_next;
                 use soma_config::options::option_owner::OptionOwner;
-                use soma_deadline::deadline_kind::DeadlineKind;
-                use soma_deadline::deadline_owner::DeadlineOwner;
+                use soma_id::model_key::{ClientKey, PaneKey, WindowKey};
                 use soma_interaction::continuations;
-                use soma_kernel::client_flags::ClientFlags;
-                use soma_kernel::geometry::Size;
-                use soma_kernel::model_key::{ClientKey, PaneKey, WindowKey};
                 use soma_queue::prepared_command::PreparedCommand;
                 use soma_server::{
                     event_dispatch, layout_fix, pane_create, pane_selection, session_links, terminal_viewport,
@@ -1657,7 +1626,6 @@ mod tests {
                 use soma_ui::prompt::prompt_kind::PromptKind;
                 use soma_ui::status::prompt_spec::StatusPromptSpec;
                 use soma_ui::status::view::StatusView;
-                use tokio::time::Instant;
 
                 use crate::core::CoreState;
                 use crate::core::test_support::tables_core;
@@ -1788,15 +1756,10 @@ mod tests {
                     ClientView::new(core.client_borrow(), client).update(|client| {
                         client.set_click_pending(ClientFlags::TRIPLE_CLICK);
                     });
-                    let deadlines = core
-                        .mux_borrow()
-                        .deadlines();
-                    deadlines.arm(
-                        DeadlineOwner::Client(client),
-                        DeadlineKind::ClientClick,
-                        deadlines.new_deadline_order(),
-                        Instant::now(),
-                    );
+                    let timers = core
+                        .client_borrow()
+                        .timers();
+                    timers.arm(client, ClientTimer::Click, timers.new_order(), timers.now());
 
                     // Step 2: expire the click and observe the state after synchronous prompt delivery.
                     driver.dispatch_client_deadlines();
@@ -1841,16 +1804,16 @@ mod tests {
                 use std::env;
                 use std::time::Duration;
 
+                use soma_client::client_flags::ClientFlags;
+                use soma_command::pending::job_owner::JobOwner;
                 use soma_command::pending::jobs as pending_jobs;
+                use soma_environ::environment::Environment;
                 use soma_format::format_tree::{FormatFlags, FormatTree};
                 use soma_format::jobs::cache_identity::FormatTag;
                 use soma_handlers::jobs;
                 use soma_handlers::jobs::drive as drive_job;
-                use soma_kernel::client_flags::ClientFlags;
-                use soma_kernel::environment::environment::Environment;
-                use soma_process::job::JobOwner;
-                use soma_process::job_registry;
-                use soma_process::job_registry::JobRequest;
+                use soma_job::job_registry;
+                use soma_job::job_registry::JobRequest;
                 use tokio::task;
                 use tokio::time::timeout;
 
@@ -1973,7 +1936,14 @@ mod tests {
                     .await
                     .unwrap();
                     let mut io = driver.io_context();
-                    assert!(matches!(released.owner(), JobOwner::FormatJob(owner) if owner == key));
+                    assert_eq!(released, job);
+                    assert_eq!(
+                        core.command_borrow()
+                            .command_state()
+                            .job_owners()
+                            .get(released),
+                        Some(JobOwner::FormatJob(key))
+                    );
                     assert!(
                         io.process_io()
                             .jobs()
@@ -1987,7 +1957,7 @@ mod tests {
                                 .count()),
                         1
                     );
-                    pending_jobs::release(core.command_borrow(), released);
+                    pending_jobs::release_job(core.command_borrow(), released);
                     assert_eq!(
                         formats
                             .jobs()
@@ -2090,10 +2060,10 @@ mod tests {
                 use std::{fs, process};
 
                 use bstr::BString;
+                use soma_client::client_flags::ClientFlags;
                 use soma_command::parser;
                 use soma_command::queue::queues::cmdq_next;
-                use soma_kernel::client_flags::ClientFlags;
-                use soma_kernel::error::Message;
+                use soma_error::error::Message;
                 use soma_language::cmd_parse_flags::CmdParseFlags;
                 use soma_queue::queue_item_batch::cmdq_get_command;
                 use soma_server::client_session::set_client_session;
@@ -2253,7 +2223,7 @@ mod tests {
                 use std::os::unix::ffi::OsStrExt;
 
                 use soma_command::queue::queues::cmdq_next;
-                use soma_kernel::error::Message;
+                use soma_error::error::Message;
                 use soma_queue::queue_item_batch::cmdq_get_command;
 
                 use crate::test_fixtures::finish_loading;
@@ -2329,7 +2299,7 @@ mod tests {
     mod save {
         mod errors {
             use soma_command::queue::queues::cmdq_next;
-            use soma_kernel::error::Message;
+            use soma_error::error::Message;
             use soma_queue::queue_item_batch::cmdq_get_command;
 
             use crate::test_fixtures::finish_loading;

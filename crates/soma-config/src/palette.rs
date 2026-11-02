@@ -1,7 +1,7 @@
 //! Option interpretation for a pane's colour palette.
 
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::colour::colour_palette::ColourPalette;
+use soma_colour::colour::Colour;
+use soma_colour::colour_palette::ColourPalette;
 
 use crate::options::option_entry::OptionEntry;
 

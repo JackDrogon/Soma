@@ -1,9 +1,9 @@
 #[cfg(test)]
 mod tests {
+    use soma_cell::geometry::Size;
     use soma_emulator::drawing_context::DrawingContext;
     use soma_emulator::screen::screen::Screen;
     use soma_emulator::screen_output::DrawingFlags;
-    use soma_kernel::geometry::Size;
 
     use crate::client_tty::tty_cursor::clipped_pane_margins;
     use crate::test_fixtures::TtyFixture;

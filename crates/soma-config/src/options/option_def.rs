@@ -1,22 +1,22 @@
 //! Option schema types and the operations defined by that schema.
 
 use bstr::BString;
-use soma_kernel::cell::GRID_DEFAULT_CELL;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::error::bytes::build_bytes;
-use soma_kernel::error::{ConfigError, KernelError, Result};
-use soma_kernel::format_marker::has_format;
-use soma_kernel::key::key::Key;
-use soma_kernel::style::{Style, StyleLinks};
-use soma_platform::fnmatch;
+use soma_cell::cell::GRID_DEFAULT_CELL;
+use soma_cell::style::{Style, StyleLinks};
+use soma_colour::colour::Colour;
+use soma_error::error::bytes::build_bytes;
+use soma_error::error::{ConfigError, Result, ValueError};
+use soma_key::key::Key;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_platform::shell::checkshell;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
 use soma_text::c_string::c_string_bytes;
+use soma_text::fnmatch;
 
 use super::option_effects::OptionEffects;
 use super::schema::{OptionFlags, OptionKind, OptionScope};
 use super::table::{OPTION_NAME_ALIASES, OPTIONS_TABLE};
 use super::value::option_value::owned_text;
+use crate::format_marker::has_format;
 
 /// One option's schema entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,7 +157,7 @@ impl OptionDef {
                 .parse(links, GRID_DEFAULT_CELL, value)
                 .is_err()
         {
-            return Err(KernelError::StyleInvalid {
+            return Err(ValueError::StyleInvalid {
                 value: value.into(),
             }
             .into());
@@ -170,7 +170,7 @@ impl OptionDef {
                 .parse_colour(GRID_DEFAULT_CELL, value)
                 .is_err()
         {
-            return Err(KernelError::ColourInvalid {
+            return Err(ValueError::ColourInvalid {
                 value: value.into(),
             }
             .into());
@@ -231,8 +231,8 @@ impl OptionDef {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::error::Message;
-    use soma_kernel::key::key::Key;
+    use soma_error::error::Message;
+    use soma_key::key::Key;
 
     use super::*;
 

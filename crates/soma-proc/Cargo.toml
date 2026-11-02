@@ -1,0 +1,26 @@
+[package]
+name = "soma-proc"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Unit tests run in this crate's own lib target (docs/test-placement-design.md).
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+soma-log.workspace = true
+soma-platform.workspace = true
+soma-text.workspace = true
+soma-version.workspace = true
+bstr.workspace = true
+nix.workspace = true
+rustix.workspace = true
+
+[dev-dependencies]
+soma-test-harness.workspace = true
+
+[lints]
+workspace = true

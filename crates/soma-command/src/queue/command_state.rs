@@ -1,12 +1,15 @@
 use std::cell::Cell;
 
 use crate::pending::if_shell::IfShellCompletions;
+use crate::pending::job_owner::JobOwners;
 
 /// Command-domain execution state owned by one role root.
-/// Owns active clientless source-file depth and if-shell completions.
+/// Owns active clientless source-file depth, if-shell completions and the owners of running jobs.
 pub struct CommandState {
     source_file_depth: Cell<usize>,
     if_shell_completions: IfShellCompletions,
+    // Owner keys carry no pins, so their drop position releases nothing.
+    job_owners: JobOwners,
 }
 
 impl CommandState {
@@ -15,11 +18,17 @@ impl CommandState {
         &self.if_shell_completions
     }
 
-    /// Creates idle role-local execution state with no pending completions.
+    /// Borrows the owner of each running job this role's commands started.
+    pub fn job_owners(&self) -> &JobOwners {
+        &self.job_owners
+    }
+
+    /// Creates idle role-local execution state with no pending completions or jobs.
     pub fn new() -> Self {
         Self {
             source_file_depth: Cell::new(0),
             if_shell_completions: IfShellCompletions::default(),
+            job_owners: JobOwners::default(),
         }
     }
 

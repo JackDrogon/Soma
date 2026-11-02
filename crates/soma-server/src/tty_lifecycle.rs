@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use soma_client::client_view::ClientView;
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
 use soma_runtime::flow::data_entry_sender::DataEntrySender;
 use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
 use soma_runtime::flow::transport_progress::TransportProgress;
@@ -168,8 +168,8 @@ impl<'core, 'driver> TtyLifecycle<'core, 'driver> {
             TtyDriver::commit_start(
                 client.tty_mut(),
                 self.server
-                    .mux()
-                    .deadlines(),
+                    .clients()
+                    .tty_timers(),
                 start.source,
                 start.output,
                 start.progress,
@@ -311,9 +311,7 @@ impl<'core, 'driver> TtyLifecycle<'core, 'driver> {
         let clients = self
             .server
             .clients();
-        let mux = self
-            .server
-            .mux();
+        let timers = clients.tty_timers();
         let client = ClientView::new(clients, self.key);
         let (outcome, term) = client.update(|client| {
             TtyDriver::finish_stop(client.tty_mut(), &outcome);
@@ -323,7 +321,7 @@ impl<'core, 'driver> TtyLifecycle<'core, 'driver> {
             client.forget_fd();
             let tty = client.tty_mut();
             let notify_peer = TtyDriver::take_close_notification(tty);
-            let term = tty.take_close_term(mux.deadlines());
+            let term = tty.take_close_term(timers);
             (
                 TtyDriveOutcome::Closed {
                     notify_peer,

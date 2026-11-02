@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use soma_kernel::key::key::Key;
-use soma_kernel::style::Style;
+use soma_cell::style::Style;
+use soma_key::key::Key;
 
 use super::continuation::PromptContinuation;
 use super::identity::PromptIdentity;

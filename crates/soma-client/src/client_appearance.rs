@@ -1,6 +1,6 @@
-use soma_kernel::colour::colour::{Colour, ThemeColour};
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::theme::ClientTheme;
+use soma_colour::colour::{Colour, ThemeColour};
+use soma_colour::theme::ClientTheme;
+use soma_id::model_key::ClientKey;
 
 use super::client_state::ClientState;
 

@@ -1,15 +1,14 @@
 use soma_buffer::paste_store::BufferState;
-use soma_kernel::cell::Cell;
-use soma_kernel::model_key::{ClientKey, PaneKey};
-use soma_kernel::theme::ClientTheme;
-use soma_process::pane::pane_process_registry::PaneProcessRecord;
-use soma_process::process_state::ProcessState;
+use soma_cell::cell::Cell;
+use soma_colour::theme::ClientTheme;
+use soma_id::model_key::{ClientKey, PaneKey};
 
 use super::emulator_state::EmulatorState;
 use super::input::parser::input_request::InputRequestId;
 use super::pane_facts::PaneFacts;
 use super::pane_presentation_query::PanePresentationQuery;
 use super::pane_settings::PaneSettings;
+use super::reply_output::ReplyOutput;
 use super::screen_write::writer_screen::WriterScreen;
 use super::writer_borrow::WriterBorrow;
 
@@ -17,7 +16,7 @@ use super::writer_borrow::WriterBorrow;
 #[derive(Clone, Copy)]
 pub struct InputBorrow<'a> {
     writer: WriterBorrow<'a>,
-    process: &'a ProcessState,
+    replies: &'a dyn ReplyOutput,
     buffers: &'a BufferState,
     presentation: &'a dyn PanePresentationQuery,
 }
@@ -26,13 +25,13 @@ impl<'a> InputBorrow<'a> {
     /// Assembles parser inputs without borrowing stores or sampling policy.
     pub fn new(
         writer: WriterBorrow<'a>,
-        process: &'a ProcessState,
+        replies: &'a dyn ReplyOutput,
         buffers: &'a BufferState,
         presentation: &'a dyn PanePresentationQuery,
     ) -> Self {
         Self {
             writer,
-            process,
+            replies,
             buffers,
             presentation,
         }
@@ -70,13 +69,13 @@ impl<'a> InputBorrow<'a> {
     }
 
     /// Lends inputs only for parsers created without a pane owner.
-    pub fn paneless(
-        _emulator: &'a EmulatorState,
-        writer: WriterBorrow<'a>,
-        process: &'a ProcessState,
-        buffers: &'a BufferState,
-    ) -> Self {
-        Self::new(writer, process, buffers, &PanelessPresentation)
+    pub fn paneless(_emulator: &'a EmulatorState, writer: WriterBorrow<'a>, buffers: &'a BufferState) -> Self {
+        Self::new(writer, &PanelessReplies, buffers, &PanelessPresentation)
+    }
+
+    /// Returns the port replies leave through.
+    pub(crate) fn replies(self) -> &'a dyn ReplyOutput {
+        self.replies
     }
 
     /// Reads maintained pane policies, or the one global-window value for a paneless parser.
@@ -97,20 +96,14 @@ impl<'a> InputBorrow<'a> {
             }
         }
     }
+}
 
-    /// Ends the companion borrow before notifications, formatting or terminal output.
-    pub(crate) fn with_pane_process_mut<R>(
-        self,
-        pane: PaneKey,
-        update: impl FnOnce(&mut PaneProcessRecord) -> R,
-    ) -> Option<R> {
-        self.process
-            .assert_pane_process_unborrowed();
-        let mut processes = self
-            .process
-            .pane_process()
-            .borrow_mut();
-        Some(update(processes.get_mut(pane)?))
+/// A paneless parser has no pane, so `write_reply` returns before it reaches the port.
+struct PanelessReplies;
+
+impl ReplyOutput for PanelessReplies {
+    fn write_reply(&self, _: PaneKey, _: &[u8]) {
+        unreachable!("a paneless parser has no pane to reply to")
     }
 }
 

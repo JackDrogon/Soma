@@ -21,8 +21,10 @@ pub mod term;
 pub mod term_id;
 /// Owned decoded input passed from terminal decoding to client routing.
 pub mod terminal_key_input;
-/// Role-owned terminal registrations, debug log and shared parameter variables.
+/// Role-owned terminal registrations, debug log, shared parameter variables and terminal timers.
 pub mod tty_state;
+/// Terminal timer kinds, their owner identity and the role's terminal timer table.
+pub mod tty_timer;
 
 pub mod client_tty;
 #[cfg(test)]

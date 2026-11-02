@@ -8,17 +8,17 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use bstr::BString;
-use soma_kernel::cell::Cell;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::geometry::Point;
-use soma_kernel::option_choices::ExtendedKeys;
-use soma_platform::text_diagnostics::clean_name;
+use soma_cell::cell::Cell;
+use soma_cell::geometry::Point;
+use soma_colour::colour::Colour;
+use soma_grid::grid::{Grid, GridFlags};
+use soma_grid::hyperlinks::{HyperlinkStore, Hyperlinks};
+use soma_log::text_diagnostics::clean_name;
 
 use super::default_cursor::{CursorStyle, DefaultCursor, screen_set_cursor_style};
 use super::progress::{ProgressBar, ProgressBarState};
 use super::selection::Selection;
-use crate::grid::grid::{Grid, GridFlags};
-use crate::hyperlinks::{HyperlinkStore, Hyperlinks};
+use crate::option_choices::ExtendedKeys;
 use crate::screen_resources::ScreenResources;
 use crate::screen_write::collection::CollectItem;
 
@@ -275,7 +275,7 @@ impl WriteLine {
             let item_start = items[index].x;
             let item_end = item_start + items[index].used - 1;
             let log_overlap = |how: &str| {
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "screen_write_collect_trim: {:p} {}-{} {} {}-{}",
                     &items[index],
                     item_start,
@@ -303,7 +303,7 @@ impl WriteLine {
                 items[index].used = start - item_start;
                 let item = &items[index];
                 // The "now" log prints one past the end, as tmux does.
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "screen_write_collect_trim: {:p} now {}-{}",
                     item,
                     item.x,
@@ -315,7 +315,7 @@ impl WriteLine {
                 items[index].x = end + 1;
                 items[index].used = item_end - end;
                 let item = &items[index];
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "screen_write_collect_trim: {:p} now {}-{}",
                     item,
                     item.x,
@@ -337,7 +337,7 @@ impl WriteLine {
                 items[index].used = start - item_start;
                 items.insert(index + 1, tail);
                 let (head, tail) = (&items[index], &items[index + 1]);
-                soma_platform::log_debug!(
+                soma_log::log_debug!(
                     "screen_write_collect_trim: {:p} now {}-{} ({:p}) and {}-{} ({:p})",
                     head,
                     head.x,
@@ -823,7 +823,7 @@ impl Screen {
     /// Saves the title (`CSI 22 t`), dropping the oldest saved one when the stack is full.
     /// Logs the previous stack length before mutation. Port of `screen_push_title()`.
     pub fn push_title(&mut self) {
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "screen_push_title: {}",
             self.title_stack
                 .len()
@@ -846,7 +846,7 @@ impl Screen {
     /// Restores the newest saved title (`CSI 23 t`), if any.
     /// Logs the previous stack length; an empty stack leaves the title alone. Port of `screen_pop_title()`.
     pub fn pop_title(&mut self) {
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "screen_pop_title: {}",
             self.title_stack
                 .len()
@@ -896,7 +896,7 @@ impl Screen {
             let grid = self.grid();
             (grid.width(), grid.height())
         };
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "screen_resize_cursor: new size {}x{}, now {}x{} (cursor {},{} = {},{})",
             width,
             height,
@@ -940,7 +940,7 @@ impl Screen {
             self.cursor_x = 0;
             self.cursor_y = 0;
         }
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "screen_resize_cursor: cursor finished at {},{} = {},{}",
             self.cursor_x,
             self.cursor_y,
@@ -968,7 +968,7 @@ impl Screen {
     /// adjusting lines and history. Port of `screen_resize_y()`.
     fn resize_y(&mut self, height: u32, eat_empty: bool) -> u32 {
         if height == 0 {
-            soma_platform::fatalx!("zero size");
+            soma_log::fatalx!("zero size");
         }
         let old_height = self
             .grid()
@@ -1077,7 +1077,7 @@ impl Screen {
         }
         // The cursor's place in the unwrapped text survives the rewrap.
         let (wrapped_x, wrapped_y) = grid.wrap_position(cursor_x, cursor_y);
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "screen_reflow: cursor {},{} is {},{}",
             cursor_x,
             cursor_y,
@@ -1086,7 +1086,7 @@ impl Screen {
         );
         grid.reflow(width);
         let (new_x, new_y) = grid.unwrap_position(wrapped_x, wrapped_y);
-        soma_platform::log_debug!("screen_reflow: new cursor is {},{}", new_x, new_y);
+        soma_log::log_debug!("screen_reflow: new cursor is {},{}", new_x, new_y);
         (new_x, new_y)
     }
 
@@ -1220,11 +1220,21 @@ mod tests {
 
     use std::ptr;
 
-    use soma_kernel::geometry::Point;
-    use soma_kernel::option_choices::ModeKeys;
+    use soma_cell::geometry::Point;
+    use soma_config::option_choices::ModeKeys;
     use soma_text::utf8::utf8_char::Utf8Char;
 
     use super::*;
+
+    /// A screen built without a hyperlink registry has none to resolve cell links against.
+    #[test]
+    fn a_default_screen_has_no_hyperlinks() {
+        assert!(
+            Screen::default()
+                .hyperlinks()
+                .is_none()
+        );
+    }
 
     #[test]
     fn screen_mode_bits_are_tmuxs() {
@@ -1295,11 +1305,11 @@ mod tests {
 
     /// A screen with emulator resources and settings for [`Screen::reinit`].
     mod lifecycle {
-        use soma_kernel::cell::GRID_DEFAULT_CELL;
-        use soma_kernel::option_choices::ExtendedKeys;
+        use soma_cell::cell::GRID_DEFAULT_CELL;
 
         use super::*;
         use crate::emulator_settings::EmulatorSettings;
+        use crate::option_choices::ExtendedKeys;
         use crate::test_fixtures::fixture::EmulatorFixture;
 
         const WIDTH: u32 = 20;
@@ -1357,7 +1367,7 @@ mod tests {
         }
 
         mod history_resize {
-            use soma_kernel::cell::GRID_DEFAULT_CELL;
+            use soma_cell::cell::GRID_DEFAULT_CELL;
 
             use super::*;
 
@@ -1449,9 +1459,10 @@ mod tests {
                     character: Utf8Char::from_parts(text.as_bytes(), width),
                     ..GRID_DEFAULT_CELL
                 };
+                // A fresh screen has no history, so visible row 0 is grid row 0.
                 screen
                     .grid_mut()
-                    .set_cell(column, 0, &cell);
+                    .view_set_cell(column, 0, &cell);
             }
             let assert_characters = |screen: &Screen| {
                 for (column, text, width) in characters {

@@ -1,12 +1,10 @@
 use std::iter;
 
 use bstr::BString;
-use soma_config::options::value::array_key::ArrayKey;
-use soma_kernel::key::KEYC_NUSER;
-use soma_kernel::key::key::Key;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log_debug;
-use soma_platform::text_diagnostics::{LoggedCharacterTable, Utf8CharExt};
+use soma_key::key::{KEYC_NUSER, Key};
+use soma_log::log_bytes::LogBytes;
+use soma_log::log_debug;
+use soma_log::text_diagnostics::{LoggedCharacterTable, Utf8CharExt};
 use soma_text::c_string::c_string_bytes;
 use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
 use soma_text::width::width_table::WidthTable;
@@ -80,7 +78,7 @@ impl KeyTrie {
     /// and capabilities without retaining them. Empty sequences are ignored; additions are logged.
     pub fn for_terminal(
         characters: &LoggedCharacterTable,
-        user_keys: Vec<(ArrayKey, BString)>,
+        user_keys: Vec<(u32, BString)>,
         term: &TermCaps,
     ) -> Self {
         let mut keys = KeyTrie::default();
@@ -106,10 +104,7 @@ impl KeyTrie {
             let sequence = term.string(terminfo.code);
             keys.add(characters, sequence, terminfo.key);
         }
-        for (key, sequence) in user_keys {
-            let ArrayKey::Index(index) = key else {
-                continue;
-            };
+        for (index, sequence) in user_keys {
             if index <= KEYC_NUSER {
                 keys.add(characters, &sequence, Key::from(u64::from(Key::USER) + u64::from(index)));
             }
@@ -235,7 +230,7 @@ impl KeyTrie {
         }
         let replaced = self.insert(sequence, key);
         let action = if replaced { "replacing" } else { "new" };
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "{action} key {}: {:#x} ({})",
             LogBytes::new(sequence),
             u64::from(key),
@@ -273,11 +268,7 @@ impl KeyTrie {
 /// sequences, the terminfo keys and then `user-keys`, each later sequence
 /// replacing an earlier key it collides with.
 /// Port of `tty_keys_build()`; replaces the terminal's owned trie after construction and logs its entries.
-pub fn tty_keys_build(
-    characters: &LoggedCharacterTable,
-    user_keys: Vec<(ArrayKey, BString)>,
-    terminal: &mut Tty,
-) {
+pub fn tty_keys_build(characters: &LoggedCharacterTable, user_keys: Vec<(u32, BString)>, terminal: &mut Tty) {
     terminal.replace_key_trie(KeyTrie::for_terminal(characters, user_keys, terminal.term()));
 }
 
@@ -445,7 +436,7 @@ pub(super) mod tests {
                 let user_keys = globals
                     .global_options()
                     .borrow()
-                    .array_items(b"user-keys");
+                    .array_indexed_values(b"user-keys");
                 tty_keys_build(fixture.characters(), user_keys, &mut tty);
                 Self {
                     tty,
@@ -665,7 +656,7 @@ pub(super) mod tests {
                 let user_keys = globals
                     .global_options()
                     .borrow()
-                    .array_items(b"user-keys");
+                    .array_indexed_values(b"user-keys");
                 tty_keys_build(emulator.characters(), user_keys, &mut terminal.tty);
                 render(
                     (mux.widths(), emulator.characters()),

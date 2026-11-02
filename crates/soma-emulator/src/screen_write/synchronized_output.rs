@@ -1,10 +1,8 @@
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DueDeadline;
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::pane_id::PaneId;
+use soma_id::model_key::PaneKey;
+use soma_id::pane_id::PaneId;
 
 use super::screen_writer::ScreenWriter;
+use crate::emulator_timer::{EmulatorTimer, EmulatorTimerOwner};
 use crate::screen::screen::ScreenMode;
 use crate::writer_borrow::WriterBorrow;
 
@@ -22,13 +20,11 @@ pub fn screen_write_stop_sync(borrow: WriterBorrow<'_>, key: PaneKey) {
     if !syncing {
         return;
     }
-    let deadlines = borrow.deadlines();
-    deadlines
-        .records()
-        .borrow_mut()
-        .cancel(DeadlineOwner::Pane(key), DeadlineKind::PaneSynchronizedOutput);
+    borrow
+        .timers()
+        .disarm(EmulatorTimerOwner::Pane(key), EmulatorTimer::SynchronizedOutput);
     let id = flush_dirty(borrow, key);
-    soma_platform::log_debug!("screen_write_stop_sync: %{} stopped sync mode", id.get());
+    soma_log::log_debug!("screen_write_stop_sync: %{} stopped sync mode", id.get());
 }
 
 /// Commits the shared sync-end phase before any redraw can re-enter the pane.
@@ -52,7 +48,7 @@ fn flush_dirty(borrow: WriterBorrow<'_>, key: PaneKey) -> PaneId {
     if has_dirty {
         let mut writer = ScreenWriter::start_moved(borrow, key);
         let lines = writer.flush_sync_dirty();
-        soma_platform::log_debug!("screen_write_flush_dirty: %{} had {} dirty lines", id.get(), lines);
+        soma_log::log_debug!("screen_write_flush_dirty: %{} had {} dirty lines", id.get(), lines);
         writer.finish();
         borrow
             .screens()
@@ -67,10 +63,7 @@ fn flush_dirty(borrow: WriterBorrow<'_>, key: PaneKey) -> PaneId {
 }
 
 /// Redraws held rows for an expired pane sync deadline, preserving the timer-specific log.
-pub fn screen_write_handle_synchronized_output_due(borrow: WriterBorrow<'_>, key: PaneKey, due: DueDeadline) {
-    if due.owner != DeadlineOwner::Pane(key) || due.kind != DeadlineKind::PaneSynchronizedOutput {
-        return;
-    }
+pub fn screen_write_handle_synchronized_output_due(borrow: WriterBorrow<'_>, key: PaneKey) {
     let Some(syncing) = borrow
         .screens()
         .with_pane(key, |screens| {
@@ -86,12 +79,10 @@ pub fn screen_write_handle_synchronized_output_due(borrow: WriterBorrow<'_>, key
         .pane()
         .expect("pane facts were supplied")
         .id;
-    soma_platform::log_debug!("screen_write_handle_synchronized_output_due: %{} sync timer expired", id.get());
-    let deadlines = borrow.deadlines();
-    deadlines
-        .records()
-        .borrow_mut()
-        .cancel(DeadlineOwner::Pane(key), DeadlineKind::PaneSynchronizedOutput);
+    soma_log::log_debug!("screen_write_handle_synchronized_output_due: %{} sync timer expired", id.get());
+    borrow
+        .timers()
+        .disarm(EmulatorTimerOwner::Pane(key), EmulatorTimer::SynchronizedOutput);
     if syncing {
         flush_dirty(borrow, key);
     }
@@ -99,8 +90,8 @@ pub fn screen_write_handle_synchronized_output_due(borrow: WriterBorrow<'_>, key
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::cell::GRID_DEFAULT_CELL;
-    use soma_kernel::geometry::Point;
+    use soma_cell::cell::GRID_DEFAULT_CELL;
+    use soma_cell::geometry::Point;
 
     use crate::screen::screen::ScreenMode;
 

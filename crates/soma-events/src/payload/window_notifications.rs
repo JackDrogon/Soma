@@ -1,8 +1,8 @@
 use bstr::BString;
+use soma_cell::geometry::Size;
 use soma_emulator::input_notifications::{InputCommandFacts, PaneCommandNotification};
-use soma_kernel::geometry::Size;
-use soma_kernel::model_key::{PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::{PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::resolved_target::ResolvedTarget;
 use soma_mux::alerts::AlertKind;
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::target_navigator::SessionChoice;
@@ -224,9 +224,9 @@ pub fn prepare_spawn_pane_created(
             .winlink(facts.winlink)
             .expect("spawn link must be live");
         let process = processes
+            .processes()
             .get(facts.pane)
-            .expect("created pane process must be live")
-            .process();
+            .expect("created pane process must be live");
         // Formatting stays with the caller's command API, after pins and in this same short borrow.
         let command = stringify_command(process.argv());
         if !command.is_empty() {

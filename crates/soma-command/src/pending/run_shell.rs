@@ -2,23 +2,23 @@ use std::cell::RefCell;
 
 use bstr::BString;
 use soma_client::client_view::ClientView;
-use soma_deadline::deadline_owner::DeadlineOwner;
-use soma_deadline::deadline_state::DeadlineState;
-use soma_kernel::model_key::{ClientKey, ClientPin, RunShellKey};
-use soma_kernel::pane_id::PaneId;
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::model_key::{ClientKey, ClientPin, RunShellKey};
+use soma_id::pane_id::PaneId;
+use soma_id::queue_item::QueueItemId;
+use soma_job::job::JobFlags;
 use soma_mux::session::sessions::Sessions;
-use soma_process::job::JobFlags;
 use soma_queue::prepared_command::PreparedCommand;
 use soma_slots::slot_map::SlotMap;
 
+use super::run_shell_timer::RunShellTimerTable;
 use crate::args::prepared_command_state::release_prepared;
 use crate::command_borrow::CommandBorrow;
 use crate::target::find_state::FindState;
 
-/// Role-owned delayed run-shell requests, kept separate from wait and queue state.
+/// Role-owned delayed run-shell requests and their start timers, kept separate from wait and queue state.
 pub struct RunShellStore {
     registry: RefCell<SlotMap<RunShellKey, RunShellState>>,
+    timers: RunShellTimerTable,
 }
 
 impl RunShellStore {
@@ -26,7 +26,13 @@ impl RunShellStore {
     pub fn new() -> Self {
         Self {
             registry: RefCell::new(SlotMap::new()),
+            timers: RunShellTimerTable::default(),
         }
+    }
+
+    /// The start timers of every registered request.
+    pub fn timers(&self) -> &RunShellTimerTable {
+        &self.timers
     }
 
     /// Runs one short exclusive registry operation; callbacks and removed-owner destruction follow release.
@@ -137,11 +143,10 @@ impl RunShellState {
     }
 
     /// Removes the registered owner, cancelling its deadline and releasing retained targets before Drop.
-    pub fn remove(deadlines: &DeadlineState, command: CommandBorrow<'_>, key: RunShellKey) {
-        deadlines
-            .records()
-            .borrow_mut()
-            .remove_owner(DeadlineOwner::RunShell(key));
+    pub fn remove(command: CommandBorrow<'_>, key: RunShellKey) {
+        command
+            .run_shell_timers()
+            .remove_owner(key);
         let (session, client) = command
             .run_shells()
             .with_registry_mut(|run_shells| {
@@ -181,12 +186,8 @@ impl RunShellState {
 mod tests {
     use std::time::Duration;
 
-    use soma_deadline::deadline_kind::DeadlineKind;
-    use soma_deadline::deadline_owner::InputDeadlineOwner;
-    use soma_deadline::deadline_state::DueDeadline;
-    use tokio::time::Instant;
-
     use super::*;
+    use crate::pending::run_shell_timer::{RunShellDue, RunShellTimer};
 
     mod registration {
         use super::*;
@@ -218,34 +219,19 @@ mod tests {
             let _entered = runtime.enter();
             let core = test_fixtures::test_core();
             let command = core.command_borrow();
-            let mux = core.mux_borrow();
+            let timers = command.run_shell_timers();
             let state = delayed_shell();
             let key = command
                 .run_shells()
                 .with_registry_mut(|run_shells| run_shells.insert(state));
-            let order = mux
-                .deadlines()
-                .new_deadline_order();
-            mux.deadlines()
-                .arm(
-                    DeadlineOwner::RunShell(key),
-                    DeadlineKind::RunShell,
-                    order,
-                    Instant::now() + Duration::from_secs(1),
-                );
-            assert!(
-                mux.deadlines()
-                    .is_armed(DeadlineOwner::RunShell(key), DeadlineKind::RunShell)
-            );
+            timers.arm(key, RunShellTimer::Start, timers.new_order(), timers.now() + Duration::from_secs(1));
+            assert!(timers.is_armed(key, RunShellTimer::Start));
 
             // When
-            RunShellState::remove(mux.deadlines(), command, key);
+            RunShellState::remove(command, key);
 
             // Then
-            assert!(
-                !mux.deadlines()
-                    .is_armed(DeadlineOwner::RunShell(key), DeadlineKind::RunShell)
-            );
+            assert!(!timers.is_armed(key, RunShellTimer::Start));
             assert!(
                 command
                     .run_shells()
@@ -257,9 +243,9 @@ mod tests {
             );
         }
 
-        /// Removing one shell cancels its reset deadline without changing other legal owner/kind pairs.
+        /// Removing one shell cancels its rearmed start timer without touching another shell's.
         #[test]
-        fn removing_a_shell_preserves_other_owners_deadlines() {
+        fn removing_a_shell_preserves_other_shells_timers() {
             use tokio::runtime;
 
             use crate::test_fixtures;
@@ -270,61 +256,49 @@ mod tests {
             let _entered = runtime.enter();
             let core = test_fixtures::test_core();
             let command = core.command_borrow();
-            let mux = core.mux_borrow();
+            let timers = command.run_shell_timers();
             let [key, other] = [delayed_shell(), delayed_shell()].map(|state| {
                 command
                     .run_shells()
                     .with_registry_mut(|run_shells| run_shells.insert(state))
             });
-            let owner = DeadlineOwner::RunShell(key);
-            let at = Instant::now() + Duration::from_secs(1);
-            let order = mux
-                .deadlines()
-                .new_deadline_order();
-            mux.deadlines()
-                .arm(owner, DeadlineKind::RunShell, order, at);
-            mux.deadlines()
-                .arm(owner, DeadlineKind::RunShell, order, at + Duration::from_secs(1));
+            let at = timers.now() + Duration::from_secs(1);
+            let order = timers.new_order();
+            timers.arm(key, RunShellTimer::Start, order, at);
+            timers.arm(key, RunShellTimer::Start, order, at + Duration::from_secs(1));
+            let expected = RunShellDue {
+                owner: other,
+                kind: RunShellTimer::Start,
+                revision: timers.arm(other, RunShellTimer::Start, timers.new_order(), at),
+            };
 
-            let input = DeadlineOwner::Input(InputDeadlineOwner::new(1).unwrap());
-            let peers = [
-                (DeadlineOwner::RunShell(other), DeadlineKind::RunShell),
-                (input, DeadlineKind::InputGround),
-                (input, DeadlineKind::InputRequest),
-            ];
-            let expected = peers.map(|(owner, kind)| DueDeadline {
-                owner,
-                kind,
-                revision: mux
-                    .deadlines()
-                    .arm(
-                        owner,
-                        kind,
-                        mux.deadlines()
-                            .new_deadline_order(),
-                        at,
-                    ),
-            });
+            RunShellState::remove(command, key);
 
-            RunShellState::remove(mux.deadlines(), command, key);
-
-            assert!(
-                !mux.deadlines()
-                    .is_armed(owner, DeadlineKind::RunShell)
+            assert!(!timers.is_armed(key, RunShellTimer::Start));
+            assert!(timers.is_armed(other, RunShellTimer::Start));
+            let records = timers.records();
+            let cutoff = records
+                .borrow()
+                .revision_cutoff();
+            assert_eq!(
+                records
+                    .borrow_mut()
+                    .pop_due(at - Duration::from_millis(1), cutoff),
+                None
             );
-            for (owner, kind) in peers {
-                assert!(
-                    mux.deadlines()
-                        .is_armed(owner, kind)
-                );
-            }
-            let cutoff = core.deadline_revision_cutoff();
-            assert_eq!(core.pop_due(at - Duration::from_millis(1), cutoff), None);
-            for due in expected {
-                assert_eq!(core.pop_due(at, cutoff), Some(due));
-            }
-            assert_eq!(core.pop_due(at + Duration::from_secs(1), cutoff), None);
-            RunShellState::remove(mux.deadlines(), command, other);
+            assert_eq!(
+                records
+                    .borrow_mut()
+                    .pop_due(at + Duration::from_secs(1), cutoff),
+                Some(expected)
+            );
+            assert_eq!(
+                records
+                    .borrow_mut()
+                    .pop_due(at + Duration::from_secs(1), cutoff),
+                None
+            );
+            RunShellState::remove(command, other);
         }
     }
 }

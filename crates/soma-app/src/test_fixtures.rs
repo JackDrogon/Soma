@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync;
 use std::time::Duration;
 
+use soma_cell::geometry::Size;
 use soma_client::client_messages::ClientIdentify;
 use soma_client::lifecycle;
 use soma_command::command_borrow::CommandBorrow;
@@ -17,9 +18,8 @@ use soma_config::options::option_def::OptionDef;
 use soma_config::options::option_store::OptionStore;
 use soma_config::options::schema::OptionScope;
 use soma_config::options::table::OPTIONS_TABLE;
-use soma_kernel::error::{NumberRefusal, Result as KernelResult};
-use soma_kernel::geometry::Size;
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_error::error::{NumberRefusal, Result as KernelResult};
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
 use soma_language::cmd_list::CmdList;
 use soma_language::cmd_parse_flags::CmdParseFlags;
 use soma_mux::layout::layout_arguments::LayoutArguments;
@@ -397,7 +397,7 @@ pub(crate) fn config_scratch_directory(name: &str) -> PathBuf {
 pub(crate) mod parser {
     use std::rc::Rc;
 
-    use soma_kernel::error::Result;
+    use soma_error::error::Result;
 
     use super::{CmdList, CmdParseFlags, CommandBorrow, CommandParseInput, c_string_bytes, parse_config};
 
@@ -420,9 +420,9 @@ pub(crate) mod client_tty {
     use std::os::unix::net::UnixStream;
 
     use bstr::BString;
+    use soma_cell::geometry::Size;
     use soma_handlers::table;
-    use soma_kernel::geometry::Size;
-    use soma_kernel::model_key::ClientKey;
+    use soma_id::model_key::ClientKey;
     use soma_runtime::io_resources::io_resources::UnregisteredResource;
     use soma_server::event_dispatch;
     use soma_server::event_dispatch::SinkExecutor;
@@ -548,7 +548,7 @@ pub(crate) mod client_tty {
 /// Root-bound control fixtures: a registered client (with its ui view) whose replies queue, and reading them back.
 pub(crate) mod control {
     use soma_control::control_clients::ControlClients;
-    use soma_kernel::model_key::ClientKey;
+    use soma_id::model_key::ClientKey;
 
     use crate::core::CoreState;
     use crate::test_fixtures::clients::register_test_client;
@@ -566,8 +566,8 @@ pub(crate) mod control {
 /// Root-bound client fixtures: registering a client with its ui view, a registered session, and the client view's
 /// appearance and status deadlines.
 pub(crate) mod clients {
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::model_key::{ClientKey, SessionKey};
+    use soma_client::client_flags::ClientFlags;
+    use soma_id::model_key::{ClientKey, SessionKey};
 
     use super::{
         ClientIdentify, Handle, IoState, OptionScope, OptionStore, Runtime, SessionInit, UnixStream,
@@ -655,11 +655,9 @@ mod tests {
         /// Releasing the last session owner removes its deadline and storage.
         #[test]
         fn dropping_a_registered_session_releases_its_deadline_and_storage() {
-            use soma_deadline::deadline_kind::DeadlineKind;
-            use soma_deadline::deadline_owner::DeadlineOwner;
+            use soma_mux::mux_timer::{MuxTimer, MuxTimerOwner};
             use soma_runtime::runtime_startup;
             use soma_server::{session_lifecycle, session_links};
-            use tokio::time::Instant;
 
             use crate::core::test_support;
             use crate::test_fixtures;
@@ -678,28 +676,17 @@ mod tests {
                     .unwrap()
                     .set_current_key(Some(link))
             });
-            let deadlines = mux.deadlines();
-            deadlines.arm(
-                DeadlineOwner::Session(key),
-                DeadlineKind::SessionLock,
-                deadlines.new_deadline_order(),
-                Instant::now(),
-            );
-            assert!(
-                deadlines.is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock),
-                "session lock was not armed"
-            );
+            let timers = mux.timers();
+            let owner = MuxTimerOwner::Session(key);
+            timers.arm(owner, MuxTimer::SessionLock, timers.new_order(), timers.now());
+            assert!(timers.is_armed(owner, MuxTimer::SessionLock), "session lock was not armed");
 
             // When
             session_links::destroy(core.server_borrow(), key, false, "test owner");
             session_lifecycle::reclaim_session(core.server_borrow(), key);
 
             // Then
-            assert!(
-                !mux.deadlines()
-                    .is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock),
-                "lock survived drop"
-            );
+            assert!(!timers.is_armed(owner, MuxTimer::SessionLock), "lock survived drop");
             mux.with_registry(|registry| {
                 assert!(
                     registry

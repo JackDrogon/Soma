@@ -18,6 +18,7 @@ pub mod client;
 pub mod client_appearance;
 /// Composition-root borrowing of client stores and lower-layer services.
 pub mod client_borrow;
+pub mod client_flags;
 /// Client key-table references, activity timestamps and recent binding state.
 pub mod client_keys;
 /// Decoded identification updates and terminal installation for client connections.
@@ -28,6 +29,7 @@ pub mod client_registry;
 /// Client storage with ordered joint borrowing of model and client registries.
 pub mod client_state;
 pub mod client_targets;
+pub mod client_timer;
 /// Terminal event routing by client identity without retaining registry borrows.
 pub mod client_tty_events;
 /// Short-lived client access for execution, queue admission and lifecycle updates.

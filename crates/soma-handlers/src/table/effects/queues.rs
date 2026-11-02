@@ -6,9 +6,9 @@ use soma_command::queue::executor::Executor;
 use soma_command::queue::queues::CommandQueues;
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
-use soma_kernel::key::key::Key;
-use soma_kernel::key_event::KeyEvent;
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::queue_item::QueueFlow;
+use soma_key::key::Key;
+use soma_key::key_event::KeyEvent;
 use soma_language::cmd_list::CmdList;
 use soma_language::command_id::CommandId;
 use soma_queue::queue_item_batch::cmdq_get_command;
@@ -68,11 +68,11 @@ static EXECUTOR: Executor = Executor::new(
 fn queued_selection_uses_the_saved_synthetic_event_not_the_triggering_input() {
     use std::cell;
 
+    use soma_cell::border::BoxLines;
+    use soma_cell::geometry::Point;
     use soma_command::queue::queues::cmdq_next;
     use soma_command::wait::wait_channels::WaitChannels;
-    use soma_kernel::border::BoxLines;
-    use soma_kernel::geometry::Point;
-    use soma_kernel::mouse::{MouseEvent, mouse_button};
+    use soma_key::mouse::{MouseEvent, mouse_button};
     use soma_server::window_menu::{close_menu as menu_close, display_menu as menu_display};
     use soma_test_harness::local_runtime::run_local as run_role;
     use soma_ui::overlay::menu::{
@@ -347,15 +347,15 @@ mod explicit_run {
 mod queue_witnesses {
     use std::rc::Rc;
 
+    use soma_client::client_flags::ClientFlags;
     use soma_command::queue::queues::{CommandQueues, cmdq_next};
     use soma_config::options::option_owner::OptionOwner;
     use soma_events::event_registry::SinkKind;
     use soma_events::events::Events;
     use soma_events::payload::notification::Notification;
     use soma_events::payload::notification_data::NotificationData;
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::model_key;
-    use soma_kernel::queue_item::QueueItemId;
+    use soma_id::model_key;
+    use soma_id::queue_item::QueueItemId;
     use soma_queue::queue_owner::QueueOwner;
     use soma_queue::queue_state::QueueState;
     use soma_server::event_dispatch::{self, SinkExecutor};
@@ -549,8 +549,8 @@ mod queue_witnesses {
             use soma_config::options::option_owner::OptionOwner;
             use soma_control::control_clients::ControlClients;
             use soma_events::events::Events;
-            use soma_kernel::model_key::ClientKey;
-            use soma_kernel::target::ResolvedTarget;
+            use soma_id::model_key::ClientKey;
+            use soma_id::resolved_target::ResolvedTarget;
             use soma_test_harness::local_runtime::run_local as run_role;
 
             use super::{CommandFixture, Notification, NotificationData, control_target};
@@ -783,7 +783,7 @@ mod queue_witnesses {
     fn completion_hooks_precede_guards_and_failed_group_pruning() {
         use soma_command::queue::executor::Executor;
         use soma_control::control_clients::ControlClients;
-        use soma_kernel::queue_item::QueueFlow;
+        use soma_id::queue_item::QueueFlow;
         use soma_language::command_id::CommandId;
         use soma_queue::queue_item::QueueItemKind;
 

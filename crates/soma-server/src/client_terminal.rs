@@ -7,21 +7,19 @@ use rustix::termios;
 use rustix::termios::{
     InputModes, LocalModes, OptionalActions, OutputModes, QueueSelector, SpecialCodeIndex, tcflush,
 };
+use soma_cell::geometry::{Point, Rect, Size};
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_view::ClientView;
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_state::DueDeadline;
 use soma_emulator::screen::screen::{Screen, ScreenMode};
 use soma_emulator::screen_output::ScreenAppearance;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::{ClientError, Result};
-use soma_kernel::geometry::{Point, Rect, Size};
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
+use soma_error::error::{ClientError, Result};
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
+use soma_log::log_bytes::LogBytes;
+use soma_log::logger::log_get_level;
 use soma_mux::window::appearance::ScrollbarPosition;
 use soma_mux::window::visible::{window_position_is_visible, window_visible_ranges};
 use soma_platform::defaults;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log::logger::log_get_level;
 use soma_platform::termios::apply_termios;
 use soma_runtime::io_resources::io_resources::IoResources;
 use soma_tty::client_tty::tty::TtyFlags;
@@ -31,6 +29,7 @@ use soma_tty::client_tty::tty_driver;
 use soma_tty::driver::terminal_modes::terminal_size;
 use soma_tty::keys::key_trie::KeyTrie;
 use soma_tty::term::{TermCaps, TermDiscoveryInput, entries_for_terminal, tty_term_create};
+use soma_tty::tty_timer::{TtyDue, TtyTimer};
 use soma_ui::pane::pane_ui::PaneUi;
 use soma_ui::status::view::StatusView;
 
@@ -50,7 +49,7 @@ pub(crate) fn create_term(
             .globals()
             .global_options()
             .borrow();
-        (options.array_items(b"terminal-features"), options.array_items(b"terminal-overrides"))
+        (options.array_values(b"terminal-features"), options.array_values(b"terminal-overrides"))
     };
     clients.with_clients_mut(|records| {
         let client = records
@@ -165,7 +164,7 @@ pub(crate) fn open_terminal(server: ServerBorrow<'_>, key: ClientKey) -> Result<
     let user_keys = globals
         .global_options()
         .borrow()
-        .array_items(b"user-keys");
+        .array_indexed_values(b"user-keys");
     let keys = KeyTrie::for_terminal(formats.characters(), user_keys, &term);
     let previous = clients.with_clients_mut(|clients| {
         let client = clients
@@ -194,23 +193,23 @@ pub(crate) fn open_terminal(server: ServerBorrow<'_>, key: ClientKey) -> Result<
 /// Dispatches a TTY-owned deadline, releasing registry borrows before key decoding or output.
 /// Query expiry clears only its own wait flags; key expiry is driven by the server input use case.
 /// Includes the timer callbacks from `tty.c`.
-pub fn handle_deadline(server: ServerBorrow<'_>, key: ClientKey, due: DueDeadline) {
+pub fn handle_deadline(server: ServerBorrow<'_>, key: ClientKey, due: TtyDue) {
     let clients = server.clients();
     match due.kind {
-        DeadlineKind::TtyStart => start_timer_expired(server, key),
-        DeadlineKind::TtyClipboard => {
+        TtyTimer::Start => start_timer_expired(server, key),
+        TtyTimer::Clipboard => {
             ClientView::new(clients, key).update(|client| {
                 client
                     .tty_mut()
                     .remove_flags(TtyFlags::OSC52_QUERY);
             });
         }
-        DeadlineKind::TtyBlock => {
+        TtyTimer::Block => {
             clients
                 .output()
                 .send(key, TtyOutputCommand::BlockExpired);
         }
-        _ => unreachable!("non-TTY deadline dispatched to TTY owner"),
+        TtyTimer::Key => unreachable!("key expiry is driven by terminal input decoding"),
     }
 }
 
@@ -220,7 +219,7 @@ pub(crate) fn start_timer_expired(server: ServerBorrow<'_>, key: ClientKey) {
     let client = ClientView::new(server.clients(), key);
     // Step 1: sample device replies before applying fallback feature output.
     let needs_features = client.read(|client| {
-        soma_platform::log_debug!("{}: start timer fired", LogBytes::new(client.name()));
+        soma_log::log_debug!("{}: start timer fired", LogBytes::new(client.name()));
         !client
             .tty()
             .flags()
@@ -242,7 +241,6 @@ pub(crate) fn start_timer_expired(server: ServerBorrow<'_>, key: ClientKey) {
 /// are tolerated, and output dispatch occurs outside the descriptor and registry borrows.
 pub(crate) fn start(server: ServerBorrow<'_>, key: ClientKey, resources: &IoResources) {
     let clients = server.clients();
-    let mux = server.mux();
     let formats = server.formats();
     let client = ClientView::new(clients, key);
     // Step 1: require saved settings, then apply raw mode under only the descriptor borrow.
@@ -313,7 +311,7 @@ pub(crate) fn start(server: ServerBorrow<'_>, key: ClientKey, resources: &IoReso
     client.update(|client| {
         client
             .tty_mut()
-            .arm_deadline(mux.deadlines(), DeadlineKind::TtyStart, TTY_QUERY_TIMEOUT);
+            .arm_deadline(clients.tty_timers(), TtyTimer::Start, TTY_QUERY_TIMEOUT);
     });
 }
 
@@ -413,7 +411,7 @@ pub(crate) fn update_features(server: ServerBorrow<'_>, key: ClientKey) {
     let override_entries = globals
         .global_options()
         .borrow()
-        .array_items(b"terminal-overrides");
+        .array_values(b"terminal-overrides");
     let overrides = entries_for_terminal(override_entries, &name);
     // Step 2: apply features and any resulting overrides within one client borrow.
     client.update(|client| {
@@ -455,23 +453,24 @@ pub(crate) fn update_features(server: ServerBorrow<'_>, key: ClientKey) {
 /// Port of `tty_stop_tty()`; restoration is deferred until the driver retires active transport.
 pub(crate) fn stop(server: ServerBorrow<'_>, key: ClientKey) {
     let clients = server.clients();
-    let mux = server.mux();
     let formats = server.formats();
     let clear_on_attach = formats
         .options(OptionOwner::Global)
         .number(b"clear-on-attach")
         != 0;
     ClientView::new(clients, key).update(|client| {
-        let flags = client.flags();
+        let utf8 = client
+            .flags()
+            .contains(ClientFlags::UTF8);
         client
             .tty_mut()
             .stop(
-                mux.deadlines(),
+                clients.tty_timers(),
                 clients
                     .tty()
                     .tparm_variables(),
                 clear_on_attach,
-                flags,
+                utf8,
             );
     });
 }
@@ -485,12 +484,12 @@ pub(crate) fn close(server: ServerBorrow<'_>, key: ClientKey) {
 /// Retires deadlines before requesting closure without a peer notification.
 /// Port of `tty_free()`; the driver completes restoration and resource release later.
 pub(crate) fn free(server: ServerBorrow<'_>, key: ClientKey) {
-    let mux = server.mux();
+    let clients = server.clients();
     // Step 1: remove the current epoch's deadlines before recording closure.
-    ClientView::new(server.clients(), key).read(|client| {
+    ClientView::new(clients, key).read(|client| {
         client
             .tty()
-            .retire_deadlines(mux.deadlines())
+            .retire_deadlines(clients.tty_timers())
     });
     // Step 2: request close without the normal peer notification.
     request_close(server, key, false);
@@ -500,23 +499,24 @@ pub(crate) fn free(server: ServerBorrow<'_>, key: ClientKey) {
 /// A prior suspend restore plan is retained; `notify_peer` controls the eventual exit message.
 fn request_close(server: ServerBorrow<'_>, key: ClientKey, notify_peer: bool) {
     let clients = server.clients();
-    let mux = server.mux();
     let formats = server.formats();
     let clear_on_attach = formats
         .options(OptionOwner::Global)
         .number(b"clear-on-attach")
         != 0;
     ClientView::new(clients, key).update(|client| {
-        let flags = client.flags();
+        let utf8 = client
+            .flags()
+            .contains(ClientFlags::UTF8);
         client
             .tty_mut()
             .request_close(
-                mux.deadlines(),
+                clients.tty_timers(),
                 clients
                     .tty()
                     .tparm_variables(),
                 clear_on_attach,
-                flags,
+                utf8,
                 notify_peer,
             );
     });
@@ -535,7 +535,6 @@ pub(crate) fn send_requests(server: ServerBorrow<'_>, key: ClientKey) {
 /// Port of `tty_repeat_requests()`; a rejected repeat leaves the deadline unchanged.
 pub(crate) fn repeat_requests(server: ServerBorrow<'_>, key: ClientKey, force: bool) {
     let clients = server.clients();
-    let mux = server.mux();
     // Step 1: output decides whether the repeat is accepted.
     let repeated = clients
         .output()
@@ -545,7 +544,7 @@ pub(crate) fn repeat_requests(server: ServerBorrow<'_>, key: ClientKey, force: b
         ClientView::new(clients, key).update(|client| {
             client
                 .tty_mut()
-                .arm_deadline(mux.deadlines(), DeadlineKind::TtyStart, TTY_QUERY_TIMEOUT);
+                .arm_deadline(clients.tty_timers(), TtyTimer::Start, TTY_QUERY_TIMEOUT);
         });
     }
 }
@@ -554,7 +553,6 @@ pub(crate) fn repeat_requests(server: ServerBorrow<'_>, key: ClientKey, force: b
 /// Port of `tty_clipboard_query()`; unstarted or already-waiting terminals are unchanged.
 pub fn clipboard_query(server: ServerBorrow<'_>, key: ClientKey) {
     let clients = server.clients();
-    let mux = server.mux();
     // Step 1: output rejects unstarted terminals and duplicate queries.
     let queried = clients
         .output()
@@ -564,7 +562,7 @@ pub fn clipboard_query(server: ServerBorrow<'_>, key: ClientKey) {
         ClientView::new(clients, key).update(|client| {
             client
                 .tty_mut()
-                .arm_deadline(mux.deadlines(), DeadlineKind::TtyClipboard, TTY_QUERY_TIMEOUT);
+                .arm_deadline(clients.tty_timers(), TtyTimer::Clipboard, TTY_QUERY_TIMEOUT);
         });
     }
 }
@@ -954,7 +952,7 @@ impl ResetState {
             .screen
             .mode;
         if let Some(name) = &self.name {
-            soma_platform::log_debug!("server_client_reset_state: client {} mode {mode}", LogBytes::new(name));
+            soma_log::log_debug!("server_client_reset_state: client {} mode {mode}", LogBytes::new(name));
         }
         // Step 1: resolve cursor, synchronization and mouse rules outside capture borrows.
         let (cursor, pane_mode, prompt_active) = self.cursor_modes(server, client_key, &mut mode);
@@ -993,7 +991,7 @@ impl ResetState {
             .send(client_key, TtyOutputCommand::MarginOff);
         if !pane_mode.contains(ScreenMode::SYNC) {
             let (x, y) = (cursor.x, cursor.y);
-            soma_platform::log_debug!("server_client_reset_state: cursor to {x},{y}");
+            soma_log::log_debug!("server_client_reset_state: cursor to {x},{y}");
             clients
                 .output()
                 .send(client_key, TtyOutputCommand::Cursor(x, y));
@@ -1062,13 +1060,13 @@ pub mod test_hooks {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::error::{ClientError, Code};
+    use soma_error::error::{ClientError, Code};
 
     use crate::test_fixtures as S;
 
     mod opening {
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::error::Message;
+        use soma_client::client_flags::ClientFlags;
+        use soma_error::error::Message;
 
         use crate::test_fixtures as S;
 
@@ -1104,7 +1102,7 @@ mod tests {
 
     #[test]
     fn terminal_required() {
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
         let fixture = S::ServerFixture::new();
         let key = fixture
             .ui()
@@ -1119,7 +1117,7 @@ mod tests {
     /// Given the server's controlling terminal, when opened, then rejection precedes terminal flags.
     #[test]
     fn server_terminal_refused() {
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
         let fixture = S::ServerFixture::new();
         let key = fixture
             .ui()
@@ -1134,7 +1132,7 @@ mod tests {
     mod retirement {
         use bstr::BString;
         use soma_config::options::option_def::OptionDef;
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
         use soma_tty::features::tty_get_features;
 
         use crate::client_terminal::create_term;
@@ -1308,10 +1306,10 @@ mod tests {
             use std::{ascii, env, fs};
 
             use soma_client::client::Client;
+            use soma_client::client_flags::ClientFlags;
             use soma_client::client_messages::ClientIdentify;
-            use soma_config::options::value::array_key::ArrayKey;
-            use soma_kernel::error::Message;
-            use soma_kernel::model_key::ClientKey;
+            use soma_error::error::Message;
+            use soma_id::model_key::ClientKey;
             use soma_runtime::runtime_startup;
             use soma_terminfo::tparm::{self, Param};
             use soma_tty::features::{
@@ -1681,7 +1679,11 @@ mod tests {
                         out,
                         " {}={}",
                         name,
-                        i32::from(tty_feature_present(term, client_flags, name.as_bytes()))
+                        i32::from(tty_feature_present(
+                            term,
+                            client_flags.contains(ClientFlags::UTF8),
+                            name.as_bytes()
+                        ))
                     );
                 }
                 let _ = writeln!(out);
@@ -1729,10 +1731,7 @@ mod tests {
                             name: b"feature-update",
                             capabilities: &[],
                             colorterm: None,
-                            configured_features: vec![(
-                                ArrayKey::Index(0),
-                                BString::from(b"*:sync:title@:utf8"),
-                            )],
+                            configured_features: vec![BString::from(b"*:sync:title@:utf8")],
                             overrides: Vec::new(),
                         },
                     );
@@ -1754,7 +1753,7 @@ mod tests {
                     let override_entries = globals
                         .global_options()
                         .borrow()
-                        .array_items(b"terminal-overrides");
+                        .array_values(b"terminal-overrides");
                     let tty = server
                         .clients()
                         .tty();
@@ -1792,8 +1791,8 @@ mod tests {
                         let server = fixture.borrow();
                         let keys = TtyKeys::new(
                             server
-                                .mux()
-                                .deadlines(),
+                                .clients()
+                                .tty_timers(),
                             server
                                 .mux()
                                 .widths(),
@@ -1995,11 +1994,8 @@ mod tests {
     }
 
     mod tty_deadlines {
-        use soma_deadline::deadline_kind::DeadlineKind;
-        use soma_deadline::deadline_state::DueDeadline;
-        use soma_runtime::deadlines::DeadlineDispatchOrder;
         use soma_tty::client_tty::tty::TtyFlags;
-        use tokio::time::Instant;
+        use soma_tty::tty_timer::{TtyDue, TtyTimer};
 
         use crate::client_terminal;
         use crate::test_fixtures::client_tty::Fixture;
@@ -2019,21 +2015,15 @@ mod tests {
                     tty.insert_flags(TtyFlags::OSC52_QUERY | TtyFlags::WINSIZE_QUERY)
                 });
                 let owner = fixture.owner();
-                let mux = fixture
+                let clients = fixture
                     .fixture()
                     .borrow()
-                    .mux();
-                let revision = mux
-                    .deadlines()
-                    .arm(
-                        owner,
-                        DeadlineKind::TtyClipboard,
-                        DeadlineDispatchOrder::new(99).unwrap(),
-                        Instant::now(),
-                    );
-                let due = DueDeadline {
+                    .clients();
+                let timers = clients.tty_timers();
+                let revision = timers.arm(owner, TtyTimer::Clipboard, timers.new_order(), timers.now());
+                let due = TtyDue {
                     owner,
-                    kind: DeadlineKind::TtyClipboard,
+                    kind: TtyTimer::Clipboard,
                     revision,
                 };
                 // When
@@ -2055,8 +2045,8 @@ mod tests {
     mod reset_state {
         #[test]
         fn base_sync_does_not_defer_copy_mode_cursor() {
+            use soma_cell::geometry::Point;
             use soma_emulator::screen::screen::{Screen, ScreenMode};
-            use soma_kernel::geometry::Point;
             use soma_runtime::runtime_startup;
             use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
             use soma_ui::mode::copy::copy_mode_state::CopyModeState;
@@ -2315,7 +2305,7 @@ mod tests {
     #[test]
     fn tty_fixture_term_matches_the_server_created_term() {
         use bstr::BString;
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
         use soma_mux::mux_borrow::MuxBorrow;
         use soma_tty::client_terminal::ClientTerminal;
         use soma_tty::term::TtyCode;
@@ -2390,8 +2380,8 @@ mod tests {
                     name,
                     capabilities: &capabilities,
                     colorterm: None,
-                    configured_features: options.array_items(b"terminal-features"),
-                    overrides: options.array_items(b"terminal-overrides"),
+                    configured_features: options.array_values(b"terminal-features"),
+                    overrides: options.array_values(b"terminal-overrides"),
                 },
             )
             .term;
@@ -2427,7 +2417,7 @@ mod tests {
     #[test]
     fn failed_open_releases_new_and_old_registrations_before_close_completes() {
         use soma_client::client_view::ClientView;
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
         use soma_runtime::runtime_startup;
 
         let runtime = runtime_startup::build_current_thread().unwrap();
@@ -2558,8 +2548,8 @@ mod tests {
     }
 
     mod queries {
-        use soma_deadline::deadline_owner::DeadlineOwner;
         use soma_platform::pty;
+        use soma_tty::tty_timer::TtyTimerOwner;
 
         use super::*;
 
@@ -2612,7 +2602,7 @@ mod tests {
         }
 
         /// Reads the registered terminal's deadline owner, which exists once the fixture registered its resource.
-        fn owner(fixture: &Fixture) -> DeadlineOwner {
+        fn owner(fixture: &Fixture) -> TtyTimerOwner {
             read(fixture, |tty| {
                 tty.native()
                     .deadline_owner()
@@ -2852,13 +2842,14 @@ mod tests {
             // Then
             let bytes = output_bytes(&fixture);
             assert_eq!(bytes, COLOUR_QUERIES, "forced repeat");
-            let mux = fixture
+            let clients = fixture
                 .fixture()
                 .borrow()
-                .mux();
+                .clients();
             assert!(
-                mux.deadlines()
-                    .is_armed(owner(&fixture), DeadlineKind::TtyStart),
+                clients
+                    .tty_timers()
+                    .is_armed(owner(&fixture), TtyTimer::Start),
                 "start deadline"
             );
         }
@@ -2893,13 +2884,14 @@ mod tests {
                     .contains(TtyFlags::OSC52_QUERY)),
                 "clipboard pending"
             );
-            let mux = fixture
+            let clients = fixture
                 .fixture()
                 .borrow()
-                .mux();
+                .clients();
             assert!(
-                mux.deadlines()
-                    .is_armed(owner(&fixture), DeadlineKind::TtyClipboard),
+                clients
+                    .tty_timers()
+                    .is_armed(owner(&fixture), TtyTimer::Clipboard),
                 "clipboard deadline"
             );
         }
@@ -2909,10 +2901,10 @@ mod tests {
         use std::fs::{File, OpenOptions};
         use std::io::{Read, Seek, SeekFrom};
 
+        use soma_client::client_flags::ClientFlags;
         use soma_client::client_messages::ClientIdentify;
         use soma_control::control_clients::ControlClients;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::model_key::{ClientKey, SessionKey};
+        use soma_id::model_key::{ClientKey, SessionKey};
         use soma_runtime::witness::descriptor::Descriptor;
         use soma_test_harness::child_run;
 

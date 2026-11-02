@@ -13,12 +13,12 @@ use std::simd::u8x64;
 use bstr::BString;
 use rustix::process;
 use smallvec::SmallVec;
-use soma_kernel::environment::environment::Environment;
-use soma_kernel::error::CommandError;
+use soma_environ::environment::Environment;
+use soma_error::error::CommandError;
 use soma_language::arg_string::ArgString;
 use soma_language::arg_value::ArgValue;
+use soma_log::log_bytes::LogBytes;
 use soma_platform::account;
-use soma_platform::log::log_bytes::LogBytes;
 use soma_text::c_string::c_string_bytes;
 use soma_text::utf8::utf8_char::Utf8Char;
 
@@ -661,12 +661,12 @@ impl<'a, S: CharacterSource> Lexer<'a, S> {
         let assignment = equals < cut && is_assignment_name(&word[..equals]);
         let word = append_word(words, bytes, cut);
         match delimiter {
-            Some(b' ' | b'\t') => soma_platform::log_debug!("yylex_token: end at WS"),
-            Some(b'\n') => soma_platform::log_debug!("yylex_token: end at EOL"),
-            Some(byte) => soma_platform::log_debug!("yylex_token: end at {}", LogBytes::new(&[byte])),
-            None => soma_platform::log_debug!("yylex_token: end at EOF"),
+            Some(b' ' | b'\t') => soma_log::log_debug!("yylex_token: end at WS"),
+            Some(b'\n') => soma_log::log_debug!("yylex_token: end at EOL"),
+            Some(byte) => soma_log::log_debug!("yylex_token: end at {}", LogBytes::new(&[byte])),
+            None => soma_log::log_debug!("yylex_token: end at EOF"),
         }
-        soma_platform::log_debug!("yylex_token: {}", LogBytes::new(word));
+        soma_log::log_debug!("yylex_token: {}", LogBytes::new(word));
         self.source
             .consume(length);
         Some(Ok(if assignment { Token::Assignment } else { Token::Word }))
@@ -721,7 +721,7 @@ impl<'a, S: CharacterSource> Lexer<'a, S> {
         self.source
             .push_back(character);
         let word = c_string_bytes(&self.scratch);
-        soma_platform::log_debug!("yylex_get_word: {}", LogBytes::new(word));
+        soma_log::log_debug!("yylex_get_word: {}", LogBytes::new(word));
 
         // Step 2: Classify its NUL-cut bytes, keeping the keyword's format context.
         let is_number = word
@@ -782,7 +782,7 @@ impl<'a, S: CharacterSource> Lexer<'a, S> {
         }
         // Step 2: Copy the C-string payload into its pending slot.
         let format = append_word(words, &self.scratch, c_string_bytes(&self.scratch).len());
-        soma_platform::log_debug!("yylex_format: {}", LogBytes::new(format));
+        soma_log::log_debug!("yylex_format: {}", LogBytes::new(format));
         Ok(Token::Format)
     }
 
@@ -803,7 +803,7 @@ impl<'a, S: CharacterSource> Lexer<'a, S> {
         let (mut character, mut last) = self.start_word(first, plain_prefix);
         loop {
             let Some(mut byte) = character else {
-                soma_platform::log_debug!("yylex_token: end at EOF");
+                soma_log::log_debug!("yylex_token: end at EOF");
                 break;
             };
             if state == QuoteState::None && byte == b'\r' {
@@ -812,17 +812,17 @@ impl<'a, S: CharacterSource> Lexer<'a, S> {
             }
             if byte == b'\n' {
                 if state == QuoteState::None {
-                    soma_platform::log_debug!("yylex_token: end at EOL");
+                    soma_log::log_debug!("yylex_token: end at EOL");
                     break;
                 }
                 self.line += 1;
             }
             if state == QuoteState::None && matches!(byte, b' ' | b'\t') {
-                soma_platform::log_debug!("yylex_token: end at WS");
+                soma_log::log_debug!("yylex_token: end at WS");
                 break;
             }
             if state == QuoteState::None && matches!(byte, b';' | b'}') {
-                soma_platform::log_debug!("yylex_token: end at {}", LogBytes::new(&[byte]));
+                soma_log::log_debug!("yylex_token: end at {}", LogBytes::new(&[byte]));
                 break;
             }
             if byte == b'\n' {
@@ -911,7 +911,7 @@ impl<'a, S: CharacterSource> Lexer<'a, S> {
         let bytes = c_string_bytes(&self.scratch);
         let token = Token::word(bytes);
         let word = append_word(words, &self.scratch, bytes.len());
-        soma_platform::log_debug!("yylex_token: {}", LogBytes::new(word));
+        soma_log::log_debug!("yylex_token: {}", LogBytes::new(word));
         token
     }
 
@@ -1052,11 +1052,7 @@ impl<'a, S: CharacterSource> Lexer<'a, S> {
             name.push(byte);
         }
         if let Some(value) = self.global_variable(&name) {
-            soma_platform::log_debug!(
-                "yylex_token_variable: {} -> {}",
-                LogBytes::new(&name),
-                LogBytes::new(&value)
-            );
+            soma_log::log_debug!("yylex_token_variable: {} -> {}", LogBytes::new(&name), LogBytes::new(&value));
             self.scratch
                 .extend_from_slice(&value);
         }
@@ -1095,7 +1091,7 @@ impl<'a, S: CharacterSource> Lexer<'a, S> {
                 home.ok_or(Rejected(None))?
             }
         };
-        soma_platform::log_debug!("yylex_token_tilde: ~{} -> {}", LogBytes::new(&name), LogBytes::new(&home));
+        soma_log::log_debug!("yylex_token_tilde: ~{} -> {}", LogBytes::new(&name), LogBytes::new(&home));
         self.scratch
             .extend_from_slice(&home);
         Ok(())
@@ -1166,7 +1162,7 @@ fn append_word<'a>(words: &'a mut Vec<ParseArgument>, bytes: &[u8], length: usiz
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::error::{Error, Message};
+    use soma_error::error::{Error, Message};
 
     use super::*;
 

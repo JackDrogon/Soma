@@ -1,5 +1,7 @@
 use bstr::BString;
+use soma_client::client_flags::ClientFlags;
 use soma_client::client_state::ClientState;
+use soma_error::error::bytes::ByteWriter;
 use soma_events::event_registry::SinkKind;
 use soma_events::monitor::monitor_ref::MonitorRef;
 use soma_events::monitor::subscription::{MonitorNotifyFlags, MonitorSubscription};
@@ -7,14 +9,12 @@ use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::error::bytes::ByteWriter;
-use soma_kernel::model_key::{ClientKey, PaneKey};
-use soma_kernel::mux_id::{SessionId, WindowId};
-use soma_kernel::pane_buffer_offset::PaneBufferOffset;
-use soma_kernel::pane_id::PaneId;
+use soma_id::model_key::{ClientKey, PaneKey};
+use soma_id::mux_id::{SessionId, WindowId};
+use soma_id::pane_id::PaneId;
 use soma_mux::mux_state::MuxState;
-use soma_process::process_state::ProcessState;
+use soma_pane_io::pane_buffer_offset::PaneBufferOffset;
+use soma_pane_io::pane_streams::PaneStreamState;
 use soma_resource_probe::recorder::{ControlDecisionReason, imp};
 #[cfg(soma_internal_resource_probe)]
 use soma_runtime::census::resource_census::OwnerFamily;
@@ -24,7 +24,7 @@ use soma_runtime::census::resource_census::ResourceCensus;
 use super::control_borrow::ControlBorrow;
 use super::control_guard::ControlGuard;
 use super::control_output_queue::{
-    CONTROL_BUFFER_LOW, ControlOutputQueue, borrow_clients, borrow_models_and_clients, borrow_pane_process,
+    CONTROL_BUFFER_LOW, ControlOutputQueue, borrow_clients, borrow_models_and_clients, borrow_pane_streams,
 };
 use super::control_replies::ControlReplies;
 use super::control_state::{ControlPaneFlags, ControlState};
@@ -221,7 +221,7 @@ impl<'a> ControlCtx<'a> {
                 core.mux()
                     .mux(),
                 core.mux()
-                    .process(),
+                    .streams(),
                 client,
             ),
             panes: ControlPaneOutput::new(
@@ -231,7 +231,7 @@ impl<'a> ControlCtx<'a> {
                 core.mux()
                     .mux(),
                 core.mux()
-                    .process(),
+                    .streams(),
                 client,
             ),
             replies: ControlReplies::new(
@@ -359,7 +359,7 @@ struct ControlPaneOutput<'a> {
     clients: &'a ClientState,
     store: &'a ControlStore,
     mux: &'a MuxState,
-    process: &'a ProcessState,
+    streams: &'a PaneStreamState,
     client: ClientKey,
 }
 
@@ -369,14 +369,14 @@ impl<'a> ControlPaneOutput<'a> {
         clients: &'a ClientState,
         store: &'a ControlStore,
         mux: &'a MuxState,
-        process: &'a ProcessState,
+        streams: &'a PaneStreamState,
         client: ClientKey,
     ) -> Self {
         Self {
             clients,
             store,
             mux,
-            process,
+            streams,
             client,
         }
     }
@@ -399,14 +399,10 @@ impl<'a> ControlPaneOutput<'a> {
         let pane = models.pane(pane)?;
         let pane_id = pane.id();
         let offset = {
-            let processes = borrow_pane_process(self.process);
-            processes
+            let streams = borrow_pane_streams(self.streams);
+            streams
                 .get(pane.model_key())
-                .map(|record| {
-                    *record
-                        .io()
-                        .output_offset()
-                })
+                .map(|io| *io.output_offset())
         }
         .unwrap_or(PaneBufferOffset::new(0));
         clients.client_mut(self.client)?;
@@ -1174,7 +1170,7 @@ fn expand_layout_change(core: ControlBorrow<'_>, client: ClientKey, window: Wind
 #[cfg(test)]
 mod tests {
     mod control_notification {
-        use soma_kernel::error::bytes::build_bytes;
+        use soma_error::error::bytes::build_bytes;
 
         use super::super::{ControlNotification, PaneId, SessionId, WindowId, WindowScope};
 
@@ -1359,7 +1355,7 @@ mod tests {
                         .borrow()
                         .store(),
                     mux.mux(),
-                    mux.process(),
+                    mux.streams(),
                     client,
                 );
                 output.pause_pane(key);
@@ -1398,12 +1394,11 @@ mod tests {
         use bstr::BString;
         use soma_config::options::option_store::OptionStore;
         use soma_config::options::schema::OptionScope;
-        use soma_deadline::deadline_kind::DeadlineKind;
-        use soma_deadline::deadline_owner::DeadlineOwner;
         use soma_events::monitor::monitor_ref::MonitorRef;
         use soma_events::monitor::monitor_set::monitor_create_client;
+        use soma_events::monitor::monitor_timer::MonitorTimer;
         use soma_events::monitor::subscription::{MonitorNotifyFlags, MonitorTargetKind};
-        use soma_kernel::model_key::{ClientKey, SessionKey};
+        use soma_id::model_key::{ClientKey, SessionKey};
         use soma_mux::session::sessions::{SessionInit, Sessions};
 
         use super::super::MonitorSubscription;
@@ -1427,7 +1422,7 @@ mod tests {
                 fixture
                     .borrow()
                     .mux()
-                    .deadlines(),
+                    .ranks(),
                 key,
             );
             store
@@ -1498,7 +1493,7 @@ mod tests {
                         .borrow()
                         .monitors()
                         .monitors(),
-                    mux.deadlines(),
+                    mux.ranks(),
                     client,
                 );
                 let monitor = MonitorRef::new(
@@ -1571,8 +1566,8 @@ mod tests {
 
         mod timing {
             use super::{
-                BString, ControlClients, ControlFixture, DeadlineKind, DeadlineOwner, MonitorSubscription,
-                MonitorTargetKind, subscribing_client,
+                BString, ControlClients, ControlFixture, MonitorSubscription, MonitorTargetKind, MonitorTimer,
+                subscribing_client,
             };
 
             /// Given a subscribed client, when its final named subscription is removed, then its periodic scan is canceled.
@@ -1588,9 +1583,6 @@ mod tests {
                 let fixture = ControlFixture::new();
                 let client = subscribing_client(&fixture);
                 let controls = fixture.borrow();
-                let mux = fixture
-                    .borrow()
-                    .mux();
                 let store = controls.store();
                 let monitor = {
                     let state = store
@@ -1608,10 +1600,10 @@ mod tests {
                         r#type: MonitorTargetKind::MONITOR_SESSION,
                         id: -1,
                     });
-                assert!(
-                    mux.deadlines()
-                        .is_armed(DeadlineOwner::Monitor(monitor), DeadlineKind::MonitorSubscriptions)
-                );
+                let timers = controls
+                    .monitors()
+                    .timers();
+                assert!(timers.is_armed(monitor, MonitorTimer::Subscriptions));
 
                 // When
                 ControlClients::new(controls)
@@ -1619,10 +1611,7 @@ mod tests {
                     .unsubscribe(b"@value");
 
                 // Then
-                assert!(
-                    !mux.deadlines()
-                        .is_armed(DeadlineOwner::Monitor(monitor), DeadlineKind::MonitorSubscriptions)
-                );
+                assert!(!timers.is_armed(monitor, MonitorTimer::Subscriptions));
                 ControlClients::new(controls)
                     .context(client)
                     .stop();
@@ -1639,17 +1628,16 @@ mod tests {
             let fixture = ControlFixture::new();
             let client = subscribing_client(&fixture);
             let controls = fixture.borrow();
-            let mux = fixture
-                .borrow()
-                .mux();
             let store = controls.store();
             let key = store
                 .state(client)
                 .and_then(|state| state.monitor())
                 .expect("the client was given a subscription set");
             let armed = || {
-                mux.deadlines()
-                    .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
+                controls
+                    .monitors()
+                    .timers()
+                    .is_armed(key, MonitorTimer::Subscriptions)
             };
 
             {

@@ -1,10 +1,9 @@
-use soma_kernel::model_key::{PaneKey, WindowKey};
-use soma_process::pane::pane_io::PaneIo;
-use soma_process::pane::pane_process_registry::PaneProcessRegistry;
+use soma_id::model_key::{PaneKey, WindowKey};
 
 use super::pane_close_set::PaneCloseSet;
 use super::window_close_set::WindowCloseSet;
 use crate::model_registry::ModelRegistry;
+use crate::window::pane_stream_facts::PaneStreamFacts;
 
 /// Pane endpoint and lifecycle queries within a shared registry borrow.
 /// Snapshots contain non-owning keys only; this view does not pin panes or close their endpoints.
@@ -26,16 +25,12 @@ impl<'a> PaneRecords<'a> {
     ///
     /// # Panics
     /// Panics if the pane or its referenced parent storage is absent.
-    pub(super) fn pane_respawn_needs_close(&self, key: PaneKey, processes: &PaneProcessRegistry) -> bool {
+    pub(super) fn pane_respawn_needs_close(&self, key: PaneKey, facts: PaneStreamFacts) -> bool {
         let pane = self
             .registry
             .pane(key)
             .expect("respawn pane disappeared");
-        let empty = PaneIo::default();
-        let io = processes
-            .get(key)
-            .map_or(&empty, |record| record.io());
-        if pane.respawn_needs_close(io) {
+        if pane.respawn_needs_close(facts) {
             return true;
         }
         let Some(parent) = pane.window_key() else { return false };
@@ -51,7 +46,11 @@ impl<'a> PaneRecords<'a> {
     ///
     /// # Panics
     /// Panics if the window or a queried ordered pane is absent.
-    pub(super) fn window_respawn_needs_close(&self, key: WindowKey, processes: &PaneProcessRegistry) -> bool {
+    pub(super) fn window_respawn_needs_close(
+        &self,
+        key: WindowKey,
+        facts: impl Fn(PaneKey) -> PaneStreamFacts,
+    ) -> bool {
         let window = self
             .registry
             .window(key)
@@ -64,20 +63,14 @@ impl<'a> PaneRecords<'a> {
                 .pane_keys()
                 .enumerate()
                 .any(|(index, key)| {
-                    let empty = PaneIo::default();
-                    let io = processes
-                        .get(key)
-                        .map_or(&empty, |record| record.io());
-                    let destroyed_pipe = index > 0
-                        && io
-                            .pipe_endpoint()
-                            .is_some();
+                    let facts = facts(key);
+                    let destroyed_pipe = index > 0 && facts.contains(PaneStreamFacts::PIPE_OPEN);
                     destroyed_pipe
                         || self
                             .registry
                             .pane(key)
                             .expect("respawn pane disappeared")
-                            .respawn_needs_close(io)
+                            .respawn_needs_close(facts)
                 })
     }
 
@@ -88,7 +81,11 @@ impl<'a> PaneRecords<'a> {
     ///
     /// # Panics
     /// Panics if the window or an ordered pane is absent.
-    pub(super) fn window_close_set(&self, key: WindowKey, processes: &PaneProcessRegistry) -> WindowCloseSet {
+    pub(super) fn window_close_set(
+        &self,
+        key: WindowKey,
+        facts: impl Fn(PaneKey) -> PaneStreamFacts,
+    ) -> WindowCloseSet {
         let window = self
             .registry
             .window(key)
@@ -99,15 +96,11 @@ impl<'a> PaneRecords<'a> {
                 .len(),
         );
         for key in window.pane_keys() {
-            let empty = PaneIo::default();
-            let io = processes
-                .get(key)
-                .map_or(&empty, |record| record.io());
             let mut close = PaneCloseSet::from_owner(
                 self.registry
                     .pane(key)
                     .expect("closing pane disappeared"),
-                io,
+                facts(key),
             );
             if owners.is_empty() {
                 close.keep_pipe();

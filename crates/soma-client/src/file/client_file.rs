@@ -1,7 +1,7 @@
 use std::{io, mem};
 
 use bstr::{BStr, BString};
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
 use soma_tmux_transport::peer_sender::PeerSender;
 
 use super::client_file_io::ClientFileIo;

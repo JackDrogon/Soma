@@ -8,16 +8,19 @@ use soma_emulator::input_borrow::InputBorrow;
 use soma_emulator::writer_borrow;
 use soma_events::events_borrow::EventsBorrow;
 use soma_format::format_borrow::FormatBorrow;
-use soma_kernel::model_key::{ClientKey, PaneKey};
+use soma_id::model_key::{ClientKey, PaneKey};
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_queue::wait_state::WaitState;
+use soma_timer::timer_table::Timers;
 use soma_ui::pane::visible_screen::VisibleScreens;
 use soma_ui::ui_borrow::UiBorrow;
 
 use super::buffer::BufferUseCase;
 use super::event_dispatch::SinkExecutor;
+use super::pane_endpoint::PaneReplies;
 use super::pane_presentation::PanePresentation;
 use super::server_state::ServerState;
+use super::server_timer::ServerTimers;
 use super::terminal_input::TerminalInput;
 
 /// Live server inputs and lower-context packs, assembled only by the composition root.
@@ -75,6 +78,18 @@ impl<'a> ServerBorrow<'a> {
         self.state
     }
 
+    /// The server's timer table paired with the role's rank issuer and the turn's time.
+    pub fn timers(self) -> ServerTimers<'a> {
+        let mux = self.mux();
+        Timers::new(
+            self.state
+                .timers(),
+            mux.ranks(),
+            mux.turn_time()
+                .now(),
+        )
+    }
+
     /// Projects event inputs through the presentation bundle.
     pub fn events(self) -> EventsBorrow<'a> {
         self.ui
@@ -105,10 +120,10 @@ impl<'a> ServerBorrow<'a> {
     /// Lends a stack-local presentation adapter, preserving writer construction and sampling order.
     pub fn with_input<R>(self, pane: Option<PaneKey>, use_borrow: impl FnOnce(InputBorrow<'_>) -> R) -> R {
         let presentation = PanePresentation::new(self);
-        let mux = self.mux();
+        let replies = PaneReplies::new(self.mux());
         let formats = self.formats();
         let with_writer = |writer: writer_borrow::WriterBorrow<'_>| {
-            use_borrow(InputBorrow::new(writer, mux.process(), formats.buffers(), &presentation))
+            use_borrow(InputBorrow::new(writer, &replies, formats.buffers(), &presentation))
         };
         match pane {
             Some(key) => self

@@ -3,9 +3,9 @@ use rustix::process::getuid;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::queue::queues::CommandQueues;
+use soma_error::error::{AclPrincipalKind, CommandError, Error, ServerError};
 use soma_format::format_tree::FormatTree;
-use soma_kernel::error::{AclPrincipalKind, CommandError, Error, ServerError};
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::queue_item::QueueFlow;
 use soma_language::command::Command;
 use soma_platform::account;
 use soma_server::acl::server_acl::ServerAcl;
@@ -158,9 +158,9 @@ fn apply_access_change(
 mod tests {
     use std::rc::Rc;
 
+    use soma_client::client_flags::ClientFlags;
     use soma_command::queue::queues::cmdq_next;
-    use soma_kernel::client_flags::ClientFlags;
-    use soma_kernel::error::Message;
+    use soma_error::error::Message;
     use soma_queue::queue_item_batch::cmdq_get_command;
     use soma_queue::queue_state::{QueueState, QueueStateFlags};
 

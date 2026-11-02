@@ -3,10 +3,10 @@ use soma_client::client_view::server_client_get_cwd;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::queues::CommandQueues;
 use soma_config::options::option_owner::OptionOwner;
+use soma_error::error::{Error, MuxError, Result};
 use soma_format::format_tree::FormatTree;
-use soma_kernel::error::{Error, MuxError, Result};
-use soma_kernel::model_key::{PaneKey, WindowKey};
-use soma_kernel::queue_item::{QueueFlow, QueueItemId};
+use soma_id::model_key::{PaneKey, WindowKey};
+use soma_id::queue_item::{QueueFlow, QueueItemId};
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::options::option_views::OptionViews;
 use soma_mux::session::sessions::Sessions;
@@ -91,7 +91,17 @@ fn respawn_window_state(
             .expect("respawn window is live");
         let has_running_pane = matches!(target, RespawnTarget::Window)
             && !flags.contains(SpawnFlags::KILL)
-            && window.has_running_pane(processes);
+            && window
+                .pane_keys()
+                .any(|key| {
+                    processes
+                        .streams()
+                        .get(key)
+                        .is_some_and(|io| {
+                            io.descriptor()
+                                .is_some()
+                        })
+                });
         (window_key, winlink.index(), has_running_pane)
     })
 }
@@ -372,7 +382,7 @@ mod tests {
     fn stale_respawn_consumers_return_window_and_session_pins() {
         use soma_config::options::option_store::OptionStore;
         use soma_config::options::schema::OptionScope;
-        use soma_kernel::deferred_free::DeferredFree;
+        use soma_mux::deferred_free::DeferredFree;
         use soma_mux::session::sessions::{SessionInit, Sessions};
         use soma_server::window_lifecycle;
         use soma_test_harness::local_runtime::run_local as run_role;

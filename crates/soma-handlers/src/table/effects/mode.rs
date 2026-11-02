@@ -15,7 +15,7 @@ fn test_core() -> Rc<CommandFixture> {
 mod entry {
     use soma_client::client_view::ClientView;
     use soma_command::queue::queues::cmdq_next;
-    use soma_kernel::deferred_free::DeferredFree;
+    use soma_mux::deferred_free::DeferredFree;
     use soma_queue::queue_item_batch::cmdq_get_command;
     use soma_server::pane_mode::reset_pane;
     use soma_test_harness::local_runtime::run_local as run_role;
@@ -103,14 +103,14 @@ mod entry {
         use std::rc::Rc;
 
         use bstr::ByteSlice;
+        use soma_client::client_flags::ClientFlags;
         use soma_command::parser;
         use soma_command::queue::queues::cmdq_next;
         use soma_config::options::option_owner::OptionOwner;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::model_key::{ClientKey, PaneKey, WindowKey};
+        use soma_id::model_key::{ClientKey, PaneKey, WindowKey};
         use soma_mux::window::flags::WindowFlags;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_server::event_dispatch::SinkExecutor;
@@ -416,7 +416,7 @@ mod entry {
         #[test]
         fn display_panes_key_exit_requests_window_borders_and_status() {
             use soma_interaction::pane_input::{PaneKeyInput, send_key};
-            use soma_kernel::key::key::Key;
+            use soma_key::key::Key;
             use soma_ui::mode::panes::display_panes_mode_state::WINDOW_PANES_MODE;
 
             with_mode_command(b"display-panes -Z -d 0", |entered| {
@@ -462,7 +462,7 @@ mod entry {
         /// window keeps the session alive.
         fn assert_tree_kills_its_own_window(keys: &[char]) {
             use soma_interaction::pane_input::{PaneKeyInput, send_key};
-            use soma_kernel::key::key::Key;
+            use soma_key::key::Key;
             use soma_ui::mode::tree::window_tree_mode_state::WINDOW_TREE_MODE;
 
             with_mode_command(b"choose-tree -wN", |entered| {

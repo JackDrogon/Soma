@@ -1,5 +1,5 @@
-use soma_kernel::model_key::{PaneKey, SessionKey, WinLinkKey};
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::{PaneKey, SessionKey, WinLinkKey};
+use soma_id::resolved_target::ResolvedTarget;
 
 use crate::window::win_link::WinLink;
 

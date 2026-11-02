@@ -1,9 +1,8 @@
 use std::mem;
 
-use soma_deadline::deadline_state::DeadlineState;
-use soma_kernel::model_key::{ClientKey, HookMonitorKey, MonitorKey, SessionKey};
+use soma_id::model_key::{ClientKey, HookMonitorKey, MonitorKey, SessionKey};
 use soma_mux::session::sessions::Sessions;
-use soma_runtime::deadlines::DeadlineDispatchOrder;
+use soma_timer::deadlines::{DeadlineDispatchOrder, DispatchOrders};
 
 use super::monitor_item::MonitorItem;
 use super::subscription::MonitorTargetKind;
@@ -75,26 +74,26 @@ impl MonitorSet {
     pub(crate) fn for_session(
         sessions: Sessions<'_>,
         monitors: &EventMonitorState,
-        deadlines: &DeadlineState,
+        orders: &DispatchOrders,
         session: Option<SessionKey>,
         hook: HookMonitorKey,
     ) -> MonitorKey {
         if let Some(session) = session {
             sessions.pin(session, b"monitor_create_session");
         }
-        Self::register(monitors, deadlines, None, session, MonitorRecipient::HookMonitor(hook))
+        Self::register(monitors, orders, None, session, MonitorRecipient::HookMonitor(hook))
     }
 
     /// Port of `monitor_create()`: transfers an empty set and its recipient into registry ownership.
     /// Assigns a stable deadline rank but does not arm a timer or retain a session itself.
     fn register(
         monitors: &EventMonitorState,
-        deadlines: &DeadlineState,
+        orders: &DispatchOrders,
         client: Option<ClientKey>,
         session: Option<SessionKey>,
         recipient: MonitorRecipient,
     ) -> MonitorKey {
-        let deadline_order = deadlines.new_deadline_order();
+        let deadline_order = orders.next();
         let owner = MonitorSet {
             client,
             session,
@@ -185,20 +184,19 @@ impl MonitorItems {
 /// Reports go to control without retaining the client; only adding a subscription arms its timer.
 pub fn monitor_create_client(
     monitors: &EventMonitorState,
-    deadlines: &DeadlineState,
+    orders: &DispatchOrders,
     client: ClientKey,
 ) -> MonitorKey {
-    MonitorSet::register(monitors, deadlines, Some(client), None, MonitorRecipient::Control)
+    MonitorSet::register(monitors, orders, Some(client), None, MonitorRecipient::Control)
 }
 
 #[cfg(test)]
 mod tests {
-    use soma_deadline::deadline_kind::DeadlineKind;
-    use soma_deadline::deadline_owner::DeadlineOwner;
-    use soma_kernel::model_key::ClientKey;
-    use soma_runtime::deadlines::DeadlineDispatchOrder;
+    use soma_id::model_key::ClientKey;
+    use soma_timer::deadlines::{DeadlineDispatchOrder, DispatchOrders};
 
-    use super::{DeadlineState, EventMonitorState, MonitorRecipient, MonitorSet, monitor_create_client};
+    use super::{EventMonitorState, MonitorRecipient, MonitorSet, monitor_create_client};
+    use crate::monitor::monitor_timer::MonitorTimer;
 
     #[test]
     fn target_sweep_forgets_values_across_the_nonzero_generation_boundary() {
@@ -228,7 +226,7 @@ mod tests {
             fixture
                 .borrow()
                 .mux()
-                .deadlines(),
+                .ranks(),
             None,
             hook_key(),
         );
@@ -324,13 +322,13 @@ mod tests {
         use soma_slots::slot_map::SlotMap;
 
         let monitors = EventMonitorState::new();
-        let deadlines = DeadlineState::new();
+        let orders = DispatchOrders::default();
         let client = SlotMap::<ClientKey, ()>::new().insert(());
-        assert_eq!(deadlines.new_deadline_order(), DeadlineDispatchOrder::new(1).unwrap());
+        assert_eq!(orders.next(), DeadlineDispatchOrder::new(1).unwrap());
 
-        let first = monitor_create_client(&monitors, &deadlines, client);
-        let second = monitor_create_client(&monitors, &deadlines, client);
-        assert_eq!(deadlines.new_deadline_order(), DeadlineDispatchOrder::new(4).unwrap());
+        let first = monitor_create_client(&monitors, &orders, client);
+        let second = monitor_create_client(&monitors, &orders, client);
+        assert_eq!(orders.next(), DeadlineDispatchOrder::new(4).unwrap());
 
         let mut registry = monitors
             .registry()
@@ -349,10 +347,9 @@ mod tests {
             assert_eq!(set.generation, 0);
             assert_eq!(set.deadline_order, DeadlineDispatchOrder::new(rank).unwrap());
             assert!(
-                !deadlines
-                    .records()
-                    .borrow()
-                    .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions,)
+                !monitors
+                    .timers()
+                    .is_armed(key, MonitorTimer::Subscriptions)
             );
         }
     }

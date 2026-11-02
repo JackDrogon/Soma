@@ -2,11 +2,11 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net;
 
 use jiff::Timestamp;
+use soma_colour::colour::{Colour, ThemeColour};
+use soma_colour::theme::ClientTheme;
 use soma_config::key_bindings::key_table_ref::KeyTableRef;
-use soma_kernel::colour::colour::{Colour, ThemeColour};
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::theme::ClientTheme;
-use soma_process::process_io::ProcessIo;
+use soma_id::model_key::ClientKey;
+use soma_job::job_io::JobIo;
 use soma_tmux_transport::accepted_connection::AcceptedConnection;
 use soma_tmux_transport::peer_sender::PeerSender;
 use soma_tmux_transport::peers::Peers;
@@ -20,14 +20,14 @@ pub fn create_client_from_fd(
     core: ClientBorrow<'_>,
     fd: OwnedFd,
     peers: &mut Peers,
-    io: &mut ProcessIo<'_>,
+    io: &mut JobIo<'_>,
 ) -> ClientKey {
     let stream = net::UnixStream::from(fd);
     stream
         .set_nonblocking(true)
-        .unwrap_or_else(|error| soma_platform::fatal!(error, "set peer nonblocking"));
+        .unwrap_or_else(|error| soma_log::fatal!(error, "set peer nonblocking"));
     let stream = tokio_net::UnixStream::from_std(stream)
-        .unwrap_or_else(|error| soma_platform::fatal!(error, "register peer stream"));
+        .unwrap_or_else(|error| soma_log::fatal!(error, "register peer stream"));
     create_client(core, AcceptedConnection::new(stream), peers, io)
 }
 
@@ -36,7 +36,7 @@ pub fn create_client(
     core: ClientBorrow<'_>,
     connection: AcceptedConnection,
     peers: &mut Peers,
-    io: &mut ProcessIo<'_>,
+    io: &mut JobIo<'_>,
 ) -> ClientKey {
     // The client keeps the peer's sender; that is how the driver routes the peer's frames to this client.
     server_client_create_inner(core, || {
@@ -64,8 +64,8 @@ fn server_client_create_inner(
     let client_key = core.with_clients_mut(|clients| clients.insert_client(Client::empty()));
     let [repeat_order, click_order, exit_order] = [(); 3].map(|()| {
         core.mux()
-            .deadlines()
-            .new_deadline_order()
+            .ranks()
+            .next()
     });
     let (peer, (peer_uid, peer_gid)) = add_peer();
     let creation_time = Timestamp::now();
@@ -106,7 +106,7 @@ fn server_client_create_inner(
                 .set_key_table(key_table)
                 .is_none()
         );
-        soma_platform::log_debug!("new client {client_key:#x}");
+        soma_log::log_debug!("new client {client_key:#x}");
     });
     client_key
 }

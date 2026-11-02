@@ -1,6 +1,6 @@
 use std::mem;
 
-use soma_kernel::model_key::{SessionKey, WinLinkKey};
+use soma_id::model_key::{SessionKey, WinLinkKey};
 
 use super::links::CurrentLinkChange;
 use super::win_link::WinLink;

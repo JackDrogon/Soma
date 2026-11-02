@@ -1,7 +1,12 @@
+use std::cell::RefCell;
+use std::time::Instant;
 use std::{array, mem};
 
 use bstr::{BString, ByteSlice};
 use rustix::termios::{ControlModes, InputModes, LocalModes, OutputModes, SpecialCodeIndex, Termios, tcgetattr};
+use soma_cell::cell::GRID_DEFAULT_CELL;
+use soma_cell::geometry::Size;
+use soma_cell::style::Style;
 use soma_config::config_globals::ConfigGlobals;
 use soma_config::options::option_def::OptionDef;
 use soma_config::options::option_owner::OptionOwner;
@@ -9,33 +14,28 @@ use soma_config::options::option_store::OptionStore;
 use soma_config::options::schema::OptionScope;
 use soma_config::options::table::OPTIONS_TABLE;
 use soma_config::scrollbar_style::{PANE_SCROLLBARS_STYLE, finish_scrollbar_style, scrollbar_style_source};
-use soma_deadline::deadline_state::DueDeadline;
 use soma_emulator::input::parser::input_parser::InputOwner;
 use soma_emulator::input::parser::input_parser_handle::InputParserHandle;
 use soma_emulator::input::parser::pane::input_parse_screen;
 use soma_emulator::screen_write::target::WriterTarget;
-use soma_kernel::cell::GRID_DEFAULT_CELL;
-use soma_kernel::deferred_free::DeferredFree;
-use soma_kernel::geometry::Size;
-use soma_kernel::model_key::{PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::mux_id;
-use soma_kernel::pane_mode_facts::PaneModeFacts;
-use soma_kernel::style::Style;
+use soma_id::model_key::{PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::mux_id;
+use soma_pane_io::pane_io::PaneIo;
+use soma_pane_process::pane_process::PaneProcess;
 use soma_platform::pty::open_pty;
-use soma_process::pane::pane_process_registry::PaneProcessRecord;
-use soma_runtime::deferred_frees::DeferredFrees;
-use soma_runtime::pending_work::PendingWork;
 use soma_slots::key::Key;
 use soma_slots::slot_map::SlotMap;
-use tokio::time::Instant;
 
+use crate::deferred_free::{DeferredFree, DeferredFreeQueue};
 use crate::layout::custom::layout_dump;
 use crate::layout::layout_tree::{PaneFixPolicy, layout_invalidate_scene, step_layout_init};
 use crate::model_registry::ModelRegistry;
 use crate::mux_borrow::{MuxBorrow, MuxBorrowInit};
 use crate::mux_state::MuxState;
+use crate::mux_timer::MuxDue;
 use crate::options::option_view::OptionView;
 use crate::options::option_views::OptionViews;
+use crate::pane_mode_facts::PaneModeFacts;
 use crate::session::session::{Session, SessionTime};
 use crate::session::sessions::{SessionInit, Sessions};
 use crate::spawn::flags::SpawnFlags;
@@ -48,6 +48,8 @@ use crate::window::window::Window;
 use crate::window::window_registry_mut::WindowRegistryMut;
 use crate::window::windows::Windows;
 
+/// Drop counter for the owner-table tests.
+pub(crate) mod drop_counter;
 mod emulator_fixture;
 
 use self::emulator_fixture::EmulatorFixture;
@@ -69,12 +71,12 @@ pub(crate) fn window(mux: MuxBorrow<'_>, size: Size) -> Window {
         size,
         Size::default(),
         (
-            mux.deadlines()
-                .new_deadline_order(),
-            mux.deadlines()
-                .new_deadline_order(),
-            mux.deadlines()
-                .new_deadline_order(),
+            mux.timers()
+                .new_order(),
+            mux.timers()
+                .new_order(),
+            mux.timers()
+                .new_order(),
         ),
         Box::new(OptionStore::new(Some(OptionScope::WINDOW))),
         Default::default(),
@@ -96,12 +98,12 @@ pub(crate) fn quiet_window(mux: MuxBorrow<'_>) -> WindowKey {
     options.set_number(b"monitor-silence", 0);
     options.set_number(b"monitor-activity", 0);
     let orders = (
-        mux.deadlines()
-            .new_deadline_order(),
-        mux.deadlines()
-            .new_deadline_order(),
-        mux.deadlines()
-            .new_deadline_order(),
+        mux.timers()
+            .new_order(),
+        mux.timers()
+            .new_order(),
+        mux.timers()
+            .new_order(),
     );
     let window = Window::create(Size::default(), Size::default(), orders, options, Default::default());
     mux.with_registry_mut(|registry| {
@@ -139,17 +141,10 @@ pub(crate) fn model_pane(mux: MuxBorrow<'_>, size: Size) -> PaneKey {
     mux.with_registry_and_pane_process_and_screens_mut(|registry, processes, screens| {
         let window = WindowRegistryMut::new(registry).create_window(owner);
         let settings = super::emulator_settings::default_emulator_settings().window_defaults;
-        let (pane, screen, resize_order, _) = Pane::new(mux, window, size.width, size.height, settings);
+        let (pane, screen, _) = Pane::new(mux, window, size.width, size.height, settings);
         let key = PaneRecordsMut::new(registry).create_pane(pane);
-        let mut record = PaneProcessRecord::default();
-        record
-            .io_mut()
-            .set_resize_deadline_order(resize_order);
-        record
-            .process_mut()
-            .set_command_status(None);
         processes
-            .register(key, record)
+            .register(key, PaneProcess::default(), PaneIo::default())
             .unwrap();
         screens
             .register(key, screen)
@@ -166,8 +161,8 @@ pub(crate) fn model_pane(mux: MuxBorrow<'_>, size: Size) -> PaneKey {
 /// Adds the attachment and lock-order state used by session lifecycle tests.
 pub(crate) fn insert_session(mux: MuxBorrow<'_>, attachment_count: u32) -> SessionKey {
     let order = mux
-        .deadlines()
-        .new_deadline_order();
+        .timers()
+        .new_order();
     let key = register_session(mux, 0, b"", 0);
     mux.with_registry_mut(|registry| {
         let session = registry
@@ -474,11 +469,37 @@ pub(crate) struct MuxFixture {
     emulator: EmulatorFixture,
     mux: MuxState,
     globals: ConfigGlobals,
-    deferred_frees: DeferredFrees<DeferredFree>,
-    pending_work: PendingWork,
+    deferred_frees: RecordedFrees,
+}
+
+/// Records reclamation requests in order so tests can see what a step queued.
+#[derive(Default)]
+pub(crate) struct RecordedFrees {
+    queued: RefCell<Vec<DeferredFree>>,
+}
+
+impl RecordedFrees {
+    /// Drains the requests queued so far, oldest first.
+    pub(crate) fn take(&self) -> Vec<DeferredFree> {
+        self.queued
+            .take()
+    }
+}
+
+impl DeferredFreeQueue for RecordedFrees {
+    fn defer_free(&self, deferred: DeferredFree) {
+        self.queued
+            .borrow_mut()
+            .push(deferred);
+    }
 }
 
 impl MuxFixture {
+    /// The reclamation requests mux steps have queued.
+    pub(crate) fn deferred_frees(&self) -> &RecordedFrees {
+        &self.deferred_frees
+    }
+
     /// Fresh stores with every non-command option default installed, as model construction reads them.
     pub(crate) fn new() -> Self {
         let fixture = Self::bare();
@@ -526,8 +547,7 @@ impl MuxFixture {
             emulator: EmulatorFixture::new(),
             mux: MuxState::new(),
             globals: ConfigGlobals::new(),
-            deferred_frees: DeferredFrees::default(),
-            pending_work: PendingWork::default(),
+            deferred_frees: RecordedFrees::default(),
         }
     }
 
@@ -680,10 +700,10 @@ impl MuxFixture {
     }
 
     /// Removes one due deadline under the current revision cutoff, as one driver turn does.
-    pub(crate) fn pop_due(&self, now: Instant) -> Option<DueDeadline> {
+    pub(crate) fn pop_due(&self, now: Instant) -> Option<MuxDue> {
         let records = self
-            .emulator
-            .deadlines()
+            .mux
+            .timers()
             .records();
         let cutoff = records
             .borrow()
@@ -700,9 +720,15 @@ impl MuxFixture {
             process: self
                 .emulator
                 .process(),
-            deadlines: self
+            streams: self
                 .emulator
-                .deadlines(),
+                .streams(),
+            ranks: self
+                .emulator
+                .ranks(),
+            turn_time: self
+                .emulator
+                .turn_time(),
             globals: &self.globals,
             screens: self
                 .emulator
@@ -711,7 +737,6 @@ impl MuxFixture {
                 .emulator
                 .widths(),
             deferred_frees: &self.deferred_frees,
-            pending_work: &self.pending_work,
         })
     }
 

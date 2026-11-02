@@ -5,11 +5,11 @@ use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::queue::queues::CommandQueues;
 use soma_command::wait::wait_channels::WaitChannels;
+use soma_error::error::{CommandError, Error, EventsError};
 use soma_events::event_registry::SinkKind;
 use soma_events::events::Events;
 use soma_events::hooks::hooks::hooks_valid_event_name;
-use soma_kernel::error::{CommandError, Error, EventsError};
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::queue_item::QueueFlow;
 use soma_language::args::Args;
 use soma_language::command::Command;
 use soma_server::wait_release;
@@ -272,8 +272,8 @@ mod tests {
         use soma_events::payload::notification::Notification;
         use soma_events::payload::notification_data::NotificationData;
         use soma_format::format_borrow;
-        use soma_kernel::model_key::{ClientKey, PaneKey};
-        use soma_kernel::queue_item::QueueItemId;
+        use soma_id::model_key::{ClientKey, PaneKey};
+        use soma_id::queue_item::QueueItemId;
         use soma_queue::queue_item::ItemLifecycle;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_queue::queue_owner::QueueOwner;
@@ -334,8 +334,8 @@ mod tests {
 
         /// Observes real entry/exit notifications and reenters only at the original delivery point.
         fn observe_mode_order(server: ServerBorrow<'_>, notification: &Notification) {
+            use soma_client::client_flags::ClientFlags;
             use soma_emulator::pane_screens::ScreenFlags;
-            use soma_kernel::client_flags::ClientFlags;
             use soma_mux::window::flags::PaneFlags;
             use soma_ui::mode::copy::mode::WINDOW_VIEW_MODE;
             use soma_ui::mode::modes::Modes;
@@ -655,8 +655,8 @@ mod tests {
 
         #[test]
         fn nested_view_entry_finishes_before_the_next_field_filter_and_sink() {
+            use soma_client::client_flags::ClientFlags;
             use soma_emulator::pane_screens::ScreenFlags;
-            use soma_kernel::client_flags::ClientFlags;
             use soma_mux::window::flags::PaneFlags;
 
             with_client(|core, client, pane, driver| {
@@ -946,7 +946,7 @@ mod tests {
         use soma_command::parser;
         use soma_command::queue::executor::Executor;
         use soma_command::queue::queues::cmdq_next;
-        use soma_kernel::queue_item::QueueFlow;
+        use soma_id::queue_item::QueueFlow;
         use soma_language::command_id::CommandId;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_server::wait_release;
@@ -1231,7 +1231,7 @@ mod tests {
     mod flushing {
         use bstr::BString;
         use soma_command::queue::queues::cmdq_next;
-        use soma_kernel::queue_item::QueueFlow;
+        use soma_id::queue_item::QueueFlow;
 
         use super::*;
 

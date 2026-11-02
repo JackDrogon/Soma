@@ -1,7 +1,7 @@
 use bstr::BStr;
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::{SessionKey, WinLinkKey};
-use soma_kernel::sort::SortCriteria;
+use soma_id::model_key::{SessionKey, WinLinkKey};
+use soma_key::key::Key;
+use soma_sort::sort::SortCriteria;
 
 use super::mode_tree::ModeTree;
 use super::nodes::ObjectTag;

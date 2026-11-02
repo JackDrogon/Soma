@@ -1,7 +1,7 @@
 use bstr::BString;
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::style::{Align, Style, StyleLinks};
-use soma_platform::text_diagnostics::Utf8CharExt;
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::style::{Align, Style, StyleLinks};
+use soma_log::text_diagnostics::Utf8CharExt;
 use soma_text::c_string::c_string_bytes;
 use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
 use soma_text::width::width_table::WidthTable;
@@ -641,8 +641,8 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use soma_emulator::hyperlinks::HyperlinkStore;
     use soma_emulator::style_links::StyleHyperlinkStore;
+    use soma_grid::hyperlinks::HyperlinkStore;
 
     use super::{Utf8Char, WidthTable, fuzzy_char_equal, fuzzy_match};
 

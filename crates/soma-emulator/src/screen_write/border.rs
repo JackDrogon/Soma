@@ -1,8 +1,8 @@
 use std::ops::Index;
 
-use soma_kernel::attributes::CellAttributes;
-use soma_kernel::border::{BoxLines, PaneBorderLines};
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::attributes::CellAttributes;
+use soma_cell::border::{BoxLines, PaneBorderLines};
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
 use soma_text::utf8::utf8_char::Utf8Char;
 
 /// Border junctions shared by box drawing, pane previews and screen redraw.
@@ -155,8 +155,8 @@ pub(super) fn border_cell(template: Option<&Cell>) -> Cell {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::cell::CellFlags;
-    use soma_kernel::colour::colour::Colour;
+    use soma_cell::cell::CellFlags;
+    use soma_colour::colour::Colour;
 
     use super::*;
 

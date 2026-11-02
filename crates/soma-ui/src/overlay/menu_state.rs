@@ -1,21 +1,21 @@
 use bstr::BString;
+use soma_cell::border::BoxLines;
+use soma_cell::cell::Cell;
+use soma_cell::geometry::{Point, Rect, Size};
+use soma_colour::colour::Colour;
 use soma_emulator::screen::screen::Screen;
 use soma_emulator::screen_write::screen_writer::ScreenWriter;
 use soma_emulator::writer_borrow::WriterBorrow;
-use soma_format::draw::drawing::FormatDrawInputs;
-use soma_kernel::border::BoxLines;
-use soma_kernel::cell::Cell;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::geometry::{Point, Rect, Size};
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::mouse::MouseEvent;
-use soma_kernel::target::ResolvedTarget;
+use soma_id::model_key::ClientKey;
+use soma_id::resolved_target::ResolvedTarget;
+use soma_key::key::Key;
+use soma_key::mouse::MouseEvent;
 
 use super::menu::{Menu, MenuDecision, MenuFlags, MenuKeyInput, menu_clip_position};
 use super::menu_commands::MenuCommandEvent;
 use super::menu_draw::{MenuDrawStyle, draw_menu};
 use crate::box_drawing::BoxDrawing;
+use crate::format_draw::FormatDrawInputs;
 use crate::mode::list::mode_tree::WeakModeTree;
 
 /// One-shot menu completion data, interpreted at the command input boundary.
@@ -308,12 +308,12 @@ pub mod test_hooks {
 #[cfg(test)]
 mod tests {
     mod redraw {
-        use soma_format::draw::drawing::FormatDrawInputs;
-        use soma_kernel::border::BoxLines;
-        use soma_kernel::cell::CellFlags;
+        use soma_cell::border::BoxLines;
+        use soma_cell::cell::CellFlags;
         use soma_text::utf8::utf8_char::Utf8Char;
 
         use super::super::{Cell, Colour, Key, Menu, MenuFlags, MenuState, MouseEvent, ResolvedTarget, Screen};
+        use crate::format_draw::FormatDrawInputs;
         use crate::overlay::menu::MenuItemSpec;
         use crate::test_fixtures::ScreenOptions;
 

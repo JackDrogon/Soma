@@ -5,7 +5,7 @@ use bstr::BString;
 use soma_config::key_bindings::key_binding::KeyBinding;
 use soma_config::key_bindings::key_bindings::KeyBindings;
 use soma_config::key_bindings::key_table_ref::KeyTableRef;
-use soma_kernel::key::key::Key;
+use soma_key::key::Key;
 
 use super::customize_mode_state::CustomizeModeState;
 use super::customize_owner::CustomizeOwner;

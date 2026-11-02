@@ -1,12 +1,12 @@
 use bstr::BString;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
+use soma_error::error::sink_bytes::built_bytes;
+use soma_id::queue_item::QueueFlow;
 use soma_interaction::mode::entry::ModeEntry;
-use soma_kernel::queue_item::QueueFlow;
 use soma_language::arg_value::ArgValue;
 use soma_language::args::Args;
 use soma_language::command::Command;
-use soma_platform::bytes::built_bytes;
 use soma_text::c_string::c_string_bytes;
 use soma_ui::mode::tree::window_tree_mode_state::WINDOW_TREE_MODE;
 

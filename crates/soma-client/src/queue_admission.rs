@@ -1,7 +1,7 @@
-use soma_kernel::log_key::LogKey;
-use soma_kernel::model_key::{ClientKey, ClientPin};
-use soma_kernel::queue_item::QueueItemId;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_id::log_key::LogKey;
+use soma_id::model_key::{ClientKey, ClientPin};
+use soma_id::queue_item::QueueItemId;
+use soma_log::log_bytes::LogBytes;
 use soma_queue::queue_item::QueueItem;
 use soma_queue::queue_item_batch::QueueItemBatch;
 use soma_queue::queue_owner::QueueOwner;
@@ -75,7 +75,7 @@ impl<'a> QueueAdmission<'a> {
                 .insert_item(owned);
             self.store
                 .with_queue(owner, |queue| queue.append(id));
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "cmdq_append {}: {}",
                 LogBytes::new(&queue_name),
                 LogBytes::new(name.as_slice())
@@ -115,7 +115,7 @@ impl<'a> QueueAdmission<'a> {
                 .insert_item(owned);
             self.store
                 .with_queue(owner, |queue| queue.insert(position + offset + 1, id));
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "cmdq_insert_after {}: {} after {}",
                 LogBytes::new(&queue_name),
                 LogBytes::new(name.as_slice()),
@@ -137,7 +137,7 @@ impl<'a> QueueAdmission<'a> {
         Some(
             clients
                 .retain(client)
-                .unwrap_or_else(|_| soma_platform::fatalx!("failed to pin client")),
+                .unwrap_or_else(|_| soma_log::fatalx!("failed to pin client")),
         )
     }
 }
@@ -154,7 +154,7 @@ pub fn cmdq_name(client: Option<&Client>) -> Vec<u8> {
     }
     name.push(b'>');
     if name.len() >= 256 {
-        soma_platform::fatalx!("xsnprintf: overflow");
+        soma_log::fatalx!("xsnprintf: overflow");
     }
     name
 }

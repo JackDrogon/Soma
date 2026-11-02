@@ -1,9 +1,9 @@
-use std::slice;
+use std::{fmt, slice};
 
 use smallvec::SmallVec;
-use soma_kernel::model_key::PaneKey;
-use soma_process::pane::pane_io::PaneIo;
-use soma_process::process_state::ProcessState;
+use soma_id::model_key::PaneKey;
+use soma_pane_io::pane_io::PaneIo;
+use soma_pane_io::pane_streams::PaneStreamState;
 use soma_resource_probe::recorder::imp;
 use soma_runtime::io_resources::io_resources::IoResources;
 use soma_runtime::native_endpoint::native_endpoint::{EndpointCloseError, NativeEndpoint};
@@ -12,6 +12,7 @@ use super::pane::Pane;
 use super::pipe_command_request::PipeCommandRequest;
 use crate::mux_state::MuxState;
 use crate::spawn::owned_respawn_request::OwnedRespawnRequest;
+use crate::window::pane_stream_facts::PaneStreamFacts;
 
 /// Owned continuation to execute only after the selected pane endpoints retire.
 /// Replaces synchronous teardown in `window_pane_destroy()` with serialized actions;
@@ -35,8 +36,8 @@ pub enum PaneCloseAction {
 impl PaneCloseAction {
     /// Chooses present endpoint slots for this action: pipe replacement/closure excludes the pane PTY, and a
     /// respawn excludes the pipe (C `spawn_pane()` closes only the pane's PTY; `pipe-pane` keeps running).
-    pub(super) fn close_set(&self, pane: &Pane, io: &PaneIo) -> PaneCloseSet {
-        let mut close = PaneCloseSet::from_owner(pane, io);
+    pub(super) fn close_set(&self, pane: &Pane, facts: PaneStreamFacts) -> PaneCloseSet {
+        let mut close = PaneCloseSet::from_owner(pane, facts);
         match self {
             Self::PipeClose | Self::PipeCommand(_) => close.close_pty = false,
             Self::Respawn(_) => close.keep_pipe(),
@@ -80,7 +81,7 @@ impl PaneCloseSet {
     }
 
     /// Report a close failure once while the owner retains the barrier for another turn.
-    pub(super) fn report_failure(&mut self, error: &EndpointCloseError) {
+    pub(super) fn report_failure(&mut self, error: &dyn fmt::Debug) {
         if !self.failure_reported {
             eprintln!("pane endpoint close failed: {error:?}");
             self.failure_reported = true;
@@ -88,15 +89,11 @@ impl PaneCloseSet {
     }
 
     /// Captures present PTY and pipe slots of a registered pane without starting closure or pinning it.
-    pub(super) fn from_owner(pane: &Pane, io: &PaneIo) -> Self {
+    pub(super) fn from_owner(pane: &Pane, facts: PaneStreamFacts) -> Self {
         Self {
             pane: pane.model_key(),
-            close_pty: io
-                .endpoint()
-                .is_some(),
-            close_pipe: io
-                .pipe_endpoint()
-                .is_some(),
+            close_pty: facts.contains(PaneStreamFacts::PTY_OPEN),
+            close_pipe: facts.contains(PaneStreamFacts::PIPE_OPEN),
             started: false,
             failure_reported: false,
         }
@@ -113,11 +110,11 @@ impl PaneCloseSet {
     pub(super) fn step(
         &mut self,
         mux: &MuxState,
-        process: &ProcessState,
+        streams: &PaneStreamState,
         resources: &mut IoResources,
     ) -> Result<(), EndpointCloseError> {
         let mut started = self.started;
-        let result = Self::advance_close_barrier(mux, process, resources, slice::from_ref(self), &mut started);
+        let result = Self::advance_close_barrier(mux, streams, resources, slice::from_ref(self), &mut started);
         self.started = started;
         result
     }
@@ -149,24 +146,24 @@ impl PaneCloseSet {
     /// Panics on conflicting model or process-store borrows; debug builds also reject nested reads.
     pub(super) fn advance_close_barrier(
         mux: &MuxState,
-        process: &ProcessState,
+        streams: &PaneStreamState,
         resources: &mut IoResources,
         owners: &[PaneCloseSet],
         started: &mut bool,
     ) -> Result<(), EndpointCloseError> {
-        // Check both stores before borrowing models then companions; scope exit releases companions first.
+        // Check both stores before borrowing models then streams; scope exit releases streams first.
         mux.assert_registry_unborrowed();
-        process.assert_pane_process_unborrowed();
+        streams.assert_unborrowed();
         let registry = mux
             .registry()
             .borrow_mut();
-        let mut processes = process
-            .pane_process()
+        let mut streams = streams
+            .streams()
             .borrow_mut();
 
         let mut ordered = SmallVec::<[_; 8]>::with_capacity(owners.len() * 2);
         // Both stores iterate slots in ascending order. Distinct record borrows must coexist here.
-        for (key, record) in processes.iter_mut() {
+        for (key, io) in streams.iter_mut() {
             if registry
                 .pane(key)
                 .is_none()
@@ -182,11 +179,7 @@ impl PaneCloseSet {
             };
             for (slot, (close, endpoint)) in [owner.close_pty, owner.close_pipe]
                 .into_iter()
-                .zip(
-                    record
-                        .io_mut()
-                        .endpoints_mut(),
-                )
+                .zip(io.endpoints_mut())
                 .enumerate()
             {
                 if close && let Some(endpoint) = endpoint {
@@ -212,7 +205,7 @@ impl PaneCloseSet {
 /// Test hooks other crates' tests use as well, so they sit outside `mod tests`; nothing here is widened for them.
 #[cfg(test)]
 pub mod test_hooks {
-    use soma_kernel::model_key::PaneKey;
+    use soma_id::model_key::PaneKey;
 
     use super::PaneCloseSet;
 
@@ -234,8 +227,8 @@ pub mod test_hooks {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use soma_kernel::model_key::WindowKey;
-    use soma_process::pane::pane_process_registry::{PaneProcessRecord, PaneProcessRegistry};
+    use soma_id::model_key::WindowKey;
+    use soma_pane_process::pane_process::PaneProcess;
 
     use super::*;
     use crate::model_registry::ModelRegistry;
@@ -259,18 +252,18 @@ pub(super) mod tests {
             let pane = registry
                 .pane_mut(key)
                 .unwrap();
-            let io = PaneIo::default();
-            pane.enqueue_lifecycle(&io, PaneCloseAction::PipeClose);
+            let facts = PaneStreamFacts::default();
+            pane.enqueue_lifecycle(facts, PaneCloseAction::PipeClose);
             pane.enqueue_lifecycle(
-                &io,
+                facts,
                 PaneCloseAction::ServerDestroy {
                     notify: false,
                 },
             );
-            pane.enqueue_lifecycle(&io, PaneCloseAction::Reclaim);
+            pane.enqueue_lifecycle(facts, PaneCloseAction::Reclaim);
 
             // When / Then
-            pane.advance_lifecycle(&io);
+            pane.advance_lifecycle(facts);
             assert!(matches!(
                 pane.pending_lifecycle_mut()
                     .unwrap()
@@ -279,14 +272,14 @@ pub(super) mod tests {
                     notify: false
                 }
             ));
-            pane.advance_lifecycle(&io);
+            pane.advance_lifecycle(facts);
             assert!(matches!(
                 pane.pending_lifecycle_mut()
                     .unwrap()
                     .take_action(),
                 PaneCloseAction::Reclaim
             ));
-            pane.advance_lifecycle(&io);
+            pane.advance_lifecycle(facts);
             assert!(
                 pane.pending_lifecycle()
                     .is_none()
@@ -321,8 +314,8 @@ pub(super) mod tests {
             }
             let settings = emulator_settings::default_emulator_settings().window_defaults;
             let pane = Pane::new(mux, window, 0, 0, settings).0;
-            let mut record = PaneProcessRecord::default();
-            let stream = record.io_mut();
+            let mut record = PaneIo::default();
+            let stream = &mut record;
             let id = mux.with_registry_mut(|registry| registry.allocate_pane_id());
             stream.install_endpoint(NativeEndpoint::create(pty_socket.into(), true, true));
             stream.start_pipe(NativeEndpoint::create(pipe_socket.into(), true, true));
@@ -346,7 +339,7 @@ pub(super) mod tests {
             let key = mux.with_registry_and_pane_process_mut(|registry, processes| {
                 let key = registry.insert_pane(pane);
                 processes
-                    .register(key, record)
+                    .register(key, PaneProcess::default(), record)
                     .unwrap();
                 registry
                     .pane_mut(key)
@@ -385,29 +378,33 @@ pub(super) mod tests {
                             registry
                                 .pane(first)
                                 .expect("first pane"),
-                            processes
-                                .get(first)
-                                .unwrap()
-                                .io(),
+                            PaneStreamFacts::of(
+                                processes
+                                    .get(first)
+                                    .unwrap()
+                                    .io(),
+                            ),
                         ),
                         PaneCloseSet::from_owner(
                             registry
                                 .pane(second)
                                 .expect("second pane"),
-                            processes
-                                .get(second)
-                                .unwrap()
-                                .io(),
+                            PaneStreamFacts::of(
+                                processes
+                                    .get(second)
+                                    .unwrap()
+                                    .io(),
+                            ),
                         ),
                     ])
                 });
 
                 // When
                 close
-                    .step(mux.mux(), mux.process(), &mut resources)
+                    .step(mux.mux(), mux.streams(), &mut resources)
                     .expect("window close barrier");
                 close
-                    .step(mux.mux(), mux.process(), &mut resources)
+                    .step(mux.mux(), mux.streams(), &mut resources)
                     .expect("completed window close barrier");
 
                 // Then
@@ -424,9 +421,9 @@ pub(super) mod tests {
                 mux.with_registry_and_pane_process(|_, processes| {
                     for key in [first, second] {
                         let pane = processes
+                            .streams()
                             .get(key)
-                            .unwrap()
-                            .io();
+                            .unwrap();
                         for endpoint in [pane.endpoint(), pane.pipe_endpoint()] {
                             let endpoint = endpoint.expect("endpoint retained until release");
                             assert!(
@@ -442,9 +439,9 @@ pub(super) mod tests {
                 mux.with_registry_and_pane_process(|_, processes| {
                     for key in [first, second] {
                         let pane = processes
+                            .streams()
                             .get(key)
-                            .unwrap()
-                            .io();
+                            .unwrap();
                         assert!(
                             pane.endpoint()
                                 .is_none(),
@@ -483,16 +480,18 @@ pub(super) mod tests {
                         registry
                             .pane(key)
                             .expect("pipe pane"),
-                        processes
-                            .get(key)
-                            .unwrap()
-                            .io(),
+                        PaneStreamFacts::of(
+                            processes
+                                .streams()
+                                .get(key)
+                                .unwrap(),
+                        ),
                     )
                 });
 
                 // When
                 close
-                    .step(mux.mux(), mux.process(), &mut resources)
+                    .step(mux.mux(), mux.streams(), &mut resources)
                     .expect("pipe close barrier");
 
                 // Then
@@ -567,11 +566,11 @@ pub(super) mod tests {
                         .pane_mut(key)
                         .unwrap();
                     let io = processes
+                        .streams()
                         .get(key)
-                        .unwrap()
-                        .io();
-                    pane.enqueue_lifecycle(io, PaneCloseAction::PipeClose);
-                    pane.enqueue_lifecycle(io, PaneCloseAction::Reclaim);
+                        .unwrap();
+                    pane.enqueue_lifecycle(PaneStreamFacts::of(io), PaneCloseAction::PipeClose);
+                    pane.enqueue_lifecycle(PaneStreamFacts::of(io), PaneCloseAction::Reclaim);
                 });
 
                 // When
@@ -602,10 +601,12 @@ pub(super) mod tests {
                     );
                     assert_eq!(
                         pane.enqueue_lifecycle(
-                            processes
-                                .get(key)
-                                .unwrap()
-                                .io(),
+                            PaneStreamFacts::of(
+                                processes
+                                    .get(key)
+                                    .unwrap()
+                                    .io()
+                            ),
                             PaneCloseAction::ServerDestroy {
                                 notify: true
                             }
@@ -621,10 +622,10 @@ pub(super) mod tests {
                         .pane_mut(key)
                         .unwrap();
                     let io = processes
+                        .streams()
                         .get(key)
-                        .unwrap()
-                        .io();
-                    pane.advance_lifecycle(io);
+                        .unwrap();
+                    pane.advance_lifecycle(PaneStreamFacts::of(io));
 
                     // Then
                     let pending = pane
@@ -634,7 +635,7 @@ pub(super) mod tests {
                     let close = pending.take_close();
                     assert!(close.close_pty && !close.close_pipe, "the released pipe must not be closed twice");
                     assert!(!close.started, "the next action needs a fresh barrier");
-                    pane.advance_lifecycle(io);
+                    pane.advance_lifecycle(PaneStreamFacts::of(io));
                     assert!(matches!(
                         pane.pending_lifecycle_mut()
                             .unwrap()
@@ -643,7 +644,7 @@ pub(super) mod tests {
                             notify: true
                         }
                     ));
-                    pane.advance_lifecycle(io);
+                    pane.advance_lifecycle(PaneStreamFacts::of(io));
                     assert!(
                         pane.pending_lifecycle()
                             .is_none(),
@@ -664,7 +665,7 @@ pub(super) mod tests {
                 .create_window(window_empty());
 
             // When
-            let close = PaneRecords::new(&registry).window_close_set(window, &PaneProcessRegistry::default());
+            let close = PaneRecords::new(&registry).window_close_set(window, |_| PaneStreamFacts::default());
 
             // Then
             assert!(!close.started());
@@ -698,7 +699,7 @@ pub(super) mod tests {
             owner.insert_pane_at(0, 0, second);
             owner.insert_pane_at(1, 1, first);
             // When
-            let close = PaneRecords::new(&registry).window_close_set(window, &PaneProcessRegistry::default());
+            let close = PaneRecords::new(&registry).window_close_set(window, |_| PaneStreamFacts::default());
             // Then
             assert!(!close.started());
             let owners = close.into_owners();
@@ -735,7 +736,7 @@ pub(super) mod tests {
             assert_eq!(
                 PaneRecordsMut::new(&mut registry).enqueue_pane_lifecycle(
                     pane,
-                    &PaneIo::default(),
+                    PaneStreamFacts::default(),
                     PaneCloseAction::Reclaim
                 ),
                 PaneLifecycleResult::Pending
@@ -769,7 +770,7 @@ pub(super) mod tests {
                 .pending_lifecycle_mut() = None;
             PaneRecordsMut::new(&mut registry).enqueue_pane_lifecycle(
                 pane,
-                &PaneIo::default(),
+                PaneStreamFacts::default(),
                 PaneCloseAction::ServerDestroy {
                     notify: true,
                 },
@@ -787,13 +788,13 @@ pub(super) mod tests {
                 .pane_mut(key)
                 .unwrap();
             assert_eq!(
-                pane.enqueue_lifecycle(&PaneIo::default(), PaneCloseAction::PipeClose),
+                pane.enqueue_lifecycle(PaneStreamFacts::default(), PaneCloseAction::PipeClose),
                 PaneLifecycleResult::Pending
             );
 
             // When
             assert_eq!(
-                pane.enqueue_lifecycle(&PaneIo::default(), PaneCloseAction::Reclaim),
+                pane.enqueue_lifecycle(PaneStreamFacts::default(), PaneCloseAction::Reclaim),
                 PaneLifecycleResult::Pending
             );
             let current = pane

@@ -2,7 +2,7 @@ use std::iter;
 
 use bstr::BString;
 use soma_client::client::Client;
-use soma_kernel::model_key::SessionGroupKey;
+use soma_id::model_key::SessionGroupKey;
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::session::session::Session;
 use soma_mux::window::flags::WinLinkFlags;
@@ -412,7 +412,7 @@ mod tests {
 
     #[test]
     fn session_flags_include_later_windows_without_a_target_winlink() {
-        use soma_kernel::geometry::Size;
+        use soma_cell::geometry::Size;
 
         use super::{WinLinkFlags, session_alert_flag};
         use crate::test_fixtures::{

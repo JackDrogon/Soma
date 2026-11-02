@@ -1,8 +1,8 @@
 use std::thread;
 
 use smallvec::SmallVec;
-use soma_kernel::invalidation::Invalidation;
-use soma_kernel::model_key::WinLinkKey;
+use soma_emulator::invalidation::Invalidation;
+use soma_id::model_key::WinLinkKey;
 
 use crate::alerts::AlertKind;
 
@@ -83,7 +83,7 @@ impl Drop for MuxEffects {
 
 #[cfg(test)]
 mod tests {
-    use soma_kernel::model_key::SessionKey;
+    use soma_id::model_key::SessionKey;
 
     use super::*;
     use crate::test_fixtures::issued_keys;

@@ -1,15 +1,15 @@
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_emulator::pane_screens;
+use soma_error::error::{CommandError, Error, NumberArgument, Result};
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
+use soma_id::model_key::{LayoutNodeKey, PaneKey, WindowKey};
+use soma_id::queue_item::QueueFlow;
 use soma_interaction::drag;
-use soma_kernel::error::{CommandError, Error, NumberArgument, Result};
-use soma_kernel::model_key::{LayoutNodeKey, PaneKey, WindowKey};
-use soma_kernel::number::parse_number;
-use soma_kernel::queue_item::QueueFlow;
 use soma_language::args::Args;
 use soma_language::command::Command;
+use soma_language::number::parse_number;
 use soma_mux::layout::layout_tree::{layout_resize_floating_pane, layout_resize_floating_pane_to};
 use soma_mux::window::MAX_PANE_SIZE;
 use soma_mux::window::appearance::PaneStatus;
@@ -432,7 +432,7 @@ fn cmd_resize_pane_mouse_update(ctx: &CmdCtx<'_, '_>) -> CmdResult {
 mod tests {
     use std::rc::Rc;
 
-    use soma_kernel::geometry::Size;
+    use soma_cell::geometry::Size;
     use soma_test_harness::local_runtime;
 
     use super::*;
@@ -536,10 +536,10 @@ mod tests {
     }
 
     mod failures {
+        use soma_cell::geometry::Size;
         use soma_command::parser;
         use soma_command::queue::queues::cmdq_next;
         use soma_config::options::option_def::OptionDef;
-        use soma_kernel::geometry::Size;
         use soma_language::cmd_list::CmdListPrint;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_server::window_lifecycle;
@@ -898,7 +898,7 @@ mod tests {
     }
 
     mod mouse_targets {
-        use soma_kernel::mouse::MouseEvent;
+        use soma_key::mouse::MouseEvent;
 
         use super::*;
         use crate::test_fixtures::root::clients::register_test_client;

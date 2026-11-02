@@ -3,18 +3,14 @@
 use core::slice;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_owner::{DeadlineOwner, InputDeadlineOwner};
-use soma_deadline::deadline_state::DueDeadline;
-use soma_kernel::cell::GRID_DEFAULT_CELL;
-use soma_kernel::colour::colour_palette::ColourPalette;
-use soma_kernel::model_key::PaneKey;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::{fatalx, log_debug};
-use soma_runtime::buffer::Buffer;
-use soma_runtime::deadlines::{DeadlineDispatchOrder, DeadlineRevision};
-use tokio::time::{Duration, Instant};
+use soma_cell::cell::GRID_DEFAULT_CELL;
+use soma_colour::colour_palette::ColourPalette;
+use soma_id::model_key::PaneKey;
+use soma_log::log_bytes::LogBytes;
+use soma_log::{fatalx, log_debug};
+use soma_timer::deadlines::{DeadlineDispatchOrder, DeadlineRevision};
 
 use super::input_cell::InputCell;
 use super::input_modes::InputModes;
@@ -23,6 +19,7 @@ use super::input_state::{CsiDispatch, InputAction, InputState, InputTransition};
 use super::input_terminator::InputTerminator;
 use super::reply_dispatch::ReplyDispatch;
 use crate::emulator_state::EmulatorState;
+use crate::emulator_timer::{EmulatorDue, EmulatorTimer, EmulatorTimerOwner, InputDeadlineOwner, ParserTimer};
 use crate::input::input_string_buffer::InputStringBuffer;
 use crate::input::params::InputParams;
 use crate::input::reply_queue::ReplyQueue;
@@ -145,7 +142,7 @@ pub struct InputParser {
     queue: ReplyQueue,
     deadline_state: Option<InputDeadlineState>,
     /// Bytes received since the parser was last in the ground state.
-    since_ground: Buffer,
+    since_ground: Vec<u8>,
 }
 
 impl InputParser {
@@ -166,7 +163,7 @@ impl InputParser {
             flags: InputFlags::empty(),
             queue: ReplyQueue::default(),
             deadline_state: None,
-            since_ground: Buffer::new(),
+            since_ground: Vec::new(),
         }
     }
 
@@ -346,44 +343,36 @@ impl InputParser {
         }
     }
 
-    /// Rearms a registered parser's ground or request deadline and records its new revision.
-    /// The stable dispatch order is retained; non-input deadline kinds are invalid here.
-    pub(super) fn arm_deadline(&self, input: InputBorrow<'_>, kind: DeadlineKind, at: Instant) {
+    /// Rearms a registered parser's ground or request deadline `delay` after the turn's time and records its new
+    /// revision. The stable dispatch order is retained.
+    pub(super) fn arm_deadline(&self, input: InputBorrow<'_>, timer: ParserTimer, delay: Duration) {
         let state = self.deadline_state();
-        let (order, revision) = match kind {
-            DeadlineKind::InputGround => (state.ground_order, &state.ground_revision),
-            DeadlineKind::InputRequest => (state.request_order, &state.request_revision),
-            _ => unreachable!("non-input deadline routed through input parser"),
+        let (order, revision) = match timer {
+            ParserTimer::Ground => (state.ground_order, &state.ground_revision),
+            ParserTimer::Request => (state.request_order, &state.request_revision),
         };
-        let records = input
+        let timers = input
             .writer()
-            .deadlines()
-            .records();
-        let armed = records
-            .borrow_mut()
-            .register(DeadlineOwner::Input(state.owner), kind, order, at);
+            .timers();
+        let at = timers.now() + delay;
+        let armed = timers.arm(EmulatorTimerOwner::Parser(state.owner), EmulatorTimer::Parser(timer), order, at);
         revision.set(Some(armed));
     }
 
     /// Disarms a registered parser's ground or request deadline before clearing its revision.
-    /// Non-input deadline kinds are invalid here.
-    pub(super) fn cancel_deadline(&self, input: InputBorrow<'_>, kind: DeadlineKind) {
+    pub(super) fn cancel_deadline(&self, input: InputBorrow<'_>, timer: ParserTimer) {
         let state = self.deadline_state();
-        let records = input
+        input
             .writer()
-            .deadlines()
-            .records();
-        records
-            .borrow_mut()
-            .cancel(DeadlineOwner::Input(state.owner), kind);
-        match kind {
-            DeadlineKind::InputGround => state
+            .timers()
+            .disarm(EmulatorTimerOwner::Parser(state.owner), EmulatorTimer::Parser(timer));
+        match timer {
+            ParserTimer::Ground => state
                 .ground_revision
                 .set(None),
-            DeadlineKind::InputRequest => state
+            ParserTimer::Request => state
                 .request_revision
                 .set(None),
-            _ => unreachable!("non-input deadline routed through input parser"),
         }
     }
 
@@ -412,13 +401,12 @@ impl InputParser {
 
     /// The bytes received since the parser last entered the ground state.
     pub fn pending(&self) -> &[u8] {
-        self.since_ground
-            .as_bytes()
+        &self.since_ground
     }
 
     /// Port of `input_start_ground_timer()`: replaces the unfinished-string deadline with five seconds from now.
     pub(super) fn start_ground_timer(&self, input: InputBorrow<'_>) {
-        self.arm_deadline(input, DeadlineKind::InputGround, Instant::now() + Duration::from_secs(5));
+        self.arm_deadline(input, ParserTimer::Ground, Duration::from_secs(5));
     }
 
     /// Port of `input_reset_cell()`: restores default attributes and ASCII sets and saves
@@ -559,7 +547,7 @@ impl InputParser {
             // Step 3: retain only non-ground bytes so split sequences remain available across reads.
             if self.state != InputState::Ground {
                 self.since_ground
-                    .append(&[byte]);
+                    .push(byte);
             }
         }
         (bytes.len(), None)
@@ -568,7 +556,7 @@ impl InputParser {
     /// Port of `input_clear()`: cancels the ground deadline and clears raw sequence collectors.
     /// Resets the terminator to ST and clears DISCARD, retaining LAST and the previous split list.
     pub(super) fn clear(&mut self, input: InputBorrow<'_>) {
-        self.cancel_deadline(input, DeadlineKind::InputGround);
+        self.cancel_deadline(input, ParserTimer::Ground);
         self.params
             .clear();
         self.pending_modes = None;
@@ -582,9 +570,9 @@ impl InputParser {
     /// Port of `input_ground()`: cancels the ground deadline, drains pending bytes and
     /// releases enlarged string storage back to its initial capacity, in that order.
     pub(super) fn ground(&mut self, input: InputBorrow<'_>) {
-        self.cancel_deadline(input, DeadlineKind::InputGround);
-        self.since_ground
-            .drain(usize::MAX);
+        self.cancel_deadline(input, ParserTimer::Ground);
+        // A fresh vector frees storage a long unfinished sequence grew, as the drained byte queue did.
+        self.since_ground = Vec::new();
         self.string_buffer
             .release();
     }
@@ -713,34 +701,34 @@ impl InputParser {
 }
 
 /// Dispatches a current ground or request deadline while exclusively borrowing its registered parser.
-/// Non-input owners/kinds, removed parsers and stale revisions are ignored. Clears the matched
-/// revision before resetting a sequence or expiring requests, allowing handlers to rearm it.
+/// Removed parsers and stale revisions are ignored. Clears the matched revision before resetting a
+/// sequence or expiring requests, allowing handlers to rearm it.
 ///
 /// # Panics
 /// Panics if a registered parser is already being dispatched or lacks its deadline identity.
-pub fn input_handle_deadline(input: InputBorrow<'_>, due: DueDeadline) {
-    let DeadlineOwner::Input(owner) = due.owner else {
-        return;
-    };
+pub fn input_handle_deadline(
+    input: InputBorrow<'_>,
+    owner: InputDeadlineOwner,
+    timer: ParserTimer,
+    due: EmulatorDue,
+) {
     // Step 1: validate and consume the revision before invoking a handler that may rearm it.
     let _ = input
         .emulator()
         .with_input_parser(owner, |parser| {
             let state = parser.deadline_state();
-            let revision = match due.kind {
-                DeadlineKind::InputGround => &state.ground_revision,
-                DeadlineKind::InputRequest => &state.request_revision,
-                _ => return,
+            let revision = match timer {
+                ParserTimer::Ground => &state.ground_revision,
+                ParserTimer::Request => &state.request_revision,
             };
             if revision.get() != Some(due.revision) {
                 return;
             }
             revision.set(None);
             // Step 2: dispatch outside the registry borrow, retaining the unwind-safe parser lease.
-            match due.kind {
-                DeadlineKind::InputGround => parser.ground_timer_expired(input),
-                DeadlineKind::InputRequest => ReplyDispatch::new(input, parser).request_timer_expired(),
-                _ => unreachable!("non-input deadline dispatched to input parser"),
+            match timer {
+                ParserTimer::Ground => parser.ground_timer_expired(input),
+                ParserTimer::Request => ReplyDispatch::new(input, parser).request_timer_expired(),
             }
         });
 }
@@ -782,10 +770,9 @@ mod tests {
     /// Reset still reaches the base screen while a mode suppresses pane output.
     #[test]
     fn reset_pane_clears_screen_and_modes() {
-        use soma_kernel::geometry::{Point, Size};
-        use soma_kernel::model_key::WindowKey;
-        use soma_kernel::pane_id::PaneId;
-        use soma_runtime::runtime_startup;
+        use soma_cell::geometry::{Point, Size};
+        use soma_id::model_key::WindowKey;
+        use soma_id::pane_id::PaneId;
         use soma_slots::slot_map::SlotMap;
 
         use crate::input::parser::input_parser::InputOwner;
@@ -797,8 +784,6 @@ mod tests {
         use crate::screen::screen::ScreenMode;
         use crate::test_fixtures::fixture::EmulatorFixture;
 
-        let runtime = runtime_startup::build_current_thread().unwrap();
-        let _entered = runtime.enter();
         let fixture = EmulatorFixture::new();
         let key = fixture.register_pane();
         let facts = PaneFacts {
@@ -875,9 +860,8 @@ mod tests {
     }
 
     mod sgr_and_replies {
-        use soma_kernel::attributes::CellAttributes;
-        use soma_kernel::colour::colour::Colour;
-        use soma_runtime::runtime_startup::build_current_thread;
+        use soma_cell::attributes::CellAttributes;
+        use soma_colour::colour::Colour;
 
         use crate::test_fixtures::input::fixtures::ReplyFixture;
 
@@ -885,8 +869,7 @@ mod tests {
         #[test]
         fn split_sgr_updates_cells_and_replies_are_taken_once() {
             // Given
-            let runtime = build_current_thread().unwrap();
-            let _entered = runtime.enter();
+
             let mut fixture = ReplyFixture::new();
             fixture.parse(b"\x1b[38;2;12;34");
 
@@ -919,18 +902,16 @@ mod tests {
     mod sequence_parsers {
         use std::iter::repeat_n;
 
-        use soma_kernel::colour::colour::Colour;
-        use soma_platform::x11_colour::X11ColourExt;
-        use soma_runtime::runtime_startup::build_current_thread;
+        use soma_colour::colour::Colour;
 
         use crate::screen::progress::ProgressBarState;
         use crate::test_fixtures::input::fixtures::ReplyFixture;
+        use crate::x11_colour::X11ColourExt;
 
         #[test]
         fn split_osc_prompt_keeps_the_previous_output_end_on_the_same_row() {
-            use crate::grid;
-            let runtime = build_current_thread().expect("failed to build test runtime");
-            let _entered = runtime.enter();
+            use soma_grid::line::LineFlags;
+
             let mut fixture = ReplyFixture::new();
             for bytes in [b"\x1b]133;C\x07out\x1b]133;D;7\x07".as_slice(), b"\x1b]133;", b"A\x07$ "] {
                 fixture.parse(bytes);
@@ -946,19 +927,13 @@ mod tests {
             );
             assert!(
                 line.flags()
-                    .contains(
-                        grid::line::LineFlags::START_OUTPUT
-                            | grid::line::LineFlags::END_OUTPUT
-                            | grid::line::LineFlags::START_PROMPT
-                    )
+                    .contains(LineFlags::START_OUTPUT | LineFlags::END_OUTPUT | LineFlags::START_PROMPT)
             );
             fixture.free();
         }
 
         #[test]
         fn hostile_parameters_keep_c_results_without_panicking() {
-            let runtime = build_current_thread().expect("failed to build test runtime");
-            let _entered = runtime.enter();
             let mut fixture = ReplyFixture::new();
             let cursor = |fixture: &ReplyFixture| {
                 let point = fixture
@@ -1077,15 +1052,15 @@ mod tests {
         use std::rc::Rc;
         use std::{ascii, iter};
 
-        use soma_kernel::cell::Cell;
-        use soma_kernel::colour::colour::Colour;
-        use soma_kernel::colour::colour_palette::ColourPalette;
-        use soma_kernel::input_limit::INPUT_BUF_DEFAULT_SIZE;
-        use soma_kernel::option_choices::{AllowPassthrough, SetClipboard};
+        use soma_cell::cell::Cell;
+        use soma_colour::colour::Colour;
+        use soma_colour::colour_palette::ColourPalette;
+        use soma_config::input_limit::INPUT_BUF_DEFAULT_SIZE;
 
         use crate::emulator_settings::EmulatorSettings;
         use crate::input::parser::input_parser::{InputOwner, InputParser, input_set_buffer_size};
         use crate::input::parser::pane::input_parse_screen;
+        use crate::option_choices::{AllowPassthrough, SetClipboard};
         use crate::pane_settings::PaneSettings;
         use crate::screen::screen::Screen;
         use crate::screen_write::target::WriterTarget;
@@ -1515,10 +1490,6 @@ mod tests {
         fn corpus_transcript_matches_the_c_shaped_parser_for_every_split() {
             use std::{env, fs};
 
-            use soma_runtime::runtime_startup;
-
-            let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-            let _entered = runtime.enter();
             let fixture = EmulatorFixture::new();
             let emulator = fixture.emulator();
             let settings = emulator.settings();
@@ -1564,32 +1535,29 @@ mod tests {
         /// Given a live parser, when each deadline is rearmed, then its stored revision matches only the new timer.
         #[test]
         fn rearming_stores_the_current_revision() {
-            use soma_runtime::runtime_startup;
             // Given
-            let runtime = runtime_startup::build_current_thread().unwrap();
-            let _entered = runtime.enter();
+
             let fixture = EmulatorFixture::new();
             let context =
                 fixture.with_paneless_input(|input| InputParserHandle::new(input, InputOwner::default()));
             let owner = context.owner();
-            let now = Instant::now();
+            let now = fixture.now();
             let emulator = fixture.emulator();
-            for kind in [DeadlineKind::InputGround, DeadlineKind::InputRequest] {
+            for kind in [ParserTimer::Ground, ParserTimer::Request] {
                 // When
                 let (previous, current) = emulator
                     .with_input_parser(owner, |parser| {
                         let state = parser.deadline_state();
                         let revision = match kind {
-                            DeadlineKind::InputGround => &state.ground_revision,
-                            DeadlineKind::InputRequest => &state.request_revision,
-                            _ => unreachable!(),
+                            ParserTimer::Ground => &state.ground_revision,
+                            ParserTimer::Request => &state.request_revision,
                         };
-                        fixture.with_paneless_input(|input| parser.arm_deadline(input, kind, now));
+                        fixture.with_paneless_input(|input| parser.arm_deadline(input, kind, Duration::ZERO));
                         let previous = revision
                             .get()
                             .unwrap();
                         fixture.with_paneless_input(|input| {
-                            parser.arm_deadline(input, kind, now + Duration::from_secs(1))
+                            parser.arm_deadline(input, kind, Duration::from_secs(1))
                         });
                         (
                             previous,
@@ -1603,7 +1571,7 @@ mod tests {
                 // Then
                 assert_ne!(previous, current, "revision unchanged for {kind:?}");
                 let records = fixture
-                    .deadlines()
+                    .timers()
                     .records();
                 let mut deadlines = records.borrow_mut();
                 let cutoff = deadlines.revision_cutoff();
@@ -1611,8 +1579,8 @@ mod tests {
                 let due = deadlines
                     .pop_due(now + Duration::from_secs(1), cutoff)
                     .expect("rearmed parser deadline was not due");
-                assert_eq!(due.owner, DeadlineOwner::Input(owner), "wrong parser owner");
-                assert_eq!(due.kind, kind, "wrong parser deadline kind");
+                assert_eq!(due.owner, EmulatorTimerOwner::Parser(owner), "wrong parser owner");
+                assert_eq!(due.kind, EmulatorTimer::Parser(kind), "wrong parser deadline kind");
                 assert_eq!(due.revision, current, "stored revision differs from dispatched revision");
             }
             fixture.with_paneless_input(|input| context.release(input));
@@ -1621,85 +1589,62 @@ mod tests {
 
         #[test]
         fn parser_deadlines_rearm_cancel_and_release_immediately() {
-            use soma_runtime::runtime_startup;
-            let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-            let entered = runtime.enter();
             let fixture = EmulatorFixture::new();
             let context =
                 fixture.with_paneless_input(|input| InputParserHandle::new(input, InputOwner::default()));
             let input_owner = context.owner();
-            let owner = DeadlineOwner::Input(input_owner);
+            let owner = EmulatorTimerOwner::Parser(input_owner);
             let emulator = fixture.emulator();
-            let deadlines = fixture.deadlines();
+            let deadlines = fixture.timers();
 
             emulator
                 .with_input_parser(input_owner, |parser| {
                     fixture.with_paneless_input(|input| {
-                        parser.arm_deadline(
-                            input,
-                            DeadlineKind::InputGround,
-                            Instant::now() + Duration::from_secs(5),
-                        )
+                        parser.arm_deadline(input, ParserTimer::Ground, Duration::from_secs(5))
                     });
                 })
                 .unwrap();
             assert_eq!(emulator.with_input_parser(input_owner, |_| ()), Some(()));
-            assert!(deadlines.is_armed(owner, DeadlineKind::InputGround));
+            assert!(deadlines.is_armed(owner, EmulatorTimer::Parser(ParserTimer::Ground)));
 
             emulator
                 .with_input_parser(input_owner, |parser| {
                     fixture.with_paneless_input(|input| {
-                        parser.arm_deadline(
-                            input,
-                            DeadlineKind::InputGround,
-                            Instant::now() + Duration::from_secs(6),
-                        )
+                        parser.arm_deadline(input, ParserTimer::Ground, Duration::from_secs(6))
                     });
                 })
                 .unwrap();
-            assert!(deadlines.is_armed(owner, DeadlineKind::InputGround));
+            assert!(deadlines.is_armed(owner, EmulatorTimer::Parser(ParserTimer::Ground)));
 
             emulator
                 .with_input_parser(input_owner, |parser| {
-                    fixture.with_paneless_input(|input| parser.cancel_deadline(input, DeadlineKind::InputGround))
+                    fixture.with_paneless_input(|input| parser.cancel_deadline(input, ParserTimer::Ground))
                 })
                 .unwrap();
-            assert!(!deadlines.is_armed(owner, DeadlineKind::InputGround));
+            assert!(!deadlines.is_armed(owner, EmulatorTimer::Parser(ParserTimer::Ground)));
 
             emulator
                 .with_input_parser(input_owner, |parser| {
                     fixture.with_paneless_input(|input| {
-                        parser.arm_deadline(
-                            input,
-                            DeadlineKind::InputGround,
-                            Instant::now() + Duration::from_secs(5),
-                        )
+                        parser.arm_deadline(input, ParserTimer::Ground, Duration::from_secs(5))
                     });
                     fixture.with_paneless_input(|input| {
-                        parser.arm_deadline(
-                            input,
-                            DeadlineKind::InputRequest,
-                            Instant::now() + Duration::from_micros(100_000),
-                        )
+                        parser.arm_deadline(input, ParserTimer::Request, Duration::from_micros(100_000))
                     });
                 })
                 .unwrap();
-            assert!(deadlines.is_armed(owner, DeadlineKind::InputGround));
-            assert!(deadlines.is_armed(owner, DeadlineKind::InputRequest));
+            assert!(deadlines.is_armed(owner, EmulatorTimer::Parser(ParserTimer::Ground)));
+            assert!(deadlines.is_armed(owner, EmulatorTimer::Parser(ParserTimer::Request)));
 
             fixture.with_paneless_input(|input| context.release(input));
             assert_eq!(parser_count(emulator), 0);
             assert_eq!(emulator.with_input_parser(input_owner, |_| ()), None);
-            assert!(!deadlines.is_armed(owner, DeadlineKind::InputGround));
-            assert!(!deadlines.is_armed(owner, DeadlineKind::InputRequest));
-            drop(entered);
+            assert!(!deadlines.is_armed(owner, EmulatorTimer::Parser(ParserTimer::Ground)));
+            assert!(!deadlines.is_armed(owner, EmulatorTimer::Parser(ParserTimer::Request)));
         }
 
         #[test]
         fn pane_popup_and_copy_parsers_have_distinct_owners_and_orders() {
-            use soma_runtime::runtime_startup;
-            let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-            let entered = runtime.enter();
             let fixture = EmulatorFixture::new();
             let pane = fixture.with_paneless_input(|input| InputParserHandle::new(input, InputOwner::default()));
             let popup =
@@ -1737,65 +1682,59 @@ mod tests {
             for owner in owners {
                 assert_eq!(emulator.with_input_parser(owner, |_| ()), None);
             }
-            drop(entered);
         }
 
         /// Given an unfinished OSC string, when its deadline expires, then the parser returns to ground.
         #[test]
         fn partial_sequence_timeout_resets_the_live_parser() {
-            use soma_runtime::runtime_startup;
-
             // Given
             use crate::test_fixtures::input::fixtures::ReplyFixture;
-            let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-            let entered = runtime.enter();
+
             let mut fixture = ReplyFixture::new();
             fixture.parse(b"\x1b]0;partial");
             let state = fixture.fixture();
             assert_ne!(fixture.with_parser(|_, parser| parser.state), InputState::Ground);
-            let owner = DeadlineOwner::Input(
-                fixture
-                    .context()
-                    .owner(),
-            );
+            let parser_owner = fixture
+                .context()
+                .owner();
+            let owner = EmulatorTimerOwner::Parser(parser_owner);
             assert!(
                 state
-                    .deadlines()
-                    .is_armed(owner, DeadlineKind::InputGround)
+                    .timers()
+                    .is_armed(owner, EmulatorTimer::Parser(ParserTimer::Ground))
             );
 
             // When
             let due = {
                 let records = state
-                    .deadlines()
+                    .timers()
                     .records();
                 let mut deadlines = records.borrow_mut();
                 let cutoff = deadlines.revision_cutoff();
                 deadlines
-                    .pop_due(Instant::now() + Duration::from_secs(6), cutoff)
+                    .pop_due(state.now() + Duration::from_secs(6), cutoff)
                     .expect("ground deadline was not due")
             };
-            state.with_paneless_input(|input| input_handle_deadline(input, due));
+            state.with_paneless_input(|input| {
+                input_handle_deadline(input, parser_owner, ParserTimer::Ground, due)
+            });
 
             // Then
             assert_eq!(fixture.with_parser(|_, parser| parser.state), InputState::Ground);
             assert!(
                 !state
-                    .deadlines()
-                    .is_armed(owner, DeadlineKind::InputGround),
+                    .timers()
+                    .is_armed(owner, EmulatorTimer::Parser(ParserTimer::Ground)),
                 "ground timeout remained armed"
             );
             drop(fixture);
-            drop(entered);
         }
 
         /// Given a parser removed after its deadline was queued, when dispatched, then the stale deadline is ignored.
         #[test]
         fn stale_deadline_cannot_reach_a_freed_parser() {
-            use soma_runtime::runtime_startup;
             // Given
-            let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-            let entered = runtime.enter();
+
             let fixture = EmulatorFixture::new();
             let handle =
                 fixture.with_paneless_input(|input| InputParserHandle::new(input, InputOwner::default()));
@@ -1804,25 +1743,25 @@ mod tests {
                 .emulator()
                 .with_input_parser(owner, |parser| {
                     fixture.with_paneless_input(|input| {
-                        parser.arm_deadline(input, DeadlineKind::InputGround, Instant::now())
+                        parser.arm_deadline(input, ParserTimer::Ground, Duration::ZERO)
                     })
                 });
             let cutoff = fixture
-                .deadlines()
+                .timers()
                 .records()
                 .borrow()
                 .revision_cutoff();
             let due = fixture
-                .deadlines()
+                .timers()
                 .records()
                 .borrow_mut()
-                .pop_due(Instant::now() + Duration::from_secs(1), cutoff)
+                .pop_due(fixture.now() + Duration::from_secs(1), cutoff)
                 .expect("ground deadline was not due");
             fixture.with_paneless_input(|input| handle.release(input));
             assert_eq!(parser_count(fixture.emulator()), 0);
 
             // When
-            fixture.with_paneless_input(|input| input_handle_deadline(input, due));
+            fixture.with_paneless_input(|input| input_handle_deadline(input, owner, ParserTimer::Ground, due));
 
             // Then
             assert_eq!(
@@ -1833,11 +1772,10 @@ mod tests {
             );
             assert!(
                 !fixture
-                    .deadlines()
-                    .is_armed(DeadlineOwner::Input(owner), DeadlineKind::InputGround)
+                    .timers()
+                    .is_armed(EmulatorTimerOwner::Parser(owner), EmulatorTimer::Parser(ParserTimer::Ground))
             );
             drop(fixture);
-            drop(entered);
         }
     }
 }

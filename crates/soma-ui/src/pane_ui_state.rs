@@ -10,11 +10,11 @@ use soma_format::format_tree::FormatTree;
 use soma_format::pane_presentation_access::{
     PaneModeKind, PaneModeSummary, PaneModeValue, PanePresentationAccess,
 };
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::pane_mode_facts::PaneModeFacts;
+use soma_id::model_key::PaneKey;
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::mux_state::MuxState;
 use soma_mux::options::option_view::OptionView;
+use soma_mux::pane_mode_facts::PaneModeFacts;
 use soma_mux::window::{WINDOW_PANE_COPY_MODE, WINDOW_PANE_VIEW_MODE};
 use soma_slots::companion_slots::CompanionSlots;
 
@@ -211,10 +211,10 @@ impl PanePresentationAccess for PaneUiState {
 
 #[cfg(test)]
 mod tests {
+    use soma_cell::geometry::Size;
     use soma_format::format_borrow::FormatBorrow;
     use soma_format::format_tree::FormatFlags;
     use soma_format::jobs::cache_identity::FormatTag;
-    use soma_kernel::geometry::Size;
     use soma_mux::spawn::flags::SpawnFlags;
     use soma_mux::window::panes::Panes;
     use soma_slots::slot_map::SlotMap;
@@ -242,7 +242,7 @@ mod tests {
     /// A tree created before a mode change still reads status facts at each builtin query.
     #[test]
     fn status_formats_follow_the_current_hiding_mode_lazily() {
-        use soma_kernel::geometry::Point;
+        use soma_cell::geometry::Point;
         use soma_mux::window::flags::PaneFlags;
 
         use crate::mode::panes::display_panes_mode_state::WINDOW_PANES_MODE;

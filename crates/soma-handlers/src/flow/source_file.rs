@@ -11,8 +11,8 @@ use soma_command::pending::source_file::SourceFileState;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::queue::queues::CommandQueues;
-use soma_kernel::error::{ClientError, Error};
-use soma_kernel::queue_item::QueueFlow;
+use soma_error::error::{ClientError, Error};
+use soma_id::queue_item::QueueFlow;
 use soma_language::cmd_parse_flags::CmdParseFlags;
 use soma_language::command::Command;
 use soma_queue::continuation::Continuation;
@@ -205,7 +205,7 @@ fn cmd_source_file_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResul
 #[cfg(test)]
 pub(crate) mod tests {
     mod source_file_state {
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
 
         use super::super::{SourceFileState, cmd_source_file_complete};
         use crate::flow::source_file::cmd_source_file_quote_for_glob;

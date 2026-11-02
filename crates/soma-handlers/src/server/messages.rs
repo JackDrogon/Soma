@@ -2,12 +2,12 @@ use soma_client::client_registry::ClientRegistry;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::queue::queues::CommandQueues;
+use soma_error::error::bytes::build_bytes;
 use soma_format::format_tree::FormatTree;
-use soma_kernel::error::bytes::build_bytes;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::QueueFlow;
+use soma_job::job_registry::job_summaries;
 use soma_language::command::Command;
-use soma_process::job_registry::job_print_summary;
 use soma_text::c_string::c_string_bytes;
 use soma_tty::term::{TERM_CAPABILITY_COUNT, TtyCode};
 use soma_tty::term_id::TermId;
@@ -100,11 +100,34 @@ fn cmd_show_messages_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdRes
             .io()
             .process_io()
             .jobs_and_resources();
-        job_print_summary(jobs, resources, blank, |line| {
+        // Upstream `job_print_summary()`: a blank separator only when jobs exist; absent fd/PID print -1.
+        let lines: Vec<Vec<u8>> = job_summaries(jobs, resources)
+            .enumerate()
+            .map(|(number, job)| {
+                let descriptor = job
+                    .descriptor
+                    .unwrap_or(-1);
+                let pid = job
+                    .pid
+                    .map_or(-1, i64::from);
+                let status = job.status;
+                build_bytes(|message| {
+                    write!(message, "Job {number}: ");
+                    message.bytes(job.command);
+                    write!(message, " [fd={descriptor}, pid={pid}, status={status}]");
+                })
+            })
+            .collect();
+        if blank != 0 && !lines.is_empty() {
+            CommandQueues::new(command_pack)
+                .item(item)
+                .print_data(b"");
+        }
+        for line in &lines {
             CommandQueues::new(command_pack)
                 .item(item)
                 .print_data(c_string_bytes(line));
-        });
+        }
         done = true;
     }
     if done {

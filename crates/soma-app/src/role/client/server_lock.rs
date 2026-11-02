@@ -5,9 +5,9 @@ use std::os::unix::ffi::OsStrExt;
 
 use bstr::BString;
 use rustix::io::Errno;
-use soma_platform::bytes::error_text;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::log_debug;
+use soma_log::log_bytes::LogBytes;
+use soma_log::log_debug;
+use soma_platform::os_error::error_text;
 
 /// Startup-lock decision from tmux `client_get_lock()`: retain the fd, retry after contention,
 /// or allow startup without a lock when its path cannot be opened.

@@ -1,4 +1,4 @@
-use soma_kernel::error::NumberRefusal;
+use soma_error::error::NumberRefusal;
 
 /// Lazy argument reads and expansion needed to choose pane layout geometry.
 ///

@@ -1,8 +1,8 @@
 use bstr::BStr;
+use soma_client::client_flags::ClientFlags;
 use soma_control::control_clients::ControlClients;
-use soma_kernel::client_flags::ClientFlags;
-use soma_kernel::model_key::{ClientKey, PaneKey, SessionKey};
-use soma_kernel::queue_item::QueueItemId;
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey};
+use soma_id::queue_item::QueueItemId;
 use soma_server::pane_mode;
 use soma_ui::mode::copy::mode::{WINDOW_VIEW_MODE, window_copy_add, window_copy_view_init};
 use soma_ui::mode::descriptor::ModeInitArgs;

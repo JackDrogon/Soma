@@ -7,8 +7,8 @@ use std::mem;
 
 use bstr::{BStr, BString};
 use soma_emulator::screen::progress::{ProgressBar, ProgressBarState};
-use soma_platform::bytes::built_bytes;
-use soma_runtime::deadlines::DeadlineDispatchOrder;
+use soma_error::error::sink_bytes::built_bytes;
+use soma_timer::deadlines::DeadlineDispatchOrder;
 
 use crate::prompt::prompt::Prompt;
 use crate::redraw::scene::RedrawScene;
@@ -254,7 +254,7 @@ pub mod test_hooks {
 mod tests {
     use bstr::{BStr, BString};
     use soma_emulator::screen::progress::ProgressBarState;
-    use soma_runtime::deadlines::DeadlineDispatchOrder;
+    use soma_timer::deadlines::DeadlineDispatchOrder;
 
     use super::ClientViewState;
 
@@ -262,9 +262,9 @@ mod tests {
         use bstr::{BStr, BString};
         use soma_client::client::Client;
         use soma_client::client_appearance::ClientAppearance;
+        use soma_colour::colour::{Colour, ThemeColour};
+        use soma_colour::theme::ClientTheme;
         use soma_emulator::screen::progress::{ProgressBar, ProgressBarState};
-        use soma_kernel::colour::colour::{Colour, ThemeColour};
-        use soma_kernel::theme::ClientTheme;
 
         use crate::client_view::ClientViewState;
         use crate::test_fixtures::UiFixture;

@@ -1,6 +1,8 @@
 use std::{mem, ptr};
 
 use bstr::BString;
+use soma_cell::border::PaneBorderLines;
+use soma_cell::geometry::Size;
 use soma_command::args;
 use soma_command::args::args::CommandLayoutArguments;
 use soma_command::command_borrow::CommandBorrow;
@@ -9,21 +11,19 @@ use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_command::target::find_state::FindState;
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::palette::{PANE_COLOURS, update_palette};
+use soma_error::error;
+use soma_error::error::{CommandError, Error, MuxError, NumberArgument, NumberRefusal};
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
 use soma_events::payload::window_notifications::pane_moved_notification;
+use soma_id::model_key::{LayoutNodeKey, PaneKey, WindowKey};
+use soma_id::queue_item::QueueFlow;
 use soma_interaction::drag::cmd_join_pane_mouse_move;
-use soma_kernel::border::PaneBorderLines;
-use soma_kernel::error;
-use soma_kernel::error::{CommandError, Error, MuxError, NumberArgument, NumberRefusal};
-use soma_kernel::geometry::Size;
-use soma_kernel::model_key::{LayoutNodeKey, PaneKey, WindowKey};
-use soma_kernel::number::parse_number;
-use soma_kernel::queue_item::QueueFlow;
-use soma_kernel::target::FindFlags;
 use soma_language::args::Args;
 use soma_language::catalogue::pane::CMD_MOVE_PANE_ENTRY;
 use soma_language::command::Command;
+use soma_language::number::parse_number;
+use soma_language::target::FindFlags;
 use soma_mux::layout::layout_tree::{allocate_tiled_split, layout_insert_tile, parse_tiled_split};
 use soma_mux::spawn::flags::SpawnFlags;
 use soma_mux::window::flags::WindowFlags;
@@ -1332,9 +1332,9 @@ mod tests {
     mod command_errors {
         use std::rc;
 
+        use soma_cell::geometry::Size;
         use soma_command::queue::queues::cmdq_next;
-        use soma_kernel::geometry::Size;
-        use soma_kernel::model_key::{PaneKey, WindowKey};
+        use soma_id::model_key::{PaneKey, WindowKey};
         use soma_language::arg_value::ArgValue;
         use soma_language::catalogue::registration;
         use soma_language::cmd_list::CmdList;
@@ -1529,13 +1529,14 @@ mod tests {
                 core.mux_borrow()
                     .with_registry_and_pane_process_mut(|registry, processes| {
                         let process = processes
+                            .processes_mut()
                             .get_mut(pane)
-                            .unwrap()
-                            .process_mut();
-                        registry
+                            .unwrap();
+                        let owner = registry
                             .pane_mut(pane)
-                            .unwrap()
-                            .record_exit_status(process, 0);
+                            .unwrap();
+                        process.record_exit_status(0);
+                        owner.mark_exit_status_ready();
                     });
             });
         }

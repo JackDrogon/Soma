@@ -1,15 +1,15 @@
 use soma_command::command_borrow::CommandBorrow;
+use soma_id::model_key::{PaneKey, WindowKey};
+use soma_id::queue_item::QueueFlow;
 use soma_interaction::spawn;
 use soma_interaction::spawn::respawn_request::{cancel_respawn_request, commit_respawn_request};
-use soma_kernel::model_key::{PaneKey, WindowKey};
-use soma_kernel::queue_item::QueueFlow;
 use soma_mux::window::pane_close_set::PaneCloseAction;
 use soma_mux::window::panes::{PaneLifecycleCompletion, Panes};
 use soma_mux::window::window_pending_lifecycle::WindowLifecycleStep;
 use soma_mux::window::windows::Windows;
 use soma_server::server_actions::ServerActions;
 use soma_server::server_io::ServerIo;
-use soma_server::window_lifecycle;
+use soma_server::{pane_wait, window_lifecycle};
 
 use crate::pane::pipe::owned_pipe_pane_request::{
     cancel_pipe_pane_request, commit_pipe_pane_request, complete_pipe_pane_request, fail_pipe_pane_close,
@@ -154,7 +154,9 @@ fn finish_completion(command: CommandBorrow<'_>, completion: PaneLifecycleComple
             let _ = commit_respawn_request(command, request, io);
         }
         PaneCloseAction::PipeClose => {
-            if close_succeeded && Panes::new(mux).is_destroy_ready(pane) {
+            if close_succeeded
+                && Panes::new(mux).is_destroy_ready(pane, pane_wait::awaits_exit_status(command.server(), pane))
+            {
                 ServerActions::new(command.server()).destroy_pane_after_close(pane, true);
                 check_destroyed = true;
             }
@@ -162,7 +164,9 @@ fn finish_completion(command: CommandBorrow<'_>, completion: PaneLifecycleComple
         PaneCloseAction::PipeCommand(request) => {
             if !close_succeeded {
                 let _ = fail_pipe_pane_close(command, request, io);
-            } else if Panes::new(mux).is_destroy_ready(pane) {
+            } else if Panes::new(mux)
+                .is_destroy_ready(pane, pane_wait::awaits_exit_status(command.server(), pane))
+            {
                 ServerActions::new(command.server()).destroy_pane_after_close(pane, true);
                 check_destroyed = true;
                 let _ = complete_pipe_pane_request(command, request, Ok(QueueFlow::Normal), io);
@@ -198,11 +202,11 @@ mod tests {
     fn assert_respawn_pin_balance(killed: bool) {
         use std::rc::Rc;
 
+        use soma_cell::geometry::Size;
         use soma_command::{parser, queue};
         use soma_config::options::option_owner::OptionOwner;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
-        use soma_kernel::geometry::Size;
         use soma_queue::queue_item_batch;
         use soma_queue::queue_owner::QueueOwner;
         use soma_server::event_dispatch::{self, SinkExecutor};
@@ -410,7 +414,7 @@ mod tests {
                 assert!(!cancel_respawn_request(core.command_borrow(), request, &mut driver.io_context()));
             }
 
-            use soma_kernel::model_key::{SessionKey, WindowKey};
+            use soma_id::model_key::{SessionKey, WindowKey};
 
             /// A later window respawn keeps the lifecycle pin until the new barrier and commit finish.
             #[test]
@@ -507,7 +511,7 @@ mod tests {
             /// An empty queue releases its lifecycle pin; a forwarded pane queue keeps FIFO order.
             #[test]
             fn empty_and_queued_advancement_balance_pins_and_preserve_actions() {
-                use soma_kernel::geometry::Size;
+                use soma_cell::geometry::Size;
                 use soma_mux::window::pane_close_set::PaneCloseAction;
                 use soma_mux::window::panes::Panes;
                 use soma_mux::window::windows::Windows;
@@ -645,7 +649,7 @@ mod tests {
         /// Retained, unindexed panes still advance exactly one queued action per dispatch turn.
         #[test]
         fn detached_storage_keeps_queued_actions_until_the_next_turn() {
-            use soma_kernel::geometry::Size;
+            use soma_cell::geometry::Size;
             run_role(|| async {
                 let core = test_core();
                 let pane = root::pane(

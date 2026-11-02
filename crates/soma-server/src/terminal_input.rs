@@ -1,16 +1,14 @@
 use soma_client::client::Client;
 use soma_client::client_state::ClientState;
 use soma_client::client_view::ClientView;
+use soma_colour::colour::Colour;
 use soma_config::options::option_owner::OptionOwner;
-use soma_deadline::deadline_kind::DeadlineKind;
-use soma_deadline::deadline_state::DeadlineState;
 use soma_emulator::input::parser::reply_dispatch::{InputReply, input_request_reply};
 use soma_emulator::input_borrow::InputBorrow;
 use soma_events::payload::notification::Notification;
 use soma_format::format_borrow::FormatBorrow;
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::ClientKey;
+use soma_id::model_key::ClientKey;
+use soma_key::key::Key;
 use soma_mux::options::option_view::OptionView;
 use soma_mux::session::sessions::Sessions;
 use soma_runtime::flow::write_protocol::ResourceEpoch;
@@ -18,6 +16,7 @@ use soma_tty::client_tty::tty::TtyFlags;
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
 use soma_tty::keys::tty_keys::{DecodedTerminalStep, ReplyAction, TerminalSequenceCommit, TtyKeys};
 use soma_tty::terminal_key_input::TerminalKeyInput;
+use soma_tty::tty_timer::{TtyTimer, TtyTimers};
 
 use super::server_borrow::ServerBorrow;
 use crate::buffer::BufferUseCase;
@@ -99,7 +98,7 @@ impl<'a> TerminalInput<'a> {
         let clients = self
             .server
             .clients();
-        TtyKeys::new(mux.deadlines(), mux.widths(), clients.characters())
+        TtyKeys::new(clients.tty_timers(), mux.widths(), clients.characters())
     }
 
     /// Projects formatter inputs through the server bundle.
@@ -121,11 +120,11 @@ impl<'a> TerminalInput<'a> {
             .clients()
     }
 
-    /// Returns shared deadline state through the server bundle.
-    pub fn deadlines(self) -> &'a DeadlineState {
+    /// Returns the role's terminal timers through the server bundle.
+    pub fn tty_timers(self) -> TtyTimers<'a> {
         self.server
-            .mux()
-            .deadlines()
+            .clients()
+            .tty_timers()
     }
 
     /// Cancels the completed key's timer, commits its reply, then applies focus before returning to app.
@@ -460,7 +459,7 @@ impl<'a> TerminalInput<'a> {
             .borrow_mut();
         if let Some(client) = clients.client_mut(self.client) {
             let tty = client.tty_mut();
-            tty.cancel_deadline(self.deadlines(), DeadlineKind::TtyClipboard);
+            tty.cancel_deadline(self.tty_timers(), TtyTimer::Clipboard);
             tty.remove_flags(TtyFlags::OSC52_QUERY);
         }
     }
@@ -584,7 +583,7 @@ mod tests {
     }
 
     mod input_dispatch {
-        use soma_kernel::colour::colour::Colour;
+        use soma_colour::colour::Colour;
         use soma_tty::client_tty::tty::TtyFlags;
         use soma_tty::keys::tty_keys::ReplyAction;
 

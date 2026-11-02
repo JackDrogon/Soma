@@ -1,6 +1,6 @@
 use bstr::ByteSlice;
-use soma_emulator::grid::grid_reader::GridReader;
-use soma_kernel::option_choices::ModeKeys;
+use soma_config::option_choices::ModeKeys;
+use soma_grid::grid_reader::GridReader;
 use soma_ui::mode::copy::copy_selection::window_copy_clear_selection_ctx;
 use soma_ui::mode::copy::grid_text::GridText;
 use soma_ui::mode::copy::interaction::{CopyLineSelection, CopySelectionUnit};
@@ -432,13 +432,13 @@ pub(super) fn window_copy_cmd_open_output(
 #[cfg(test)]
 mod tests {
     use bstr::ByteSlice;
-    use soma_emulator::grid::grid::Grid;
-    use soma_emulator::grid::line::LineFlags;
+    use soma_cell::cell::Cell;
+    use soma_cell::geometry::Point;
+    use soma_config::option_choices::ModeKeys;
     use soma_emulator::screen::screen::Screen;
     use soma_emulator::screen_write::screen_writer::ScreenWriter;
-    use soma_kernel::cell::Cell;
-    use soma_kernel::geometry::Point;
-    use soma_kernel::option_choices::ModeKeys;
+    use soma_grid::grid::Grid;
+    use soma_grid::line::LineFlags;
     use soma_text::utf8::utf8_char::Utf8Char;
     use soma_ui::mode::copy::grid_text::GridText;
 

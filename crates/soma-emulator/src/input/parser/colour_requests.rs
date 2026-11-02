@@ -1,7 +1,6 @@
-use soma_kernel::colour::colour::Colour;
-use soma_kernel::colour::colour_palette::ColourPalette;
-use soma_platform::log::log_bytes::LogBytes;
-use soma_platform::x11_colour::X11ColourExt;
+use soma_colour::colour::Colour;
+use soma_colour::colour_palette::ColourPalette;
+use soma_log::log_bytes::LogBytes;
 use soma_text::utf8::bytes::is_c_space;
 
 use super::input_parser::InputParser;
@@ -9,6 +8,7 @@ use super::input_request::InputRequestKind;
 use super::reply_dispatch::ReplyDispatch;
 use crate::input_borrow::InputBorrow;
 use crate::screen_write::screen_writer::ScreenWriter;
+use crate::x11_colour::X11ColourExt;
 
 /// Palette and default-colour operations, borrowing the parser's reply destination.
 pub(crate) struct ColourRequests<'a> {
@@ -66,7 +66,7 @@ impl<'a> ColourRequests<'a> {
             }
         }
         if list.malformed {
-            soma_platform::log_debug!("bad OSC 4: {}", LogBytes::new(payload));
+            soma_log::log_debug!("bad OSC 4: {}", LogBytes::new(payload));
         }
         if redraw {
             writer.full_redraw();
@@ -120,7 +120,7 @@ impl<'a> ColourRequests<'a> {
             return;
         }
         let Ok(colour) = Colour::parse_x11(payload) else {
-            soma_platform::log_debug!("bad OSC 10: {}", LogBytes::new(payload));
+            soma_log::log_debug!("bad OSC 10: {}", LogBytes::new(payload));
             return;
         };
         self.set_default_colour(writer, |palette| palette.set_foreground(colour), false);
@@ -160,7 +160,7 @@ impl<'a> ColourRequests<'a> {
             return;
         }
         let Ok(colour) = Colour::parse_x11(payload) else {
-            soma_platform::log_debug!("bad OSC 11: {}", LogBytes::new(payload));
+            soma_log::log_debug!("bad OSC 11: {}", LogBytes::new(payload));
             return;
         };
         self.set_default_colour(writer, |palette| palette.set_background(colour), true);
@@ -224,7 +224,7 @@ impl<'a> ColourRequests<'a> {
             return;
         }
         let Ok(colour) = Colour::parse_x11(payload) else {
-            soma_platform::log_debug!("bad OSC 12: {}", LogBytes::new(payload));
+            soma_log::log_debug!("bad OSC 12: {}", LogBytes::new(payload));
             return;
         };
         screen.set_cursor_colour(colour);
@@ -254,7 +254,7 @@ impl<'a> ColourRequests<'a> {
                 redraw
             });
         if list.malformed {
-            soma_platform::log_debug!("bad OSC 104: {}", LogBytes::new(payload));
+            soma_log::log_debug!("bad OSC 104: {}", LogBytes::new(payload));
         }
         if redraw {
             writer.full_redraw();

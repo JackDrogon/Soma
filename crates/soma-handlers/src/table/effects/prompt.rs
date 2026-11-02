@@ -6,9 +6,9 @@ use soma_client::exit_reply::ExitReply;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdResult, Executor};
-use soma_kernel::key::key::Key;
-use soma_kernel::model_key::ClientKey;
-use soma_kernel::queue_item::QueueFlow;
+use soma_id::model_key::ClientKey;
+use soma_id::queue_item::QueueFlow;
+use soma_key::key::Key;
 use soma_language::command::Command;
 use soma_language::command_id::CommandId;
 
@@ -96,7 +96,7 @@ fn test_core() -> Rc<CommandFixture> {
 /// whether that client still has a status prompt afterwards (an answered prompt closes, a multipart one moves on).
 fn status_key_keeps_prompt(command: CommandBorrow<'_>, client: ClientKey, key: Key) -> bool {
     use soma_interaction::key_dispatch::server_client_handle_key;
-    use soma_kernel::key_event::KeyEvent;
+    use soma_key::key_event::KeyEvent;
 
     let event = KeyEvent {
         client: Some(client),
@@ -119,10 +119,10 @@ mod command_prompt {
     mod queue_order {
         use std::rc::Rc;
 
+        use soma_cell::geometry::Size;
         use soma_command::queue::queues::{CommandQueues, cmdq_next};
-        use soma_kernel::geometry::Size;
-        use soma_kernel::key::key::Key;
-        use soma_kernel::model_key::ClientKey;
+        use soma_id::model_key::ClientKey;
+        use soma_key::key::Key;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_test_harness::local_runtime::run_local as run_role;
         use soma_ui::status::view::StatusView;
@@ -137,9 +137,9 @@ mod command_prompt {
         #[test]
         fn multipart_updates_before_expansion_and_preserves_foreground_and_background_queue_positions() {
             use bstr::BString;
+            use soma_client::client_flags::ClientFlags;
             use soma_client::client_view::ClientView;
             use soma_command::parser;
-            use soma_kernel::client_flags::ClientFlags;
             use soma_queue::queue_owner::QueueOwner;
             use soma_queue::queue_state;
             use soma_tty::client_terminal::ClientTerminal;
@@ -423,7 +423,7 @@ mod confirm {
         #[test]
         fn confirmed_work_precedes_the_tail_after_the_invoking_exit_status_is_set() {
             use soma_command::parser;
-            use soma_kernel::key::key::Key;
+            use soma_key::key::Key;
             use soma_queue::queue_owner::QueueOwner;
             use soma_queue::queue_state;
 

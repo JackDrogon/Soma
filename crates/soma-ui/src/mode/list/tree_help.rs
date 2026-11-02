@@ -1,16 +1,16 @@
 use std::iter;
 
+use soma_cell::border::BoxLines;
+use soma_cell::cell::{Cell, GRID_DEFAULT_CELL};
+use soma_cell::geometry::{Point, Size};
 use soma_emulator::writer_borrow::WriterBorrow;
-use soma_format::draw::drawing::{FormatDrawInputs, format_draw};
-use soma_kernel::border::BoxLines;
-use soma_kernel::cell::{Cell, GRID_DEFAULT_CELL};
-use soma_kernel::geometry::{Point, Size};
-use soma_platform::command_words::template_replace;
+use soma_language::command_words::template_replace;
 
 use super::tree_draw::TreeDraw;
 use super::tree_mode::ModeTreeHelp;
 use super::tree_model::TreeModel;
 use crate::box_drawing::BoxDrawing;
+use crate::format_draw::{FormatDrawInputs, format_draw};
 
 static MODE_TREE_HELP_START: [&str; 20] = [
     "#[fg=themelightgrey]      Up, k #[#{E:tree-mode-border-style},acs]x#[default] Move cursor up",
@@ -225,7 +225,7 @@ mod tests {
     use crate::test_fixtures::issued_pane;
 
     mod rendering {
-        use soma_emulator::grid::grid::GridStringFlags;
+        use soma_grid::grid::GridStringFlags;
 
         use super::*;
         use crate::test_fixtures::ScreenOptions;

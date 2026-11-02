@@ -1,13 +1,13 @@
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::option_choices::ExtendedKeys;
-use soma_kernel::pane_id::PaneId;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_id::model_key::PaneKey;
+use soma_id::pane_id::PaneId;
+use soma_log::log_bytes::LogBytes;
 use soma_text::c_string::c_string_bytes;
 
 use super::input_parser::{InputFlags, InputParser, Suspend};
 use super::input_state::InputState;
 use crate::input_borrow::InputBorrow;
 use crate::input_effects::InputEffects;
+use crate::option_choices::ExtendedKeys;
 use crate::pane_facts::PaneFacts;
 use crate::screen_write::screen_writer::ScreenWriter;
 use crate::screen_write::target::{InitDrawingContext, WriterTarget};
@@ -110,7 +110,7 @@ pub fn input_parse_buffer(
         .with_input_parser(owner, |parser| {
             let mut writer = input_pane_writer(input.writer(), pane, mode_active);
             writer.reuse_buffers(parser.writer_mut());
-            soma_platform::log_debug!(
+            soma_log::log_debug!(
                 "input_parse_buffer: %{} {}, {byte_count} bytes: {}",
                 id.get(),
                 LogBytes::new(
@@ -168,11 +168,8 @@ mod tests {
         /// Pane-only sequences on a detached screen leave the caller's effect buffer empty.
         #[test]
         fn paneless_bell_title_and_shell_marks_produce_no_effects() {
-            use soma_runtime::runtime_startup;
-
             use crate::screen;
-            let runtime = runtime_startup::build_current_thread().unwrap();
-            let _entered = runtime.enter();
+
             let mut fixture = ReplyFixture::new();
             // Exercise the public screen entry and its local empty-buffer assertion first.
             let bytes = b"\x07\x1b]2;title\x07\x1b]133;A\x07\x1b]133;C\x07\x1b]133;D;3\x07";
@@ -203,10 +200,8 @@ mod tests {
         /// then each query sees the screen selected immediately before it.
         #[test]
         fn split_alternate_screen_preserves_cursor_reply_order() {
-            use soma_runtime::runtime_startup;
             // Given
-            let runtime = runtime_startup::build_current_thread().unwrap();
-            let _entered = runtime.enter();
+
             let mut fixture = ReplyFixture::new();
             fixture.parse(b"base\x1b[6n\x1b[?104");
 
@@ -238,10 +233,8 @@ mod tests {
         /// then the completed character precedes the cursor reply without losing bytes.
         #[test]
         fn split_utf8_finishes_before_a_cursor_query() {
-            use soma_runtime::runtime_startup;
             // Given
-            let runtime = runtime_startup::build_current_thread().unwrap();
-            let _entered = runtime.enter();
+
             let mut fixture = ReplyFixture::new();
             fixture.parse(b"\xe4\xb8");
 
@@ -264,9 +257,7 @@ mod tests {
     }
 
     mod input_allocation {
-        use soma_deadline::deadline_kind::DeadlineKind;
-        use soma_deadline::deadline_owner::DeadlineOwner;
-
+        use crate::emulator_timer::{EmulatorTimer, EmulatorTimerOwner, ParserTimer};
         use crate::input::parser::input_parser::InputOwner;
         use crate::input::parser::input_parser_handle::InputParserHandle;
         use crate::input::parser::input_request::InputRequestKind;
@@ -289,13 +280,12 @@ mod tests {
 
         #[test]
         fn input_request_queue_lifecycle_preserves_order_and_deadline_cleanup() {
-            use soma_runtime::runtime_startup;
-            let runtime = runtime_startup::build_current_thread().expect("failed to build test runtime");
-            let _entered = runtime.enter();
             let fixture = EmulatorFixture::new();
             let handle =
                 fixture.with_paneless_input(|input| InputParserHandle::new(input, InputOwner::default()));
-            let owner = DeadlineOwner::Input(handle.owner());
+            let handle_owner = handle.owner();
+            let owner = EmulatorTimerOwner::Parser(handle_owner);
+            let request = EmulatorTimer::Parser(ParserTimer::Request);
 
             let emulator = fixture.emulator();
             emulator
@@ -316,8 +306,11 @@ mod tests {
                         3
                     );
                     assert_eq!(input.first_request_id(), Some(first));
-                    let deadlines = fixture.deadlines();
-                    assert!(deadlines.is_armed(owner, DeadlineKind::InputRequest));
+                    assert!(
+                        fixture
+                            .timers()
+                            .is_armed(owner, request)
+                    );
 
                     fixture.with_paneless_input(|borrow| input.remove_request(borrow, middle));
                     assert_eq!(
@@ -345,12 +338,12 @@ mod tests {
                 .unwrap();
             fixture.with_paneless_input(|input| handle.release(input));
             assert_eq!(parser_count(emulator), 0);
-            let DeadlineOwner::Input(input_owner) = owner else {
-                unreachable!()
-            };
-            assert_eq!(emulator.with_input_parser(input_owner, |_| ()), None);
-            let deadlines = fixture.deadlines();
-            assert!(!deadlines.is_armed(owner, DeadlineKind::InputRequest));
+            assert_eq!(emulator.with_input_parser(handle_owner, |_| ()), None);
+            assert!(
+                !fixture
+                    .timers()
+                    .is_armed(owner, request)
+            );
         }
     }
     mod pending {
@@ -469,12 +462,9 @@ mod tests {
         /// Given split sequences and UTF-8, when ground clears the prefix, then unfinished text still prints once.
         #[test]
         fn pending_bytes_preserve_split_escape_osc_and_truncated_utf8() {
-            use soma_runtime::runtime_startup;
             if run_isolated(PRESERVE_TEST) {
                 return;
             }
-            let runtime = runtime_startup::build_current_thread().unwrap();
-            let _entered = runtime.enter();
 
             {
                 let mut fixture = ParserFixture::new();
@@ -553,12 +543,10 @@ mod tests {
 
         #[test]
         fn capture_pending_borrows_the_parser_owned_prefix() {
-            use soma_runtime::runtime_startup;
             if run_isolated(BORROW_TEST) {
                 return;
             }
-            let runtime = runtime_startup::build_current_thread().unwrap();
-            let _entered = runtime.enter();
+
             let mut fixture = ParserFixture::new();
             fixture.parse(b"\x1b]52;c;truncated");
 

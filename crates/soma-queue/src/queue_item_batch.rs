@@ -1,9 +1,9 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use soma_kernel::error::Error;
+use soma_error::error::Error;
 use soma_language::cmd_list::CmdList;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_log::log_bytes::LogBytes;
 use soma_text::c_string::c_string_bytes;
 
 use super::queue_item::{QueueItem, QueueItemKind};
@@ -82,7 +82,7 @@ pub fn cmdq_get_command(list: Rc<CmdList>, state: Option<Rc<QueueState>>) -> Que
             command.group(),
             Rc::clone(&state),
         );
-        soma_platform::log_debug!(
+        soma_log::log_debug!(
             "cmdq_get_command: {} group {}",
             LogBytes::new(
                 item.name()

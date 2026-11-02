@@ -4,14 +4,15 @@ use bstr::BString;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::executor::{CmdExec, CmdResult};
 use soma_emulator::screen::screen::ScreenMode;
-use soma_kernel::error::{Error, MuxError, PasteBufferLookup, ServerError};
-use soma_kernel::model_key::PaneKey;
-use soma_kernel::queue_item::QueueFlow;
+use soma_error::error::{Error, MuxError, PasteBufferLookup, ServerError};
+use soma_id::model_key::PaneKey;
+use soma_id::queue_item::QueueFlow;
 use soma_language::command::Command;
+use soma_log::text_diagnostics::WidthTableExt;
 use soma_mux::window::flags::PaneFlags;
-use soma_platform::text_diagnostics::WidthTableExt;
-use soma_process::pane::pane_io::PaneIo;
-use soma_process::process_state::ProcessState;
+use soma_mux::window::pane_stream_facts::PaneStreamFacts;
+use soma_pane_io::pane_io::PaneIo;
+use soma_pane_io::pane_streams::PaneStreamState;
 use soma_text::vis::VisFlags;
 use soma_text::width::width_table::WidthTable;
 use soma_ui::pane::visible_screen::VisibleScreens;
@@ -30,20 +31,19 @@ fn bracket_paste_active(screens: VisibleScreens<'_>, key: PaneKey) -> bool {
 }
 
 /// Writes paste bytes to an existing pane, escaping unsafe bytes unless literal output was requested.
-fn write_paste_bytes(widths: &WidthTable, process: &ProcessState, key: PaneKey, bytes: &[u8], literal: bool) {
+fn write_paste_bytes(widths: &WidthTable, streams: &PaneStreamState, key: PaneKey, bytes: &[u8], literal: bool) {
     let bytes = if literal {
         Cow::Borrowed(bytes)
     } else {
         Cow::Owned(widths.strvis(bytes, VisFlags::SAFE | VisFlags::NOSLASH))
     };
-    process.assert_pane_process_unborrowed();
-    let mut processes = process
-        .pane_process()
-        .borrow_mut();
-    if let Some(record) = processes.get_mut(key) {
-        record
-            .io_mut()
-            .write(&bytes);
+    streams.assert_unborrowed();
+    if let Some(io) = streams
+        .streams()
+        .borrow_mut()
+        .get_mut(key)
+    {
+        io.write(&bytes);
     }
 }
 /// Executes `paste-buffer`, port of `cmd_paste_buffer_exec()` in `cmd-paste-buffer.c`.
@@ -66,9 +66,10 @@ fn cmd_paste_buffer_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResu
             .expect("paste pane disappeared");
         let empty = PaneIo::default();
         let io = processes
+            .streams()
             .get(key)
-            .map_or(&empty, |record| record.io());
-        (pane.has_exited(io), pane.flags())
+            .unwrap_or(&empty);
+        (pane.has_exited(PaneStreamFacts::of(io)), pane.flags())
     });
     if exited {
         let error = Error::from(MuxError::PaneExited);
@@ -105,7 +106,7 @@ fn cmd_paste_buffer_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResu
         let literal = arguments.flag_count(b'S') != 0;
         let bracket_paste = |marker: &[u8]| {
             if arguments.flag_count(b'p') != 0 && bracket_paste_active(server.visible_screens(), key) {
-                write_paste_bytes(mux.widths(), mux.process(), key, marker, true);
+                write_paste_bytes(mux.widths(), mux.streams(), key, marker, true);
             }
         };
         bracket_paste(b"\x1B[200~");
@@ -113,9 +114,9 @@ fn cmd_paste_buffer_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResu
         for line in data.split_inclusive(|byte| *byte == b'\n') {
             let has_separator = line.ends_with(b"\n");
             let text = if has_separator { &line[..line.len() - 1] } else { line };
-            write_paste_bytes(mux.widths(), mux.process(), key, text, literal);
+            write_paste_bytes(mux.widths(), mux.streams(), key, text, literal);
             if has_separator {
-                write_paste_bytes(mux.widths(), mux.process(), key, separator, true);
+                write_paste_bytes(mux.widths(), mux.streams(), key, separator, true);
             }
         }
         bracket_paste(b"\x1B[201~");
@@ -136,9 +137,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use soma_kernel::model_key::PaneKey;
-    use soma_process::pane::pane_process_registry::PaneProcessRecord;
-    use soma_process::process_state::ProcessState;
+    use soma_id::model_key::PaneKey;
+    use soma_pane_io::pane_io::PaneIo;
+    use soma_pane_io::pane_streams::PaneStreamState;
     use soma_runtime::io_resources::io_resources::IoResources;
     use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
     use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
@@ -152,31 +153,28 @@ mod tests {
     /// Observes the ordinary companion write through a real endpoint and its peer, without a root host.
     fn assert_written(bytes: &[u8], literal: bool, expected: &[u8]) {
         let widths = WidthTable::default();
-        let process = ProcessState::new();
+        let streams = PaneStreamState::new();
         let mut panes = SlotMap::<PaneKey, ()>::new();
         let key = panes.insert(());
         let (stream, mut peer) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
-        let mut record = PaneProcessRecord::default();
-        record
-            .io_mut()
-            .install_endpoint(NativeEndpoint::create(stream.into(), false, true));
-        process
-            .pane_process()
+        let mut io = PaneIo::default();
+        io.install_endpoint(NativeEndpoint::create(stream.into(), false, true));
+        streams
+            .streams()
             .borrow_mut()
-            .register(key, record)
+            .register(key, io)
             .unwrap();
 
-        write_paste_bytes(&widths, &process, key, bytes, literal);
+        write_paste_bytes(&widths, &streams, key, bytes, literal);
 
-        let mut record = process
-            .pane_process()
+        let mut io = streams
+            .streams()
             .borrow_mut()
             .take(key)
             .unwrap();
-        let endpoint = record
-            .io_mut()
+        let endpoint = io
             .endpoint_mut()
             .unwrap();
         assert_eq!(endpoint.pending_write_bytes(), expected.len());
@@ -225,14 +223,14 @@ mod tests {
     #[test]
     fn missing_process_record_is_a_no_op() {
         let widths = WidthTable::default();
-        let process = ProcessState::new();
+        let streams = PaneStreamState::new();
         let mut panes = SlotMap::<PaneKey, ()>::new();
         let key = panes.insert(());
-        write_paste_bytes(&widths, &process, key, b"\0\x1b\xff", false);
-        write_paste_bytes(&widths, &process, key, b"\0\x1b\xff", true);
+        write_paste_bytes(&widths, &streams, key, b"\0\x1b\xff", false);
+        write_paste_bytes(&widths, &streams, key, b"\0\x1b\xff", true);
         assert!(
-            process
-                .pane_process()
+            streams
+                .streams()
                 .borrow()
                 .get(key)
                 .is_none()

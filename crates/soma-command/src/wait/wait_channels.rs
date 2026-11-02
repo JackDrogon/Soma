@@ -1,4 +1,4 @@
-use soma_kernel::error::Result;
+use soma_error::error::Result;
 
 use crate::command_borrow::CommandBorrow;
 
@@ -53,7 +53,7 @@ mod tests {
     use super::*;
 
     mod unlocking {
-        use soma_kernel::error::Message;
+        use soma_error::error::Message;
 
         use super::*;
 

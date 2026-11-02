@@ -1,6 +1,5 @@
 use bstr::BString;
-use soma_kernel::client_flags::ClientFlags;
-use soma_platform::log::log_bytes::LogBytes;
+use soma_log::log_bytes::LogBytes;
 
 use crate::term::{TermCaps, TermFlags};
 
@@ -257,7 +256,7 @@ pub fn tty_parse_features(
     enabled: &mut TerminalFeatures,
     mut disabled: Option<&mut TerminalFeatures>,
 ) {
-    soma_platform::log_debug!("adding terminal features {}", LogBytes::new(text));
+    soma_log::log_debug!("adding terminal features {}", LogBytes::new(text));
     for name in text.split(|byte| separators.contains(byte)) {
         let (name, remove) = match name.strip_suffix(b"@") {
             Some(name) => (name, true),
@@ -273,7 +272,7 @@ pub fn tty_parse_features(
                     .eq_ignore_ascii_case(name)
             })
         else {
-            soma_platform::log_debug!("unknown terminal feature: {}", LogBytes::new(name));
+            soma_log::log_debug!("unknown terminal feature: {}", LogBytes::new(name));
             break;
         };
         let feature_name = LogBytes::new(
@@ -283,7 +282,7 @@ pub fn tty_parse_features(
         );
         let bit = feature_bit(index);
         if remove {
-            soma_platform::log_debug!("removing terminal feature: {feature_name}", feature_name = feature_name);
+            soma_log::log_debug!("removing terminal feature: {feature_name}", feature_name = feature_name);
             enabled.remove(bit);
             if let Some(disabled) = disabled.as_deref_mut() {
                 disabled.insert(bit);
@@ -293,7 +292,7 @@ pub fn tty_parse_features(
             .is_none_or(|disabled| !disabled.contains(bit))
             && !enabled.contains(bit)
         {
-            soma_platform::log_debug!("adding terminal feature: {feature_name}", feature_name = feature_name);
+            soma_log::log_debug!("adding terminal feature: {feature_name}", feature_name = feature_name);
             enabled.insert(bit);
         }
     }
@@ -318,11 +317,11 @@ pub fn tty_get_features(features: TerminalFeatures) -> BString {
 /// Whether the terminal has feature `name` (`#{client_termfeatures}` style
 /// queries): applied, or already given everything the feature would add.
 /// `utf8` is a client flag rather than a capability, so the caller passes the
-/// flags of the client it already holds (looking them up here would re-enter
+/// UTF-8 flag of the client it already holds (looking it up here would re-enter
 /// the registry borrow format lookups run under).
-pub fn tty_feature_present(term: &TermCaps, client_flags: ClientFlags, name: &[u8]) -> bool {
+pub fn tty_feature_present(term: &TermCaps, client_utf8: bool, name: &[u8]) -> bool {
     if name == b"utf8" {
-        return client_flags.contains(ClientFlags::UTF8);
+        return client_utf8;
     }
     let Some(index) = TERM_FEATURES
         .iter()

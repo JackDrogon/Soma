@@ -1,22 +1,27 @@
 use std::rc::Rc;
+use std::time::Instant;
 
 use soma_config::config_state::ConfigState;
 use soma_config::key_bindings::key_bindings::KeyBindings;
 use soma_config::options::option_owner::OptionOwner;
-use soma_kernel::root_id::RootId;
+use soma_id::root_id::RootId;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_mux::model_registry::ModelRegistry;
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::options::option_views::OptionViews;
 use soma_platform::account::HomeDirectory;
-use soma_platform::text_diagnostics::LoggedCharacterTable;
 use soma_queue::queue_store::QueueStore;
+use soma_runtime::pending_work::PendingWork;
 use soma_runtime::turn_clock::TurnClock;
+use soma_timer::timer_table::Timers;
 use soma_tty::tty_state::TtyState;
+use soma_tty::tty_timer::TtyTimers;
 
 use super::client::ClientOutput;
 use super::client_pins::ClientPins;
 use super::client_registry::ClientRegistry;
 use super::client_state::ClientState;
+use super::client_timer::ClientTimers;
 use super::file::client_file_owners::ClientFileOwners;
 use super::queue_admission::QueueAdmission;
 
@@ -32,6 +37,7 @@ pub struct ClientBorrow<'a> {
     config: &'a ConfigState,
     tty: &'a TtyState,
     clock: &'a TurnClock,
+    pending_work: &'a PendingWork,
     home: &'a HomeDirectory,
     root: RootId,
 }
@@ -55,8 +61,10 @@ pub struct ClientBorrowInit<'a> {
     pub config: &'a ConfigState,
     /// Terminal capability and output state for the role's clients.
     pub tty: &'a TtyState,
-    /// Time sampled once for the current role turn.
+    /// Wall time sampled once for the current role turn.
     pub clock: &'a TurnClock,
+    /// The role's wakeup and shutdown state for queued file, format and job work.
+    pub pending_work: &'a PendingWork,
     /// Cached home directory used to resolve client paths.
     pub home: &'a HomeDirectory,
     /// Identity of the composition root that owns these stores.
@@ -76,6 +84,7 @@ impl<'a> ClientBorrow<'a> {
             config: init.config,
             tty: init.tty,
             clock: init.clock,
+            pending_work: init.pending_work,
             home: init.home,
             root: init.root,
         }
@@ -121,9 +130,43 @@ impl<'a> ClientBorrow<'a> {
         self.tty
     }
 
-    /// Returns the role's per-turn clock sample.
+    /// The clients' timers with the shared rank issuer and the turn's time.
+    pub fn timers(self) -> ClientTimers<'a> {
+        Timers::new(
+            self.clients
+                .timers(),
+            self.mux
+                .ranks(),
+            self.turn_time(),
+        )
+    }
+
+    /// The role's terminal timers with the shared rank issuer and the turn's time.
+    pub fn tty_timers(self) -> TtyTimers<'a> {
+        Timers::new(
+            self.tty
+                .timers(),
+            self.mux
+                .ranks(),
+            self.turn_time(),
+        )
+    }
+
+    /// The monotonic time sampled when the role woke for this turn.
+    fn turn_time(self) -> Instant {
+        self.mux
+            .turn_time()
+            .now()
+    }
+
+    /// Returns the role's per-turn wall clock sample.
     pub fn clock(self) -> &'a TurnClock {
         self.clock
+    }
+
+    /// Returns the role's wakeup and shutdown state for queued work.
+    pub fn pending_work(self) -> &'a PendingWork {
+        self.pending_work
     }
 
     /// Returns the cached home directory.
@@ -142,8 +185,6 @@ impl<'a> ClientBorrow<'a> {
             self.clients,
             self.mux
                 .deferred_frees(),
-            self.mux
-                .pending_work(),
         )
     }
 
@@ -205,8 +246,7 @@ impl<'a> ClientBorrow<'a> {
         ClientOutput::new(
             self.clients,
             self.tty,
-            self.mux
-                .deadlines(),
+            self.tty_timers(),
             self.options()
                 .at(OptionOwner::Global),
         )

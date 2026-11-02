@@ -2,8 +2,8 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use bstr::BString;
-use soma_kernel::model_key::{PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_kernel::sort::{Primary, Rank, SortCriteria, SortOrder, keys_from_ranks};
+use soma_id::model_key::{PaneKey, SessionKey, WinLinkKey, WindowKey};
+use soma_sort::sort::{Primary, Rank, SortCriteria, SortOrder, keys_from_ranks};
 
 use crate::model_registry::ModelRegistry;
 use crate::mux_state::MuxState;

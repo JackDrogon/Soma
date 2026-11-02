@@ -1,6 +1,5 @@
 use soma_buffer::paste_store::BufferNotice;
-use soma_kernel::option_choices::{GetClipboard, SetClipboard};
-use soma_platform::log::log_bytes::LogBytes;
+use soma_log::log_bytes::LogBytes;
 use soma_text::base64::{b64_ntop, b64_pton};
 use soma_text::c_string::c_string_bytes;
 
@@ -11,6 +10,7 @@ use super::reply_dispatch::ReplyDispatch;
 use crate::input_borrow::InputBorrow;
 use crate::input_effects::{InputEffect, InputEffects};
 use crate::input_notifications::InputNotice;
+use crate::option_choices::{GetClipboard, SetClipboard};
 use crate::screen_write::screen_writer::ScreenWriter;
 
 /// Clipboard operations, borrowing the parser's pane and reply queue.
@@ -174,7 +174,7 @@ impl<'a> ClipboardRequests<'a> {
         }
         let captured = if state == GetClipboard::Both {
             if data.is_empty() {
-                soma_platform::fatalx!("xmalloc: zero size");
+                soma_log::fatalx!("xmalloc: zero size");
             }
             Some(data.to_vec())
         } else {
@@ -214,7 +214,7 @@ pub(crate) fn parse_osc_52(payload: &[u8]) -> Option<ClipboardRequest<'_>> {
     if data.is_empty() {
         return None;
     }
-    soma_platform::log_debug!("input_osc_52_parse: {}", LogBytes::new(data));
+    soma_log::log_debug!("input_osc_52_parse: {}", LogBytes::new(data));
     let mut selections = [0; CLIPBOARD_SELECTIONS.len() + 1];
     let mut count = 0;
     for &name in names {
@@ -223,11 +223,7 @@ pub(crate) fn parse_osc_52(payload: &[u8]) -> Option<ClipboardRequest<'_>> {
             count += 1;
         }
     }
-    soma_platform::log_debug!(
-        "input_osc_52_parse: {} {}",
-        LogBytes::new(names),
-        LogBytes::new(&selections[..count])
-    );
+    soma_log::log_debug!("input_osc_52_parse: {} {}", LogBytes::new(names), LogBytes::new(&selections[..count]));
     Some(ClipboardRequest {
         selections,
         data,

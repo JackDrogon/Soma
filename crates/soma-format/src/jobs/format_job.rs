@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use bstr::BString;
 use soma_client::client_state::ClientState;
-use soma_kernel::identity::JobId;
-use soma_kernel::model_key::{ClientKey, FormatJobKey};
-use soma_process::job_registry::JobRequest;
+use soma_id::identity::JobId;
+use soma_id::model_key::{ClientKey, FormatJobKey};
+use soma_job::job_registry::JobRequest;
 
 use super::cache_identity::FormatJobScope;
 use super::format_job_registry::{ClosedAction, RetireAction};
@@ -219,7 +219,7 @@ pub(super) fn enqueue_format_start(input: FormatBorrow<'_>, key: FormatJobKey) -
     let request = input
         .starts()
         .try_enqueue(key, input.pending());
-    request.unwrap_or_else(|_| soma_platform::fatalx!("format start queue allocation failed"))
+    request.unwrap_or_else(|_| soma_log::fatalx!("format start queue allocation failed"))
 }
 
 /// Handles process release by idling, restarting or removing the cache owner.
@@ -264,8 +264,8 @@ pub(super) fn retire_format_job(input: FormatBorrow<'_>, key: FormatJobKey) {
             drop(retired);
         }
         RetireAction::Close(job) => input
-            .process()
-            .enqueue_job_request(JobRequest::Close(job), input.pending()),
+            .job_requests()
+            .enqueue(JobRequest::Close(job), input.pending()),
     }
 }
 
@@ -322,8 +322,8 @@ pub(crate) fn format_lost_client(input: FormatBorrow<'_>, client: ClientKey) {
 /// state the tests name, and `retire_format_job` is forwarded without widening it.
 #[cfg(test)]
 pub mod test_hooks {
-    use soma_kernel::identity::JobId;
-    use soma_kernel::model_key::FormatJobKey;
+    use soma_id::identity::JobId;
+    use soma_id::model_key::FormatJobKey;
 
     use super::{FormatJob, FormatJobState};
     use crate::format_borrow::FormatBorrow;
@@ -387,8 +387,8 @@ mod tests {
     }
 
     mod cache_identity {
-        use soma_kernel::mux_id::WindowId;
-        use soma_kernel::pane_id::PaneId;
+        use soma_id::mux_id::WindowId;
+        use soma_id::pane_id::PaneId;
 
         use crate::format_tree::{FormatFlags, FormatTree};
         use crate::jobs::cache_identity::FormatTag;
@@ -463,8 +463,8 @@ mod tests {
         use std::cell::Cell;
 
         use bstr::BString;
-        use soma_kernel::client_flags::ClientFlags;
-        use soma_kernel::model_key::ClientKey;
+        use soma_client::client_flags::ClientFlags;
+        use soma_id::model_key::ClientKey;
 
         use super::super::FormatBorrow;
         use crate::test_fixtures::FormatFixture;
@@ -677,7 +677,7 @@ mod tests {
     /// Output changes within the throttle interval, but does not request another status redraw.
     #[test]
     fn same_second_update_changes_output_without_redrawing_status() {
-        use soma_kernel::client_flags::ClientFlags;
+        use soma_client::client_flags::ClientFlags;
 
         let fixture = FormatFixture::new();
         let client = fixture.client_with(b"throttled-client", ClientFlags::READ_ONLY, None);
@@ -780,7 +780,7 @@ mod tests {
     /// Sampled complete lines, C-string tails and redraw requests remain independent of process release.
     #[test]
     fn sampled_output_preserves_line_tail_and_redraw_rules() {
-        use soma_kernel::client_flags::ClientFlags;
+        use soma_client::client_flags::ClientFlags;
 
         let fixture = FormatFixture::new();
         let client = fixture.client_with(b"job-client", ClientFlags::CONTROL, None);
@@ -1113,7 +1113,6 @@ mod tests {
         let key = insert_job(fixture.borrow(), FormatJobState::ClosingForRestart(fake_job_id()));
         {
             fixture
-                .mux()
                 .pending_work()
                 .begin_shutdown();
             format_job_closed_for_key(fixture.borrow(), key);

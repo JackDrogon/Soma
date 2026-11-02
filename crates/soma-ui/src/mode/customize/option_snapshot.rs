@@ -2,7 +2,7 @@ use bstr::BString;
 use soma_config::options::option_def::OptionDef;
 use soma_config::options::option_entry::OptionEntry;
 use soma_config::options::schema::{OptionFlags, OptionKind};
-use soma_platform::text_diagnostics::LoggedCharacterTable;
+use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_text::c_string::c_string_bytes;
 
 use super::customize_owner::CustomizeOwner;
