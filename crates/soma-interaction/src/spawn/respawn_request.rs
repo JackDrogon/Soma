@@ -97,10 +97,7 @@ fn respawn_window_state(
                     processes
                         .streams()
                         .get(key)
-                        .is_some_and(|io| {
-                            io.descriptor()
-                                .is_some()
-                        })
+                        .is_some_and(|io| io.has_live_pty())
                 });
         (window_key, winlink.index(), has_running_pane)
     })
@@ -142,8 +139,7 @@ fn validate_respawn_target(
                 .with_pane_process(pane_key, |record| {
                     record
                         .io()
-                        .descriptor()
-                        .is_some()
+                        .has_live_pty()
                 })
                 .unwrap_or(false);
             if has_descriptor && !flags.contains(SpawnFlags::KILL) {

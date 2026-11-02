@@ -54,9 +54,7 @@ use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
 use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
-use soma_runtime::deferred_frees::DeferredFrees;
-use soma_runtime::pending_work::PendingWork;
-use soma_runtime::turn_clock::TurnClock;
+use soma_resource::io::Io;
 use soma_server::event_dispatch::SinkExecutor;
 use soma_server::server_state::ServerState;
 use soma_server::{event_dispatch, server_borrow};
@@ -65,6 +63,10 @@ use soma_time::time_locale::TimeLocale;
 use soma_timer::deadlines::DispatchOrders;
 use soma_timer::turn_time::TurnTime;
 use soma_tty::tty_state::TtyState;
+use soma_turn::deferred_frees::DeferredFrees;
+use soma_turn::pending_work::PendingWork;
+use soma_turn::scheduler::Spawner;
+use soma_turn::turn_clock::TurnClock;
 use soma_ui::client_view_store::ClientViewStore;
 use soma_ui::mode::list::tree_continuations::TreeContinuations;
 use soma_ui::pane_ui_state::PaneUiState;
@@ -84,8 +86,8 @@ use crate::role_timers::{ROLE_TIMER_TABLES, RoleCutoffs, RoleDue, RoleTimerTable
 /// role-global state such as the options and environment in upstream `tmux.c`.
 /// `CoreOwner` shares it through `Arc`, but its cells and `Rc` values keep it on the role thread.
 /// The driver waits outside domain borrows, then dispatches ordinary synchronous calls against
-/// this root. Fused endpoints live with their model owners, while task supervision and other
-/// transport roots live in the driver's I/O state. Registry borrows must end before reentrant
+/// this root. Pane streams share its resource table; control endpoints live with their model owners,
+/// while other transport roots live in the driver's I/O state. Registry borrows must end before reentrant
 /// callbacks or owner destruction; queued frees are reclaimed at turn boundaries.
 pub(crate) struct CoreState {
     handle: RootId,
@@ -95,10 +97,15 @@ pub(crate) struct CoreState {
     sinks: &'static SinkExecutor,
     // Registration metadata has no drop effects and precedes model and event owners.
     hook_monitors: hooks::hook_monitor_registry::HookMonitorRegistry,
+    // Shared with pane stream state and waiting tasks, which must not retain the role root.
+    // Handles hold Weak<Io>, so this field's position relative to `streams` does not affect safe teardown.
+    io: Rc<Io>,
+    // The driver installs its admission handle once; it has no model-owner drop effects.
+    spawner: OnceCell<Spawner>,
     // Declared before model stores so residual menu cancellation still sees window/pane owners.
     // Preserve the pre-split observable order: menu cancellation before pane teardown.
     window_ui: WindowUiState,
-    // Process/IO owners release before model owners: pinned bare-drop order closes endpoints first.
+    // Process/IO owners release before model owners: pinned bare-drop order closes streams first.
     // Process records hold only bytes and ids, so releasing them all before the streams keeps that order.
     process: PaneProcessState,
     streams: PaneStreamState,
@@ -109,7 +116,7 @@ pub(crate) struct CoreState {
     mux: MuxState,
     // Screen handles follow model owners; weak parser cleanup cannot upgrade a dying root.
     screens: PaneScreenStore,
-    // Preserve pinned bare-drop order: endpoint close -> mode state -> prompt captures -> parser entity.
+    // Preserve pinned bare-drop order: stream close -> mode state -> prompt captures -> parser entity.
     // Bare drop runs no prompt `on_free`; owners release prompts explicitly before shutdown disposal.
     pane_ui: PaneUiState,
     // Protocol endpoints must be released before client peer/identified descriptor owners on shutdown.
@@ -257,6 +264,7 @@ impl CoreState {
     /// initial identity sequences.
     /// Does not install a client role, runtime, signal receivers or process environment snapshot.
     pub(crate) fn new() -> Self {
+        let io = Rc::new(Io::default());
         let widths = Rc::new(WidthTable::default());
         let characters = Rc::new(LoggedCharacterTable::default());
         let hyperlink_store = Rc::new(RefCell::new(HyperlinkStore::new(Rc::clone(&widths))));
@@ -267,9 +275,11 @@ impl CoreState {
             executor: &table::EXECUTOR,
             sinks: &event_dispatch::SINKS,
             hook_monitors: hooks::hook_monitor_registry::HookMonitorRegistry::default(),
+            io: Rc::clone(&io),
+            spawner: OnceCell::new(),
             window_ui: WindowUiState::new(),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(),
+            streams: PaneStreamState::new(Rc::clone(&io)),
             job_requests: JobRequests::new(),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
@@ -369,6 +379,28 @@ impl CoreState {
     /// without holding a reference to it.
     pub(crate) fn handle(&self) -> RootId {
         self.handle
+    }
+
+    /// Installs the driver's task admission handle before any pane sessions start.
+    pub(super) fn install_spawner(&self, spawner: Spawner) {
+        assert!(
+            self.spawner
+                .set(spawner)
+                .is_ok(),
+            "role spawner is already installed"
+        );
+    }
+
+    /// Admits tasks to the role driver's scheduler without borrowing the driver.
+    pub(crate) fn spawner(&self) -> &Spawner {
+        self.spawner
+            .get()
+            .expect("role driver has not installed its spawner")
+    }
+
+    /// Shares the resource table with pane streams and their independently waiting tasks.
+    pub(crate) fn io(&self) -> &Rc<Io> {
+        &self.io
     }
 
     /// Installs the client-process state after connection selects the client role.

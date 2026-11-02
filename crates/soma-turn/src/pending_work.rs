@@ -7,7 +7,7 @@ use std::task::{Context, Waker};
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::pending_work::PendingWork;
+/// use soma_turn::pending_work::PendingWork;
 ///
 /// let pending = PendingWork::default();
 /// let queue_fence = &pending;
@@ -31,7 +31,7 @@ impl PendingWork {
     /// use std::sync::atomic::{AtomicUsize, Ordering};
     /// use std::task::{Context, Wake, Waker};
     ///
-    /// use soma_runtime::pending_work::PendingWork;
+    /// use soma_turn::pending_work::PendingWork;
     ///
     /// # #[derive(Default)]
     /// # struct WakeCount(AtomicUsize);
@@ -62,7 +62,7 @@ impl PendingWork {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::pending_work::PendingWork;
+    /// use soma_turn::pending_work::PendingWork;
     ///
     /// let pending = PendingWork::default();
     /// let borrowed = &pending;
@@ -86,7 +86,7 @@ impl PendingWork {
     /// use std::sync::atomic::{AtomicUsize, Ordering};
     /// use std::task::{Context, Wake, Waker};
     ///
-    /// use soma_runtime::pending_work::PendingWork;
+    /// use soma_turn::pending_work::PendingWork;
     ///
     /// # #[derive(Default)]
     /// # struct WakeCount(AtomicUsize);
@@ -138,7 +138,7 @@ impl PendingWork {
     /// use std::sync::atomic::{AtomicUsize, Ordering};
     /// use std::task::{Context, Wake, Waker};
     ///
-    /// use soma_runtime::pending_work::PendingWork;
+    /// use soma_turn::pending_work::PendingWork;
     ///
     /// # #[derive(Default)]
     /// # struct WakeCount(AtomicUsize);

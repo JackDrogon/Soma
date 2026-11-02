@@ -18,8 +18,7 @@
 //!   transport tasks and their owner; bounded owner channels ([`channel`]).
 //! - **Signals** — [`SignalReceivers`] counts signals in handlers and wakes the loop through one socket;
 //!   [`BootstrapSignals`] carries the signal mask across daemon fork. Timer records are plain data in `soma-timer`.
-//! - **Turn plumbing** — [`TurnClock`], [`pending_work::PendingWork`], [`turn_queue::TurnQueue`],
-//!   [`deferred_frees::DeferredFrees`] and the byte [`buffer`].
+//! - **Bytes** — the byte [`buffer`].
 //!
 //! # Features and cfgs
 //!
@@ -40,7 +39,6 @@
 //! [`EndpointReadyQueue`]: native_endpoint::endpoint_ready_queue::EndpointReadyQueue
 //! [`SignalReceivers`]: signal::SignalReceivers
 //! [`BootstrapSignals`]: bootstrap_signals::BootstrapSignals
-//! [`TurnClock`]: turn_clock::TurnClock
 
 #![warn(missing_docs)]
 
@@ -54,8 +52,6 @@ pub mod buffer;
 pub mod census;
 /// Bounded owner channels that report their own slots and queued payload.
 pub mod channel;
-/// Safe-point reclamation queue: values freed only at a turn boundary, never inside a callback.
-pub mod deferred_frees;
 /// Descriptor classification: pollable descriptors go through the reactor, immediate ones (regular files, memory
 /// devices) through synchronous I/O.
 pub mod fd;
@@ -69,17 +65,13 @@ pub mod io_context;
 pub mod io_resources;
 /// The read bound and terminal causes shared by stream transports and fused endpoints.
 pub mod io_terminal;
-/// The role's single pending-work fence and waker, shared by every queue that asks for another turn.
-pub mod pending_work;
 /// The role's current-thread runtime builder.
 pub mod runtime_startup;
 pub mod signal;
+/// Tokio descriptor stream adapters for the generic resource pump.
+pub mod stream;
 #[cfg(feature = "usdt-probes")]
 pub mod trace;
-/// Unix seconds sampled once at the start of a server turn.
-pub mod turn_clock;
-/// A FIFO drained in turn-bounded batches: items pushed during a turn wait for the next one.
-pub mod turn_queue;
 pub mod witness;
 
 /// Fixtures for this crate's own tests.

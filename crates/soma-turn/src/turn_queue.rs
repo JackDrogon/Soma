@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 /// Work pushed while a turn dispatches waits for the next turn:
 ///
 /// ```
-/// use soma_runtime::turn_queue::TurnQueue;
+/// use soma_turn::turn_queue::TurnQueue;
 ///
 /// let mut queue = TurnQueue::default();
 /// queue.push("a");
@@ -44,7 +44,7 @@ impl<T> TurnQueue<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::turn_queue::TurnQueue;
+    /// use soma_turn::turn_queue::TurnQueue;
     ///
     /// let mut queue = TurnQueue::default();
     /// queue.push(1);
@@ -63,7 +63,7 @@ impl<T> TurnQueue<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::turn_queue::TurnQueue;
+    /// use soma_turn::turn_queue::TurnQueue;
     ///
     /// let mut queue = TurnQueue::default();
     /// for entry in 0..5 {
@@ -84,7 +84,7 @@ impl<T> TurnQueue<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::turn_queue::TurnQueue;
+    /// use soma_turn::turn_queue::TurnQueue;
     ///
     /// let mut queue = TurnQueue::default();
     /// queue.push('x');
@@ -111,7 +111,7 @@ impl<T> TurnQueue<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::turn_queue::TurnQueue;
+    /// use soma_turn::turn_queue::TurnQueue;
     ///
     /// let mut queue = TurnQueue::default();
     /// assert!(!queue.has_pending());

@@ -56,6 +56,8 @@ soma-pane-process.workspace = true
 
 soma-job.workspace = true
 
+soma-turn.workspace = true
+soma-resource.workspace = true
 soma-tmux-transport.workspace = true
 
 soma-test-harness.workspace = true

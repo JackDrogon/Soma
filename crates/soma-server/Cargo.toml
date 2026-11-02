@@ -61,6 +61,8 @@ smallvec.workspace = true
 [dev-dependencies]
 soma-grid.workspace = true
 
+soma-turn.workspace = true
+soma-resource.workspace = true
 soma-terminfo.workspace = true
 soma-time.workspace = true
 

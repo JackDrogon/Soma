@@ -171,8 +171,7 @@ impl<'a> ControlOutputQueue<'a> {
                 (
                     pane.id(),
                     *io.output_offset(),
-                    io.new_data(queued)
-                        .len(),
+                    io.with_new_data(queued, <[u8]>::len),
                     io.unread_len(queued),
                     io.unread_len(offset),
                 )
@@ -335,12 +334,13 @@ impl<'a> ControlOutputQueue<'a> {
                         let mut output = message
                             .take()
                             .unwrap_or_else(|| OutputMessage::new(pane_id, age, extended));
-                        let new_data = io.new_data(offset);
-                        let new_size = new_data.len();
-                        if new_size < size {
-                            soma_log::fatalx!("not enough data: {new_size} < {size}");
-                        }
-                        output.extend(&new_data[..size]);
+                        io.with_new_data(offset, |new_data| {
+                            let new_size = new_data.len();
+                            if new_size < size {
+                                soma_log::fatalx!("not enough data: {new_size} < {size}");
+                            }
+                            output.extend(&new_data[..size]);
+                        });
                         let mut offset = offset;
                         offset.advance(io.unread_len(offset), size);
                         (output, offset)
@@ -393,10 +393,7 @@ impl<'a> ControlOutputQueue<'a> {
             let streams = borrow_pane_streams(self.streams);
             streams
                 .get(*key)
-                .is_some_and(|io| {
-                    io.descriptor()
-                        .is_some()
-                })
+                .is_some_and(PaneIo::has_live_pty)
         })
     }
 

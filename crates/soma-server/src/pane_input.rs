@@ -661,7 +661,6 @@ mod tests {
             use rustix::termios::{Winsize, tcgetwinsize};
             use soma_pane_io::pane_resizes::PaneResize;
             use soma_platform::pty;
-            use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
             use soma_runtime::runtime_startup;
 
             use crate::server_timer::{ServerTimer, ServerTimerOwner};
@@ -690,9 +689,9 @@ mod tests {
                     .try_clone()
                     .unwrap(),
             );
+            fixture.install_reply_pty(master);
             mux.with_pane_process_mut(fixture.pane(), |record| {
                 let io = record.io_mut();
-                io.install_endpoint(NativeEndpoint::create(master, true, true));
                 io.queue_resize(PaneResize::new(20, 5, 80, 24));
             });
 
@@ -2350,7 +2349,6 @@ mod tests {
             use rustix::termios::{Winsize, tcgetwinsize, tcsetwinsize};
             use soma_pane_io::pane_resizes::PaneResize;
             use soma_platform::pty;
-            use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
             use soma_runtime::runtime_startup;
 
             let runtime = runtime_startup::build_current_thread().unwrap();
@@ -2371,10 +2369,8 @@ mod tests {
             )
             .unwrap();
             let (master, slave) = pty.into_parts();
+            fixture.install_reply_pty(master);
             mux.with_pane_process_mut(fixture.pane(), |record| {
-                record
-                    .io_mut()
-                    .install_endpoint(NativeEndpoint::create(master, true, true));
                 record
                     .io_mut()
                     .queue_resize(PaneResize::new(20, 5, 80, 24));

@@ -46,9 +46,7 @@ use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
 use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
-use soma_runtime::deferred_frees::DeferredFrees;
-use soma_runtime::pending_work::PendingWork;
-use soma_runtime::turn_clock::TurnClock;
+use soma_resource::io::Io;
 use soma_server::event_dispatch;
 use soma_server::server_borrow::ServerBorrow;
 use soma_server::server_state::ServerState;
@@ -57,6 +55,9 @@ use soma_time::time_locale::TimeLocale;
 use soma_timer::deadlines::DispatchOrders;
 use soma_timer::turn_time::TurnTime;
 use soma_tty::tty_state::TtyState;
+use soma_turn::deferred_frees::DeferredFrees;
+use soma_turn::pending_work::PendingWork;
+use soma_turn::turn_clock::TurnClock;
 use soma_ui::client_view_store::ClientViewStore;
 use soma_ui::mode::list::tree_continuations::TreeContinuations;
 use soma_ui::pane_ui_state::PaneUiState;
@@ -134,7 +135,8 @@ impl BenchCore {
             hook_monitors: HookMonitorRegistry::default(),
             window_ui: WindowUiState::new(),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(),
+            // The bench owns the resource table; no pane opens a stream in parser benches.
+            streams: PaneStreamState::new(Rc::new(Io::default())),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
             pane_ui: PaneUiState::new(),

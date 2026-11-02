@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::mem;
-use std::os::fd::OwnedFd;
 
 use bstr::BString;
 use soma_cell::border::PaneBorderLines;
@@ -21,15 +20,17 @@ use soma_id::pane_id::PaneId;
 use soma_key::mouse::MouseEvent;
 use soma_log::log_bytes::LogBytes;
 use soma_pane_io::pane_io::PaneIo;
-use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+use soma_resource::handle::Handle;
+use soma_resource::kind::Pty;
 use soma_text::c_string::c_string_bytes;
 use soma_text::fnmatch;
 use soma_text::posix_regex::PosixRegex;
 use soma_timer::deadlines::DeadlineDispatchOrder;
+use soma_turn::condition::Conditions;
 
 use super::appearance::{PaneStatus, ScrollbarMode, ScrollbarPosition};
 use super::flags::{PaneFlags, WindowFlags};
-use super::pane_close_set::{PaneCloseAction, PaneCloseSet, PaneLifecycleResult};
+use super::pane_close_slots::{PaneCloseAction, PaneCloseSlots, PaneLifecycleResult};
 use super::window::Window;
 use crate::layout::layout_tree::LayoutTree;
 use crate::model_registry::ModelRegistry;
@@ -48,7 +49,7 @@ pub struct PaneClientFacts {
 /// Terminal-pane aggregate mirroring tmux's `struct window_pane` in `window.c`.
 /// Registry-owned and initially pinned, with options and model geometry.
 /// Screen, process and presentation state belong to companions; parent/layout keys are non-owning.
-/// Public identity can detach before endpoint closure and final pin release reclaim storage.
+/// Public identity can detach before stream closure and final pin release reclaim storage.
 /// The base screen may temporarily belong to a writer and must be restored to its exact owner.
 /// Zoom visibility depends on a current layout cell, not on whether the pane storage still exists.
 pub struct Pane {
@@ -99,11 +100,11 @@ pub struct PaneScrollbarModes {
     pub copy_or_view: bool,
 }
 
-/// Pane-owned current close barrier/continuation plus later actions in arrival order.
-/// The current action and barrier may be temporarily taken for dispatch; queued requests retain
-/// ownership until completion or explicit cancellation, and advancement snapshots remaining endpoints.
+/// Pane-owned current close slots/continuation plus later actions in arrival order.
+/// The current action and slots are taken for dispatch; queued requests retain
+/// ownership until completion or explicit cancellation, and advancement snapshots remaining streams.
 pub struct PanePendingLifecycle {
-    close: Option<PaneCloseSet>,
+    close: Option<PaneCloseSlots>,
     action: Option<PaneCloseAction>,
     queued: VecDeque<PaneCloseAction>,
 }
@@ -114,22 +115,22 @@ impl PanePendingLifecycle {
         mem::take(&mut self.queued)
     }
 
-    /// Installs the first owned action with an unstarted endpoint snapshot and an empty FIFO.
+    /// Installs the first owned action with a stream-slot snapshot and an empty FIFO.
     fn new(pane: &Pane, facts: PaneStreamFacts, action: PaneCloseAction) -> Self {
         Self {
-            close: Some(action.close_set(pane, facts)),
+            close: Some(action.close_slots(pane, facts)),
             action: Some(action),
             queued: VecDeque::new(),
         }
     }
 
-    /// Retains a later action until the current close barrier completes.
+    /// Retains a later action until the current lifecycle completes.
     fn enqueue(&mut self, action: PaneCloseAction) {
         self.queued
             .push_back(action);
     }
 
-    /// Transfers the next queued lifecycle action without starting its barrier.
+    /// Transfers the next queued lifecycle action without closing its streams.
     pub(super) fn next_action(&mut self) -> Option<PaneCloseAction> {
         self.queued
             .pop_front()
@@ -138,25 +139,19 @@ impl PanePendingLifecycle {
     /// Only owner-field reads occur during advancement; the same allocation keeps the remaining queue.
     fn advance(mut self: Box<Self>, pane: &Pane, facts: PaneStreamFacts) -> Option<Box<Self>> {
         let action = self.next_action()?;
-        self.close = Some(action.close_set(pane, facts));
+        self.close = Some(action.close_slots(pane, facts));
         self.action = Some(action);
         Some(self)
     }
 
-    /// Transfers the current barrier for dispatch; an active lifecycle must have one to take.
-    /// Restore it on failure before returning control to the owner.
-    pub(super) fn take_close(&mut self) -> PaneCloseSet {
+    /// Transfers the selected slots for dispatch; an active lifecycle must have a snapshot to take.
+    pub(super) fn take_close(&mut self) -> PaneCloseSlots {
         self.close
             .take()
             .expect("active pane lifecycle must retain its close set")
     }
 
-    /// Returns an unfinished barrier to the current action before dispatch resumes.
-    pub(super) fn restore_close(&mut self, close: PaneCloseSet) {
-        self.close = Some(close);
-    }
-
-    /// Transfers the current continuation after the barrier completes, leaving later actions queued.
+    /// Transfers the current continuation for execution after closure, leaving later actions queued.
     pub(super) fn take_action(&mut self) -> PaneCloseAction {
         self.action
             .take()
@@ -620,14 +615,14 @@ impl Pane {
     }
 
     /// Replaces a completed lifecycle with its next FIFO action, or clears exhausted state.
-    /// Captures remaining endpoint slots only; does not close resources or execute continuations.
+    /// Captures remaining stream slots only; does not close resources or execute continuations.
     pub(super) fn advance_lifecycle(&mut self, facts: PaneStreamFacts) {
         self.pending_lifecycle = self
             .take_pending_lifecycle()
             .and_then(|pending| pending.advance(self, facts));
     }
 
-    /// Tests owner-local pending work and PTY endpoint presence, even if a descriptor already retired.
+    /// Tests owner-local pending work and PTY stream presence, even if the table entry is no longer live.
     /// The pipe does not count: a respawn keeps it open (C `spawn_pane()`). Parent-window lifecycle checks,
     /// and the pipes of panes a window respawn destroys, are added by the registry query view.
     pub(super) fn respawn_needs_close(&self, facts: PaneStreamFacts) -> bool {
@@ -636,8 +631,8 @@ impl Pane {
             || facts.contains(PaneStreamFacts::PTY_OPEN)
     }
 
-    /// Owns an action in the existing FIFO or creates the first unstarted endpoint close barrier.
-    /// Always returns `Pending`; root orchestration dispatches the barrier and continuation later.
+    /// Owns an action in the existing FIFO or captures the first action's stream slots.
+    /// Always returns `Pending`; root orchestration closes streams and dispatches the continuation later.
     pub(super) fn enqueue_lifecycle(
         &mut self,
         facts: PaneStreamFacts,
@@ -728,7 +723,7 @@ impl Pane {
         &mut self.options
     }
 
-    /// Current close barrier, continuation and queued later actions.
+    /// Current close slots, continuation and queued later actions.
     pub(super) fn pending_lifecycle(&self) -> Option<&PanePendingLifecycle> {
         self.pending_lifecycle
             .as_deref()
@@ -899,9 +894,9 @@ impl Pane {
             && floating_origin.y + floating_size.height as i32 + border > origin.y
     }
 
-    /// Installs the pane endpoint and binds its parser without looking the pane up again.
-    /// Port of `window_pane_set_event()`; requires bound pane identity. Takes descriptor ownership when supplied,
-    /// always creates a pane-bound parser, and leaves endpoint opening to the lifecycle dispatcher.
+    /// Installs the pane stream and binds its parser without looking the pane up again.
+    /// Port of `window_pane_set_event()`; requires bound pane identity. Takes handle ownership when supplied,
+    /// always creates a pane-bound parser, and leaves stream tasks to the lifecycle-gated start pass.
     /// Returns any replaced parser lease for explicit release after the model and screen borrows end.
     ///
     /// # Panics
@@ -911,10 +906,11 @@ impl Pane {
         input: InputBorrow<'_>,
         io: &mut PaneIo,
         screens: &mut PaneScreens,
-        descriptor: Option<OwnedFd>,
+        pty: Option<Handle<Pty>>,
+        gates: &Conditions,
     ) -> Option<InputParserHandle> {
-        if let Some(descriptor) = descriptor {
-            io.install_endpoint(NativeEndpoint::create(descriptor, true, true));
+        if let Some(pty) = pty {
+            io.install_pty(pty, gates);
         }
         screens.install_input_parser(InputParserHandle::new(input, InputOwner::Pane(self.model_key())))
     }
@@ -928,15 +924,15 @@ pub mod test_hooks {
     use soma_cell::geometry::Size;
 
     use super::{Pane, PanePendingLifecycle};
-    use crate::window::pane_close_set::{PaneCloseAction, PaneCloseSet, PaneLifecycleResult};
+    use crate::window::pane_close_slots::{PaneCloseAction, PaneCloseSlots, PaneLifecycleResult};
     use crate::window::pane_stream_facts::PaneStreamFacts;
 
-    /// The pane's current close barrier and queued actions, if any.
+    /// The pane's current close slots and queued actions, if any.
     pub fn pending_lifecycle(pane: &Pane) -> Option<&PanePendingLifecycle> {
         pane.pending_lifecycle()
     }
 
-    /// Mutable access to the pane's current close barrier and queued actions, if any.
+    /// Mutable access to the pane's current close slots and queued actions, if any.
     pub fn pending_lifecycle_mut(pane: &mut Pane) -> Option<&mut PanePendingLifecycle> {
         pane.pending_lifecycle_mut()
     }
@@ -951,7 +947,7 @@ pub mod test_hooks {
         pane.advance_lifecycle(facts);
     }
 
-    /// Starts `action` or queues it behind the pane's current barrier.
+    /// Starts `action` or queues it behind the pane's current lifecycle.
     pub fn enqueue_lifecycle(
         pane: &mut Pane,
         facts: PaneStreamFacts,
@@ -960,17 +956,12 @@ pub mod test_hooks {
         pane.enqueue_lifecycle(facts, action)
     }
 
-    /// Temporarily transfers the current close barrier for inspection.
-    pub fn take_close(pending: &mut PanePendingLifecycle) -> PaneCloseSet {
+    /// Transfers the current close slots for inspection.
+    pub fn take_close(pending: &mut PanePendingLifecycle) -> PaneCloseSlots {
         pending.take_close()
     }
 
-    /// Returns a barrier taken by `take_close`.
-    pub fn restore_close(pending: &mut PanePendingLifecycle, close: PaneCloseSet) {
-        pending.restore_close(close);
-    }
-
-    /// The action retained behind the current barrier.
+    /// The action retained by the current lifecycle.
     pub fn action(pending: &PanePendingLifecycle) -> &Option<PaneCloseAction> {
         &pending.action
     }
@@ -1274,8 +1265,14 @@ mod tests {
     }
 
     mod terminal_resize {
+        use std::rc::Rc;
+
         use soma_pane_io::pane_io::PaneIo;
-        use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+        use soma_resource::io::Io;
+        use soma_resource::kind::Pty;
+        use soma_runtime::runtime_startup;
+        use soma_runtime::stream::pty_stream::PtyStream;
+        use soma_turn::condition::Conditions;
 
         use super::Size;
 
@@ -1286,10 +1283,16 @@ mod tests {
 
             use soma_platform::pty;
             // Given
+            let runtime = runtime_startup::build_current_thread().unwrap();
+            let _entered = runtime.enter();
             let pty = pty::open_pty(None, None).unwrap();
             let (master, slave) = pty.into_parts();
+            // The table outlives the pane's handle; stream tasks are unnecessary for this synchronous ioctl.
+            let resources = Rc::new(Io::default());
+            let gates = Conditions::default();
             let mut io = PaneIo::default();
-            io.install_endpoint(NativeEndpoint::create(master, true, true));
+            let handle = resources.open::<Pty>(Box::new(PtyStream::new(master).unwrap()));
+            io.install_pty(handle, &gates);
             // When
             io.send_resize(
                 0,
@@ -1841,40 +1844,31 @@ mod tests {
     mod buffers {
         use super::*;
 
-        /// Given a pane without endpoints, when its consumers read or write, then queues stay empty.
+        /// Given a pane without streams, when its consumers read or write, then queues stay empty.
         #[test]
-        fn absent_endpoints_have_empty_queues() {
+        fn absent_streams_have_empty_queues() {
             // Given
             let mut pane = PaneIo::default();
 
             // When
             pane.write(b"\xff\0output");
             pane.drain_input(usize::MAX);
-            pane.set_read_enabled(false);
+            pane.set_reads_wanted(false);
 
             // Then
             assert_eq!(pane.input_len(), 0, "absent PTY must not buffer input");
             assert_eq!(pane.pipe_queue(), 0, "absent pipe must not buffer output");
             assert!(
-                pane.endpoint()
+                pane.pty()
                     .is_none()
             );
             assert!(
-                pane.pipe_endpoint()
+                pane.pipe()
                     .is_none()
             );
-            assert!(
-                pane.descriptor()
-                    .is_none()
-            );
-            assert!(
-                pane.pipe_descriptor()
-                    .is_none()
-            );
-            assert!(
-                pane.new_data(PaneBufferOffset::new(0))
-                    .is_empty()
-            );
+            assert!(!pane.has_live_pty());
+            assert!(!pane.has_live_pipe());
+            assert!(pane.with_new_data(PaneBufferOffset::new(0), |bytes| bytes.is_empty()));
         }
     }
 

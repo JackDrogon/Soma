@@ -1,9 +1,9 @@
 use std::cell::{Cell, RefCell};
 
 use soma_id::model_key::ClientFileKey;
-use soma_runtime::pending_work::PendingWork;
-use soma_runtime::turn_queue::TurnQueue;
 use soma_tmux_transport::peer_sender::PeerSender;
+use soma_turn::pending_work::PendingWork;
+use soma_turn::turn_queue::TurnQueue;
 
 use super::client_file_io::ClientFileIo;
 use crate::file::client_file::ClientFile;

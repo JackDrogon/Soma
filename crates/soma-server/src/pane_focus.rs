@@ -125,24 +125,26 @@ pub(super) mod tests {
             .data()
             .pane_key(b"pane")
             .unwrap();
-        server
-            .mux()
-            .with_registry_and_pane_process(|registry, processes| {
-                let focused = registry
-                    .pane(pane)
-                    .unwrap()
-                    .flags()
-                    .contains(PaneFlags::FOCUSED);
-                let queued = processes
-                    .streams()
-                    .get(pane)
-                    .unwrap()
-                    .endpoint()
-                    .unwrap()
-                    .pending_write_bytes();
-                assert_eq!(queued, if old_flag { 6 } else { 3 });
-                assert_eq!(focused, old_flag);
-            });
+        let mux = server.mux();
+        mux.with_registry_and_pane_process(|registry, processes| {
+            let focused = registry
+                .pane(pane)
+                .unwrap()
+                .flags()
+                .contains(PaneFlags::FOCUSED);
+            let pty = processes
+                .streams()
+                .get(pane)
+                .unwrap()
+                .pty()
+                .unwrap();
+            let streams = mux.streams();
+            let queued = streams
+                .io()
+                .pending_write(pty);
+            assert_eq!(queued, if old_flag { 6 } else { 3 });
+            assert_eq!(focused, old_flag);
+        });
         S::record_tag(server, if old_flag { b"true" } else { b"false" });
     }
 
@@ -305,16 +307,11 @@ pub(super) mod tests {
     /// Focus reports precede notices; both notices see the old FOCUSED flag.
     #[test]
     fn focus_reports_are_queued_before_notices_and_flags_commit_afterwards() {
-        use std::future::poll_fn;
         use std::io::Read;
         use std::os::unix::net::UnixStream;
-        use std::sync::Arc;
         use std::time::Duration;
 
         use soma_emulator::screen::screen::ScreenMode;
-        use soma_runtime::io_resources::io_resources::IoResources;
-        use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
-        use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
         use soma_runtime::runtime_startup;
         use tokio::time;
 
@@ -333,10 +330,13 @@ pub(super) mod tests {
         peer.set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
         let mux = server.mux();
+        let streams = mux.streams();
+        let pty = S::open_pty(streams, stream.into());
+        let r = pty.reference();
         mux.with_pane_process_mut(pane, |record| {
             record
                 .io_mut()
-                .install_endpoint(NativeEndpoint::create(stream.into(), false, true));
+                .install_pty(pty, streams.gates());
         })
         .unwrap();
         mux.screens()
@@ -380,33 +380,17 @@ pub(super) mod tests {
         }));
         assert_eq!(S::tags(server), [b"false".to_vec(), b"true".to_vec()]);
 
-        let streams = mux
-            .streams()
-            .streams();
-        let mut io = streams
-            .borrow_mut()
-            .take(pane)
-            .unwrap();
-        let endpoint = io
-            .endpoint_mut()
-            .unwrap();
         runtime.block_on(async {
-            let mut resources = IoResources::default();
-            let ready = Arc::new(EndpointReadyQueue::default());
-            endpoint.open(&mut resources, &ready);
-            time::timeout(Duration::from_secs(1), async {
-                while endpoint.pending_write_bytes() != 0 {
-                    poll_fn(|context| ready.poll_ready(context)).await;
-                    while let Some(source) = ready.pop() {
-                        assert!(endpoint.is_source(source));
-                        let _ = endpoint.service();
-                    }
-                }
-            })
-            .await
-            .unwrap();
-            NativeEndpoint::begin_close_set(&mut resources, &mut [endpoint]).unwrap();
+            time::timeout(Duration::from_secs(1), S::flush_pty(streams, r))
+                .await
+                .unwrap();
         });
+        let pty = mux.with_pane_process_mut(pane, |record| {
+            record
+                .io_mut()
+                .take_pty(streams.gates())
+        });
+        drop(pty);
         let mut received = Vec::new();
         peer.read_to_end(&mut received)
             .unwrap();

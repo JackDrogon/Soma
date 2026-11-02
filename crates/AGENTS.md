@@ -47,6 +47,8 @@
 | | `soma-child` | 子进程：fork 前准备、在终端/socket/pipe 上启动、回收与发信号；pid 一律 `u32` |
 | | `soma-proc` | 本进程的角色：启动与 daemon、信号处置、进程标题与日志开关 |
 | 基础库（不含领域词） | `soma-runtime` | Tokio 之上的事件与资源原语 |
+| | `soma-turn` | 回合工具与任务调度：回合时钟、待处理工作的 fence 与唤醒、分批队列、safe point 回收、按阶段调度的任务、作用域与条件 |
+| | `soma-resource` | IO 资源：句柄与引用、资源表、读写与关闭操作、通用的读写泵 |
 | | `soma-timer` | 定时器的纯数据记录表与同刻次序；等待由 app 的 driver 统一做 |
 | | `soma-tmux-transport` | tmux 私有协议的传输，只有两端依赖 |
 | | `soma-tmux-ipc` | tmux 私有协议的无状态规则 |

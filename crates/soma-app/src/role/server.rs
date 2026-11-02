@@ -59,10 +59,11 @@ use tokio::{task, time};
 use crate::core::CoreState;
 use crate::core_owner::CoreOwner;
 use crate::driver::{IoState, RoleDriver, run_role};
+use crate::phases::ENDPOINT;
 #[cfg(feature = "usdt-probes")]
 use crate::role;
 use crate::role::client::server_lock::ServerLock;
-use crate::{driver, resource_census};
+use crate::{driver, pane_session, resource_census};
 
 /// Server-side listener supervision: the active epoch and cancellation handle plus roots awaiting retirement.
 /// Sockets and join obligations belong to the driver; replaced listeners remain tracked until quiescence.
@@ -581,7 +582,7 @@ fn drain_command_queues(core: &CoreState, driver: &mut RoleDriver) {
 
 /// Runs synchronous server work and decides whether the process role may leave its loop.
 /// Port of `server_loop()`: freezes pending-work counts, reclaims deferred owners, samples the clock,
-/// dispatches I/O owners, drains runnable command queues and performs client/control maintenance.
+/// dispatches I/O owners, drains the endpoint phase and runnable command queues, then performs client/control maintenance.
 /// Returns zero while exit policy, sessions, attached/active clients, jobs or pending cleanup require
 /// another turn; otherwise flushes wait channels and returns one. No async wait occurs here.
 fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
@@ -597,6 +598,8 @@ fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
     driver.dispatch_job_requests(&mut job_remaining);
     driver.dispatch_jobs();
     driver.dispatch_endpoints();
+    driver.drain_phase(ENDPOINT);
+    pane_session::start_pane_streams(&driver.root());
     pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
     driver.dispatch_format_starts(&mut format_remaining);
     driver.dispatch_file_work(&mut file_remaining);
@@ -609,6 +612,7 @@ fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
         drain_command_queues(core, driver);
     }
     server_client_loop(core.server_borrow(), &mut driver.io_context());
+    pane_session::start_pane_streams(&driver.root());
     pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
     control_transport::control_lifecycle_dispatch(
         core.control_borrow(),
@@ -995,8 +999,6 @@ pub(crate) mod tests {
             use soma_mux::window::panes::Panes;
             use soma_queue::queue_item_batch::cmdq_get_command;
             use soma_queue::queue_owner::QueueOwner;
-            use soma_runtime::io_terminal::StreamTerminalCause;
-            use soma_runtime::native_endpoint::native_endpoint::{EndpointEvent, NativeEndpoint};
             use soma_server::event_dispatch::{self, SinkExecutor};
             use soma_server::pane_endpoint;
 
@@ -1040,7 +1042,7 @@ pub(crate) mod tests {
                         assert!(
                             record
                                 .io()
-                                .endpoint()
+                                .pty()
                                 .is_none()
                         );
                     });
@@ -1085,7 +1087,11 @@ pub(crate) mod tests {
                         .streams_mut()
                         .get_mut(key)
                         .unwrap()
-                        .install_endpoint(NativeEndpoint::create(pty.into(), true, true));
+                        .install_pty(
+                            app_test_support::open_stream(&core, pty.into()),
+                            mux.streams()
+                                .gates(),
+                        );
                 });
                 let mut driver = RoleDriver::start(owner).unwrap();
                 let command = parser::parse(core.command_borrow(), b"wait-for reap", None).unwrap();
@@ -1097,46 +1103,14 @@ pub(crate) mod tests {
                     .state()
                     .pane_waits()
                     .set(key, Some(wait));
-                let source = mux.with_registry_and_pane_process_mut(|registry, processes| {
-                    registry
-                        .pane(key)
-                        .unwrap();
-                    let mut io = driver.io_context();
-                    let (resources, ready) = io
-                        .io()
-                        .resources_and_endpoint_ready();
-                    let mut record = processes
-                        .get_mut(key)
-                        .unwrap();
-                    let endpoint = record
-                        .io_mut()
-                        .endpoint_mut()
-                        .unwrap();
-                    endpoint.open(resources, ready);
-                    processes
-                        .streams()
-                        .get(key)
-                        .unwrap()
-                        .endpoint()
-                        .unwrap()
-                        .source()
-                        .unwrap()
-                });
                 let sink = Events::new(
                     core.events_borrow()
                         .dispatch(),
                 )
                 .add_sink(b"pane-died", SinkKind::WaitFor(wait));
 
-                // When: deliver the existing terminal-event contract; real EOF servicing is pinned in panes tests.
-                pane_endpoint::window_pane_endpoint_event(
-                    core.server_borrow(),
-                    key,
-                    source,
-                    &EndpointEvent::Terminal {
-                        cause: StreamTerminalCause::Eof,
-                    },
-                );
+                // When: deliver the session's terminal callback; real EOF servicing is pinned in panes tests.
+                pane_endpoint::pane_terminal(core.server_borrow(), key);
                 mux.with_registry_and_pane_process(|registry, processes| {
                     let pane = registry
                         .pane(key)
@@ -1170,8 +1144,7 @@ pub(crate) mod tests {
                     mux.with_pane_process(key, |record| {
                         record
                             .io()
-                            .descriptor()
-                            .is_some()
+                            .has_live_pty()
                     })
                     .unwrap()
                 );
@@ -1182,7 +1155,7 @@ pub(crate) mod tests {
                     None
                 );
                 assert!(trace(&core).is_empty());
-                record(core.server_borrow(), "EOF without status leaves waiter and endpoint retained");
+                record(core.server_borrow(), "EOF without status leaves waiter and stream retained");
                 server_child_exited(&core, 4242, WaitStatus::from_raw(31 << 8), &mut driver.io_context());
 
                 // Then
@@ -1205,7 +1178,7 @@ pub(crate) mod tests {
                 assert_eq!(
                     trace(&core),
                     [
-                        "EOF without status leaves waiter and endpoint retained",
+                        "EOF without status leaves waiter and stream retained",
                         "later reap resumes waiter and queues ServerDestroy",
                         "PaneDied observes resumed waiter",
                         "physical EOF after policy"
@@ -1295,7 +1268,7 @@ pub(crate) mod tests {
                         assert!(
                             process
                                 .io()
-                                .endpoint()
+                                .pty()
                                 .is_none()
                         );
                     });

@@ -194,12 +194,12 @@ mod dispatch_witnesses {
     use soma_interaction::key_dispatch::server_client_handle_key;
     use soma_key::key::Key;
     use soma_key::key_event::KeyEvent;
-    use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     use soma_server::window_menu::display_menu as menu_display;
     use soma_server::{layout_fix, pane_create, session_links, terminal_viewport, window_lifecycle};
     use soma_ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags, MenuItemSpec};
 
     use super::install_terminal;
+    use crate::test_fixtures as command_test_support;
     use crate::test_fixtures::CommandFixture;
     use crate::test_fixtures::root::clients as test_fixtures;
 
@@ -281,12 +281,7 @@ mod dispatch_witnesses {
     /// Retains a real application sink so capture and queued forwarding have observable byte counts.
     fn application_sink(core: &CommandFixture, pane: PaneKey) -> UnixStream {
         let (writer, reader) = UnixStream::pair().unwrap();
-        core.mux_borrow()
-            .with_pane_process_mut(pane, |record| {
-                record
-                    .io_mut()
-                    .install_endpoint(NativeEndpoint::create(writer.into(), true, true));
-            });
+        command_test_support::install_pty(core.mux_borrow(), pane, writer.into());
         reader
     }
 
@@ -321,7 +316,7 @@ mod dispatch_witnesses {
             _application: UnixStream,
         }
 
-        /// Reuses the attached target and keeps its endpoint alive without servicing away pending bytes.
+        /// Reuses the attached target and keeps its stream alive without pumping away pending bytes.
         fn with_dispatch(test: impl FnOnce(&mut DispatchFixture)) {
             let runtime = runtime_startup::build_current_thread().unwrap();
             let _entered = runtime.enter();
@@ -484,11 +479,15 @@ mod dispatch_witnesses {
                     self.core
                         .mux_borrow()
                         .with_pane_process(self.pane, |record| {
-                            let endpoint = record
+                            let pty = record
                                 .io()
-                                .endpoint()
+                                .pty()
                                 .unwrap();
-                            endpoint.pending_write_bytes()
+                            self.core
+                                .mux_borrow()
+                                .streams()
+                                .io()
+                                .pending_write(pty)
                         }),
                     Some(bytes),
                     "unexpected bytes forwarded to the application"

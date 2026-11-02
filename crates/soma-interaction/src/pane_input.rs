@@ -195,10 +195,9 @@ mod tests {
     /// Synchronized paste skips a peer's mode, but reaches that same opted-in peer after mode exit.
     #[test]
     fn synchronized_paste_skips_a_peer_in_a_mode() {
-        use std::fs;
+        use std::os::unix::net::UnixStream;
 
         use soma_key::key::Key;
-        use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
         use soma_server::pane_mode;
         use soma_test_harness::local_runtime;
         use soma_ui::mode::clock::clock_mode::WINDOW_CLOCK_MODE;
@@ -211,13 +210,9 @@ mod tests {
             let core = test_fixtures::shared_core();
             let mux = core.mux_borrow();
             let (_, source, peer) = root::split_window(&core, 41, 5);
-            for pane in [source, peer] {
-                let file = fs::File::open("/dev/null").unwrap();
-                mux.with_pane_process_mut(pane, |record| {
-                    record
-                        .io_mut()
-                        .install_endpoint(NativeEndpoint::create(file.into(), false, true));
-                });
+            let _peers = [source, peer].map(|pane| {
+                let (socket, reader) = UnixStream::pair().unwrap();
+                test_fixtures::install_pty(&core, pane, socket.into());
                 mux.with_registry_mut(|models| {
                     let pane = models
                         .pane_mut(pane)
@@ -225,16 +220,9 @@ mod tests {
                     pane.options_mut()
                         .set_number(b"synchronize-panes", 1);
                 });
-            }
-            let pending = |pane| {
-                mux.with_pane_process_mut(pane, |record| {
-                    let endpoint = record
-                        .io_mut()
-                        .endpoint_mut()
-                        .unwrap();
-                    endpoint.pending_write_bytes()
-                })
-            };
+                reader
+            });
+            let pending = |pane| test_fixtures::pending_pty_write(&core, pane);
             assert!(ModeEntry::new(core.command_borrow()).set_pane(
                 peer,
                 None,
@@ -258,28 +246,19 @@ mod tests {
     /// An otherwise writable application endpoint receives no paste bytes while a mode owns input.
     #[test]
     fn paste_is_dropped_while_a_mode_is_active() {
-        use std::fs;
-
         use soma_key::key::Key;
-        use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
         use soma_server::pane_mode;
         use soma_test_harness::local_runtime;
         use soma_ui::mode::clock::clock_mode::WINDOW_CLOCK_MODE;
 
         use crate::mode::entry::ModeEntry;
+        use crate::test_fixtures;
         use crate::test_fixtures::root;
 
         local_runtime::run_local(|| async {
             let fixture = root::PaneFixture::new(0);
             let core = fixture.core();
-            let mux = core.mux_borrow();
             let pane = fixture.pane();
-            let file = fs::File::open("/dev/null").unwrap();
-            mux.with_pane_process_mut(pane, |record| {
-                record
-                    .io_mut()
-                    .install_endpoint(NativeEndpoint::create(file.into(), false, true));
-            });
             assert!(ModeEntry::new(core.command_borrow()).set_pane(
                 pane,
                 None,
@@ -289,28 +268,10 @@ mod tests {
                 None
             ));
             super::paste(core.command_borrow(), pane, Key::from_char('p'), b"dropped");
-            assert_eq!(
-                mux.with_pane_process_mut(pane, |record| {
-                    record
-                        .io_mut()
-                        .endpoint_mut()
-                        .unwrap()
-                        .pending_write_bytes()
-                }),
-                Some(0)
-            );
+            assert_eq!(test_fixtures::pending_pty_write(core, pane), Some(0));
             pane_mode::reset_pane(core.server_borrow(), pane);
             super::paste(core.command_borrow(), pane, Key::from_char('p'), b"written");
-            assert_eq!(
-                mux.with_pane_process_mut(pane, |record| {
-                    record
-                        .io_mut()
-                        .endpoint_mut()
-                        .unwrap()
-                        .pending_write_bytes()
-                }),
-                Some(7)
-            );
+            assert_eq!(test_fixtures::pending_pty_write(core, pane), Some(7));
         })
         .unwrap();
     }

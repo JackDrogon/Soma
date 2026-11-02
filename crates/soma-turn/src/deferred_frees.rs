@@ -9,8 +9,8 @@ use crate::turn_queue::TurnQueue;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::deferred_frees::DeferredFrees;
-/// use soma_runtime::pending_work::PendingWork;
+/// use soma_turn::deferred_frees::DeferredFrees;
+/// use soma_turn::pending_work::PendingWork;
 ///
 /// let pending = PendingWork::default();
 /// let frees = DeferredFrees::default();
@@ -40,8 +40,8 @@ impl<T> DeferredFrees<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::deferred_frees::DeferredFrees;
-    /// use soma_runtime::pending_work::PendingWork;
+    /// use soma_turn::deferred_frees::DeferredFrees;
+    /// use soma_turn::pending_work::PendingWork;
     ///
     /// let pending = PendingWork::default();
     /// let frees = DeferredFrees::default();
@@ -67,8 +67,8 @@ impl<T> DeferredFrees<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::deferred_frees::DeferredFrees;
-    /// use soma_runtime::pending_work::PendingWork;
+    /// use soma_turn::deferred_frees::DeferredFrees;
+    /// use soma_turn::pending_work::PendingWork;
     ///
     /// # let pending = PendingWork::default();
     /// let frees = DeferredFrees::default();
@@ -90,8 +90,8 @@ impl<T> DeferredFrees<T> {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::deferred_frees::DeferredFrees;
-    /// use soma_runtime::pending_work::PendingWork;
+    /// use soma_turn::deferred_frees::DeferredFrees;
+    /// use soma_turn::pending_work::PendingWork;
     ///
     /// # let pending = PendingWork::default();
     /// # let frees = DeferredFrees::default();

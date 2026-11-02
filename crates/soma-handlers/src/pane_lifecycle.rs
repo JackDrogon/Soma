@@ -3,7 +3,7 @@ use soma_id::model_key::{PaneKey, WindowKey};
 use soma_id::queue_item::QueueFlow;
 use soma_interaction::spawn;
 use soma_interaction::spawn::respawn_request::{cancel_respawn_request, commit_respawn_request};
-use soma_mux::window::pane_close_set::PaneCloseAction;
+use soma_mux::window::pane_close_slots::PaneCloseAction;
 use soma_mux::window::panes::{PaneLifecycleCompletion, Panes};
 use soma_mux::window::window_pending_lifecycle::WindowLifecycleStep;
 use soma_mux::window::windows::Windows;
@@ -12,13 +12,13 @@ use soma_server::server_io::ServerIo;
 use soma_server::{pane_wait, window_lifecycle};
 
 use crate::pane::pipe::owned_pipe_pane_request::{
-    cancel_pipe_pane_request, commit_pipe_pane_request, complete_pipe_pane_request, fail_pipe_pane_close,
+    cancel_pipe_pane_request, commit_pipe_pane_request, complete_pipe_pane_request,
 };
 
-/// Drives pane-owned endpoint close barriers without keeping registry borrows across effects.
+/// Drives pane-owned stream closure without keeping registry borrows across effects.
 /// Steps indexed window respawns first, then snapshots all pane storage, including detached panes.
-/// Opens only eligible endpoints and collects barrier completions before applying actions in snapshot order.
-/// Close failures retain owner state for another turn; destruction cancels later owned requests before unpinning.
+/// Collects close completions before applying actions in snapshot order; the app starts eligible streams first.
+/// Destruction cancels later owned requests before unpinning.
 pub fn dispatch_lifecycle(command: CommandBorrow<'_>, io: &mut ServerIo<'_>) {
     // Step 1: window respawns may replace panes, so finish their pass before taking the pane snapshot.
     let mux = command.mux();
@@ -34,15 +34,7 @@ pub fn dispatch_lifecycle(command: CommandBorrow<'_>, io: &mut ServerIo<'_>) {
     });
     let mut completed = Vec::with_capacity(panes.len());
     for pane in panes {
-        let (resources, ready) = io
-            .io()
-            .resources_and_endpoint_ready();
-        Panes::new(mux).open_lifecycle_endpoints(pane, resources, ready);
-        if let Some(completion) = Panes::new(mux).step_pane_lifecycle(
-            pane,
-            io.io()
-                .resources_mut(),
-        ) {
+        if let Some(completion) = Panes::new(mux).step_pane_lifecycle(pane) {
             completed.push(completion);
         }
     }
@@ -52,14 +44,10 @@ pub fn dispatch_lifecycle(command: CommandBorrow<'_>, io: &mut ServerIo<'_>) {
     }
 }
 
-/// Commits a window respawn whose barrier closed this turn, then drains the window FIFO behind it.
-/// An unfinished, failed or absent barrier leaves the window lifecycle for a later turn.
+/// Commits a window respawn whose selected streams closed this turn, then drains the window FIFO behind it.
+/// A pending pane lifecycle or an absent request leaves the window lifecycle for a later turn.
 pub(crate) fn respawn_window(command: CommandBorrow<'_>, window: WindowKey, io: &mut ServerIo<'_>) {
-    let Some(request) = Windows::new(command.mux()).step_window_respawn(
-        window,
-        io.io()
-            .resources_mut(),
-    ) else {
+    let Some(request) = Windows::new(command.mux()).step_window_respawn(window) else {
         return;
     };
     let _ = commit_respawn_request(command, request, io);
@@ -117,14 +105,11 @@ fn finish_destroyed_pane(command: CommandBorrow<'_>, pane: PaneKey, io: &mut Ser
     Panes::new(command.mux()).finish_pane_destroy(pane);
 }
 
-/// Releases completed endpoint slots before the action, then advances or cancels the remaining FIFO.
+/// Runs the action whose streams the lifecycle step already released, then advances or cancels the remaining FIFO.
 fn finish_completion(command: CommandBorrow<'_>, completion: PaneLifecycleCompletion, io: &mut ServerIo<'_>) {
     let mux = command.mux();
     let PaneLifecycleCompletion {
         pane,
-        close,
-        release_endpoints,
-        close_succeeded,
         action,
     } = completion;
     if !mux.with_registry(|registry| {
@@ -136,9 +121,6 @@ fn finish_completion(command: CommandBorrow<'_>, completion: PaneLifecycleComple
             spawn::respawn_request::release_respawn_pins(command, request);
         }
         return;
-    }
-    if release_endpoints {
-        Panes::finish_pane_close_set(mux, close);
     }
     let mut destroyed = false;
     let mut check_destroyed = false;
@@ -154,19 +136,13 @@ fn finish_completion(command: CommandBorrow<'_>, completion: PaneLifecycleComple
             let _ = commit_respawn_request(command, request, io);
         }
         PaneCloseAction::PipeClose => {
-            if close_succeeded
-                && Panes::new(mux).is_destroy_ready(pane, pane_wait::awaits_exit_status(command.server(), pane))
-            {
+            if Panes::new(mux).is_destroy_ready(pane, pane_wait::awaits_exit_status(command.server(), pane)) {
                 ServerActions::new(command.server()).destroy_pane_after_close(pane, true);
                 check_destroyed = true;
             }
         }
         PaneCloseAction::PipeCommand(request) => {
-            if !close_succeeded {
-                let _ = fail_pipe_pane_close(command, request, io);
-            } else if Panes::new(mux)
-                .is_destroy_ready(pane, pane_wait::awaits_exit_status(command.server(), pane))
-            {
+            if Panes::new(mux).is_destroy_ready(pane, pane_wait::awaits_exit_status(command.server(), pane)) {
                 ServerActions::new(command.server()).destroy_pane_after_close(pane, true);
                 check_destroyed = true;
                 let _ = complete_pipe_pane_request(command, request, Ok(QueueFlow::Normal), io);
@@ -195,7 +171,7 @@ mod tests {
 
     /// A killed queued target completes before its final close and returns its request pins.
     #[test]
-    fn respawn_window_killed_barrier_balances_model_pins() {
+    fn respawn_window_killed_lifecycle_balances_model_pins() {
         assert_respawn_pin_balance(true);
     }
 
@@ -341,7 +317,7 @@ mod tests {
                 ServerActions::new(root.server_borrow()).kill_window(window, false);
                 assert!(!closed());
             }
-            // The first pass settles the independent pane barrier; the second commits/cancels the request.
+            // The first pass settles the independent pane close; the second commits/cancels the request.
             dispatch_lifecycle(root.command_borrow(), &mut driver.io_context());
             dispatch_lifecycle(root.command_borrow(), &mut driver.io_context());
             assert!(
@@ -378,7 +354,7 @@ mod tests {
             use crate::test_fixtures::{CommandFixture, IoFixture};
 
             /// Leaves the real window owner between its completed request and FIFO advancement.
-            fn drained_barrier(
+            fn completed_close(
                 core: &CommandFixture,
                 driver: &mut IoFixture,
                 window: WindowKey,
@@ -403,22 +379,16 @@ mod tests {
                 let windows = Windows::new(mux);
                 windows.request_respawn(window, request);
                 let request = windows
-                    .step_window_respawn(
-                        window,
-                        driver
-                            .io_context()
-                            .io()
-                            .resources_mut(),
-                    )
+                    .step_window_respawn(window)
                     .unwrap();
                 assert!(!cancel_respawn_request(core.command_borrow(), request, &mut driver.io_context()));
             }
 
             use soma_id::model_key::{SessionKey, WindowKey};
 
-            /// A later window respawn keeps the lifecycle pin until the new barrier and commit finish.
+            /// A later window respawn keeps the lifecycle pin until the new close pass and commit finish.
             #[test]
-            fn queued_respawn_starts_a_fresh_barrier_before_releasing_the_lifecycle_pin() {
+            fn queued_respawn_starts_a_fresh_close_before_releasing_the_lifecycle_pin() {
                 use soma_command::{parser, queue};
                 use soma_mux::window::windows::Windows;
                 use soma_queue::queue_item_batch;
@@ -451,7 +421,7 @@ mod tests {
                     let mux = root.mux_borrow();
                     let mut driver = IoFixture::start(core).unwrap();
                     test_fixtures::finish_loading(root.command_borrow(), &mut driver.io_context());
-                    drained_barrier(&root, &mut driver, window, session);
+                    completed_close(&root, &mut driver, window, session);
                     let list = parser::entry::parse(
                         root.command_borrow(),
                         b"respawn-window -Ek -t queued-respawn:0",
@@ -512,7 +482,7 @@ mod tests {
             #[test]
             fn empty_and_queued_advancement_balance_pins_and_preserve_actions() {
                 use soma_cell::geometry::Size;
-                use soma_mux::window::pane_close_set::PaneCloseAction;
+                use soma_mux::window::pane_close_slots::PaneCloseAction;
                 use soma_mux::window::panes::Panes;
                 use soma_mux::window::windows::Windows;
                 use soma_server::session_links;
@@ -541,17 +511,11 @@ mod tests {
                     let mut driver = IoFixture::start(core).unwrap();
                     assert!(
                         Windows::new(mux)
-                            .step_window_respawn(
-                                window,
-                                driver
-                                    .io_context()
-                                    .io()
-                                    .resources_mut()
-                            )
+                            .step_window_respawn(window)
                             .is_none()
                     );
                     for queued in [false, true] {
-                        drained_barrier(&root, &mut driver, window, session);
+                        completed_close(&root, &mut driver, window, session);
                         if queued {
                             for action in [
                                 PaneCloseAction::PipeClose,
@@ -580,13 +544,7 @@ mod tests {
                     }
                     for first in [true, false] {
                         let completion = Panes::new(mux)
-                            .step_pane_lifecycle(
-                                pane,
-                                driver
-                                    .io_context()
-                                    .io()
-                                    .resources_mut(),
-                            )
+                            .step_pane_lifecycle(pane)
                             .unwrap();
                         assert_eq!(completion.pane, pane);
                         if first {
@@ -599,7 +557,6 @@ mod tests {
                                 }
                             ));
                         }
-                        Panes::finish_pane_close_set(mux, completion.close);
                         assert!(!Panes::new(mux).advance_completed_lifecycle(pane, false, false));
                     }
                     assert!(!Panes::new(mux).respawn_needs_close(pane));
@@ -676,7 +633,7 @@ mod tests {
                 let mut driver = IoFixture::start(core).unwrap();
                 for still_pending in [true, false] {
                     dispatch_lifecycle(root.command_borrow(), &mut driver.io_context());
-                    // The detached pane has no endpoints, so only its queued lifecycle needs closure.
+                    // The detached pane has no streams, so only its queued lifecycle needs closure.
                     assert_eq!(Panes::new(root.mux_borrow()).respawn_needs_close(pane), still_pending);
                     root.mux_borrow()
                         .with_registry(|registry| {

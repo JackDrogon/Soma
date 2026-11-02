@@ -10,10 +10,10 @@ Soma 唯一的事件与资源运行时，建在 current-thread Tokio 之上；�
 | `io_context.rs` | 最底层的 I/O 借用块与 task 准入的唯一实现 |
 | `io_resources/`、`fd.rs`、`identity.rs` | 资源表、描述符租约、资源生命周期；描述符分类；资源身份 |
 | `native_endpoint/` | 融合进角色回合的双向 endpoint 与就绪队列 |
+| `stream/` | PTY 与普通描述符的 Tokio 流适配器，共用非阻塞读写实现 |
 | `channel/` | 有界 owner channel 与计数账本 |
 | `flow/` | 写确认、终止 fence 与传输载荷计量 |
 | `signal.rs` | 信号计数与唤醒（定时器记录表在 `soma-timer`） |
-| `turn_clock.rs`、`pending_work.rs`、`turn_queue.rs`、`deferred_frees.rs` | 回合工具：时钟、待处理工作 fence、分批队列、safe point 回收 |
 | `buffer.rs` | 原始字节缓冲与按 EOL 取行 |
 | `io_terminal.rs` | 流传输与融合 endpoint 共用的读配额与终止原因 |
 | `witness/`、`census/` | 资源生命周期 witness 与 census，只在诊断 cfg 下计数 |

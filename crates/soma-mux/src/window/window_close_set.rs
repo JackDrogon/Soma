@@ -1,51 +1,21 @@
-use soma_pane_io::pane_streams::PaneStreamState;
-use soma_runtime::io_resources::io_resources::IoResources;
-use soma_runtime::native_endpoint::native_endpoint::EndpointCloseError;
+use super::pane_close_slots::PaneCloseSlots;
 
-use super::pane_close_set::PaneCloseSet;
-use crate::mux_state::MuxState;
-
-/// Combined close barrier for a window's pane snapshots in pane-index order.
-/// Contains keys and slot selections only; pane owners retain endpoints until every slot retires.
+/// Selected stream slots for a window's pane snapshots in pane-index order.
+/// Contains keys and selections only; the lifecycle pass drops the selected streams in this order.
 pub(super) struct WindowCloseSet {
-    owners: Vec<PaneCloseSet>,
-    started: bool,
+    owners: Vec<PaneCloseSlots>,
 }
 
 impl WindowCloseSet {
-    /// Reports whether endpoint retirement has begun for this barrier.
-    #[cfg(test)]
-    pub(crate) fn started(&self) -> bool {
-        self.started
-    }
-
-    /// Takes ordered pane snapshots without beginning endpoint retirement; an empty set is valid.
-    pub(super) fn new(owners: Vec<PaneCloseSet>) -> Self {
+    /// Takes ordered pane snapshots without closing streams; an empty set is valid.
+    pub(super) fn new(owners: Vec<PaneCloseSlots>) -> Self {
         Self {
             owners,
-            started: false,
         }
     }
 
-    /// Starts or polls the combined barrier, preserving owner order and propagating close failures.
-    /// Retain this set on error; successful completion precedes detaching any included endpoint fields.
-    ///
-    /// # Errors
-    /// Returns endpoint retirement failures without releasing the captured owners' endpoint fields.
-    ///
-    /// # Panics
-    /// Panics on conflicting model or process-store borrows; debug builds also reject nested reads.
-    pub(super) fn step(
-        &mut self,
-        mux: &MuxState,
-        streams: &PaneStreamState,
-        resources: &mut IoResources,
-    ) -> Result<(), EndpointCloseError> {
-        PaneCloseSet::advance_close_barrier(mux, streams, resources, &self.owners, &mut self.started)
-    }
-
-    /// Transfers ordered pane snapshots after the combined barrier; does not detach their endpoints itself.
-    pub(super) fn into_owners(self) -> Vec<PaneCloseSet> {
+    /// Transfers ordered pane snapshots; does not detach their streams itself.
+    pub(super) fn into_owners(self) -> Vec<PaneCloseSlots> {
         self.owners
     }
 }
@@ -53,54 +23,133 @@ impl WindowCloseSet {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::io::{ErrorKind, Read};
+    use std::io::{self, Read};
+    use std::os::fd::BorrowedFd;
+    use std::pin::Pin;
     use std::rc::Rc;
+    use std::task::{Context, Poll};
 
-    use soma_runtime::flow::core_flow_state::IoTaskExit;
-    use soma_runtime::flow::data_entry_receiver::data_entry;
-    use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
-    use soma_runtime::flow::write_protocol::TerminalCause;
-    use soma_runtime::io_context::IoContext;
-    use soma_runtime::io_resources::io_resources::{IoTaskKind, ResourceOperationError, TaskMetadata};
-    use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+    use soma_resource::stream::Stream;
+    use soma_runtime::stream::fd_stream::FdStream;
     use soma_test_harness::local_runtime;
-    use tokio::sync::oneshot;
-    use tokio::task::JoinSet;
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
     use super::*;
-    use crate::test_fixtures::{MuxFixture, window_empty};
-    use crate::window::pane_close_set::tests::barriers::open_pane;
+    use crate::test_fixtures::{MuxFixture, open_stream_pane, window_empty};
     use crate::window::pane_records::PaneRecords;
     use crate::window::pane_stream_facts::PaneStreamFacts;
+    use crate::window::panes::Panes;
     use crate::window::windows::Windows;
 
-    /// Given reversed owner order and independently blocked slots, when barriers settle in order, then retirement
-    /// follows owner order and PTY slot zero before pipe slot one, before any field release; the first pane's pipe
-    /// (the pane a window respawn keeps) is never part of the barrier and stays open.
+    /// A real fd stream whose descriptor release is observed after the wrapped stream is dropped.
+    struct ObservedStream {
+        stream: Option<FdStream>,
+        observe: Box<dyn Fn()>,
+    }
+
+    impl AsyncRead for ObservedStream {
+        fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+            Pin::new(
+                self.get_mut()
+                    .stream
+                    .as_mut()
+                    .unwrap(),
+            )
+            .poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncWrite for ObservedStream {
+        fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+            Pin::new(
+                self.get_mut()
+                    .stream
+                    .as_mut()
+                    .unwrap(),
+            )
+            .poll_write(cx, bytes)
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(
+                self.get_mut()
+                    .stream
+                    .as_mut()
+                    .unwrap(),
+            )
+            .poll_flush(cx)
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(
+                self.get_mut()
+                    .stream
+                    .as_mut()
+                    .unwrap(),
+            )
+            .poll_shutdown(cx)
+        }
+    }
+
+    impl Stream for ObservedStream {
+        fn fd(&self) -> Option<BorrowedFd<'_>> {
+            self.stream
+                .as_ref()
+                .unwrap()
+                .fd()
+        }
+    }
+
+    impl Drop for ObservedStream {
+        fn drop(&mut self) {
+            drop(
+                self.stream
+                    .take(),
+            );
+            (self.observe)();
+        }
+    }
+
+    /// Reversed, detached owners close in pane order and PTY-before-pipe order outside registry borrows;
+    /// the first pane's pipe, which a window respawn keeps, stays open.
     #[test]
-    fn window_barrier_retires_in_owner_then_slot_order_before_releasing_detached_fields() {
-        use soma_pane_io::pane_io;
+    fn window_close_drops_in_owner_then_slot_order_outside_registry_borrows() {
         local_runtime::run_local(|| async {
             // Given
-            let fixture = MuxFixture::bare();
+            // Drop observers and the test share the fixture to check that all store borrows ended.
+            // The kept pipe is explicitly closed below to break its observer's ownership cycle.
+            let fixture = Rc::new(MuxFixture::bare());
             let mux = fixture.mux();
             let window = mux.with_registry_mut(|registry| {
                 registry
                     .window_registry_mut()
                     .create_window(window_empty())
             });
-            let mut resources = IoResources::default();
-            let mut joins = JoinSet::new();
-            let (sender, _receiver) = data_entry();
-            let (first, first_peers) = open_pane(mux, &mut resources, window);
-            let (second, second_peers) = open_pane(mux, &mut resources, window);
+            // The streams and this test share the drop log, so every synchronous close is observable.
+            let log = Rc::new(RefCell::new(Vec::new()));
+            let mut names = ["first PTY", "first pipe", "second PTY", "second pipe"].into_iter();
+            let mut wrap = |stream| {
+                let log = Rc::clone(&log);
+                let fixture = Rc::clone(&fixture);
+                let name = names
+                    .next()
+                    .unwrap();
+                Box::new(ObservedStream {
+                    stream: Some(stream),
+                    observe: Box::new(move || {
+                        fixture
+                            .mux()
+                            .with_registry_and_pane_process(|_, _| {});
+                        log.borrow_mut()
+                            .push(name);
+                    }),
+                }) as Box<dyn Stream>
+            };
+            let (first, first_peers) = open_stream_pane(mux, window, &mut wrap);
+            let (second, second_peers) = open_stream_pane(mux, window, wrap);
             let mut peers = Vec::from(second_peers);
             peers.extend(first_peers);
-            for peer in &peers {
-                peer.set_nonblocking(true)
-                    .unwrap();
-            }
-            let mut close = mux.with_registry_and_pane_process_mut(|registry, processes| {
+            let close = mux.with_registry_and_pane_process_mut(|registry, processes| {
                 let window_owner = registry
                     .window_mut(window)
                     .unwrap();
@@ -119,138 +168,36 @@ mod tests {
                 }
                 close
             });
-            // The first pane in order (`second`) is the one a respawn keeps, so its pipe stays out of the barrier:
-            // retirement covers its PTY, then the other pane's PTY and pipe. Peers are [PTY, pipe] per pane.
-            let retiring = [(second, 0), (first, 0), (first, 1)];
-            let retiring_peers = [0, 2, 3];
-            let kept_pipe_peer = 1;
-            let endpoint_source = |io: &pane_io::PaneIo, slot: usize| {
-                [io.endpoint(), io.pipe_endpoint()][slot]
-                    .expect("fields stay owned until all retire")
-                    .source()
-            };
-            let sources = mux.with_registry_and_pane_process(|_, processes| {
-                retiring
-                    .iter()
-                    .map(|&(key, slot)| {
-                        endpoint_source(
-                            processes
-                                .streams()
-                                .get(key)
-                                .unwrap(),
-                            slot,
-                        )
-                        .unwrap()
-                    })
-                    .collect::<Vec<_>>()
-            });
-            let releases = sources
-                .iter()
-                .map(|&source| {
-                    let (release, wait) = oneshot::channel();
-                    let producer = ResourceFlowProducer::new(source, sender.clone());
-                    IoContext::try_spawn_io_task(
-                        &mut resources,
-                        &mut joins,
-                        TaskMetadata::new(source, IoTaskKind::Pollable),
-                        async move {
-                            wait.await
-                                .unwrap();
-                            IoTaskExit::new(source, producer.write_fence(TerminalCause::Drained))
-                        },
-                    )
-                    .unwrap_or_else(|_| panic!("retirement barrier task admission failed"));
-                    release
-                })
-                .collect::<Vec<_>>();
-            let log = Rc::new(RefCell::new(Vec::new()));
-            assert!(matches!(
-                close.step(mux.mux(), mux.streams(), &mut resources),
-                Err(EndpointCloseError::Resource(ResourceOperationError::TaskBarrierPending))
-            ));
-            assert!(close.started);
-
-            // When / Then: each later task is a cut point proving the preceding retirement order.
-            for (index, release) in releases
-                .into_iter()
-                .enumerate()
-            {
-                release
-                    .send(())
-                    .unwrap();
-                let (task, exit) = joins
-                    .join_next_with_id()
-                    .await
-                    .unwrap()
-                    .unwrap();
-                resources
-                    .observe_task_exit(task, exit)
-                    .unwrap();
-                let outcome = close.step(mux.mux(), mux.streams(), &mut resources);
-                if index == retiring.len() - 1 {
-                    outcome.unwrap();
-                } else {
-                    assert!(matches!(
-                        outcome,
-                        Err(EndpointCloseError::Resource(ResourceOperationError::TaskBarrierPending))
-                    ));
-                }
-                mux.with_registry_and_pane_process(|registry, processes| {
-                    for key in [second, first] {
-                        let pane = registry
-                            .pane(key)
-                            .unwrap();
-                        assert_eq!(registry.pane_key_by_id(pane.id()), None);
-                        assert_eq!(registry.pane_pins(key), Some(1));
-                    }
-                    for (order, &(key, slot)) in retiring
-                        .iter()
-                        .enumerate()
-                    {
-                        let io = processes
-                            .streams()
-                            .get(key)
-                            .unwrap();
-                        assert_eq!(endpoint_source(io, slot).is_none(), order <= index);
-                    }
-                    let kept = processes
-                        .streams()
-                        .get(second)
-                        .unwrap();
-                    assert!(endpoint_source(kept, 1).is_some(), "the respawned pane's pipe stays open");
-                });
-                for (order, &peer) in retiring_peers
-                    .iter()
-                    .enumerate()
-                {
-                    if order <= index {
-                        assert_eq!(
-                            peers[peer]
-                                .read(&mut [0])
-                                .unwrap(),
-                            0
-                        );
-                    } else {
-                        assert_eq!(
-                            peers[peer]
-                                .read(&mut [0])
-                                .unwrap_err()
-                                .kind(),
-                            ErrorKind::WouldBlock
-                        );
-                    }
-                }
+            // Before the lifecycle pass, every descriptor is still live.
+            for peer in &mut peers {
                 assert_eq!(
-                    peers[kept_pipe_peer]
-                        .read(&mut [0])
+                    peer.read(&mut [0])
                         .unwrap_err()
                         .kind(),
-                    ErrorKind::WouldBlock
+                    io::ErrorKind::WouldBlock
                 );
-                log.borrow_mut()
-                    .push(["second PTY retired", "first PTY retired", "first pipe retired"][index]);
             }
+
+            // When
             Windows::new(mux).finish_window_close_set(close);
+
+            // Then: descriptors close synchronously in the captured order, without a pump poll.
+            assert_eq!(*log.borrow(), ["second PTY", "first PTY", "first pipe"]);
+            for index in [0, 2, 3] {
+                assert_eq!(
+                    peers[index]
+                        .read(&mut [0])
+                        .unwrap(),
+                    0
+                );
+            }
+            assert_eq!(
+                peers[1]
+                    .read(&mut [0])
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::WouldBlock
+            );
             mux.with_registry_and_pane_process(|registry, processes| {
                 for key in [first, second] {
                     let pane = processes
@@ -258,38 +205,42 @@ mod tests {
                         .get(key)
                         .unwrap();
                     assert!(
-                        pane.endpoint()
+                        pane.pty()
                             .is_none()
                     );
                     assert_eq!(
-                        pane.pipe_endpoint()
+                        pane.pipe()
                             .is_some(),
                         key == second,
                         "only the respawned pane keeps its pipe"
                     );
+                    let owner = registry
+                        .pane(key)
+                        .unwrap();
+                    assert_eq!(registry.pane_key_by_id(owner.id()), None);
                     assert_eq!(registry.pane_pins(key), Some(1));
                 }
             });
-            log.borrow_mut()
-                .push("retired endpoint fields released");
-            assert_eq!(
-                *log.borrow(),
-                [
-                    "second PTY retired",
-                    "first PTY retired",
-                    "first pipe retired",
-                    "retired endpoint fields released"
-                ]
-            );
-            mux.with_registry_and_pane_process_mut(|_, processes| {
-                let pipe = processes
-                    .streams_mut()
-                    .get_mut(second)
-                    .unwrap()
-                    .pipe_endpoint_mut()
-                    .unwrap();
-                NativeEndpoint::begin_close_set(&mut resources, &mut [pipe]).unwrap();
+            let remaining = mux.with_registry_and_pane_process(|registry, processes| {
+                PaneCloseSlots::from_owner(
+                    registry
+                        .pane(second)
+                        .unwrap(),
+                    PaneStreamFacts::of(
+                        processes
+                            .streams()
+                            .get(second)
+                            .unwrap(),
+                    ),
+                )
             });
+            Panes::finish_pane_close_set(mux, remaining);
+            assert_eq!(
+                peers[1]
+                    .read(&mut [0])
+                    .unwrap(),
+                0
+            );
         })
         .unwrap();
     }

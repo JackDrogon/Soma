@@ -20,6 +20,7 @@ use soma_id::model_key::PaneKey;
 use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_pane_io::pane_streams::PaneStreamState;
 use soma_pane_process::pane_processes::PaneProcessState;
+use soma_resource::io::Io;
 use soma_text::width::width_table::WidthTable;
 use soma_timer::deadlines::DispatchOrders;
 use soma_timer::turn_time::TurnTime;
@@ -57,7 +58,7 @@ impl EmulatorFixture {
             ranks: DispatchOrders::default(),
             turn_time: TurnTime::new(Instant::now()),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(),
+            streams: PaneStreamState::new(Rc::new(Io::default())),
             buffers: BufferState::default(),
         }
     }

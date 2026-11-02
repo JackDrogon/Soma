@@ -1397,7 +1397,12 @@ impl IoResources {
         if Rc::strong_count(descriptor) != 1 {
             return Err(ResourceOperationError::ResourceBusy);
         }
-        let registration = AsyncFd::new(borrow(descriptor)).map_err(|_| ResourceOperationError::Registration)?;
+        #[allow(unsafe_code, reason = "Tokio's only non-deprecated AsyncFd constructor is unsafe (I/O safety)")]
+        // SAFETY: the lease holds a strong reference to the rooted `OwnedFd`, so the descriptor stays open and names
+        // the same open file description for as long as the `AsyncFd` owns the lease, and `FdLease::as_raw_fd`
+        // always returns that root's descriptor.
+        let registration = unsafe { AsyncFd::register(borrow(descriptor)) }
+            .map_err(|_| ResourceOperationError::Registration)?;
         Ok(PollableTaskResource {
             registration,
             registered: Lifetime::begin(Tracked::Registration),

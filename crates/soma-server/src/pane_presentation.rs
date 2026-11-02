@@ -821,8 +821,6 @@ mod tests {
     }
 
     mod theme {
-        use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
-
         use super::*;
 
         /// Given a pending theme change, when the theme is unchanged, then only a later change commits it.
@@ -842,6 +840,9 @@ mod tests {
             let mux = server.mux();
             let key = fixture.pane();
             let (endpoint, _peer) = net::UnixStream::pair().unwrap();
+            let streams = mux.streams();
+            let pty = S::open_pty(streams, endpoint.into());
+            let r = pty.reference();
             server
                 .ui()
                 .with_pane_ui_mut(key, |ui| ui.set_last_theme(ClientTheme::THEME_LIGHT));
@@ -849,11 +850,12 @@ mod tests {
                 let pane = registry
                     .pane_mut(key)
                     .unwrap();
-                processes
+                let io = processes
                     .streams_mut()
                     .get_mut(key)
-                    .unwrap()
-                    .install_endpoint(NativeEndpoint::create(endpoint.into(), true, true));
+                    .unwrap();
+                drop(io.take_pty(streams.gates()));
+                io.install_pty(pty, streams.gates());
                 mux.screens()
                     .with_pane_mut(key, |screens| {
                         screens
@@ -868,7 +870,7 @@ mod tests {
             });
             // When / Then
             PanePresentation::new(server).send_theme_update(key);
-            mux.with_registry_and_pane_process_mut(|registry, processes| {
+            mux.with_registry_and_pane_process_mut(|registry, _| {
                 let pane = registry
                     .pane_mut(key)
                     .unwrap();
@@ -878,13 +880,9 @@ mod tests {
                         .contains(ScreenFlags::THEMECHANGED)
                 );
                 assert_eq!(
-                    processes
-                        .get(key)
-                        .unwrap()
+                    streams
                         .io()
-                        .endpoint()
-                        .unwrap()
-                        .pending_write_bytes(),
+                        .pending_write(r),
                     0
                 );
                 pane.options_mut()
@@ -894,7 +892,7 @@ mod tests {
             });
             PanePresentation::new(server).send_theme_update(key);
             assert!(!PanePresentation::new(server).replace_last_theme(key, ClientTheme::THEME_DARK));
-            mux.with_registry_and_pane_process(|registry, processes| {
+            mux.with_registry_and_pane_process(|registry, _| {
                 let pane = registry
                     .pane(key)
                     .unwrap();
@@ -904,13 +902,9 @@ mod tests {
                         .contains(ScreenFlags::THEMECHANGED)
                 );
                 assert_eq!(
-                    processes
-                        .get(key)
-                        .unwrap()
+                    streams
                         .io()
-                        .endpoint()
-                        .unwrap()
-                        .pending_write_bytes(),
+                        .pending_write(r),
                     b"\x1b[?997;1n".len()
                 );
             });

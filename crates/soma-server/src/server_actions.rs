@@ -222,10 +222,7 @@ impl<'a> ServerActions<'a> {
                 let (base, minimum, length) = mux
                     .with_pane_process(key, |record| {
                         let io = record.io();
-                        let minimum = if io
-                            .pipe_descriptor()
-                            .is_some()
-                        {
+                        let minimum = if io.has_live_pipe() {
                             io.output_offset()
                                 .used()
                                 .min(
@@ -301,7 +298,7 @@ impl<'a> ServerActions<'a> {
         let mux = self
             .server
             .mux();
-        mux.with_pane_process_mut(key, |record| {
+        let opened_gate = mux.with_pane_process_mut(key, |record| {
             let pane = record.io_mut();
             if minimum != 0 {
                 soma_log::log_debug!(
@@ -319,15 +316,17 @@ impl<'a> ServerActions<'a> {
                 if reads_blocked { "off" } else { "on" },
             );
             imp::observe_pane_maintenance(pane_id.get(), attached_clients, reads_blocked, || {
-                (
-                    pane.input_len(),
-                    pane.pipe_descriptor()
-                        .is_some(),
-                    pane.pipe_queue(),
-                )
+                (pane.input_len(), pane.has_live_pipe(), pane.pipe_queue())
             });
-            pane.set_read_enabled(!reads_blocked);
+            let opened = !pane.reads_wanted() && !reads_blocked;
+            pane.set_reads_wanted(!reads_blocked);
+            if opened { pane.read_gate() } else { None }
         });
+        if let Some(Some(gate)) = opened_gate {
+            mux.streams()
+                .gates()
+                .notify(gate);
+        }
     }
 
     /// Iterates an accept-order snapshot, rechecking activity after each caller's effects.

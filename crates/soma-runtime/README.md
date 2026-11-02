@@ -11,10 +11,10 @@ Soma 唯一的事件与资源运行时，建在 current-thread Tokio 之上。�
 | `IoContext`、`IoContext::try_spawn_io_task` | 同步操作的 I/O 借用与任务准入 |
 | `identity::{ResourceId, IoEpoch, PhysicalOffset}` | 资源身份 |
 | `NativeEndpoint`、`EndpointReadyQueue` | 原生双向 endpoint、就绪队列与关闭屏障 |
+| `stream::{PtyStream, FdStream}` | Tokio 流适配器，供 soma-resource 的泵驱动 |
 | `flow` | 写确认、终止 fence 与传输载荷计量 |
 | `channel::{Sender, bounded}` | 有界 owner channel |
 | `SignalReceivers`、`BootstrapSignals` | 信号唤醒与 daemon fork 的信号掩码交接 |
-| `TurnClock`、`PendingWork`、`TurnQueue`、`DeferredFrees` | 回合时钟、待处理工作、分批队列与延迟回收 |
 | `buffer::{Buffer, BufferLineEnding}` | 字节缓冲与按 EOL 取行 |
 | `fd::FdClass` | 描述符分类 |
 | `witness`、`census` | 资源生命周期诊断 |

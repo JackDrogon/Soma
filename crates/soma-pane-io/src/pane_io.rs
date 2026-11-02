@@ -3,18 +3,25 @@
 use std::collections::VecDeque;
 use std::os::fd::BorrowedFd;
 
+use bytes::BytesMut;
 use soma_cell::geometry::Size;
 use soma_platform::osdep_linux;
+use soma_resource::handle::{Handle, Ref};
+use soma_resource::kind::{Fd, Pty};
 use soma_resource_probe::recorder::imp;
-use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+use soma_turn::condition::{CondRef, Conditions};
+use soma_turn::scope::Scope;
 
-use super::pane_resizes::PaneResize;
 use crate::pane_buffer_offset::PaneBufferOffset;
+use crate::pane_resizes::PaneResize;
+use crate::pane_stream::PaneStream;
 
 /// Raw PTY/pipe ownership retained in the same companion slot as pane process state.
 pub struct PaneIo {
-    /// Native endpoint of the pane PTY, if the pane has one.
-    endpoint: Option<NativeEndpoint>,
+    /// PTY ownership and task cancellation, if the pane has a terminal stream.
+    pty: Option<PaneStream<Pty>>,
+    /// Whether maintenance permits the next PTY read.
+    reads_wanted: bool,
     /// Absolute consumed-byte position of the parser.
     offset: PaneBufferOffset,
     /// Absolute position of the first buffered PTY byte.
@@ -25,10 +32,20 @@ pub struct PaneIo {
     output_generation: u64,
     /// Unix seconds recorded when the parser takes unconsumed PTY output.
     last_output_time: i64,
-    /// Native endpoint of the pipe-pane child, independent of the PTY.
-    pipe_endpoint: Option<NativeEndpoint>,
+    /// Pipe-pane stream ownership, independent of the PTY.
+    pipe: Option<PaneStream<Fd>>,
+    /// Whether the pipe child's output is forwarded to the pane (`-I`).
+    pipe_reads: bool,
     /// Absolute consumed-byte position of the pipe output consumer.
     pipe_offset: PaneBufferOffset,
+}
+
+/// Unstarted streams whose pane has passed its lifecycle open gate.
+pub struct StreamsToStart<'a> {
+    /// PTY reference, read condition and cancellation scope for its pump and session.
+    pub pty: Option<(Ref<Pty>, CondRef, &'a mut Scope)>,
+    /// Pipe reference, read-direction flag and cancellation scope for its tasks.
+    pub pipe: Option<(Ref<Fd>, bool, &'a mut Scope)>,
 }
 
 /// PTY size transitions, including the intermediate resize needed when a batch returns to its start.
@@ -105,13 +122,15 @@ impl PaneResizes {
 impl Default for PaneIo {
     fn default() -> Self {
         Self {
-            endpoint: None,
+            pty: None,
+            reads_wanted: true,
             offset: PaneBufferOffset::new(0),
             base_offset: 0,
             resizes: PaneResizes::default(),
             output_generation: 0,
             last_output_time: 0,
-            pipe_endpoint: None,
+            pipe: None,
+            pipe_reads: false,
             pipe_offset: PaneBufferOffset::new(0),
         }
     }
@@ -176,26 +195,37 @@ impl PaneIo {
     /// Port of `window_pane_send_resize()`; the caller supplies cell dimensions, pixels and public pane number.
     /// An ioctl error is fatal rather than returned, matching the fixed Linux upstream path.
     pub fn send_resize(&self, pane_id: u32, size: Size, pixels: Size) {
-        let Some(descriptor) = self.descriptor() else {
-            return;
-        };
-        soma_log::log_debug!("window_pane_send_resize: %{} resize to {},{}", pane_id, size.width, size.height);
-        let cells = (size.width, size.height);
-        let cell_pixels = (pixels.width, pixels.height);
-        if let Err(error) = osdep_linux::set_terminal_size(descriptor, cells, cell_pixels) {
-            soma_log::fatal!(error, "ioctl failed");
-        }
+        self.with_pty_fd(|fd| {
+            soma_log::log_debug!(
+                "window_pane_send_resize: %{} resize to {},{}",
+                pane_id,
+                size.width,
+                size.height
+            );
+            let cells = (size.width, size.height);
+            let cell_pixels = (pixels.width, pixels.height);
+            if let Err(error) = osdep_linux::set_terminal_size(fd, cells, cell_pixels) {
+                soma_log::fatal!(error, "ioctl failed");
+            }
+        });
     }
 
-    /// Takes ownership of the PTY endpoint; callers retire any previous endpoint before replacement.
-    pub fn install_endpoint(&mut self, endpoint: NativeEndpoint) {
-        self.endpoint = Some(endpoint);
+    /// Allocates the read condition next to the new PTY; callers retire the previous stream first.
+    pub fn install_pty(&mut self, handle: Handle<Pty>, gates: &Conditions) {
+        self.pty = Some(PaneStream::new(handle, Some(gates.insert())));
+        self.reads_wanted = true;
     }
 
-    /// Transfers PTY ownership to the caller's close barrier, leaving the pane without an endpoint.
-    pub fn take_endpoint(&mut self) -> Option<NativeEndpoint> {
-        self.endpoint
-            .take()
+    /// Removes the read condition and transfers ownership for closure outside the companion borrow.
+    pub fn take_pty(&mut self, gates: &Conditions) -> Option<PaneStream<Pty>> {
+        let pty = self
+            .pty
+            .take()?;
+        let gate = pty
+            .read_gate()
+            .expect("PTY streams have a read condition");
+        gates.remove(gate);
+        Some(pty)
     }
 
     /// Parser's modular absolute byte position in this pane's current output stream.
@@ -224,9 +254,13 @@ impl PaneIo {
     }
 
     /// Starts piping from the current output position (C `cmd_pipe_pane_exec`).
-    pub fn start_pipe(&mut self, endpoint: NativeEndpoint) {
+    pub fn start_pipe(&mut self, handle: Handle<Fd>, reads: bool, writes: bool) {
         self.pipe_offset = self.offset;
-        self.pipe_endpoint = Some(endpoint);
+        if !writes && let Some(io) = handle.io() {
+            io.set_writable(handle.reference(), false);
+        }
+        self.pipe = Some(PaneStream::new(handle, None));
+        self.pipe_reads = reads;
     }
 
     /// Respawn starts the pane, buffer base and pipe at the beginning of the new output.
@@ -238,151 +272,231 @@ impl PaneIo {
             .set_used(0);
     }
 
-    /// Transfers pipe endpoint ownership for closure outside the companion borrow.
-    pub fn take_pipe_endpoint(&mut self) -> Option<NativeEndpoint> {
-        self.pipe_endpoint
+    /// Transfers pipe ownership for closure outside the companion borrow.
+    pub fn take_pipe(&mut self) -> Option<PaneStream<Fd>> {
+        self.pipe
             .take()
     }
 
-    /// Both endpoints at once, PTY first, for a close barrier that walks them together.
-    pub fn endpoints_mut(&mut self) -> [Option<&mut NativeEndpoint>; 2] {
-        [
-            self.endpoint
-                .as_mut(),
-            self.pipe_endpoint
-                .as_mut(),
-        ]
-    }
-
-    /// Borrow the PTY descriptor for no longer than the endpoint borrow.
-    pub fn descriptor(&self) -> Option<BorrowedFd<'_>> {
-        self.endpoint()?
-            .descriptor()
-    }
-
-    /// Pipe descriptor borrowed no longer than the endpoint; absent without a live descriptor.
-    pub fn pipe_descriptor(&self) -> Option<BorrowedFd<'_>> {
-        self.pipe_endpoint()?
-            .descriptor()
-    }
-
-    /// Native endpoint of the pane PTY, if the pane has one.
-    pub fn endpoint(&self) -> Option<&NativeEndpoint> {
-        self.endpoint
-            .as_ref()
-    }
-
-    /// Mutable native endpoint of the pane PTY, if the pane has one.
-    pub fn endpoint_mut(&mut self) -> Option<&mut NativeEndpoint> {
-        self.endpoint
+    /// Marks each installed stream started once, lending its scope to the caller's task starter.
+    pub fn streams_to_start(&mut self) -> StreamsToStart<'_> {
+        let pty = self
+            .pty
             .as_mut()
-    }
-
-    /// Live pipe-pane stream, independent of the pane's PTY endpoint.
-    pub fn pipe_endpoint(&self) -> Option<&NativeEndpoint> {
-        self.pipe_endpoint
-            .as_ref()
-    }
-
-    /// Exclusive access to the pipe-pane stream without transferring its ownership.
-    pub fn pipe_endpoint_mut(&mut self) -> Option<&mut NativeEndpoint> {
-        self.pipe_endpoint
+            .and_then(|pty| {
+                let gate = pty
+                    .read_gate()
+                    .expect("PTY streams have a read condition");
+                pty.start()
+                    .map(|(r, tasks)| (r, gate, tasks))
+            });
+        let pipe_reads = self.pipe_reads;
+        let pipe = self
+            .pipe
             .as_mut()
-    }
-
-    /// Bytes read from the PTY and not yet drained by the minimum consumer; empty without an endpoint.
-    pub fn ingress(&self) -> &[u8] {
-        match self.endpoint() {
-            Some(endpoint) => endpoint.ingress(),
-            None => &[],
+            .and_then(|pipe| {
+                pipe.start()
+                    .map(|(r, tasks)| (r, pipe_reads, tasks))
+            });
+        StreamsToStart {
+            pty,
+            pipe,
         }
+    }
+
+    /// Borrows the PTY descriptor only within a synchronous control operation.
+    /// The callback must not reenter the resource table or drop a stream handle.
+    pub fn with_pty_fd<R>(&self, f: impl FnOnce(BorrowedFd<'_>) -> R) -> Option<R> {
+        let pty = self
+            .pty
+            .as_ref()?;
+        pty.io()?
+            .with_fd(pty.reference(), f)
+    }
+
+    /// Whether the installed PTY still has an open entry in its resource table.
+    pub fn has_live_pty(&self) -> bool {
+        let Some(pty) = &self.pty else {
+            return false;
+        };
+        pty.io()
+            .is_some_and(|io| io.is_open(pty.reference()))
+    }
+
+    /// Whether the installed pipe still has an open entry in its resource table.
+    pub fn has_live_pipe(&self) -> bool {
+        let Some(pipe) = &self.pipe else {
+            return false;
+        };
+        pipe.io()
+            .is_some_and(|io| io.is_open(pipe.reference()))
+    }
+
+    /// Non-owning reference to the pane's PTY, if installed.
+    pub fn pty(&self) -> Option<Ref<Pty>> {
+        self.pty
+            .as_ref()
+            .map(PaneStream::reference)
+    }
+
+    /// Non-owning reference to the pipe-pane stream, independent of the PTY.
+    pub fn pipe(&self) -> Option<Ref<Fd>> {
+        self.pipe
+            .as_ref()
+            .map(PaneStream::reference)
+    }
+
+    /// The read condition lives exactly as long as the installed PTY stream.
+    pub fn read_gate(&self) -> Option<CondRef> {
+        self.pty
+            .as_ref()?
+            .read_gate()
+    }
+
+    /// Borrows the whole retained PTY log, or an empty slice without a PTY.
+    /// The callback must not reenter the resource table or drop a stream handle.
+    pub fn with_ingress<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
+        let Some(pty) = &self.pty else {
+            return f(&[]);
+        };
+        let Some(io) = pty.io() else {
+            return f(&[]);
+        };
+        let r = pty.reference();
+        io.with_unread(r, io.start(r), f)
     }
 
     /// Length of the PTY ingress still held for the slowest consumer.
     pub fn input_len(&self) -> usize {
-        self.ingress()
-            .len()
+        let Some(pty) = &self.pty else {
+            return 0;
+        };
+        let Some(io) = pty.io() else {
+            return 0;
+        };
+        let r = pty.reference();
+        io.start(r)
+            .distance(io.end(r))
     }
 
-    /// Consumes a prepared PTY-ingress prefix when an endpoint exists; the caller updates absolute offsets.
+    /// Consumes a prepared PTY-log prefix when a stream exists; the caller updates modular offsets.
     pub fn drain_input(&mut self, length: usize) {
-        if let Some(endpoint) = self.endpoint_mut() {
-            endpoint.consume_ingress(length);
-        }
+        let Some(pty) = &self.pty else {
+            return;
+        };
+        let Some(io) = pty.io() else {
+            return;
+        };
+        let r = pty.reference();
+        io.consume(
+            r,
+            io.start(r)
+                .advanced(length),
+        );
     }
 
-    /// Enables or pauses PTY ingress for backpressure; a pane without an endpoint is unchanged.
-    pub fn set_read_enabled(&mut self, enabled: bool) {
-        if let Some(endpoint) = self.endpoint_mut() {
-            endpoint.set_read_enabled(enabled);
+    /// Whether maintenance permits the PTY session to request its next read.
+    pub fn reads_wanted(&self) -> bool {
+        self.reads_wanted
+    }
+
+    /// Sets backpressure state; callers notify the read condition after opening the gate.
+    pub fn set_reads_wanted(&mut self, wanted: bool) {
+        self.reads_wanted = wanted;
+    }
+
+    /// Moves retained PTY input out so parsing may write back into the same resource table.
+    pub fn take_unread(&mut self) -> BytesMut {
+        let Some(pty) = &self.pty else {
+            return BytesMut::new();
+        };
+        let Some(io) = pty.io() else {
+            return BytesMut::new();
+        };
+        io.take_unread(pty.reference())
+    }
+
+    /// Restores taken input ahead of bytes read meanwhile, leaving modular offsets unchanged.
+    pub fn restore_unread(&mut self, taken: BytesMut) {
+        let Some(pty) = &self.pty else {
+            return;
+        };
+        if let Some(io) = pty.io() {
+            io.restore_unread(pty.reference(), taken);
         }
     }
 
     /// Queue bytes for the pane PTY.
-    /// Does nothing without an endpoint; endpoint writes enqueue and wake the role, not synchronous PTY I/O.
+    /// Does nothing without a stream; writes enqueue and wake the pump, not synchronous PTY I/O.
     pub fn write(&mut self, bytes: &[u8]) {
-        if let Some(endpoint) = self.endpoint_mut() {
-            endpoint.write(bytes);
+        let Some(pty) = &self.pty else {
+            return;
+        };
+        if let Some(io) = pty.io() {
+            io.write(pty.reference(), bytes);
         }
     }
 
     /// Bytes queued for the pipe-pane child but not yet written.
     pub fn pipe_queue(&self) -> usize {
-        match self.pipe_endpoint() {
-            Some(endpoint) => endpoint.pending_write_bytes(),
-            None => 0,
-        }
+        let Some(pipe) = &self.pipe else {
+            return 0;
+        };
+        let Some(io) = pipe.io() else {
+            return 0;
+        };
+        io.pending_write(pipe.reference())
     }
 
     /// Port of `window_pane_get_new_data()`: the PTY output after a consumer's position, empty when it is
-    /// fully consumed or the pane has no endpoint.
-    pub fn new_data(&self, offset: PaneBufferOffset) -> &[u8] {
-        offset.unread_in(self.base_offset, self.ingress())
+    /// fully consumed or the pane has no stream. The callback must not reenter the resource table.
+    pub fn with_new_data<R>(&self, offset: PaneBufferOffset, f: impl FnOnce(&[u8]) -> R) -> R {
+        self.with_ingress(|ingress| f(offset.unread_in(self.base_offset, ingress)))
     }
 
-    /// Unread output in tmux's modular accounting, without advancing the consumer; unlike `new_data`, not
+    /// Unread output in tmux's modular accounting, without advancing the consumer; unlike `with_new_data`, not
     /// clamped, so the consumer must describe this pane's current buffer.
     pub fn unread_len(&self, offset: PaneBufferOffset) -> usize {
         offset.unread_len(self.base_offset, self.input_len())
     }
 
-    /// Queues the pipe consumer's unread PTY bytes when both endpoints exist, leaving ingress/offsets intact.
+    /// Queues the pipe consumer's unread PTY bytes when both streams exist, leaving ingress/offsets intact.
     /// The caller advances the pipe offset after enqueueing; writes do not re-enter pane callbacks.
     fn enqueue_new_pipe_data(&mut self) {
-        let (Some(endpoint), Some(pipe)) = (&self.endpoint, &mut self.pipe_endpoint) else {
+        let (Some(pty), Some(pipe)) = (&self.pty, &self.pipe) else {
             return;
         };
-        pipe.write(
+        let (Some(pty_io), Some(pipe_io)) = (pty.io(), pipe.io()) else {
+            return;
+        };
+        // Both streams share a table: release its input borrow before enqueueing, then restore the log.
+        let ingress = pty_io.take_unread(pty.reference());
+        pipe_io.write(
+            pipe.reference(),
             self.pipe_offset
-                .unread_in(self.base_offset, endpoint.ingress()),
+                .unread_in(self.base_offset, &ingress),
         );
+        pty_io.restore_unread(pty.reference(), ingress);
     }
 
-    /// Forward pipe input while borrowing both endpoints in place, preserving the pipe's read allocation.
+    /// Forwards and consumes the pipe's whole unread log without borrowing the table during a PTY write.
     pub fn forward_pipe_input(&mut self) {
-        let Some(pipe) = &mut self.pipe_endpoint else {
+        let Some(pipe) = &self.pipe else {
             return;
         };
-        // Endpoint writes only enqueue bytes and wake the role; they do not re-enter the pane.
-        if let Some(endpoint) = &mut self.endpoint {
-            endpoint.write(pipe.ingress());
-        }
-        pipe.consume_ingress(
-            pipe.ingress()
-                .len(),
-        );
+        let Some(io) = pipe.io() else {
+            return;
+        };
+        let ingress = io.take_unread(pipe.reference());
+        self.write(&ingress);
     }
 
     /// Copies unread PTY output to the pipe-pane child and logs what stays buffered.
     /// The caller supplies the public pane number for logging/probes, not a model lookup.
     pub fn forward_output_to_pipe(&mut self, pane_id: u32) {
-        let has_pipe_descriptor = self
-            .pipe_descriptor()
-            .is_some();
+        let has_pipe_descriptor = self.has_live_pipe();
         if has_pipe_descriptor {
-            let new_size = self
-                .new_data(*self.pipe_offset())
-                .len();
+            let new_size = self.with_new_data(*self.pipe_offset(), |bytes| bytes.len());
             if new_size > 0 {
                 let probe_pipe_before = imp::measure(|| self.pipe_queue());
                 self.enqueue_new_pipe_data();
@@ -461,45 +575,40 @@ mod tests {
     }
 
     mod pipe_output {
-        use std::os::unix::net::UnixStream;
+        use std::rc::Rc;
 
-        use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+        use bytes::BytesMut;
+        use soma_resource::io::Io;
+        use soma_turn::condition::Conditions;
 
         use super::super::PaneIo;
+        use crate::test_fixtures;
 
         /// Given partially consumed binary output, forwarding preserves PTY ingress and queues only new bytes.
         #[test]
         fn forwarding_keeps_ingress_and_advances_the_pipe_offset_once() {
-            // Given: output already read from the PTY is the endpoint's ingress; how it was read is not under test.
+            // Given: output already read from the PTY is retained; how it was read is not under test.
+            let io = Rc::new(Io::default());
+            let gates = Conditions::default();
             let mut pane = PaneIo::default();
-            let (pty, _pty_peer) = UnixStream::pair().expect("PTY socket");
-            let (pipe, _pipe_peer) = UnixStream::pair().expect("pipe socket");
-            pane.install_endpoint(NativeEndpoint::create(pty.into(), true, true));
+            let (pty, _pty_peer) = test_fixtures::open(&io);
+            let (pipe, mut pipe_peer) = test_fixtures::open(&io);
+            pane.install_pty(pty, &gates);
             let output = b"old\0\xffnew";
             pane.set_base_offset(7);
-            pane.endpoint_mut()
-                .expect("PTY endpoint")
-                .restore_ingress(output[..3].to_vec());
+            pane.restore_unread(BytesMut::from(&output[..3]));
             pane.output_offset_mut()
                 .advance(10, 10);
-            pane.start_pipe(NativeEndpoint::create(pipe.into(), true, true));
-            let endpoint = pane
-                .endpoint_mut()
-                .expect("PTY endpoint");
-            let mut ingress = endpoint.take_ingress();
+            pane.start_pipe(pipe, true, true);
+            let mut ingress = pane.take_unread();
             ingress.extend_from_slice(&output[3..]);
-            endpoint.restore_ingress(ingress);
+            pane.restore_unread(ingress);
 
             // When
             pane.forward_output_to_pipe(0);
 
             // Then
-            assert_eq!(
-                pane.endpoint()
-                    .expect("PTY endpoint")
-                    .ingress(),
-                output
-            );
+            pane.with_ingress(|ingress| assert_eq!(ingress, output));
             assert_eq!(pane.pipe_queue(), output.len() - 3);
             assert_eq!(
                 pane.pipe_offset()
@@ -508,11 +617,13 @@ mod tests {
             );
             pane.forward_output_to_pipe(0);
             assert_eq!(pane.pipe_queue(), output.len() - 3, "already forwarded bytes must not be queued again");
-            assert_eq!(
-                pane.endpoint()
-                    .expect("PTY endpoint")
-                    .ingress(),
-                output
+            pane.with_ingress(|ingress| assert_eq!(ingress, output));
+            test_fixtures::assert_output(
+                &io,
+                pane.pipe()
+                    .expect("pipe reference"),
+                &mut pipe_peer,
+                &output[3..],
             );
         }
     }
@@ -556,11 +667,11 @@ mod tests {
         );
         assert_eq!(io.base_offset(), 0);
         assert!(
-            io.endpoint()
+            io.pty()
                 .is_none()
         );
         assert!(
-            io.pipe_endpoint()
+            io.pipe()
                 .is_none()
         );
         io.set_base_offset(usize::MAX - 1);
@@ -580,6 +691,204 @@ mod tests {
                 .used(),
             0
         );
-        assert_eq!(io.new_data(PaneBufferOffset::new(usize::MAX)), b"");
+        io.with_new_data(PaneBufferOffset::new(usize::MAX), |bytes| assert_eq!(bytes, b""));
+    }
+
+    /// A pipe read is consumed even without a PTY, and each binary byte is forwarded only once.
+    #[test]
+    fn pipe_input_is_consumed_once_with_or_without_a_pty() {
+        use std::rc::Rc;
+
+        use bytes::BytesMut;
+        use soma_resource::io::Io;
+        use soma_turn::condition::Conditions;
+
+        use crate::test_fixtures;
+
+        let io = Rc::new(Io::default());
+        let gates = Conditions::default();
+        let mut pane = PaneIo::default();
+        let (pipe, _pipe_peer) = test_fixtures::open(&io);
+        let pipe_ref = pipe.reference();
+        pane.start_pipe(pipe, true, false);
+        io.restore_unread(pipe_ref, BytesMut::from(&b"discarded"[..]));
+        pane.forward_pipe_input();
+        io.with_unread(pipe_ref, io.start(pipe_ref), |bytes| assert!(bytes.is_empty()));
+
+        let (pty, mut pty_peer) = test_fixtures::open(&io);
+        pane.install_pty(pty, &gates);
+        let payload = b"in\0\xffput";
+        io.restore_unread(pipe_ref, BytesMut::from(&payload[..]));
+        pane.forward_pipe_input();
+        pane.forward_pipe_input();
+        io.with_unread(pipe_ref, io.start(pipe_ref), |bytes| assert!(bytes.is_empty()));
+        test_fixtures::assert_output(
+            &io,
+            pane.pty()
+                .expect("PTY reference"),
+            &mut pty_peer,
+            payload,
+        );
+    }
+
+    /// Moving input out permits replies, and restoring preserves old bytes ahead of new input.
+    #[test]
+    fn taken_input_can_be_replied_to_restored_and_drained() {
+        use std::rc::Rc;
+
+        use bytes::BytesMut;
+        use soma_resource::io::Io;
+        use soma_turn::condition::Conditions;
+
+        use crate::test_fixtures;
+
+        let io = Rc::new(Io::default());
+        let gates = Conditions::default();
+        let mut pane = PaneIo::default();
+        let (pty, mut peer) = test_fixtures::open(&io);
+        pane.install_pty(pty, &gates);
+        pane.set_base_offset(usize::MAX - 1);
+        pane.restore_unread(BytesMut::from(&b"ab\0"[..]));
+        let taken = pane.take_unread();
+        assert_eq!(pane.input_len(), 0);
+        pane.write(b"reply");
+        pane.restore_unread(BytesMut::from(&b"\xffcd"[..]));
+        pane.restore_unread(taken);
+        assert_eq!(pane.input_len(), 6);
+        pane.with_new_data(PaneBufferOffset::new(1), |bytes| assert_eq!(bytes, b"\xffcd"));
+        pane.drain_input(3);
+        pane.set_base_offset(1);
+        assert_eq!(pane.input_len(), 3);
+        pane.with_ingress(|bytes| assert_eq!(bytes, b"\xffcd"));
+        test_fixtures::assert_output(
+            &io,
+            pane.pty()
+                .expect("PTY reference"),
+            &mut peer,
+            b"reply",
+        );
+    }
+
+    /// Task admission is per stream, and taking the PTY removes its wait condition before closure.
+    #[test]
+    fn streams_start_once_and_pty_replacement_resets_its_read_gate() {
+        use std::pin::pin;
+        use std::rc::Rc;
+
+        use soma_resource::io::Io;
+        use soma_turn::condition::Conditions;
+
+        use crate::test_fixtures;
+
+        let io = Rc::new(Io::default());
+        let gates = Conditions::default();
+        let mut pane = PaneIo::default();
+        assert!(pane.reads_wanted());
+        let (pty, _peer) = test_fixtures::open(&io);
+        let r = pty.reference();
+        pane.install_pty(pty, &gates);
+        let gate = pane
+            .read_gate()
+            .expect("PTY read gate");
+        pane.set_reads_wanted(false);
+        let start = pane.streams_to_start();
+        let (started_ref, started_gate, tasks) = start
+            .pty
+            .expect("unstarted PTY");
+        assert_eq!(started_ref, r);
+        assert_eq!(started_gate, gate);
+        assert!(tasks.is_empty());
+        assert!(
+            start
+                .pipe
+                .is_none()
+        );
+        assert!(
+            pane.streams_to_start()
+                .pty
+                .is_none()
+        );
+
+        let (pipe, _pipe_peer) = test_fixtures::open(&io);
+        pane.start_pipe(pipe, false, true);
+        let start = pane.streams_to_start();
+        assert!(
+            start
+                .pty
+                .is_none()
+        );
+        assert!(
+            !start
+                .pipe
+                .expect("unstarted pipe")
+                .1
+        );
+        assert!(
+            pane.streams_to_start()
+                .pipe
+                .is_none()
+        );
+
+        let mut wait = pin!(gates.until(gate, || false));
+        assert!(test_fixtures::poll_once(wait.as_mut()).is_pending());
+        let retired = pane
+            .take_pty(&gates)
+            .expect("installed PTY");
+        assert!(test_fixtures::poll_once(wait.as_mut()).is_ready());
+        assert!(
+            pane.read_gate()
+                .is_none()
+        );
+        assert!(!pane.has_live_pty());
+        assert!(io.is_open(r), "the returned stream owns the fd until dropped");
+        drop(retired);
+        assert!(!io.is_open(r));
+        assert!(pane.has_live_pipe());
+        let (replacement, _replacement_peer) = test_fixtures::open(&io);
+        pane.install_pty(replacement, &gates);
+        assert!(pane.reads_wanted());
+        assert_ne!(pane.read_gate(), Some(gate));
+        assert!(
+            pane.streams_to_start()
+                .pty
+                .is_some()
+        );
+        let retired_pipe = pane
+            .take_pipe()
+            .expect("installed pipe");
+        let pipe_ref = retired_pipe.reference();
+        drop(retired_pipe);
+        assert!(!io.is_open(pipe_ref));
+    }
+
+    /// Disabling pipe writes retains queued output until the resource write gate is reopened.
+    #[test]
+    fn input_only_pipe_retains_output_behind_its_write_gate() {
+        use std::pin::pin;
+        use std::rc::Rc;
+
+        use bytes::BytesMut;
+        use soma_resource::io::Io;
+        use soma_resource::pump;
+        use soma_turn::condition::Conditions;
+
+        use crate::test_fixtures;
+
+        let io = Rc::new(Io::default());
+        let gates = Conditions::default();
+        let mut pane = PaneIo::default();
+        let (pty, _pty_peer) = test_fixtures::open(&io);
+        let (pipe, mut peer) = test_fixtures::open(&io);
+        let r = pipe.reference();
+        pane.install_pty(pty, &gates);
+        pane.start_pipe(pipe, true, false);
+        pane.restore_unread(BytesMut::from(&b"queued"[..]));
+        pane.forward_output_to_pipe(0);
+        // The test retains the table while the independently polled pump borrows its entries.
+        let mut pumping = pin!(pump::pump(Rc::clone(&io), r));
+        assert!(test_fixtures::poll_once(pumping.as_mut()).is_pending());
+        assert_eq!(pane.pipe_queue(), 6);
+        io.set_writable(r, true);
+        test_fixtures::assert_output(&io, r, &mut peer, b"queued");
     }
 }

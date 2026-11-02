@@ -97,8 +97,7 @@ impl<'a> ClientTargets<'a> {
             let has_fd = record.is_some_and(|record| {
                 record
                     .io()
-                    .descriptor()
-                    .is_some()
+                    .has_live_pty()
             });
             let tty = record
                 .map(|record| {

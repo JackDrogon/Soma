@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::os::unix::net::UnixStream;
 use std::time::Instant;
 use std::{array, mem};
 
@@ -23,10 +24,14 @@ use soma_id::mux_id;
 use soma_pane_io::pane_io::PaneIo;
 use soma_pane_process::pane_process::PaneProcess;
 use soma_platform::pty::open_pty;
+use soma_resource::kind::{Fd, Pty};
+use soma_resource::stream::Stream;
+use soma_runtime::stream::fd_stream::FdStream;
 use soma_slots::key::Key;
 use soma_slots::slot_map::SlotMap;
 
 use crate::deferred_free::{DeferredFree, DeferredFreeQueue};
+use crate::emulator_settings;
 use crate::layout::custom::layout_dump;
 use crate::layout::layout_tree::{PaneFixPolicy, layout_invalidate_scene, step_layout_init};
 use crate::model_registry::ModelRegistry;
@@ -63,6 +68,45 @@ pub(crate) fn issued_keys<K: Key, const N: usize>() -> [K; N] {
 /// An unregistered zero-state window with its ordinary window option store.
 pub(crate) fn window_empty() -> Window {
     Window::with_options(Box::new(OptionStore::new(Some(OptionScope::WINDOW))))
+}
+
+/// Registers a pane with independently live PTY and pipe socket streams.
+/// The wrapper lets ordering tests observe real descriptor drops without a production test hook.
+pub(crate) fn open_stream_pane(
+    mux: MuxBorrow<'_>,
+    window: WindowKey,
+    mut wrap: impl FnMut(FdStream) -> Box<dyn Stream>,
+) -> (PaneKey, [UnixStream; 2]) {
+    let (pty_socket, pty_peer) = UnixStream::pair().expect("PTY socket");
+    let (pipe_socket, pipe_peer) = UnixStream::pair().expect("pipe socket");
+    for peer in [&pty_peer, &pipe_peer] {
+        peer.set_nonblocking(true)
+            .expect("nonblocking stream peer");
+    }
+    let settings = emulator_settings::default_emulator_settings().window_defaults;
+    let pane = Pane::new(mux, window, 0, 0, settings).0;
+    let mut record = PaneIo::default();
+    let streams = mux.streams();
+    let io = streams.io();
+    let pty = io.open::<Pty>(wrap(FdStream::new(pty_socket.into()).expect("PTY stream")));
+    let pipe = io.open::<Fd>(wrap(FdStream::new(pipe_socket.into()).expect("pipe stream")));
+    record.install_pty(pty, streams.gates());
+    record.start_pipe(pipe, /* reads */ true, /* writes */ true);
+    let key = mux.with_registry_and_pane_process_mut(|registry, processes| {
+        let key = PaneRecordsMut::new(registry).create_pane(pane);
+        processes
+            .register(key, PaneProcess::default(), record)
+            .unwrap();
+        let window = registry
+            .window_mut(window)
+            .expect("parent window");
+        let index = window
+            .panes()
+            .len();
+        window.insert_pane_at(index, index, key);
+        key
+    });
+    (key, [pty_peer, pipe_peer])
 }
 
 /// An unregistered window with production deadline orders and no inherited-option reads or callbacks.
@@ -140,7 +184,7 @@ pub(crate) fn model_pane(mux: MuxBorrow<'_>, size: Size) -> PaneKey {
     let owner = window(mux, size);
     mux.with_registry_and_pane_process_and_screens_mut(|registry, processes, screens| {
         let window = WindowRegistryMut::new(registry).create_window(owner);
-        let settings = super::emulator_settings::default_emulator_settings().window_defaults;
+        let settings = emulator_settings::default_emulator_settings().window_defaults;
         let (pane, screen, _) = Pane::new(mux, window, size.width, size.height, settings);
         let key = PaneRecordsMut::new(registry).create_pane(pane);
         processes
@@ -379,7 +423,7 @@ pub(crate) fn focused_pane(mux: MuxBorrow<'_>) -> PaneKey {
         registry
             .pin_window(window)
             .unwrap();
-        let settings = super::emulator_settings::default_emulator_settings().window_defaults;
+        let settings = emulator_settings::default_emulator_settings().window_defaults;
         let mut pane = Pane::new(mux, window, 0, 0, settings).0;
         pane.insert_flags(PaneFlags::FOCUSED);
         let pane = PaneRecordsMut::new(registry).create_pane(pane);

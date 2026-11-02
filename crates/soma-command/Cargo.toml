@@ -55,6 +55,8 @@ soma-cell.workspace = true
 soma-environ.workspace = true
 
 soma-runtime.workspace = true
+soma-turn.workspace = true
+soma-resource.workspace = true
 soma-tmux-transport.workspace = true
 soma-time.workspace = true
 

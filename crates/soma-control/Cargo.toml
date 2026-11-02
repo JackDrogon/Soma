@@ -47,6 +47,8 @@ soma-config.workspace = true
 soma-job.workspace = true
 soma-buffer.workspace = true
 
+soma-turn.workspace = true
+soma-resource.workspace = true
 soma-timer.workspace = true
 soma-tmux-transport.workspace = true
 soma-time.workspace = true

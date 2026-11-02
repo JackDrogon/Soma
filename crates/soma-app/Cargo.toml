@@ -49,6 +49,8 @@ soma-child.workspace = true
 soma-proc.workspace = true
 
 soma-runtime.workspace = true
+soma-turn.workspace = true
+soma-resource.workspace = true
 soma-timer.workspace = true
 soma-tmux-transport.workspace = true
 soma-tmux-ipc.workspace = true

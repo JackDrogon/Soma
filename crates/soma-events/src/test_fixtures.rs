@@ -64,13 +64,11 @@ use soma_pane_io::pane_streams::PaneStreamState;
 use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
 use soma_queue::queue_store::QueueStore;
-use soma_runtime::deferred_frees::DeferredFrees;
+use soma_resource::io::Io;
 use soma_runtime::flow::data_entry_receiver::data_entry;
 use soma_runtime::io_context::IoContext;
 use soma_runtime::io_resources::io_resources::IoResources;
-use soma_runtime::pending_work::PendingWork;
 use soma_runtime::runtime_startup;
-use soma_runtime::turn_clock::TurnClock;
 use soma_slots::companion_slots::CompanionSlots;
 use soma_slots::slot_map::SlotMap;
 use soma_text::width::width_table::WidthTable;
@@ -79,6 +77,9 @@ use soma_timer::deadlines::DispatchOrders;
 use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peers::Peers;
 use soma_tty::tty_state::TtyState;
+use soma_turn::deferred_frees::DeferredFrees;
+use soma_turn::pending_work::PendingWork;
+use soma_turn::turn_clock::TurnClock;
 use tokio::task::JoinSet;
 
 use crate::event_dispatch_state::EventDispatchState;
@@ -138,7 +139,7 @@ impl EventsFixture {
         Self {
             mux: MuxState::new(),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(),
+            streams: PaneStreamState::new(Rc::new(Io::default())),
             ranks: DispatchOrders::default(),
             globals: ConfigGlobals::new(),
             screens: PaneScreenStore::default(),

@@ -1,6 +1,7 @@
 use std::os::unix::ffi::OsStrExt;
 use std::{net, time as std_time};
 
+use bytes::BytesMut;
 use soma_cell::border::PaneBorderLines;
 use soma_cell::style::Style;
 use soma_colour::colour_palette::ColourPalette;
@@ -18,14 +19,13 @@ use soma_id::model_key::{PaneKey, WindowKey};
 use soma_id::pane_id::PaneId;
 use soma_key::key::Key;
 use soma_log::log_bytes::LogBytes;
+use soma_pane_io::pane_io::StreamsToStart;
 use soma_pane_io::pane_resizes::PaneResize;
-use soma_runtime::io_resources::io_resources::IoResources;
-use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
 
 use super::appearance::PaneStatus;
 use super::flags::PaneFlags;
 use super::pane::Pane;
-use super::pane_close_set::{PaneCloseAction, PaneCloseSet, PaneLifecycleResult};
+use super::pane_close_slots::{PaneCloseAction, PaneCloseSlots, PaneLifecycleResult};
 use super::pane_records::PaneRecords;
 use super::pane_records_mut::PaneRecordsMut;
 use super::pipe_command_request::PipeCommandRequest;
@@ -39,19 +39,12 @@ use crate::pane_mode_facts::PaneModeFacts;
 use crate::spawn::owned_respawn_request::OwnedRespawnRequest;
 use crate::window::pane_stream_facts::PaneStreamFacts;
 
-/// Owned barrier outcome and continuation detached for execution outside registry borrows.
-/// The pane still retains the remaining FIFO; release selected endpoint fields before executing
-/// the action when `release_endpoints` is set, then advance or cancel the owner lifecycle.
+/// Owned continuation detached after its selected streams close outside registry borrows.
+/// The pane still retains the remaining FIFO; execute the action, then advance or cancel its lifecycle.
 pub struct PaneLifecycleCompletion {
     /// Pane whose active lifecycle action has reached dispatch.
     pub pane: PaneKey,
-    /// Captured endpoint slots to release after successful retirement.
-    pub close: PaneCloseSet,
-    /// Whether the caller must detach and drop the captured endpoints before running the action.
-    pub release_endpoints: bool,
-    /// Whether endpoint retirement completed successfully for the dispatched action.
-    pub close_succeeded: bool,
-    /// Owned continuation to execute after endpoint release and outside model borrows.
+    /// Owned continuation to execute after stream release and outside model borrows.
     pub action: PaneCloseAction,
 }
 
@@ -73,7 +66,7 @@ pub struct ReclaimedPane {
     pub owner: Pane,
     /// Detached process companion, when one was registered; released before the streams.
     pub process: Option<PaneProcess>,
-    /// Detached stream companion whose endpoints close only after the process record is released.
+    /// Detached stream companion whose streams close only after the process record is released.
     pub io: Option<PaneIo>,
     /// Detached screen companion whose screens must be freed before final release.
     pub screens: Option<PaneScreens>,
@@ -114,7 +107,6 @@ impl NewPane {
     }
 }
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use smallvec::SmallVec;
@@ -127,7 +119,7 @@ use crate::spawn::flags::SpawnFlags;
 
 /// Pane data steps over live mux segments; registry borrows end before callbacks and I/O.
 /// Borrows rather than owns the data or panes. Ports tmux `window.c` operations with explicit
-/// parent/key lookups; endpoint close barriers and registry pins separate semantic teardown from reclamation.
+/// parent/key lookups; lifecycle FIFOs and registry pins separate semantic teardown from reclamation.
 #[derive(Clone, Copy)]
 pub struct Panes<'a> {
     input: MuxBorrow<'a>,
@@ -156,18 +148,16 @@ impl<'a> Panes<'a> {
             .expect("settings pane screens are registered");
     }
 
-    /// Takes endpoint ingress and records new output time before the caller starts a parse batch.
+    /// Takes stream ingress and records new output time before the caller starts a parse batch.
     /// Returns the already consumed prefix length; absent process storage yields an empty batch.
     ///
     /// # Panics
     /// Panics if the wall clock precedes the epoch.
-    pub fn take_input(&self, pane: PaneKey) -> (Vec<u8>, usize) {
+    pub fn take_input(&self, pane: PaneKey) -> (BytesMut, usize) {
         self.input
             .with_pane_process_mut(pane, |record| {
                 let io = record.io_mut();
-                let ingress = io
-                    .endpoint_mut()
-                    .map_or_else(Vec::new, |endpoint| endpoint.take_ingress());
+                let ingress = io.take_unread();
                 let consumed = io
                     .output_offset()
                     .consumed_in(io.base_offset(), ingress.len());
@@ -184,13 +174,11 @@ impl<'a> Panes<'a> {
 
     /// Restores moved ingress and advances its output offset after parsing and effect execution.
     /// Rechecks process storage because activity delivery may have retired the pane.
-    pub fn restore_input(&self, pane: PaneKey, ingress: Vec<u8>, length: usize) {
+    pub fn restore_input(&self, pane: PaneKey, ingress: BytesMut, length: usize) {
         self.input
             .with_pane_process_mut(pane, |record| {
                 let io = record.io_mut();
-                if let Some(endpoint) = io.endpoint_mut() {
-                    endpoint.restore_ingress(ingress);
-                }
+                io.restore_unread(ingress);
                 let unread = io.unread_len(*io.output_offset());
                 io.output_offset_mut()
                     .advance(unread, length);
@@ -357,7 +345,7 @@ impl<'a> Panes<'a> {
 
     /// Snapshots candidate peers in source-window pane order, without pinning them or reading inherited options.
     /// Ports eligibility in `window_pane_copy_key()`/`window_pane_copy_paste()`: excludes the source,
-    /// modes, endpointless/input-disabled and zoom-hidden panes. Callers check each peer's synchronize option.
+    /// modes, streamless/input-disabled and zoom-hidden panes. Callers check each peer's synchronize option.
     pub fn synchronized_panes(
         &self,
         source: PaneKey,
@@ -387,8 +375,7 @@ impl<'a> Panes<'a> {
                                 .is_some_and(|record| {
                                     record
                                         .io()
-                                        .descriptor()
-                                        .is_some()
+                                        .has_live_pty()
                                 })
                             && !candidate
                                 .flags()
@@ -437,10 +424,9 @@ impl<'a> Panes<'a> {
             if processes
                 .get(pane_key)
                 .is_none_or(|record| {
-                    record
+                    !record
                         .io()
-                        .descriptor()
-                        .is_none()
+                        .has_live_pty()
                 })
                 || pane
                     .flags()
@@ -478,7 +464,7 @@ impl<'a> Panes<'a> {
         }
     }
 
-    /// Queries the endpoint/INPUTOFF gates for application input, without selecting a mode or encoding a key.
+    /// Queries the stream/INPUTOFF gates for application input, without selecting a mode or encoding a key.
     /// The controller checks mode priority before this step; the pane must still be registered.
     pub fn accepts_application_input(&self, pane_key: PaneKey) -> bool {
         self.input
@@ -491,8 +477,7 @@ impl<'a> Panes<'a> {
                     .is_some_and(|record| {
                         record
                             .io()
-                            .descriptor()
-                            .is_some()
+                            .has_live_pty()
                     })
                     && !pane
                         .flags()
@@ -531,7 +516,7 @@ impl<'a> Panes<'a> {
                             .contains(ScreenMode::FOCUS_EVENTS)
                     })
                 {
-                    // This only queues endpoint bytes; no pane or mode callback is dispatched.
+                    // This only queues stream bytes; no pane or mode callback is dispatched.
                     if let Some(io) = processes
                         .streams_mut()
                         .get_mut(key)
@@ -793,7 +778,7 @@ impl<'a> Panes<'a> {
     }
 
     /// Detaches identity and marks destruction before parent-facing cleanup in `window_pane_destroy()`.
-    /// Storage and the initial pane pin remain until the close barrier completes.
+    /// Storage and the initial pane pin remain until the lifecycle close phase completes.
     pub fn detach_destroyed_pane(&self, key: PaneKey) {
         self.input
             .with_registry_mut(|registry| {
@@ -805,7 +790,7 @@ impl<'a> Panes<'a> {
             });
     }
 
-    /// Releases the initial pane pin only after destroyed-pane endpoint closure and queued-request cancellation.
+    /// Releases the initial pane pin only after destroyed-pane stream closure and queued-request cancellation.
     pub fn finish_pane_destroy(&self, key: PaneKey) {
         self.release_pane(key, b"window_pane_destroy");
     }
@@ -872,14 +857,10 @@ impl<'a> Panes<'a> {
         })
     }
 
-    /// Opens the PTY then pipe endpoint only when neither pane nor parent has pending lifecycle work.
-    /// Detached pane storage remains eligible; destroyed or missing panes never open endpoints.
-    pub fn open_lifecycle_endpoints(
-        &self,
-        key: PaneKey,
-        resources: &mut IoResources,
-        ready: &Arc<EndpointReadyQueue>,
-    ) {
+    /// Starts pending stream tasks only when neither pane nor parent has pending lifecycle work.
+    /// Detached pane storage remains eligible; destroyed or missing panes never start stream tasks.
+    /// Calls `start` at most once while the stream record is borrowed.
+    pub fn start_streams(&self, key: PaneKey, mut start: impl FnMut(StreamsToStart<'_>)) {
         self.input
             .with_registry_and_pane_process_mut(|registry, processes| {
                 let Some(pane) = registry.pane(key) else { return };
@@ -894,14 +875,14 @@ impl<'a> Panes<'a> {
                     }
                     None => true,
                 };
-                let should_open = !pane
+                let should_start = !pane
                     .flags()
                     .contains(PaneFlags::DESTROYED)
                     && pane
                         .pending_lifecycle()
                         .is_none()
                     && window_ready;
-                if !should_open {
+                if !should_start {
                     return;
                 }
                 let Some(io_state) = processes
@@ -910,11 +891,15 @@ impl<'a> Panes<'a> {
                 else {
                     return;
                 };
-                if let Some(endpoint) = io_state.endpoint_mut() {
-                    endpoint.open(resources, ready);
-                }
-                if let Some(endpoint) = io_state.pipe_endpoint_mut() {
-                    endpoint.open(resources, ready);
+                let streams = io_state.streams_to_start();
+                if streams
+                    .pty
+                    .is_some()
+                    || streams
+                        .pipe
+                        .is_some()
+                {
+                    start(streams);
                 }
             });
     }
@@ -969,13 +954,13 @@ impl<'a> Panes<'a> {
             == Some(true)
     }
 
-    /// Queues a respawn behind the pane's endpoint close barrier.
-    /// Requires a registered pane and prepared owned request with deferred completion; parent barriers take priority.
+    /// Queues a respawn behind the pane's stream close phase.
+    /// Requires a registered pane and prepared owned request with deferred completion; parent lifecycles take priority.
     pub fn request_respawn(&self, key: PaneKey, request: OwnedRespawnRequest) -> PaneLifecycleResult {
         Self::enqueue_pane_lifecycle(self.input, key, PaneCloseAction::Respawn(request))
     }
 
-    /// Requests pipe closure unless an existing lifecycle already owns the close barrier.
+    /// Requests pipe closure unless an existing lifecycle already owns the close phase.
     /// Requires pane storage; returns `Pending` in both cases, with no PTY closure for a new pipe-only action.
     pub fn request_pipe_close(&self, key: PaneKey) -> PaneLifecycleResult {
         self.input
@@ -995,13 +980,13 @@ impl<'a> Panes<'a> {
             })
     }
 
-    /// Queues a pipe command behind the pane's endpoint close barrier.
+    /// Queues a pipe command behind the pane's stream close phase.
     /// Requires pane storage and an owned request; the pipe-only action preserves the pane PTY.
     pub fn request_pipe_command(&self, key: PaneKey, request: PipeCommandRequest) -> PaneLifecycleResult {
         Self::enqueue_pane_lifecycle(self.input, key, PaneCloseAction::PipeCommand(request))
     }
 
-    /// Whether the pane or its parent already requires an endpoint close barrier.
+    /// Whether the pane or its parent already requires a stream close phase.
     /// Requires registered pane/parent storage; performs only a snapshot query, not close admission.
     pub fn respawn_needs_close(&self, key: PaneKey) -> bool {
         self.input
@@ -1014,10 +999,10 @@ impl<'a> Panes<'a> {
             })
     }
 
-    /// Detaches retired endpoint fields from the required pane, then drops them outside the registry borrow.
-    /// Must follow successful barrier completion; slot selection preserves endpoints not included in the set.
-    pub fn finish_pane_close_set(input: MuxBorrow<'_>, close: PaneCloseSet) {
-        let endpoints = input.with_registry_and_pane_process_mut(|registry, processes| {
+    /// Detaches selected streams from the required pane, then drops PTY before pipe outside registry borrows.
+    /// Slot selection preserves streams not included in the snapshot.
+    pub(super) fn finish_pane_close_set(input: MuxBorrow<'_>, close: PaneCloseSlots) {
+        let (pty, pipe) = input.with_registry_and_pane_process_mut(|registry, processes| {
             let pane = registry
                 .pane(close.pane())
                 .expect("closing pane disappeared");
@@ -1026,77 +1011,35 @@ impl<'a> Panes<'a> {
                 .streams_mut()
                 .get_mut(close.pane())
                 .unwrap_or(&mut empty);
-            close.take_closed_endpoints(pane, io)
+            close.take_closed_streams(
+                pane,
+                io,
+                input
+                    .streams()
+                    .gates(),
+            )
         });
-        drop(endpoints);
+        drop(pty);
+        drop(pipe);
     }
 
-    /// Takes and drives a pane's active close barrier, retaining its remaining action FIFO on the owner.
-    /// Returns `None` for absent pane/lifecycle or a close error; reports errors once and restores the barrier.
-    /// Success transfers the continuation and close set for endpoint release/effects outside registry borrows.
-    pub fn step_pane_lifecycle(
-        &self,
-        key: PaneKey,
-        resources: &mut IoResources,
-    ) -> Option<PaneLifecycleCompletion> {
-        let mut close = self
+    /// Closes the active action's selected streams, retaining its remaining FIFO on the owner.
+    /// Returns `None` for absent pane/lifecycle; the continuation transfers only after stream release.
+    pub fn step_pane_lifecycle(&self, key: PaneKey) -> Option<PaneLifecycleCompletion> {
+        let (close, action) = self
             .input
             .with_registry_mut(|registry| {
                 let pane = registry.pane_mut(key)?;
                 let pending = pane.pending_lifecycle_mut()?;
                 let close = pending.take_close();
                 assert_eq!(key, close.pane(), "pane lifecycle key mismatch");
-                Some(close)
+                Some((close, pending.take_action()))
             })?;
-        let step = close.step(
-            self.input
-                .mux(),
-            self.input
-                .streams(),
-            resources,
-        );
-        let outcome = match step {
-            Ok(()) => (true, true),
-            Err(error) => {
-                close.report_failure(&error);
-                self.restore_pane_close_set(key, close);
-                return None;
-            }
-        };
-        let action = self
-            .input
-            .with_registry_mut(|registry| {
-                let pane = registry
-                    .pane_mut(key)
-                    .expect("completed pane disappeared");
-                let pending = pane
-                    .pending_lifecycle_mut()
-                    .expect("completed pane lifecycle disappeared");
-                pending.take_action()
-            });
-        let (release_endpoints, close_succeeded) = outcome;
+        Self::finish_pane_close_set(self.input, close);
         Some(PaneLifecycleCompletion {
             pane: key,
-            close,
-            release_endpoints,
-            close_succeeded,
             action,
         })
-    }
-
-    /// Returns an unsuccessful barrier to its existing pane lifecycle without replacing the queued actions.
-    /// The pane and lifecycle must still be retained until closure can be retried.
-    fn restore_pane_close_set(&self, key: PaneKey, close: PaneCloseSet) {
-        self.input
-            .with_registry_mut(|registry| {
-                let pane = registry
-                    .pane_mut(key)
-                    .expect("closing pane disappeared");
-                let pending = pane
-                    .pending_lifecycle_mut()
-                    .expect("pane lifecycle disappeared during close");
-                pending.restore_close(close);
-            });
     }
 
     /// Detaches a destroyed pane's lifecycle and hands back its later actions in FIFO order.
@@ -1144,7 +1087,7 @@ fn log_window_pane_input(operation: &str, bytes: &[u8]) {
     soma_log::log_debug!("{}: {}", operation, LogBytes::new(&bytes[..visible_length]));
 }
 
-/// Queues server destruction of a registered pane after endpoint closure, retaining notification intent.
+/// Queues server destruction of a registered pane after stream closure, retaining notification intent.
 /// Defers the destruction portion of `window_pane_error_callback()`; always returns `Pending`.
 pub fn window_pane_request_server_destroy(
     input: MuxBorrow<'_>,

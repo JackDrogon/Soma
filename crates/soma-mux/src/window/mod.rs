@@ -23,8 +23,8 @@ pub mod windows;
 
 /// Session window-link ordering, history and selection-result values.
 pub mod links;
-/// Endpoint-close barriers and deferred actions owned by individual panes.
-pub mod pane_close_set;
+/// Stream-slot snapshots and deferred actions owned by individual panes.
+pub mod pane_close_slots;
 mod pane_records;
 /// Registry-borrowed pane creation, retention and lifecycle admission.
 pub mod pane_records_mut;
@@ -35,7 +35,7 @@ pub mod panes;
 /// Owned pipe replacement commands retained until endpoint closure completes.
 pub mod pipe_command_request;
 mod window_close_set;
-/// Window-wide close barriers and serialized respawn or pane actions.
+/// Window-wide serialized respawn or pane actions.
 pub mod window_pending_lifecycle;
 
 /// Default pixels per terminal cell on the horizontal axis when no size is reported.

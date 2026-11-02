@@ -523,8 +523,7 @@ fn maintain_windows(server: ServerBorrow<'_>) {
                 .with_pane_process(pane_key, |record| {
                     record
                         .io()
-                        .descriptor()
-                        .is_some()
+                        .has_live_pty()
                 })
                 .unwrap_or(false);
             if has_descriptor {
@@ -1237,7 +1236,8 @@ mod tests {
 
     mod buffer_consumers {
         use soma_pane_io::pane_io::PaneIo;
-        use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+        use soma_resource::kind::Fd;
+        use soma_runtime::stream::fd_stream::FdStream;
         use soma_test_harness::local_runtime::run_local;
 
         use super::*;
@@ -1248,16 +1248,27 @@ mod tests {
             let mut record = PaneIo::default();
             let pane = &mut record;
             let (pty, _peer) = UnixStream::pair().unwrap();
-            let mut endpoint = Box::new(NativeEndpoint::create(pty.into(), true, false));
-            endpoint.restore_ingress(b"a\0\xffbcd".to_vec());
-            endpoint.set_read_enabled(false);
-            pane.install_endpoint(*endpoint);
+            let streams = server
+                .mux()
+                .streams();
+            let pty = S::open_pty(streams, pty.into());
+            pane.install_pty(pty, streams.gates());
+            pane.restore_unread(
+                b"a\0\xffbcd"
+                    .as_slice()
+                    .into(),
+            );
+            pane.set_reads_wanted(false);
             pane.set_base_offset(100);
             if with_pipe {
                 pane.output_offset_mut()
                     .set_used(102);
                 let (pipe, _peer) = UnixStream::pair().unwrap();
-                pane.start_pipe(NativeEndpoint::create(pipe.into(), false, false));
+                let pipe = FdStream::new(pipe.into()).unwrap();
+                let pipe = streams
+                    .io()
+                    .open::<Fd>(Box::new(pipe));
+                pane.start_pipe(pipe, /* reads */ false, /* writes */ false);
             }
             pane.output_offset_mut()
                 .set_used(104);
@@ -1287,7 +1298,7 @@ mod tests {
                     .with_pane_process(pane, |record| {
                         let pane = record.io();
                         assert_eq!(pane.base_offset(), 104);
-                        assert_eq!(pane.new_data(*pane.output_offset()), b"cd");
+                        pane.with_new_data(*pane.output_offset(), |bytes| assert_eq!(bytes, b"cd"));
                         assert_eq!(pane.input_len(), 2);
                     });
             })
@@ -1312,7 +1323,7 @@ mod tests {
                     .with_pane_process(pane, |record| {
                         let pane = record.io();
                         assert_eq!(pane.base_offset(), 102);
-                        assert_eq!(pane.new_data(*pane.pipe_offset()), b"\xffbcd");
+                        pane.with_new_data(*pane.pipe_offset(), |bytes| assert_eq!(bytes, b"\xffbcd"));
                         assert_eq!(pane.input_len(), 4);
                     });
             })

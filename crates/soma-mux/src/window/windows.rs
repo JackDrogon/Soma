@@ -16,15 +16,15 @@ use soma_language::command_words::cmd_stringify_words;
 use soma_log::log_bytes::LogBytes;
 use soma_log::text_diagnostics::clean_name;
 use soma_pane_process::pane_process::PaneProcess;
-use soma_runtime::io_resources::io_resources::IoResources;
 use soma_text::c_string::c_string_bytes;
 use soma_text::width::width_table::WidthTable;
 
 use super::appearance::{PaneStatus, ScrollbarMode, ScrollbarPosition};
 use super::flags::{PaneFlags, WinLinkFlags, WindowFlags};
-use super::pane_close_set::PaneCloseAction;
+use super::pane_close_slots::PaneCloseAction;
 use super::pane_records::PaneRecords;
 use super::pane_records_mut::PaneRecordsMut;
+use super::panes::Panes;
 use super::window::{CoordinateTarget, Direction, Window};
 use super::window_close_set::WindowCloseSet;
 use super::window_pending_lifecycle::{WindowLifecycleStep, WindowPendingLifecycle, WindowQueuedAction};
@@ -419,7 +419,7 @@ impl<'a> Windows<'a> {
             })
     }
 
-    /// Whether a respawn must first close this window's endpoints or pending lifecycle.
+    /// Whether a respawn must first close this window's streams or pending lifecycle.
     pub fn respawn_needs_close(&self, key: WindowKey) -> bool {
         self.input
             .with_registry_and_pane_process(|registry, processes| {
@@ -432,7 +432,7 @@ impl<'a> Windows<'a> {
             })
     }
 
-    /// Pins the first respawn request and queues later requests behind the existing close barrier.
+    /// Pins the first respawn request and queues later requests behind the existing lifecycle.
     /// Requires a live window and a prepared owned request with deferred command completion.
     /// One lifecycle pin spans the entire FIFO and is released only when owner state clears.
     pub fn request_respawn(&self, key: WindowKey, request: OwnedRespawnRequest) {
@@ -465,39 +465,14 @@ impl<'a> Windows<'a> {
             });
     }
 
-    /// Steps an eligible window respawn barrier after independent pane lifecycles finish.
-    /// Missing/ineligible work returns `None`; unfinished or failed closure restores the barrier.
-    /// Successful closure releases endpoint fields and hands back the respawn request; the caller
+    /// Closes an eligible window's selected streams after independent pane lifecycles finish.
+    /// Missing/ineligible work returns `None`; closure releases streams and hands back the respawn request; the caller
     /// commits it before advancing the window FIFO with `next_window_lifecycle_action`.
-    pub fn step_window_respawn(
-        &self,
-        key: WindowKey,
-        resources: &mut IoResources,
-    ) -> Option<OwnedRespawnRequest> {
+    pub fn step_window_respawn(&self, key: WindowKey) -> Option<OwnedRespawnRequest> {
         let input = self.input;
-        let mut close = input.with_registry_and_pane_process_mut(|registry, processes| {
+        let close = input.with_registry_and_pane_process_mut(|registry, processes| {
             PaneRecordsMut::new(registry).take_window_respawn_close(key, processes.streams())
         })?;
-        let step = close.step(
-            self.input
-                .mux(),
-            self.input
-                .streams(),
-            resources,
-        );
-        if !matches!(step, Ok(())) {
-            input.with_registry_mut(|registry| {
-                let window = registry
-                    .window_mut(key)
-                    .expect("closing window disappeared");
-                let pending = window
-                    .pending_lifecycle_mut()
-                    .as_mut()
-                    .expect("closing window lifecycle disappeared");
-                pending.restore_close(close);
-            });
-            return None;
-        }
         let request = input.with_registry_mut(|registry| {
             let window = registry
                 .window_mut(key)
@@ -514,7 +489,7 @@ impl<'a> Windows<'a> {
 
     /// Advances the window FIFO by exactly one action, so each continuation runs before the next.
     /// A pane action moves into its live pane's FIFO or comes back unqueued when the pane vanished;
-    /// a later window respawn starts a fresh barrier; exhaustion clears owner state for the caller to unpin.
+    /// a later window respawn starts a fresh close phase; exhaustion clears owner state for the caller to unpin.
     pub fn next_window_lifecycle_action(&self, key: WindowKey) -> WindowLifecycleStep {
         let input = self.input;
         // Step 1: transfer only the FIFO head out of the owner borrow.
@@ -586,8 +561,8 @@ impl<'a> Windows<'a> {
         drop(pending);
     }
 
-    /// Releases retired endpoint fields in captured pane order after the combined barrier succeeds.
-    /// Removed pane keys are skipped; each present pane's endpoint owners are dropped outside registry borrows.
+    /// Closes selected streams in captured pane order, PTY before pipe.
+    /// Removed pane keys are skipped; each present pane's streams are dropped outside registry borrows.
     pub(super) fn finish_window_close_set(&self, close: WindowCloseSet) {
         let input = self.input;
         for owner in close.into_owners() {
@@ -596,7 +571,7 @@ impl<'a> Windows<'a> {
                     .pane(owner.pane())
                     .is_some()
             }) {
-                super::panes::Panes::finish_pane_close_set(input, owner);
+                Panes::finish_pane_close_set(input, owner);
             }
         }
     }
@@ -2400,9 +2375,9 @@ mod tests {
         mod close_requirements {
             use super::*;
 
-            /// Given a registered pane with no endpoints, when its window begins closing, then both entry points wait.
+            /// Given a registered pane with no streams, a pending window lifecycle gates both respawn entry points.
             #[test]
-            fn root_queries_follow_the_parent_barrier() {
+            fn root_queries_follow_the_parent_lifecycle() {
                 // Given
                 let fixture = MuxFixture::bare();
                 let mux = fixture.mux();
@@ -2414,8 +2389,8 @@ mod tests {
                     pane.window_key()
                         .unwrap()
                 });
-                assert!(!Panes::new(mux).respawn_needs_close(pane), "no pane endpoint");
-                assert!(!Windows::new(mux).respawn_needs_close(window), "no window endpoint");
+                assert!(!Panes::new(mux).respawn_needs_close(pane), "no pane stream");
+                assert!(!Windows::new(mux).respawn_needs_close(window), "no window stream");
 
                 // When
                 mux.with_registry_mut(|registry| {
@@ -2426,13 +2401,13 @@ mod tests {
                 });
 
                 // Then
-                assert!(Panes::new(mux).respawn_needs_close(pane), "parent barrier gates pane respawn");
-                assert!(Windows::new(mux).respawn_needs_close(window), "parent barrier gates window respawn");
+                assert!(Panes::new(mux).respawn_needs_close(pane), "parent lifecycle gates pane respawn");
+                assert!(Windows::new(mux).respawn_needs_close(window), "parent lifecycle gates window respawn");
             }
 
-            /// Given a pane without endpoints, when its parent starts closing, then respawn waits for that barrier.
+            /// Given a pane without streams, a pending parent lifecycle still requires a serialized close phase.
             #[test]
-            fn a_parent_barrier_requires_close_even_without_endpoints() {
+            fn a_parent_lifecycle_requires_close_even_without_streams() {
                 // Given
                 let mut registry = ModelRegistry::new();
                 let window = registry

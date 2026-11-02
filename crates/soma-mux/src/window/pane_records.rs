@@ -1,27 +1,27 @@
 use soma_id::model_key::{PaneKey, WindowKey};
 
-use super::pane_close_set::PaneCloseSet;
+use super::pane_close_slots::PaneCloseSlots;
 use super::window_close_set::WindowCloseSet;
 use crate::model_registry::ModelRegistry;
 use crate::window::pane_stream_facts::PaneStreamFacts;
 
-/// Pane endpoint and lifecycle queries within a shared registry borrow.
-/// Snapshots contain non-owning keys only; this view does not pin panes or close their endpoints.
+/// Pane stream and lifecycle queries within a shared registry borrow.
+/// Snapshots contain non-owning keys only; this view does not pin panes or close their streams.
 #[derive(Clone, Copy)]
 pub(super) struct PaneRecords<'a> {
     registry: &'a ModelRegistry,
 }
 
 impl<'a> PaneRecords<'a> {
-    /// Lends pane queries for this registry borrow without pinning models or starting endpoint closure.
+    /// Lends pane queries for this registry borrow without pinning models or starting stream closure.
     pub(super) fn new(registry: &'a ModelRegistry) -> Self {
         Self {
             registry,
         }
     }
 
-    /// Requires a close phase for pane endpoints, its pending action, or its parent's pending lifecycle.
-    /// The pane and any parent storage must still exist; a parentless endpointless pane needs no barrier.
+    /// Requires a close phase for pane streams, its pending action, or its parent's pending lifecycle.
+    /// The pane and any parent storage must still exist; a parentless streamless pane needs no close phase.
     ///
     /// # Panics
     /// Panics if the pane or its referenced parent storage is absent.
@@ -41,8 +41,8 @@ impl<'a> PaneRecords<'a> {
             .is_some()
     }
 
-    /// Checks a live window and its registered panes for endpoints or pending lifecycle work.
-    /// Does not start closure; window-level pending work also requires serialization even without endpoints.
+    /// Checks a live window and its registered panes for streams or pending lifecycle work.
+    /// Does not start closure; window-level pending work also requires serialization even without streams.
     ///
     /// # Panics
     /// Panics if the window or a queried ordered pane is absent.
@@ -74,10 +74,10 @@ impl<'a> PaneRecords<'a> {
                 })
     }
 
-    /// Snapshots present PTY/pipe slots in window pane-index order for one combined respawn close barrier.
+    /// Snapshots present PTY/pipe slots in window pane-index order for one combined respawn close phase.
     /// The first pane is the one respawned, so it keeps its pipe; the others are destroyed and close both
     /// (C `spawn_window()`: `window_destroy_panes` on all but `wp0`, then `spawn_pane()` on `wp0`).
-    /// The window and ordered panes must be live; the empty-window result is valid and unstarted.
+    /// The window and ordered panes must be live; an empty window yields no selected slots.
     ///
     /// # Panics
     /// Panics if the window or an ordered pane is absent.
@@ -96,7 +96,7 @@ impl<'a> PaneRecords<'a> {
                 .len(),
         );
         for key in window.pane_keys() {
-            let mut close = PaneCloseSet::from_owner(
+            let mut close = PaneCloseSlots::from_owner(
                 self.registry
                     .pane(key)
                     .expect("closing pane disappeared"),
@@ -110,7 +110,7 @@ impl<'a> PaneRecords<'a> {
         WindowCloseSet::new(owners)
     }
 
-    /// Tests independent pane lifecycles, not the actions queued behind the window barrier.
+    /// Tests independent pane lifecycles, not the actions queued behind the window lifecycle.
     /// The window and all panes in its order must be registered throughout this borrow.
     ///
     /// # Panics

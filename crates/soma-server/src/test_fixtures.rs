@@ -12,7 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant as StdInstant;
-use std::{fs, io, mem, str, thread};
+use std::{fs, io, str, thread};
 
 use bstr::BString;
 use jiff::Timestamp;
@@ -81,17 +81,18 @@ use soma_platform::account::HomeDirectory;
 use soma_platform::pty;
 use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
-use soma_runtime::deferred_frees::DeferredFrees;
+use soma_resource::handle::{Handle, Ref};
+use soma_resource::io::Io;
+use soma_resource::kind::Pty;
+use soma_resource::pump;
 use soma_runtime::flow::core_flow_state::IoTaskExit;
 use soma_runtime::flow::data_entry_receiver::{DataEntryReceiver, data_entry};
 use soma_runtime::flow::data_entry_sender::DataEntrySender;
 use soma_runtime::io_context::IoContext;
 use soma_runtime::io_resources::io_resources::IoResources;
 use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
-use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
-use soma_runtime::pending_work::PendingWork;
-use soma_runtime::turn_clock::TurnClock;
-use soma_runtime::witness;
+use soma_runtime::stream::pty_stream::PtyStream;
+use soma_runtime::{runtime_startup, witness};
 use soma_test_harness::child_run;
 use soma_text::width::width_table::WidthTable;
 use soma_time::time_locale::TimeLocale;
@@ -102,6 +103,9 @@ use soma_tty::driver::terminal_modes;
 use soma_tty::driver::tty_transport::{TtyEventReceiver, TtyEventSender, tty_event_channel};
 use soma_tty::term::TermCaps;
 use soma_tty::tty_state::TtyState;
+use soma_turn::deferred_frees::DeferredFrees;
+use soma_turn::pending_work::PendingWork;
+use soma_turn::turn_clock::TurnClock;
 use soma_ui::client_view_store::ClientViewStore;
 use soma_ui::pane_ui_state::PaneUiState;
 use soma_ui::prompt::history::PromptHistory;
@@ -109,6 +113,7 @@ use soma_ui::status::message_log::MessageLog;
 use soma_ui::ui_borrow::{UiBorrow, UiBorrowInit};
 use soma_ui::ui_timer::UiTimerTable;
 use soma_ui::window_ui_state::WindowUiState;
+use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::{self, Duration};
@@ -244,7 +249,8 @@ impl ServerFixture {
             hook_monitors: HookMonitorRegistry::default(),
             windows: WindowUiState::new(),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(),
+            // The fixture owns the table shared by its pane handles and their pumps.
+            streams: PaneStreamState::new(Rc::new(Io::default())),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
             panes: PaneUiState::new(),
@@ -790,6 +796,7 @@ pub(crate) struct PaneFixture {
     clients: Vec<ClientKey>,
     transcripts: RefCell<Vec<Vec<u8>>>,
     reply_peer: RefCell<File>,
+    reply_runtime: Runtime,
 }
 
 impl PaneFixture {
@@ -813,23 +820,17 @@ impl PaneFixture {
         let (master, slave) = pty::open_pty(None, None)
             .unwrap()
             .into_parts();
-        let endpoint = NativeEndpoint::create(master, false, true);
-        options
-            .fixture()
-            .borrow()
-            .mux()
-            .with_pane_process_mut(pane, |record| {
-                record
-                    .io_mut()
-                    .install_endpoint(endpoint);
-            });
-        Self {
+        let reply_runtime = runtime_startup::build_current_thread().unwrap();
+        let fixture = Self {
             options,
             pane,
             clients,
             transcripts: RefCell::new(vec![Vec::new(); client_count]),
             reply_peer: RefCell::new(raw_reply_peer(slave)),
-        }
+            reply_runtime,
+        };
+        fixture.install_reply_pty(master);
+        fixture
     }
 
     /// The server fixture that replaces the root fixture's `core()`.
@@ -843,7 +844,32 @@ impl PaneFixture {
         self.pane
     }
 
-    /// Keeps reply observation on the new PTY when a test replaces the pane's endpoint.
+    /// Registers reply streams with the reactor driven by synchronous reply observation.
+    pub(crate) fn install_reply_pty(&self, master: OwnedFd) {
+        let _entered = self
+            .reply_runtime
+            .enter();
+        let mux = self
+            .fixture()
+            .borrow()
+            .mux();
+        let streams = mux.streams();
+        let handle = open_pty(streams, master);
+        let previous = mux
+            .with_pane_process_mut(self.pane, |record| {
+                let previous = record
+                    .io_mut()
+                    .take_pty(streams.gates());
+                record
+                    .io_mut()
+                    .install_pty(handle, streams.gates());
+                previous
+            })
+            .unwrap();
+        drop(previous);
+    }
+
+    /// Keeps reply observation on the new PTY when a test replaces the pane's stream.
     pub(crate) fn replace_reply_peer(&self, slave: OwnedFd) {
         *self
             .reply_peer
@@ -860,32 +886,24 @@ impl PaneFixture {
         );
     }
 
-    /// Drains the bytes the pane parser queued to its real endpoint.
+    /// Drains the bytes the pane parser queued to its real stream.
     pub(crate) fn replies(&self) -> Vec<u8> {
         let server = self
             .fixture()
             .borrow();
-        let mut endpoint = server
-            .mux()
-            .with_pane_process_mut(self.pane, |record| {
+        let mux = server.mux();
+        let pty = mux
+            .with_pane_process(self.pane, |record| {
                 record
-                    .io_mut()
-                    .take_endpoint()
+                    .io()
+                    .pty()
                     .unwrap()
             })
             .unwrap();
         let peer = &mut *self
             .reply_peer
             .borrow_mut();
-        let bytes = drain_endpoint(&mut endpoint, peer);
-        server
-            .mux()
-            .with_pane_process_mut(self.pane, |record| {
-                record
-                    .io_mut()
-                    .install_endpoint(endpoint);
-            });
-        bytes
+        drain_pty(&self.reply_runtime, mux.streams(), pty, peer)
     }
 
     /// Flushes the client's output and returns its cumulative transcript, as in the root fixture.
@@ -1694,31 +1712,56 @@ pub(crate) fn empty_term(state: &TtyState, name: &[u8]) -> Box<TermCaps> {
     term
 }
 
-/// Reads parser replies from the real pane endpoint, leaving its socket pending between drains.
-fn drain_endpoint(endpoint: &mut NativeEndpoint, peer: &mut File) -> Vec<u8> {
-    use std::io::Read;
+/// Opens a real runtime stream in the fixture's pane resource table.
+pub(crate) fn open_pty(streams: &PaneStreamState, descriptor: OwnedFd) -> Handle<Pty> {
+    let stream = PtyStream::new(descriptor).unwrap();
+    streams
+        .io()
+        .open::<Pty>(Box::new(stream))
+}
 
-    use soma_runtime::runtime_startup;
+/// Polls the production pump until every queued reply has reached the stream.
+pub(crate) async fn flush_pty(streams: &PaneStreamState, pty: Ref<Pty>) {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::Poll;
 
-    let length = endpoint.pending_write_bytes();
+    // The fixture and this pump share the same table for the duration of the flush.
+    let mut pumping = pin!(pump::pump(Rc::clone(streams.io()), pty));
+    poll_fn(|cx| {
+        assert!(
+            pumping
+                .as_mut()
+                .poll(cx)
+                .is_pending(),
+            "reply pump stopped before flushing"
+        );
+        if streams
+            .io()
+            .pending_write(pty)
+            == 0
+        {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// Drives the reply reactor separately so synchronous parser tests can flush their non-Send pump in place.
+fn drain_pty(runtime: &Runtime, streams: &PaneStreamState, pty: Ref<Pty>, peer: &mut File) -> Vec<u8> {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Waker};
+
+    let length = streams
+        .io()
+        .pending_write(pty);
     if length == 0 {
         return Vec::new();
     }
-    let descriptor = endpoint
-        .descriptor()
-        .unwrap()
-        .try_clone_to_owned()
-        .unwrap();
-    let mut outgoing = mem::replace(endpoint, NativeEndpoint::create(descriptor, false, true));
     terminal_modes::set_nonblocking(peer.as_fd(), true).unwrap();
-    let runtime = runtime_startup::build_current_thread().unwrap();
-    let mut resources = IoResources::default();
-    let ready = Arc::new(EndpointReadyQueue::default());
-    {
-        let _entered = runtime.enter();
-        outgoing.open(&mut resources, &ready);
-    }
-    // The reactor runs separately; the non-Send endpoint and its leases never leave their owner thread.
     thread::scope(|scope| {
         let (stop, stopped) = oneshot::channel();
         let driver = scope.spawn(move || {
@@ -1728,9 +1771,17 @@ fn drain_endpoint(endpoint: &mut NativeEndpoint, peer: &mut File) -> Vec<u8> {
         });
         let deadline = StdInstant::now() + Duration::from_secs(2);
         let mut bytes = Vec::new();
-        while bytes.len() < length {
+        let mut flushing = pin!(flush_pty(streams, pty));
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut flushed = false;
+        while !flushed || bytes.len() < length {
             assert!(StdInstant::now() < deadline, "pane reply drain timed out");
-            outgoing.service();
+            if !flushed {
+                flushed = flushing
+                    .as_mut()
+                    .poll(&mut cx)
+                    .is_ready();
+            }
             let mut buffer = [0; 4096];
             match peer.read(&mut buffer) {
                 Ok(0) => panic!("pane reply socket closed before draining"),
@@ -1739,7 +1790,6 @@ fn drain_endpoint(endpoint: &mut NativeEndpoint, peer: &mut File) -> Vec<u8> {
                 Err(error) => panic!("pane reply read failed: {error}"),
             }
         }
-        NativeEndpoint::begin_close_set(&mut resources, &mut [&mut outgoing]).unwrap();
         let _ = stop.send(());
         driver
             .join()

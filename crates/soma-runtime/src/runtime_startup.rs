@@ -51,7 +51,12 @@ mod tests {
 
         runtime.block_on(async move {
             timeout(TEST_TIMEOUT, async move {
-                let async_reader = AsyncFd::new(reader)?;
+                #[allow(
+                    unsafe_code,
+                    reason = "Tokio's only non-deprecated AsyncFd constructor is unsafe (I/O safety)"
+                )]
+                // SAFETY: the `UnixStream` owns its descriptor, and the `AsyncFd` owns the stream until it drops.
+                let async_reader = unsafe { AsyncFd::register(reader) }.map_err(io::Error::from)?;
                 sleep(Duration::from_millis(5)).await;
 
                 writer.write_all(b"a")?;

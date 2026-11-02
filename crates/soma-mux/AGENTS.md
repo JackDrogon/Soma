@@ -14,7 +14,7 @@ session、window、pane、winlink 与布局的模型（上游 `session.c`、`win
 | `mux_effects.rs` | 有序效果缓冲 `MuxEffects`：步骤只追加通知与失效，由调用方按记录序执行 |
 | `target_navigator.rs`、`marked_target.rs` | registry 内的目标关系导航；非持有的标记目标快照 |
 | `session/` | `Session` 聚合根、session group、门面 `Sessions`/`SessionGroups` 与 registry 视图 |
-| `window/` | `Window`、`Pane`、`WinLink` 聚合，门面 `Windows`/`Panes`，registry 视图、close set、外观值与 flags |
+| `window/` | `Window`、`Pane`、`WinLink` 聚合，门面 `Windows`/`Panes`，registry 视图、关闭槽位快照、外观值与 flags |
 | `layout/` | 布局树 `LayoutTree`、resize 规则、自定义布局与预设布局 |
 | `options/` | 选项的实时读门面：按 owner 现查父链（pane → window → global） |
 | `spawn/` | spawn 的数据：请求 flags 与 respawn 请求；spawn 行为在 `soma-command` |
@@ -40,6 +40,8 @@ session、window、pane、winlink 与布局的模型（上游 `session.c`、`win
   pane 的定时器次序（resize、滚动条）存在 `Pane` 上，跨 respawn 保留。
 - **规则收事实**：谁在等 pane 退出、编辑器是否未完成由 server 判断，`is_destroy_ready` 只收 `awaits_status` 这一个事实；
   退出码的换算、等待命令的续跑与编辑器文件都不在 mux。
+- **流的关闭**：生命周期 FIFO 保留到生命周期 pass；`PaneCloseSlots` 只捕获选中的 PTY/pipe 槽位，句柄在 registry 借用外
+  按 pane 顺序、PTY 先于 pipe 同步释放，不再推进 endpoint 关闭屏障。生产代码依赖 `soma-resource`/`soma-turn`，不依赖 runtime。
 - **布局树**由所属 window 独占：`LayoutNodeKey` 只对签发它的树有效；布局变化后让 scene 失效。
 - client 不在 `ModelRegistry` 里；需要联合查询时经 client 的借用包同时借两边，mux 不导入 `ClientRegistry`。
 

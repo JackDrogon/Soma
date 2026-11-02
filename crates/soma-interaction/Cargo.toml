@@ -43,6 +43,7 @@ soma-platform.workspace = true
 soma-child.workspace = true
 
 soma-runtime.workspace = true
+soma-resource.workspace = true
 soma-timer.workspace = true
 soma-text.workspace = true
 
@@ -58,6 +59,7 @@ smallvec.workspace = true
 [dev-dependencies]
 soma-pane-io.workspace = true
 
+soma-turn.workspace = true
 soma-tmux-transport.workspace = true
 soma-time.workspace = true
 

@@ -27,7 +27,6 @@ use soma_format::format_start_request::FormatStartRequest;
 use soma_format::jobs::format_job::format_shutdown_jobs;
 use soma_handlers::flow::run_shell::run_shell::cmd_run_shell_handle_deadline;
 use soma_handlers::jobs;
-use soma_handlers::pane::pipe::pipe::pipe_pane_endpoint_event;
 use soma_id::model_key::{ClientFileKey, ClientKey};
 use soma_interaction::key_dispatch::{server_client_click_deadline, server_client_handle_key};
 use soma_interaction::mode::copy::mode::window_copy_handle_deadline;
@@ -61,8 +60,8 @@ use soma_server::server_io::ServerIo;
 use soma_server::server_timer::{ServerDue, ServerTimer, ServerTimerOwner};
 use soma_server::terminal_viewport::screen_write_handle_offset_due;
 use soma_server::{
-    alerts, client_lifecycle, client_loop, client_terminal, monitor_reports, mux_effects, pane_endpoint,
-    session_lifecycle, session_lock, window_lifecycle,
+    alerts, client_lifecycle, client_loop, client_terminal, monitor_reports, mux_effects, session_lifecycle,
+    session_lock, window_lifecycle,
 };
 use soma_tmux_transport::accepted_input::{
     AcceptedInput, AcceptedInputReceiver, AcceptedInputSender, accepted_input_channel,
@@ -74,6 +73,7 @@ use soma_tty::driver::tty_transport::{
     TtyDriverEvent, TtyEventReceiver, TtyEventSender, TtyTerminalCause, tty_event_channel,
 };
 use soma_tty::tty_timer::{TtyDue, TtyTimer};
+use soma_turn::scheduler::{Phase, Scheduler};
 use soma_ui::mode::clock::clock_mode::window_clock_handle_deadline;
 use soma_ui::status;
 use soma_ui::status::status_line::status_handle_deadline;
@@ -88,6 +88,7 @@ use crate::connection;
 use crate::core::CoreState;
 use crate::core_owner::CoreOwner;
 use crate::endpoint_owner::EndpointOwner;
+use crate::phases::PHASE_COUNT;
 use crate::resource_census::visit_owned_endpoints;
 use crate::role::client::client_role::client_dispatch;
 use crate::role::server::server_handle_tidy_due;
@@ -138,7 +139,7 @@ fn build_role_runtime(builder: impl FnOnce() -> io::Result<Runtime>) -> io::Resu
 }
 
 /// Driver-owned transport roots, local task supervision, event routes and pending handoffs for one role.
-/// Fused endpoints remain with model owners; their queues store only readiness identities.
+/// Fused control endpoints remain with model owners; their queues store only readiness identities.
 /// Field drop order releases peers, resources, channels and tasks before the final root owner;
 /// dropping this value is not a substitute for the driver's explicit async shutdown.
 pub(crate) struct IoState {
@@ -161,8 +162,7 @@ pub(crate) struct IoState {
     file_event_sender: FileEventSender,
     file_event_receiver: FileEventReceiver,
     pending_file_event: Option<FileDriverEvent>,
-    // WP7 owners (pane PTY, pipe-pane, control) have no task: the core does
-    // their I/O itself, for the endpoints whose readiness queued them here.
+    // Control endpoints still run fused I/O here; pane streams now run in the phase scheduler.
     endpoint_ready: Arc<EndpointReadyQueue>,
     // IPC peer sockets are fused the same way; their service runs dispatch
     // callbacks that need the whole driver, so they queue separately.
@@ -578,7 +578,8 @@ impl IoState {
 ///
 /// Waiting collects progress without retaining domain borrows; the role then chooses the order
 /// of synchronous, quota-limited dispatch turns and maintenance. Endpoint and peer readiness
-/// queues carry identities for fused core-side I/O, not tasks or byte messages. Other transports
+/// queues carry identities for fused core-side I/O, not tasks or byte messages. Pane stream tasks
+/// run in their home phase through the scheduler. Other transports
 /// report through channels and a local `JoinSet`. Signals are dropped before the I/O state,
 /// whose root owner outlives its resources; orderly async shutdown is an explicit role operation.
 pub(crate) struct RoleDriver {
@@ -587,6 +588,8 @@ pub(crate) struct RoleDriver {
     // The role's one timer wait: the timer tables are plain data, and this sleep is retargeted to their earliest
     // due time before each wait (plans/crate-decoupling.md §5).
     timer: Pin<Box<Sleep>>,
+    // Task futures are released before the I/O state's final role-root owner.
+    scheduler: Scheduler,
     io: IoState,
 }
 
@@ -599,9 +602,13 @@ impl RoleDriver {
         // Startup arms timers (the hourly tidy) before the first turn, relative to when the role started.
         core.turn_time()
             .sample(now.into_std());
+        let signals = SignalReceivers::install(&process::ROLE_SIGNALS)?;
+        let scheduler = Scheduler::new(PHASE_COUNT);
+        core.install_spawner(scheduler.spawner());
         Ok(Self {
-            signals: SignalReceivers::install(&process::ROLE_SIGNALS)?,
+            signals,
             timer: Box::pin(time::sleep_until(now)),
+            scheduler,
             io: IoState::new(core),
         })
     }
@@ -623,6 +630,7 @@ impl RoleDriver {
             io,
             signals,
             timer,
+            scheduler,
         } = self;
         if io.core_turn_requested
             || io
@@ -684,6 +692,7 @@ impl RoleDriver {
             let peer = io
                 .peer_ready
                 .poll_ready(context);
+            let runnable = scheduler.poll_runnable(context);
             let any_ready = deadline.is_ready()
                 || pending_work.is_ready()
                 || signal.is_ready()
@@ -694,7 +703,8 @@ impl RoleDriver {
                 || job.is_ready()
                 || file.is_ready()
                 || endpoint.is_ready()
-                || peer.is_ready();
+                || peer.is_ready()
+                || runnable.is_ready();
 
             for result in [signal, task, data, accepted, tty, job, file] {
                 if let Poll::Ready(Err(error)) = result {
@@ -904,6 +914,19 @@ impl RoleDriver {
         self.dispatch_endpoint_turn(Self::service_endpoint);
     }
 
+    /// Runs this turn's runnable tasks of `phase`, at most `DATA_DISPATCH_QUANTUM` of them.
+    pub(crate) fn drain_phase(&mut self, phase: Phase) -> usize {
+        self.scheduler
+            .drain(phase, DATA_DISPATCH_QUANTUM)
+    }
+
+    /// The role root, for passes that start tasks.
+    pub(crate) fn root(&self) -> Arc<CoreState> {
+        self.io
+            .core
+            .shared_state()
+    }
+
     /// Services one readiness identity, then delivers its events outside the owner walk's borrows.
     /// A retired identity is ignored; callbacks may re-enter model storage.
     fn service_endpoint(state: &mut IoState, source: ResourceEpoch) {
@@ -925,12 +948,6 @@ impl RoleDriver {
             .flatten()
         {
             match owner {
-                EndpointOwner::Pane(pane) => {
-                    pane_endpoint::window_pane_endpoint_event(core.server_borrow(), pane, source, &event);
-                }
-                EndpointOwner::Pipe(pane) => {
-                    pipe_pane_endpoint_event(core.command_borrow(), pane, source, &event);
-                }
                 EndpointOwner::Control(client) => {
                     Self::dispatch_control_endpoint(state, client, source, &event);
                 }
@@ -1621,6 +1638,8 @@ impl RoleDriver {
             .drain_outbox();
         self.wait_for_progress()
             .await?;
+        self.scheduler
+            .begin_turn();
         // Timers armed during this turn are due relative to the instant the role woke; domains never read the clock.
         self.io
             .core
@@ -2520,8 +2539,10 @@ mod tests {
         use soma_events::payload::notification::Notification;
         use soma_handlers::table;
         use soma_mux::deferred_free::DeferredFree;
+        use soma_resource::kind::Pty;
         use soma_runtime::io_resources::io_resources::UnregisteredResource;
         use soma_runtime::runtime_startup;
+        use soma_runtime::stream::pty_stream::PtyStream;
         use soma_server::event_dispatch::SinkExecutor;
         use soma_server::server_borrow::ServerBorrow;
         use soma_server::{client_lifecycle, client_loop, event_dispatch};
@@ -2556,11 +2577,12 @@ mod tests {
                     let record = processes
                         .get(pane)
                         .unwrap();
-                    let descriptor = record
+                    record
                         .io()
-                        .descriptor()
+                        .with_pty_fd(|descriptor| {
+                            assert_eq!(rustix_io::read(descriptor, &mut [0]).unwrap(), 0);
+                        })
                         .unwrap();
-                    assert_eq!(rustix_io::read(descriptor, &mut [0]).unwrap(), 0);
                 });
             server_client_lost(server, key);
             record_trace(server, b"closed");
@@ -2587,11 +2609,19 @@ mod tests {
             .unwrap();
         // Store the peer in a real pane so the synchronous recipient can witness its EOF.
         let witness = test_fixtures::pane(&core, Size::default());
+        let pty = core
+            .io()
+            .open::<Pty>(Box::new(PtyStream::new(terminal_peer.into()).unwrap()));
+        let mux = core.mux_borrow();
         core.mux_borrow()
             .with_pane_process_mut(witness, |record| {
                 record
                     .io_mut()
-                    .install_endpoint(NativeEndpoint::create(terminal_peer.into(), false, false));
+                    .install_pty(
+                        pty,
+                        mux.streams()
+                            .gates(),
+                    );
             });
         let (source, progress) = {
             let mut io = driver.io_context();
@@ -5309,6 +5339,7 @@ mod tests {
             &[
                 ".drain_outbox()",
                 ".wait_for_progress()",
+                ".begin_turn()",
                 ".dispatch_signal_turn(",
                 ".dispatch_peer_turn(",
                 ".retire_peers()",
@@ -5337,6 +5368,8 @@ mod tests {
                 ".dispatch_job_requests(",
                 ".dispatch_jobs();",
                 ".dispatch_endpoints()",
+                ".drain_phase(ENDPOINT)",
+                "pane_session::start_pane_streams(",
                 "pane_lifecycle::dispatch_lifecycle(",
                 ".dispatch_format_starts(",
                 ".dispatch_file_work(",
@@ -5344,6 +5377,7 @@ mod tests {
                 ".dispatch_client_deadlines()",
                 "drain_command_queues(core, driver)",
                 "server_client_loop(core.server_borrow(), &mut driver.io_context())",
+                "pane_session::start_pane_streams(",
                 "pane_lifecycle::dispatch_lifecycle(",
                 "control_lifecycle_dispatch(",
                 ".dispatch();",
@@ -5354,76 +5388,14 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_walk_keeps_per_pane_slots_then_shared_control_and_stops_early() {
-        use soma_cell::geometry::Size;
-        use soma_client::client_flags::ClientFlags;
-        use soma_client::client_messages::ClientIdentify;
-        use soma_runtime::witness::descriptor::Descriptor;
-
-        use crate::core::test_support;
-        use crate::test_fixtures as app_test_support;
-        use crate::test_fixtures::clients::register_test_client_with_flags;
-
-        let state = IoState::new(test_support::test_core());
-        let core = &state.core;
-        let size = Size {
-            width: 80,
-            height: 24,
-        };
-        let panes = [app_test_support::pane(core, size), app_test_support::pane(core, size)];
-        let mut peers = Vec::new();
-        core.mux_borrow()
-            .with_registry_and_pane_process_mut(|_, processes| {
-                for key in panes {
-                    let io = processes
-                        .streams_mut()
-                        .get_mut(key)
-                        .unwrap();
-                    let (pty, peer) = StdUnixStream::pair().unwrap();
-                    peers.push(peer);
-                    io.install_endpoint(NativeEndpoint::create(pty.into(), false, false));
-                    let (pipe, peer) = StdUnixStream::pair().unwrap();
-                    peers.push(peer);
-                    io.start_pipe(NativeEndpoint::create(pipe.into(), false, false));
-                }
-            });
-        let client = register_test_client_with_flags(
-            core,
-            b"shared-control-walk",
-            ClientFlags::CONTROL | ClientFlags::CONTROL_CONTROL,
-        );
-        let (stdin, peer) = StdUnixStream::pair().unwrap();
-        peers.push(peer);
-        ClientIdentify::new(core.client_borrow(), client).stdin(Some(Descriptor::owned(stdin.into())));
-        ControlClients::new(core.control_borrow())
-            .context(client)
-            .start();
-        let expected = [
-            EndpointOwner::Pane(panes[0]),
-            EndpointOwner::Pipe(panes[0]),
-            EndpointOwner::Pane(panes[1]),
-            EndpointOwner::Pipe(panes[1]),
-            EndpointOwner::Control(client),
-        ];
-        let mut trace = Vec::new();
-        visit_owned_endpoints(core, |owner, _| {
-            trace.push(owner);
-            false
-        });
-        assert_eq!(trace, expected, "shared -CC endpoint must be visited once");
-        for stop in 0..expected.len() {
-            trace.clear();
-            visit_owned_endpoints(core, |owner, _| {
-                trace.push(owner);
-                owner == expected[stop]
-            });
-            assert_eq!(trace, expected[..=stop]);
-        }
-    }
-
-    #[test]
     fn peer_quota_leaves_backlog_while_endpoint_work_still_runs() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use soma_turn::scope::Scope;
+
         use crate::core::test_support;
+        use crate::phases::ENDPOINT;
         run_role(|| async {
             let mut driver = RoleDriver::start(test_support::test_core()).unwrap();
             let mut endpoints = Vec::new();
@@ -5466,9 +5438,21 @@ mod tests {
             );
             assert_eq!(trace, sources[..PEER_DISPATCH_QUANTUM]);
             assert_eq!(queue.len(), sources.len(), "requeued peers belong to the next turn");
-            let mut endpoint_trace = Vec::new();
-            assert!(driver.dispatch_endpoint_turn(|_, source| endpoint_trace.push(source)) > 0);
-            assert_eq!(endpoint_trace[0], sources[0], "peer backlog starved endpoint work");
+            let mut scope = Scope::default();
+            // The test and its phase task share the observation counter only.
+            let ran = Rc::new(Cell::new(0));
+            let task_ran = Rc::clone(&ran);
+            driver
+                .root()
+                .spawner()
+                .spawn(&mut scope, "endpoint-work", ENDPOINT, false, async move {
+                    task_ran.set(task_ran.get() + 1);
+                });
+            driver
+                .scheduler
+                .begin_turn();
+            assert_eq!(driver.drain_phase(ENDPOINT), 1);
+            assert_eq!(ran.get(), 1, "peer backlog starved endpoint work");
             trace.clear();
             assert_eq!(driver.dispatch_peer_turn(|_, source| trace.push(source)), PEER_DISPATCH_QUANTUM);
             let expected: Vec<_> = sources[PEER_DISPATCH_QUANTUM..]
@@ -5496,8 +5480,14 @@ mod tests {
     }
 
     #[test]
-    fn peer_and_endpoint_cutoffs_defer_requeues_and_ignore_stale_owners() {
+    fn peer_cutoff_and_phase_pumps_defer_requeues() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use soma_turn::scope::Scope;
+
         use crate::core::test_support;
+        use crate::phases::ENDPOINT;
         run_role(|| async {
             let mut driver = RoleDriver::start(test_support::test_core()).unwrap();
             let (stream, _peer) = StdUnixStream::pair().unwrap();
@@ -5515,11 +5505,6 @@ mod tests {
                     .io
                     .peer_ready,
             );
-            let endpoint_queue = Arc::clone(
-                &driver
-                    .io
-                    .endpoint_ready,
-            );
             peer_queue
                 .waker(source)
                 .wake_by_ref();
@@ -5534,20 +5519,41 @@ mod tests {
                 }),
                 1
             );
-            assert_eq!(
-                driver.dispatch_endpoint_turn(|_, ready| {
-                    assert_eq!(ready, source);
-                    trace.push("endpoint");
-                    endpoint_queue
-                        .waker(source)
-                        .wake_by_ref();
-                }),
-                1
-            );
-            assert_eq!(trace, ["peer", "endpoint"]);
+            let mut scope = Scope::default();
+            // The task and assertion share a count, not a mutable scheduler reference.
+            let polls = Rc::new(Cell::new(0));
+            let task_polls = Rc::clone(&polls);
+            driver
+                .root()
+                .spawner()
+                .spawn(
+                    &mut scope,
+                    "self-waking-pump",
+                    ENDPOINT,
+                    true,
+                    poll_fn(move |context| {
+                        task_polls.set(task_polls.get() + 1);
+                        context
+                            .waker()
+                            .wake_by_ref();
+                        Poll::Pending
+                    }),
+                );
+            driver
+                .scheduler
+                .begin_turn();
+            assert_eq!(driver.drain_phase(ENDPOINT), 1);
+            assert_eq!(driver.drain_phase(ENDPOINT), 0, "pump ran twice in one turn");
+            assert_eq!(polls.get(), 1);
+            assert_eq!(trace, ["peer"]);
             assert_eq!(peer_queue.len(), 1);
-            assert_eq!(endpoint_queue.len(), 1);
             assert_eq!(driver.dispatch_peer_turn(|_, _| trace.push("next peer")), 1);
+            driver
+                .scheduler
+                .begin_turn();
+            assert_eq!(driver.drain_phase(ENDPOINT), 1);
+            assert_eq!(polls.get(), 2, "deferred pump did not run next turn");
+            scope.close();
             NativeEndpoint::begin_close_set(
                 driver
                     .io_context()
@@ -5556,10 +5562,51 @@ mod tests {
                 &mut [endpoint.as_mut()],
             )
             .unwrap();
-            // The closed, ownerless identity still consumes its cutoff slot without routing a callback.
-            driver.dispatch_endpoints();
-            assert_eq!(endpoint_queue.len(), 0);
-            assert_eq!(endpoint.pending_write_bytes(), 0);
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    }
+
+    /// Runnable backlog is bounded by the same data quantum as the former endpoint route.
+    #[test]
+    fn phase_quota_preserves_fifo_backlog() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use soma_turn::scope::Scope;
+
+        use crate::core::test_support;
+        use crate::phases::ENDPOINT;
+
+        run_role(|| async {
+            let mut driver = RoleDriver::start(test_support::test_core()).unwrap();
+            let root = driver.root();
+            let mut scope = Scope::default();
+            // The test and tasks share only the ordered results.
+            let trace = Rc::new(RefCell::new(Vec::new()));
+            for index in 0..DATA_DISPATCH_QUANTUM + 2 {
+                let task_trace = Rc::clone(&trace);
+                root.spawner()
+                    .spawn(&mut scope, "quota-work", ENDPOINT, false, async move {
+                        task_trace
+                            .borrow_mut()
+                            .push(index);
+                    });
+            }
+            driver
+                .scheduler
+                .begin_turn();
+            assert_eq!(driver.drain_phase(ENDPOINT), DATA_DISPATCH_QUANTUM);
+            assert_eq!(*trace.borrow(), (0..DATA_DISPATCH_QUANTUM).collect::<Vec<_>>());
+            driver
+                .scheduler
+                .begin_turn();
+            assert_eq!(driver.drain_phase(ENDPOINT), 2);
+            assert_eq!(*trace.borrow(), (0..DATA_DISPATCH_QUANTUM + 2).collect::<Vec<_>>());
+            assert_eq!(driver.drain_phase(ENDPOINT), 0);
             driver
                 .shutdown()
                 .await
@@ -5819,16 +5866,23 @@ mod tests {
         })?
     }
 
-    /// A signal backlog and a live native endpoint must both finish inside a
+    /// A signal backlog and a live resource pump must both finish inside a
     /// bounded number of driver turns, and neither route may lose a fact.
     ///
     /// Each round hands the driver one more SIGUSR2 than a single dispatch
     /// turn may take, so the endpoint route always has to advance with signals
-    /// still queued behind it. The endpoint is a real descriptor the driver
-    /// reads itself once its readiness queues it: ingress here is native data
-    /// progress, not a test-only activation.
+    /// still queued behind it. The pump reads a real descriptor in its home
+    /// phase: ingress here is native data progress, not a test-only activation.
     async fn prove_signal_and_endpoint_fairness(driver: &mut RoleDriver) -> io::Result<()> {
-        use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+        use std::rc::Rc;
+
+        use soma_resource::io::Read as StreamRead;
+        use soma_resource::kind::Fd;
+        use soma_resource::pump;
+        use soma_runtime::stream::fd_stream::FdStream;
+        use soma_turn::scope::Scope;
+
+        use crate::phases::ENDPOINT;
 
         const ROUNDS: usize = 3;
         const TURN_LIMIT: usize = 16;
@@ -5840,38 +5894,47 @@ mod tests {
             .resources()
             .tracked_task_count();
         let (endpoint_stream, mut peer) = StdUnixStream::pair()?;
-        let mut endpoint = Box::new(NativeEndpoint::create(OwnedFd::from(endpoint_stream), true, true));
-        let mut io = driver.io_context();
-        let (resources, ready) = io
-            .io()
-            .resources_and_endpoint_ready();
-        endpoint.open(resources, ready);
-        // Opening queues the endpoint once so that its first service arms the
-        // readiness waker. With nothing to read yet, that service reads nothing.
+        let root = driver.root();
+        let io = root.io();
+        let handle = io.open::<Fd>(Box::new(FdStream::new(endpoint_stream.into())?));
+        let stream = handle.reference();
+        let mut scope = Scope::default();
+        root.spawner()
+            .spawn(&mut scope, "fairness-pump", ENDPOINT, true, pump::pump(Rc::clone(io), stream));
+        // The reader shares only the resource table, never the role root or driver.
+        let reader_io = Rc::clone(io);
+        root.spawner()
+            .spawn(&mut scope, "fairness-reader", ENDPOINT, false, async move {
+                while let Ok(StreamRead::Data(_)) = reader_io
+                    .read(stream)
+                    .await
+                {}
+            });
+        // Admission wakes the driver; the first phase drain registers a read intent.
         timeout(Duration::from_millis(250), driver.wait_for_progress())
             .await
-            .expect("an opened endpoint did not queue itself")?;
-        driver.dispatch_endpoint_turn(|_, source| {
-            if endpoint.is_source(source) {
-                let _ = endpoint.service();
-            }
-        });
-        assert!(
-            endpoint
-                .ingress()
-                .is_empty()
-        );
+            .expect("the pump and reader were not queued")?;
+        driver
+            .scheduler
+            .begin_turn();
+        driver.drain_phase(ENDPOINT);
+        assert_eq!(io.start(stream), io.end(stream));
 
         let mut delivered = 0;
         let mut dispatched = 0;
         let mut written = Vec::new();
         for _ in 0..ROUNDS {
+            // The reader's last wish defers the pump to the next turn. Run it now so it arms reactor
+            // readiness while idle; a still-deferred pump would end the next wait before the reactor
+            // observed the write, and the first fairness turn would find no readable data.
+            driver
+                .scheduler
+                .begin_turn();
+            driver.drain_phase(ENDPOINT);
             peer.write_all(CHUNK)?;
             written.extend_from_slice(CHUNK);
-            // Park until the reactor has reported the chunk and the endpoint
-            // is queued, so the backlog below queues in front of data that is
-            // already ready. Without this the round could not tell a starved
-            // route apart from one that simply had nothing to dispatch yet.
+            // A deferred read pump or reactor readiness must request the next turn before
+            // the signal backlog is introduced, so the first drain has real data to service.
             timeout(Duration::from_millis(250), driver.wait_for_progress())
                 .await
                 .expect("the endpoint's readiness never queued it")?;
@@ -5883,24 +5946,23 @@ mod tests {
                 timeout(Duration::from_millis(250), driver.wait_for_progress())
                     .await
                     .expect("fairness round stopped making progress")?;
+                driver
+                    .scheduler
+                    .begin_turn();
 
                 let signals = driver.dispatch_signal_turn(|_io, signum| {
                     assert_eq!(signum, Signal::USR2.as_raw(), "fairness round dispatched a foreign signal");
                 })?;
                 dispatched += signals;
 
-                let before = endpoint
-                    .ingress()
-                    .len();
-                driver.dispatch_endpoint_turn(|_, source| {
-                    if endpoint.is_source(source) {
-                        let _ = endpoint.service();
-                    }
-                });
+                let before = io
+                    .start(stream)
+                    .distance(io.end(stream));
+                driver.drain_phase(ENDPOINT);
                 driver.dispatch_io_turn()?;
-                let ingress = endpoint
-                    .ingress()
-                    .len();
+                let ingress = io
+                    .start(stream)
+                    .distance(io.end(stream));
 
                 if turn == 1 {
                     assert_eq!(
@@ -5916,33 +5978,18 @@ mod tests {
                 }
             }
             assert!(round_settled, "endpoint ingress and signal backlog did not both settle in bounded turns");
-            assert_eq!(
-                endpoint.ingress(),
-                written.as_slice(),
-                "the endpoint route reordered or duplicated native data"
-            );
+            io.with_unread(stream, io.start(stream), |bytes| {
+                assert_eq!(bytes, written.as_slice(), "the phase reordered or duplicated native data");
+            });
         }
 
         assert_eq!(dispatched, delivered, "signal facts were lost while the endpoint route ran");
         assert_eq!(driver.dispatch_signal_turn(|_, signum| panic!("extra signal {signum}"))?, 0);
 
-        // The native owner really retires: with no task to join the close set
-        // completes at once, its root is gone, no task was ever tracked, and
-        // the peer sees EOF rather than a parked descriptor.
-        NativeEndpoint::begin_close_set(
-            driver
-                .io_context()
-                .io()
-                .resources_mut(),
-            &mut [endpoint.as_mut()],
-        )
-        .expect("failed to close native endpoint");
-        assert!(
-            endpoint
-                .source()
-                .is_none(),
-            "closed endpoint kept a native source"
-        );
+        // Handle drop closes the descriptor synchronously; scope cancellation retires the tasks.
+        drop(handle);
+        scope.close();
+        assert!(!io.is_open(stream), "closed stream kept its resource entry");
         let mut context = driver.io_context();
         assert_eq!(
             context
@@ -5954,7 +6001,6 @@ mod tests {
         );
         let mut byte = [0; 1];
         assert_eq!(peer.read(&mut byte)?, 0, "endpoint close left the peer descriptor open");
-        drop(endpoint);
         Ok(())
     }
 
@@ -6916,8 +6962,12 @@ mod tests {
         /// C tty-keys.c:1387–1394: request callbacks precede the live query re-check, buffer add and cancellation.
         #[test]
         fn clipboard_request_notification_can_change_whether_the_query_is_completed() {
+            use std::future::{Future, poll_fn};
             use std::io::Read;
             use std::os::unix::net::UnixStream;
+            use std::pin::pin;
+            use std::rc::Rc;
+            use std::task::Poll;
             use std::time::Duration;
 
             use soma_emulator::input::parser::input_parser::InputOwner;
@@ -6925,19 +6975,20 @@ mod tests {
             use soma_events::event_registry::SinkKind;
             use soma_events::events::Events;
             use soma_events::payload::notification::Notification;
-            use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+            use soma_resource::kind::Pty;
+            use soma_resource::pump;
             use soma_runtime::runtime_startup;
+            use soma_runtime::stream::pty_stream::PtyStream;
             use soma_server::event_dispatch::SinkExecutor;
             use soma_server::option_changes::OptionChanges;
             use soma_server::server_borrow::ServerBorrow;
             use soma_server::{client_terminal, event_dispatch, pane_input};
             use soma_tty::client_tty::tty::TtyFlags;
             use soma_tty::tty_timer::TtyTimer;
-            use tokio::{task, time};
+            use tokio::time;
 
-            use crate::core::test_support;
+            use crate::driver::RoleDriver;
             use crate::driver::tests::{record_trace, trace};
-            use crate::driver::{IoState, RoleDriver};
             use crate::test_fixtures::client_tty::Fixture;
 
             fn observe(server: ServerBorrow<'_>, _: &Notification) {
@@ -7062,17 +7113,18 @@ mod tests {
                 reply_peer
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
-                let mut io = IoState::new(test_support::test_core());
+                let handle = core
+                    .io()
+                    .open::<Pty>(Box::new(PtyStream::new(endpoint.into()).unwrap()));
+                let pty = handle.reference();
                 mux.with_pane_process_mut(pane, |record| {
-                    let mut endpoint = NativeEndpoint::create(endpoint.into(), false, true);
-                    let mut context = io.context();
-                    let (resources, ready) = context
-                        .io()
-                        .resources_and_endpoint_ready();
-                    endpoint.open(resources, ready);
                     record
                         .io_mut()
-                        .install_endpoint(endpoint);
+                        .install_pty(
+                            handle,
+                            mux.streams()
+                                .gates(),
+                        );
                 });
                 pane_input::parse_buffer(core.server_borrow(), pane, b"\x1b]52;c;?\x07");
                 // A pane request and the user's paste-buffer query have independent lifetimes.
@@ -7113,24 +7165,24 @@ mod tests {
                     calls
                 );
                 runtime.block_on(async {
-                    time::timeout(Duration::from_secs(2), async {
-                        loop {
-                            let pending = mux
-                                .with_pane_process_mut(pane, |record| {
-                                    let endpoint = record
-                                        .io_mut()
-                                        .endpoint_mut()
-                                        .unwrap();
-                                    let _ = endpoint.service();
-                                    endpoint.pending_write_bytes()
-                                })
-                                .unwrap();
-                            if pending == 0 {
-                                break;
+                    let mut pump = pin!(pump::pump(Rc::clone(core.io()), pty));
+                    time::timeout(
+                        Duration::from_secs(2),
+                        poll_fn(|context| {
+                            let _ = pump
+                                .as_mut()
+                                .poll(context);
+                            if core
+                                .io()
+                                .pending_write(pty)
+                                == 0
+                            {
+                                Poll::Ready(())
+                            } else {
+                                Poll::Pending
                             }
-                            task::yield_now().await;
-                        }
-                    })
+                        }),
+                    )
                     .await
                     .expect("pane reply did not flush");
                 });

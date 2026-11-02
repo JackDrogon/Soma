@@ -16,20 +16,16 @@ use soma_id::model_key::PaneKey;
 use soma_id::queue_item::QueueFlow;
 use soma_mux::window::pipe_command_request::PipeCommandRequest;
 use soma_platform::defaults::PATH_BSHELL;
-use soma_runtime::io_context::IoContext;
-use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+use soma_resource::kind::Fd;
+use soma_runtime::stream::fd_stream::FdStream;
 #[cfg(feature = "usdt-probes")]
 use soma_runtime::trace;
 use soma_server::server_io::ServerIo;
 
-/// Commits a request after any previous endpoint is closed: validates the pane, prepares fork/exec,
-/// restores the parent signal mask, and installs the new native endpoint. Reports missing targets,
+/// Commits a request after any previous stream is closed: validates the pane, prepares fork/exec,
+/// restores the parent signal mask, and installs the new pipe handle. Reports missing targets,
 /// socketpair or fork failures to the retained queue item; close-only requests need no process.
-pub(super) fn run_pipe_pane_request(
-    command: CommandBorrow<'_>,
-    request: &PipeCommandRequest,
-    io: &mut IoContext<'_>,
-) -> CmdResult {
+pub(super) fn run_pipe_pane_request(command: CommandBorrow<'_>, request: &PipeCommandRequest) -> CmdResult {
     // Step 1: validate the retained target before close-only completion or allocating pipe resources.
     let mux = command.mux();
     let exists = mux.with_registry(|registry| {
@@ -47,7 +43,7 @@ pub(super) fn run_pipe_pane_request(
     let Some(pipe_command) = request.command() else {
         return Ok(QueueFlow::Normal);
     };
-    // Step 2: fork with owned exec inputs and restore the parent's mask before publishing its endpoint.
+    // Step 2: fork with owned exec inputs and restore the parent's mask before publishing its stream.
     let descriptor = {
         let (parent, child) = open_pipe_socket(command, request)?;
         let prepared_argv = PreparedArgv::from_words(&[b"sh", b"-c", pipe_command]);
@@ -72,20 +68,23 @@ pub(super) fn run_pipe_pane_request(
         drop(child);
         parent
     };
-    // Step 3: install the parent endpoint only after fork bookkeeping and child-FD release.
+    // Step 3: install the parent stream only after fork bookkeeping and child-FD release.
     // `-O` writes pane output to the pipe; `-I` reads the pipe into the pane.
+    let stream = match FdStream::new(descriptor) {
+        Ok(stream) => stream,
+        Err(error) => {
+            soma_log::log_debug!("pipe-pane stream open failed: {}", error);
+            return Ok(QueueFlow::Normal);
+        }
+    };
+    let handle = mux
+        .streams()
+        .io()
+        .open::<Fd>(Box::new(stream));
     mux.with_pane_process_mut(request.pane(), |record| {
-        let io_state = record.io_mut();
-        io_state.start_pipe(NativeEndpoint::create(
-            descriptor,
-            request.pipe_from_stdout(),
-            request.pipe_to_stdin(),
-        ));
-        let (resources, ready) = io.resources_and_endpoint_ready();
-        io_state
-            .pipe_endpoint_mut()
-            .expect("new pipe endpoint must be owner-visible")
-            .open(resources, ready);
+        record
+            .io_mut()
+            .start_pipe(handle, request.pipe_from_stdout(), request.pipe_to_stdin());
     })
     .expect("pipe pane process disappeared");
     Ok(QueueFlow::Normal)
@@ -191,7 +190,7 @@ pub(crate) fn commit_pipe_pane_request(
 ) -> bool {
     let item = request.item();
     let retval = if pane == request.pane() {
-        run_pipe_pane_request(command, &request, io.io())
+        run_pipe_pane_request(command, &request)
     } else {
         let error = Error::from(ProcessError::PipePaneTargetGone);
         CommandQueues::new(command)
@@ -229,25 +228,12 @@ pub(crate) fn cancel_pipe_pane_request(
     complete_pipe_pane_request(command, request, Err(error), io)
 }
 
-/// Reports endpoint-close failure and completes the deferred item as failed; returns whether completion ran.
-pub(crate) fn fail_pipe_pane_close(
-    command: CommandBorrow<'_>,
-    request: PipeCommandRequest,
-    io: &mut ServerIo<'_>,
-) -> bool {
-    let error = Error::from(ProcessError::PipePaneEndpointClose);
-    CommandQueues::new(command)
-        .item(request.item())
-        .report(&error);
-    complete_pipe_pane_request(command, request, Err(error), io)
-}
 #[cfg(test)]
 pub(crate) mod tests {
-    use soma_runtime::native_endpoint::native_endpoint::EndpointEvent;
     use soma_test_harness::local_runtime;
 
     use super::*;
-    use crate::pane::pipe::pipe::pipe_pane_endpoint_event;
+    use crate::pane::pipe::pipe;
 
     pub(crate) mod replacement_order {
         use std::cell::RefCell;
@@ -289,20 +275,10 @@ pub(crate) mod tests {
                 .with_pane_process(pane, |record| {
                     let io = record.io();
                     assert!(
-                        io.pipe_endpoint()
+                        io.pipe()
                             .is_none()
                     );
-                    let pty = io
-                        .endpoint()
-                        .unwrap();
-                    assert!(
-                        pty.descriptor()
-                            .is_some()
-                    );
-                    assert!(
-                        pty.source()
-                            .is_some()
-                    );
+                    assert!(io.has_live_pty());
                 });
             let io = context.io();
             assert!(
@@ -424,7 +400,7 @@ pub(crate) mod tests {
                                 .get(pane.model_key())
                                 .unwrap()
                                 .io()
-                                .pipe_endpoint()
+                                .pipe()
                                 .is_none()
                         );
                         assert_eq!(process.pipe_pid(), None);
@@ -488,21 +464,8 @@ pub(crate) mod tests {
                 pipe_peer
                     .set_nonblocking(true)
                     .unwrap();
-                mux.with_pane_process_mut(pane, |record| {
-                    let pane = record.io_mut();
-                    pane.install_endpoint(NativeEndpoint::create(pty.into(), true, true));
-                    pane.start_pipe(NativeEndpoint::create(pipe.into(), true, true));
-                    let mut io = driver.io_context();
-                    let (resources, ready) = io
-                        .io()
-                        .resources_and_endpoint_ready();
-                    pane.endpoint_mut()
-                        .unwrap()
-                        .open(resources, ready);
-                    pane.pipe_endpoint_mut()
-                        .unwrap()
-                        .open(resources, ready);
-                });
+                test_fixtures::install_pty(mux, pane, pty.into());
+                test_fixtures::install_pipe(mux, pane, pipe.into(), true, true);
                 let log = Rc::new(QueueState::default());
                 log.set_current(ResolvedTarget {
                     pane: Some(pane),
@@ -530,18 +493,8 @@ pub(crate) mod tests {
                 assert!(queue_trace(&log).is_empty(), "queue continued before pipe retirement");
                 mux.with_pane_process(pane, |record| {
                     let pane = record.io();
-                    assert!(
-                        pane.pipe_endpoint()
-                            .unwrap()
-                            .descriptor()
-                            .is_some()
-                    );
-                    assert!(
-                        pane.endpoint()
-                            .unwrap()
-                            .descriptor()
-                            .is_some()
-                    );
+                    assert!(pane.has_live_pipe());
+                    assert!(pane.has_live_pty());
                 });
                 record_trace(&log, "close queued(pipe and PTY still open)");
                 pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
@@ -635,21 +588,8 @@ pub(crate) mod tests {
                 pipe_peer
                     .set_nonblocking(true)
                     .unwrap();
-                mux.with_pane_process_mut(pane, |record| {
-                    let pane = record.io_mut();
-                    pane.install_endpoint(NativeEndpoint::create(pty.into(), true, true));
-                    pane.start_pipe(NativeEndpoint::create(pipe.into(), true, true));
-                    let mut io = driver.io_context();
-                    let (resources, ready) = io
-                        .io()
-                        .resources_and_endpoint_ready();
-                    pane.endpoint_mut()
-                        .unwrap()
-                        .open(resources, ready);
-                    pane.pipe_endpoint_mut()
-                        .unwrap()
-                        .open(resources, ready);
-                });
+                test_fixtures::install_pty(mux, pane, pty.into());
+                test_fixtures::install_pipe(mux, pane, pipe.into(), true, true);
                 let log = Rc::new(QueueState::default());
                 log.set_current(ResolvedTarget {
                     pane: Some(pane),
@@ -680,18 +620,8 @@ pub(crate) mod tests {
                 assert!(queue_trace(&log).is_empty());
                 mux.with_pane_process(pane, |record| {
                     let pane = record.io();
-                    assert!(
-                        pane.pipe_endpoint()
-                            .unwrap()
-                            .descriptor()
-                            .is_some()
-                    );
-                    assert!(
-                        pane.endpoint()
-                            .unwrap()
-                            .descriptor()
-                            .is_some()
-                    );
+                    assert!(pane.has_live_pipe());
+                    assert!(pane.has_live_pty());
                 });
                 record_trace(&log, "replacement queued(old pipe and PTY still open)");
                 let limit = getrlimit(Resource::Nofile);
@@ -741,9 +671,9 @@ pub(crate) mod tests {
             .unwrap();
         }
 
-        /// Given a pane cursor and pipe PID, when pipe ownership is installed then opened, then its snapshot is stable and no Job is registered.
+        /// Given a pane cursor and pipe PID, when pipe ownership is installed then tasks start, its snapshot is stable and no Job is registered.
         #[test]
-        fn start_pipe_snapshots_offset_before_open_and_pipe_pid_is_not_a_job() {
+        fn start_pipe_snapshots_offset_before_tasks_start_and_pipe_pid_is_not_a_job() {
             use soma_child::wait_status::WaitStatus;
             use soma_job::job_registry;
             use soma_server::pane_create;
@@ -786,35 +716,21 @@ pub(crate) mod tests {
                 );
                 log.borrow_mut()
                     .push("pipe PID stored(no Job)");
+                test_fixtures::install_pipe(mux, pane, pipe.into(), true, true);
                 mux.with_pane_process_mut(pane, |record| {
                     let pane = record.io_mut();
-                    pane.start_pipe(NativeEndpoint::create(pipe.into(), true, true));
                     assert_eq!(
                         pane.pipe_offset()
                             .used(),
                         17
                     );
-                    assert!(
-                        pane.pipe_endpoint()
-                            .unwrap()
-                            .source()
-                            .is_none()
-                    );
                     log.borrow_mut()
-                        .push("start_pipe(offset snapshotted, endpoint unopened)");
+                        .push("start_pipe(offset snapshotted, tasks not started)");
                     pane.output_offset_mut()
                         .set_used(23);
-                    let mut io = driver.io_context();
-                    let (resources, ready) = io
-                        .io()
-                        .resources_and_endpoint_ready();
-                    pane.pipe_endpoint_mut()
-                        .unwrap()
-                        .open(resources, ready);
                     assert!(
-                        pane.pipe_endpoint()
-                            .unwrap()
-                            .source()
+                        pane.streams_to_start()
+                            .pipe
                             .is_some()
                     );
                     assert_eq!(
@@ -829,7 +745,7 @@ pub(crate) mod tests {
                         Some(pid)
                     );
                     log.borrow_mut()
-                        .push("endpoint opened(snapshot unchanged)");
+                        .push("tasks selected(snapshot unchanged)");
                 });
 
                 // Then
@@ -857,8 +773,8 @@ pub(crate) mod tests {
                     *log.borrow(),
                     [
                         "pipe PID stored(no Job)",
-                        "start_pipe(offset snapshotted, endpoint unopened)",
-                        "endpoint opened(snapshot unchanged)",
+                        "start_pipe(offset snapshotted, tasks not started)",
+                        "tasks selected(snapshot unchanged)",
                     ]
                 );
                 driver
@@ -889,14 +805,13 @@ pub(crate) mod tests {
         use soma_language::command::Command;
         use soma_language::command_id::CommandId;
         use soma_mux::deferred_free::DeferredFree;
-        use soma_mux::window::pane_close_set::PaneCloseAction;
+        use soma_mux::window::pane_close_slots::PaneCloseAction;
         use soma_mux::window::panes::Panes;
         use soma_mux::window::pipe_command_request::PipeCommandRequest;
         use soma_mux::window::windows::Windows;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_queue::queue_owner::QueueOwner;
         use soma_queue::queue_state::{QueueState, QueueStateFlags};
-        use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
         use soma_server::event_dispatch::{self, SinkExecutor};
         use soma_server::server_borrow::ServerBorrow;
         use soma_server::window_lifecycle;
@@ -997,9 +912,8 @@ pub(crate) mod tests {
         #[test]
         fn pipe_results_finish_hooks_and_guards_before_same_queue_drain() {
             local_runtime::run_local(|| async {
-                for outcome in ["close-only", "complete", "close-failure", "cancelled", "mismatched", "missing"]
-                {
-                    // Step 1: a real replacement command waits on an existing pipe endpoint.
+                for outcome in ["close-only", "complete", "cancelled", "mismatched", "missing"] {
+                    // Step 1: a real replacement command waits on an existing pipe stream.
                     // The test and I/O fixture share the stores reached by the injected observers.
                     let owner = Rc::new(CommandFixture::with_tables(&EXECUTOR, &SINKS));
                     let core = owner.shared_state();
@@ -1029,21 +943,8 @@ pub(crate) mod tests {
                     });
                     let (pty, _pty_peer) = UnixStream::pair().unwrap();
                     let (pipe, _pipe_peer) = UnixStream::pair().unwrap();
-                    mux.with_pane_process_mut(target, |record| {
-                        let pane = record.io_mut();
-                        pane.install_endpoint(NativeEndpoint::create(pty.into(), true, true));
-                        pane.start_pipe(NativeEndpoint::create(pipe.into(), true, true));
-                        let mut io = driver.io_context();
-                        let (resources, ready) = io
-                            .io()
-                            .resources_and_endpoint_ready();
-                        pane.endpoint_mut()
-                            .unwrap()
-                            .open(resources, ready);
-                        pane.pipe_endpoint_mut()
-                            .unwrap()
-                            .open(resources, ready);
-                    });
+                    test_fixtures::install_pty(mux, target, pty.into());
+                    test_fixtures::install_pipe(mux, target, pipe.into(), true, true);
                     let client = control::queued_client(&core);
                     let clients = core.client_borrow();
                     clients.with_registry_and_clients_mut(|models, clients| {
@@ -1067,17 +968,10 @@ pub(crate) mod tests {
                         .unwrap();
                     assert!(queue_trace(&log).is_empty(), "{outcome}");
 
-                    // Step 2: take the request through the same close barrier API as pane lifecycle dispatch.
+                    // Step 2: take the request through the same synchronous close pass as pane lifecycle dispatch.
                     let completion = Panes::new(mux)
-                        .step_pane_lifecycle(
-                            target,
-                            driver
-                                .io_context()
-                                .io()
-                                .resources_mut(),
-                        )
+                        .step_pane_lifecycle(target)
                         .expect("existing pipe closes before its replacement is committed");
-                    Panes::finish_pane_close_set(mux, completion.close);
                     let PaneCloseAction::PipeCommand(queued) = completion.action else {
                         panic!("pipe-pane must queue a pipe command");
                     };
@@ -1159,9 +1053,6 @@ pub(crate) mod tests {
                             Ok(QueueFlow::Normal),
                             &mut io,
                         ),
-                        "close-failure" => {
-                            owned_pipe_pane_request::fail_pipe_pane_close(command, request, &mut io)
-                        }
                         "cancelled" => {
                             owned_pipe_pane_request::cancel_pipe_pane_request(command, request, &mut io)
                         }
@@ -1190,14 +1081,7 @@ pub(crate) mod tests {
                     };
                     assert_eq!(lines[hook_index + 1], [closing, identity].concat(), "{outcome}");
                     if fails {
-                        assert_eq!(
-                            lines[1],
-                            if outcome == "close-failure" {
-                                b"pipe-pane failed: endpoint close failed".as_slice()
-                            } else {
-                                b"pipe-pane failed: target no longer exists".as_slice()
-                            }
-                        );
+                        assert_eq!(lines[1], b"pipe-pane failed: target no longer exists".as_slice());
                     }
                     assert_eq!(
                         lines
@@ -1221,11 +1105,17 @@ pub(crate) mod tests {
         }
     }
 
-    mod endpoint_routing {
+    mod pipe_input {
+        use std::io::Write;
         use std::os::unix::net;
+        use std::rc::Rc;
+        use std::time::Duration;
 
         use soma_cell::geometry::Size;
+        use soma_resource::io::Read;
+        use soma_resource::pump;
         use soma_server::pane_create;
+        use tokio::time;
 
         use super::*;
         use crate::test_fixtures as command_test_support;
@@ -1233,7 +1123,6 @@ pub(crate) mod tests {
         /// A retained pane with a pending PTY and a pipe that has read its input from a live peer.
         async fn registered_pipe_pane(
             core: &command_test_support::CommandFixture,
-            driver: &mut command_test_support::IoFixture,
             input: &[u8],
         ) -> (PaneKey, [net::UnixStream; 2]) {
             use std::os::unix::net::UnixStream;
@@ -1247,30 +1136,41 @@ pub(crate) mod tests {
             );
             let key = pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
             let (pane_socket, pane_peer) = UnixStream::pair().expect("pane socket");
-            let (pipe_socket, pipe_peer) = UnixStream::pair().expect("pipe socket");
-            let mut pipe = NativeEndpoint::create(pipe_socket.into(), true, true);
+            let (pipe_socket, mut pipe_peer) = UnixStream::pair().expect("pipe socket");
+            let mux = core.mux_borrow();
+            command_test_support::install_pty(mux, key, pane_socket.into());
+            command_test_support::install_pipe(mux, key, pipe_socket.into(), true, true);
             if !input.is_empty() {
-                // The endpoint is fresh, so its ingress is empty; how it reads the bytes is not under test. It is
-                // opened as a read would have opened it, since the tests address its source.
-                pipe.restore_ingress(input.to_vec());
-                let mut io = driver.io_context();
-                let (resources, ready) = io
-                    .io()
-                    .resources_and_endpoint_ready();
-                pipe.open(resources, ready);
+                pipe_peer
+                    .write_all(input)
+                    .unwrap();
+                let pipe = mux
+                    .with_pane_process(key, |record| {
+                        record
+                            .io()
+                            .pipe()
+                            .unwrap()
+                    })
+                    .unwrap();
+                let io = mux
+                    .streams()
+                    .io();
+                // The fixture and its pump share the table while the ordinary reader retains the input.
+                time::timeout(Duration::from_secs(2), async {
+                    tokio::select! {
+                        () = pump::pump(Rc::clone(io), pipe) => panic!("pipe closed before fixture input"),
+                        result = io.read(pipe) => assert_eq!(result.unwrap(), Read::Data(input.len())),
+                    }
+                })
+                .await
+                .expect("fixture pipe input timed out");
             }
-            core.mux_borrow()
-                .with_pane_process_mut(key, |record| {
-                    let pane = record.io_mut();
-                    pane.install_endpoint(NativeEndpoint::create(pane_socket.into(), true, true));
-                    pane.start_pipe(pipe);
-                });
             (key, [pane_peer, pipe_peer])
         }
 
         /// Given a detached pipe with binary input, when output arrives, then its retained pane receives the bytes.
         #[test]
-        fn matched_sources_forward_binary_input() {
+        fn pipe_input_forwards_binary_input() {
             use crate::test_fixtures as command_test_support;
             // Given
 
@@ -1278,91 +1178,25 @@ pub(crate) mod tests {
                 let core = command_test_support::test_core();
                 let root = core.shared_state();
                 let mut driver = command_test_support::IoFixture::start(core).expect("test driver");
-                let (key, _peers) = registered_pipe_pane(&root, &mut driver, b"in\0\xff").await;
-                let source = root
-                    .mux_borrow()
-                    .with_pane_process(key, |record| {
-                        let pipe = record
-                            .io()
-                            .pipe_endpoint()
-                            .expect("pipe endpoint");
-                        pipe.source()
-                            .expect("opened pipe source")
-                    })
-                    .unwrap();
+                let (key, _peers) = registered_pipe_pane(&root, b"in\0\xff").await;
                 // When
-                pipe_pane_endpoint_event(root.command_borrow(), key, source, &EndpointEvent::Output);
+                pipe::pipe_input(root.command_borrow(), key);
                 // Then
                 root.mux_borrow()
                     .with_pane_process(key, |record| {
                         let pane = record.io();
-                        assert_eq!(
-                            pane.endpoint()
-                                .expect("pane endpoint")
-                                .pending_write_bytes(),
-                            4
-                        );
-                        assert!(
-                            pane.pipe_endpoint()
-                                .expect("pipe endpoint")
-                                .ingress()
-                                .is_empty()
-                        );
-                    });
-                driver
-                    .shutdown()
-                    .await
-                    .expect("test shutdown");
-            })
-            .expect("test runtime");
-        }
-
-        /// Given buffered pipe input, when a stale source is routed, then neither the pipe nor PTY is changed.
-        #[test]
-        fn stale_sources_leave_the_pane_untouched() {
-            use crate::test_fixtures as command_test_support;
-            // Given
-
-            local_runtime::run_local(|| async {
-                let core = command_test_support::test_core();
-                let root = core.shared_state();
-                let mut driver = command_test_support::IoFixture::start(core).expect("test driver");
-                let (key, _peers) = registered_pipe_pane(&root, &mut driver, b"in").await;
-                let (socket, _peer) = net::UnixStream::pair().unwrap();
-                let mut retired = NativeEndpoint::create(socket.into(), true, true);
-                let stale = {
-                    let mut io = driver.io_context();
-                    let (resources, ready) = io
-                        .io()
-                        .resources_and_endpoint_ready();
-                    retired.open(resources, ready);
-                    let source = retired
-                        .source()
-                        .expect("opened endpoint source");
-                    // Close through the owner so its polling lease is released before retirement.
-                    NativeEndpoint::begin_close_set(resources, &mut [&mut retired]).unwrap();
-                    source
-                };
-                // When
-                pipe_pane_endpoint_event(root.command_borrow(), key, stale, &EndpointEvent::Output);
-                // Then
-                root.mux_borrow()
-                    .with_pane_process(key, |record| {
-                        let pane = record.io();
-                        assert_eq!(
-                            pane.pipe_endpoint()
-                                .expect("pipe endpoint")
-                                .ingress(),
-                            b"in",
-                            "stale source consumed input"
-                        );
-                        assert_eq!(
-                            pane.endpoint()
-                                .expect("pane endpoint")
-                                .pending_write_bytes(),
-                            0,
-                            "stale source queued PTY input"
-                        );
+                        let io = root
+                            .mux_borrow()
+                            .streams()
+                            .io();
+                        let pty = pane
+                            .pty()
+                            .expect("pane stream");
+                        let pipe = pane
+                            .pipe()
+                            .expect("pipe stream");
+                        assert_eq!(io.pending_write(pty), 4);
+                        assert_eq!(io.start(pipe), io.end(pipe));
                     });
                 driver
                     .shutdown()

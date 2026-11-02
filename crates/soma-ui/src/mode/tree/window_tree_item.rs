@@ -126,14 +126,17 @@ impl WindowTreeItem {
                             })
                             .unwrap_or(BStr::new(b""));
                         // No callback runs during this OS query, so the borrowed PTY remains live.
-                        let descriptor = processes
+                        let with_pty = processes
                             .get(key)
                             .and_then(|record| {
                                 record
                                     .io()
-                                    .descriptor()
+                                    .with_pty_fd(|fd| osdep_get_name(Some(fd), tty))
                             });
-                        osdep_get_name(descriptor, tty)
+                        match with_pty {
+                            Some(name) => name,
+                            None => osdep_get_name(None, tty),
+                        }
                     });
                 let Some(name) = name else { return false };
                 !name.is_empty() && matches(&name)

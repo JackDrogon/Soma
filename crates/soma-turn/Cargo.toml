@@ -1,0 +1,19 @@
+[package]
+name = "soma-turn"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Unit tests run in this crate's own lib target (docs/test-placement-design.md).
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+soma-slots.workspace = true
+
+async-task.workspace = true
+
+[lints]
+workspace = true

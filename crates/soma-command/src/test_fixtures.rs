@@ -68,7 +68,10 @@ use soma_queue::queue_item_batch::{QueueItemBatch, cmdq_get_command};
 use soma_queue::queue_state::QueueState;
 use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
-use soma_runtime::deferred_frees::DeferredFrees;
+use soma_resource::handle::Ref;
+use soma_resource::io::Io;
+use soma_resource::kind::Pty;
+use soma_resource::pump;
 use soma_runtime::flow::core_flow_state::IoTaskExit;
 use soma_runtime::flow::data_entry_receiver::{DataEntryReceiver, data_entry};
 use soma_runtime::flow::data_entry_sender::DataEntrySender;
@@ -76,8 +79,6 @@ use soma_runtime::io_context::IoContext;
 use soma_runtime::io_resources::io_resources::IoResources;
 use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
 use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
-use soma_runtime::pending_work::PendingWork;
-use soma_runtime::turn_clock;
 use soma_server::event_dispatch::SinkExecutor;
 use soma_server::server_borrow::ServerBorrow;
 use soma_server::server_io::ServerIo;
@@ -93,6 +94,9 @@ use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peers::Peers;
 use soma_tty::driver::tty_transport::{TtyEventReceiver, TtyEventSender, tty_event_channel};
 use soma_tty::tty_state::TtyState;
+use soma_turn::deferred_frees::DeferredFrees;
+use soma_turn::pending_work::PendingWork;
+use soma_turn::turn_clock;
 use soma_ui::client_view_store::ClientViewStore;
 use soma_ui::mode::list::tree_continuations;
 use soma_ui::pane_ui_state::PaneUiState;
@@ -101,6 +105,7 @@ use soma_ui::status::message_log::MessageLog;
 use soma_ui::ui_borrow;
 use soma_ui::ui_timer::UiTimerTable;
 use soma_ui::window_ui_state::WindowUiState;
+use tokio::runtime::Runtime;
 use tokio::task::JoinSet;
 use tokio::time;
 
@@ -200,7 +205,8 @@ impl CommandFixture {
             hook_monitors: HookMonitorRegistry::default(),
             window_ui: WindowUiState::new(),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(),
+            // The fixture owns the table; pane handles share it without owning the fixture.
+            streams: PaneStreamState::new(Rc::new(Io::default())),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
             pane_ui: PaneUiState::new(),
@@ -578,10 +584,13 @@ pub(crate) mod root {
     use soma_emulator::input::parser::input_parser_handle::InputParserHandle;
     use soma_emulator::pane_screens::ScreenFlags;
     use soma_id::model_key::{ClientKey, PaneKey, WindowKey};
-    use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+    use soma_resource::kind::Pty;
+    use soma_runtime::runtime_startup;
+    use soma_runtime::stream::pty_stream::PtyStream;
     use soma_server::{client_lifecycle, layout_fix, session_links, terminal_viewport};
     use soma_tty::client_terminal::ClientTerminal;
     use soma_tty::term::{TermDiscoveryInput, tty_term_create};
+    use tokio::runtime::Runtime;
 
     use super::{CommandFixture, CommandOwner, IoFixture, pane_create, window_lifecycle};
 
@@ -649,6 +658,8 @@ pub(crate) mod root {
         pane: PaneKey,
         clients: Vec<ClientKey>,
         reply_peer: cell::RefCell<UnixStream>,
+        /// Keeps the reply stream's reactor alive independently of the synchronous test's runtime.
+        reply_runtime: Option<Runtime>,
     }
 
     impl PaneFixture {
@@ -772,18 +783,27 @@ pub(crate) mod root {
                 .screens()
                 .remove_flags(pane, ScreenFlags::REDRAW);
             let (socket, peer) = UnixStream::pair().unwrap();
-            let endpoint = NativeEndpoint::create(socket.into(), false, true);
-            core.mux_borrow()
-                .with_pane_process_mut(pane, |record| {
+            let runtime = runtime_startup::build_current_thread().unwrap();
+            {
+                let _entered = runtime.enter();
+                let stream = PtyStream::new(socket.into()).unwrap();
+                let mux = core.mux_borrow();
+                let streams = mux.streams();
+                let handle = streams
+                    .io()
+                    .open::<Pty>(Box::new(stream));
+                mux.with_pane_process_mut(pane, |record| {
                     record
                         .io_mut()
-                        .install_endpoint(endpoint);
+                        .install_pty(handle, streams.gates());
                 });
+            }
             Self {
                 core,
                 pane,
                 clients,
                 reply_peer: cell::RefCell::new(peer),
+                reply_runtime: Some(runtime),
             }
         }
 
@@ -802,26 +822,24 @@ pub(crate) mod root {
             let mux = self
                 .core
                 .mux_borrow();
-            let mut endpoint = mux
-                .with_pane_process_mut(self.pane, |record| {
+            let pty = mux
+                .with_pane_process(self.pane, |record| {
                     record
-                        .io_mut()
-                        .take_endpoint()
+                        .io()
+                        .pty()
                         .unwrap()
                 })
                 .unwrap();
-            let bytes = super::drain_endpoint(
-                &mut endpoint,
+            super::drain_endpoint(
+                self.reply_runtime
+                    .as_ref()
+                    .unwrap(),
+                mux.streams(),
+                pty,
                 &mut self
                     .reply_peer
                     .borrow_mut(),
-            );
-            mux.with_pane_process_mut(self.pane, |record| {
-                record
-                    .io_mut()
-                    .install_endpoint(endpoint)
-            });
-            bytes
+            )
         }
     }
 
@@ -862,6 +880,12 @@ pub(crate) mod root {
                 .release();
                 client_lifecycle::free_deferred(server, client);
             }
+            if let Some(runtime) = self
+                .reply_runtime
+                .take()
+            {
+                runtime.shutdown_background();
+            }
         }
     }
 
@@ -877,7 +901,7 @@ pub(crate) mod root {
         use soma_id::model_key::ClientKey;
         use soma_runtime::witness::descriptor::Descriptor;
 
-        use crate::test_fixtures::{CommandFixture, ControlCapture, drain_endpoint};
+        use crate::test_fixtures::{CommandFixture, ControlCapture, drain_control_endpoint};
 
         /// Registers a control output endpoint; bytes stay pending until `replies` drains its socket.
         pub(crate) fn queued_client(core: &CommandFixture) -> ClientKey {
@@ -916,7 +940,7 @@ pub(crate) mod root {
                 .get_mut(&client)
                 .expect("control capture socket");
             state.visit_endpoints(|endpoint| {
-                let bytes = drain_endpoint(endpoint, peer);
+                let bytes = drain_control_endpoint(endpoint, peer);
                 if !bytes.is_empty() {
                     assert_eq!(bytes.last(), Some(&b'\n'), "control replies end at line boundaries");
                     lines.extend(
@@ -1468,8 +1492,72 @@ impl LayoutArguments for NoLayoutArguments {
     }
 }
 
-/// Flushes pending parser replies without moving the non-Send endpoint off its owner thread.
-fn drain_endpoint(endpoint: &mut NativeEndpoint, peer: &mut UnixStream) -> Vec<u8> {
+/// Flushes pane replies through the production pump without moving its non-Send table off the owner thread.
+fn drain_endpoint(
+    runtime: &Runtime,
+    streams: &PaneStreamState,
+    pty: Ref<Pty>,
+    peer: &mut UnixStream,
+) -> Vec<u8> {
+    use std::future::Future;
+    use std::io::Read;
+    use std::pin::pin;
+    use std::task::{Context, Waker};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use tokio::sync::oneshot;
+
+    let io = streams.io();
+    let length = io.pending_write(pty);
+    if length == 0 {
+        return Vec::new();
+    }
+    peer.set_nonblocking(true)
+        .unwrap();
+    thread::scope(|scope| {
+        let (stop, stopped) = oneshot::channel();
+        let driver = scope.spawn(move || {
+            runtime.block_on(async {
+                let _ = time::timeout(Duration::from_secs(2), stopped).await;
+            });
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        // The fixture and this pump share only the resource table while replies are flushed.
+        let mut pumping = pin!(pump::pump(Rc::clone(io), pty));
+        let mut cx = Context::from_waker(Waker::noop());
+        while io.pending_write(pty) != 0 {
+            assert!(Instant::now() < deadline, "pane reply flush timed out");
+            assert!(
+                pumping
+                    .as_mut()
+                    .poll(&mut cx)
+                    .is_pending(),
+                "pane reply pump stopped before flushing"
+            );
+            thread::yield_now();
+        }
+        let mut bytes = Vec::new();
+        while bytes.len() < length {
+            assert!(Instant::now() < deadline, "pane reply drain timed out");
+            let mut buffer = [0; 4096];
+            match peer.read(&mut buffer) {
+                Ok(0) => panic!("pane reply socket closed before draining"),
+                Ok(count) => bytes.extend_from_slice(&buffer[..count]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::yield_now(),
+                Err(error) => panic!("pane reply read failed: {error}"),
+            }
+        }
+        let _ = stop.send(());
+        driver
+            .join()
+            .unwrap();
+        bytes
+    })
+}
+
+/// Keeps control endpoint capture on its existing runtime path until control streams migrate.
+fn drain_control_endpoint(endpoint: &mut NativeEndpoint, peer: &mut UnixStream) -> Vec<u8> {
     use std::io::Read;
     use std::time::Instant;
     use std::{mem, thread};

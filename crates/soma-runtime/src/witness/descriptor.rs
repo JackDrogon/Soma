@@ -34,6 +34,7 @@
 
 use std::fmt;
 use std::ops::Deref;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 
 use super::descriptor_witness::DescriptorWitness;
 
@@ -162,6 +163,20 @@ impl<T> Deref for Descriptor<T> {
 
     fn deref(&self) -> &T {
         &self.value
+    }
+}
+
+impl<T: AsFd> AsFd for Descriptor<T> {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.value
+            .as_fd()
+    }
+}
+
+impl<T: AsRawFd> AsRawFd for Descriptor<T> {
+    fn as_raw_fd(&self) -> RawFd {
+        self.value
+            .as_raw_fd()
     }
 }
 

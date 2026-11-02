@@ -86,48 +86,27 @@ pub(crate) fn collect(
     census.finish()
 }
 
-/// Control, pane and pipe endpoints, reached through the model owners that
-/// hold them. A `-CC` control client shares one endpoint, visited only once.
+/// Control endpoints and pane stream payload share the endpoint family.
+/// A `-CC` control client shares one endpoint, visited only once.
 #[cfg(soma_internal_resource_probe)]
 fn census_endpoints(core: &CoreState, census: &mut ResourceCensus) {
     visit_owned_endpoints(core, |_, endpoint| {
         endpoint.census(census);
         false
     });
+    let (bytes, capacity) = core
+        .io()
+        .payload();
+    census.add_payload(bytes, capacity);
     census.cover(OwnerFamily::ENDPOINT);
 }
 
-/// Visits pane PTY and pipe endpoints before control read/write endpoints; `true` stops the walk.
+/// Visits control read/write endpoints once each; `true` stops the walk.
 /// The callback runs inside the owner's borrow and may touch only the endpoint it receives.
 pub(crate) fn visit_owned_endpoints(
     core: &CoreState,
     mut visit: impl FnMut(EndpointOwner, &mut NativeEndpoint) -> bool,
 ) {
-    let stopped = core
-        .mux_borrow()
-        .with_registry_and_pane_process_mut(|registry, processes| {
-            for pane in registry.panes_mut() {
-                let key = pane.model_key();
-                let Some(mut record) = processes.get_mut(key) else {
-                    continue;
-                };
-                let io = record.io_mut();
-                if let Some(endpoint) = io.endpoint_mut()
-                    && visit(EndpointOwner::Pane(key), endpoint)
-                {
-                    return true;
-                }
-                if let Some(endpoint) = io.pipe_endpoint_mut()
-                    && visit(EndpointOwner::Pipe(key), endpoint)
-                {
-                    return true;
-                }
-            }
-            false
-        });
-    if stopped {
-        return;
-    }
     let clients = core
         .client_borrow()
         .with_clients(|clients| clients.client_keys());
@@ -315,6 +294,41 @@ mod tests {
 
     #[cfg(soma_internal_resource_probe)]
     mod resource_census {
+        /// Pane streams keep their queued bytes and capacity in the endpoint family after migration.
+        #[test]
+        fn resource_table_payload_is_counted_until_its_handle_drops() {
+            use std::os::unix::net::UnixStream;
+
+            use soma_resource::kind::Fd;
+            use soma_runtime::census::resource_census::ResourceCensus;
+            use soma_runtime::runtime_startup;
+            use soma_runtime::stream::fd_stream::FdStream;
+
+            use crate::core::test_support;
+            use crate::driver::OWNER_FAMILIES;
+            use crate::resource_census;
+
+            let runtime = runtime_startup::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let root = test_support::test_core();
+            let (socket, _peer) = UnixStream::pair().unwrap();
+            let io = root.io();
+            let handle = io.open::<Fd>(Box::new(FdStream::new(socket.into()).unwrap()));
+            io.write(handle.reference(), b"queued pane payload");
+            let payload = io.payload();
+            let mut census = ResourceCensus::new(&OWNER_FAMILIES);
+            resource_census::census_endpoints(&root, &mut census);
+            let snapshot = census.finish();
+            assert_eq!((snapshot.payload_bytes, snapshot.payload_storage), payload);
+            assert_eq!(snapshot.payload_bytes, b"queued pane payload".len());
+
+            drop(handle);
+            let mut census = ResourceCensus::new(&OWNER_FAMILIES);
+            resource_census::census_endpoints(&root, &mut census);
+            let snapshot = census.finish();
+            assert_eq!((snapshot.payload_bytes, snapshot.payload_storage), (0, 0));
+        }
+
         /// Given terminal-owned payload, when collected and released, then bytes and storage return to baseline.
         #[test]
         fn input_native_and_output_payload_are_counted_without_retaining_storage() {
@@ -507,7 +521,7 @@ mod tests {
                 .split_once("pub(crate) fn collect(")
                 .unwrap();
             let (body, _) = body
-                .split_once("/// Control, pane and pipe endpoints")
+                .split_once("/// Control endpoints and pane stream payload")
                 .unwrap();
             let stages = [
                 "census_flow(",

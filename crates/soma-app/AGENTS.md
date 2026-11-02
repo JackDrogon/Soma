@@ -13,6 +13,8 @@
 | `driver.rs`、`driver_turns.rs` | `RoleDriver` 与 `run_role`：一个 turn 内依次服务 outbox、等待、信号、peer、I/O 与延迟释放，把事件路由给各上下文 |
 | `role_timers.rs` | 各领域的定时器表合成一个视图：driver 等最早的到期时刻，按 `(到期时刻, 次序)` 派发 |
 | `endpoint_owner.rs` | endpoint 就绪事件到其 owner 的路由 |
+| `phases.rs` | app 定义的任务家阶段与阶段数 |
+| `pane_session.rs` | pane 流通过 open gate 后启动的泵、PTY 会话、pipe reader 与写进展 watcher |
 | `resource_census.rs` | 根对各资源 owner 的 census 汇总 |
 | `connection/` | server 侧入站协议分发：一帧一个 `match`，解码后调一个底层操作；identify 的收尾顺序 |
 | `role/client/` | client 角色（上游 `client.c`）与 fork 继承的启动锁 |
@@ -23,8 +25,10 @@
 
 - **`CoreState` 字段的声明顺序就是析构顺序**，约束写在 `core.rs` 的字段注释里；新增字段先确定它与相邻 owner 的释放先后。
 - 根上不保留下层借用包的方法别名或裸字段出借，测试同样经借用包访问。
-- **两类 I/O**：endpoint 与 peer socket 融合进角色 core，没有 task 持有，waker 只携带身份入队，由 core 在 turn 中服务；
-  只有 listener 等少数 transport 是受监管的 task，结果经 channel 回到 core。不要在两类之间互相改写。
+- **分阶段迁移 I/O**：pane PTY 与 pipe 的流由根共享的资源表持有，泵与会话在 `ENDPOINT` 家阶段运行，作用域跟随流关闭；
+  会话等待时只持弱根引用，避免与 pane 的作用域形成环。control endpoint 与 peer socket 暂时仍由 core 服务就绪身份，
+  其他 transport 仍经受监管的 task 和 channel 回到 core；只按已批准的迁移改变各自机制。
+- `RoleDriver` 独占调度器，在回合等待后推进 turn；泵每回合最多服务一次，其余任务在阶段配额内继续运行。
 - 每类事件源都有派发配额（`*_DISPATCH_QUANTUM`），新增事件源走同样的有界 turn，不让单一来源饿死其他来源。
 - peer 的一次服务按 读 → 逐帧同步派发 → 释放 → 写 的顺序；本次派发新排的帧留到下一轮发，以保持与上游相同的回包合并。
 - endpoint 读入的是原始字节，原样交给 owner，不在这里解码或裁剪。

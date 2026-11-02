@@ -2,7 +2,7 @@ use soma_client::client_borrow::ClientBorrow;
 use soma_format::format_borrow::FormatBorrow;
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_queue::queue_store::QueueStore;
-use soma_runtime::turn_clock::TurnClock;
+use soma_turn::turn_clock::TurnClock;
 
 use crate::event_dispatch_state::EventDispatchState;
 use crate::hooks::hook_monitor_registry::HookMonitorRegistry;

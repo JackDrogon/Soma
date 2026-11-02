@@ -433,7 +433,6 @@ mod tests {
         use std::io::{ErrorKind, Read};
         use std::os::unix::net::UnixStream;
         use std::rc::Rc;
-        use std::time::Duration;
 
         use soma_cell::geometry::Size;
         use soma_colour::colour::Colour;
@@ -446,9 +445,7 @@ mod tests {
         use soma_id::model_key::ClientKey;
         use soma_key::mouse::MouseEvent;
         use soma_queue::{queue_item_batch, queue_state};
-        use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
         use soma_server::{pane_create, session_links};
-        use tokio::time;
 
         use super::*;
         use crate::test_fixtures;
@@ -549,7 +546,7 @@ mod tests {
                 run_input_command(&core, &mut driver, line, event.clone());
             }
             // Then
-            assert_eq!(application_bytes(&core, &mut driver, pane, &mut socket).await, b"abcdabcdq");
+            assert_eq!(application_bytes(&core, pane, &mut socket).await, b"abcdabcdq");
             driver
                 .shutdown()
                 .await
@@ -596,7 +593,7 @@ mod tests {
                         .foreground()),
                 Some(Colour::Palette(42))
             );
-            assert_eq!(application_bytes(&core, &mut driver, pane, &mut socket).await, b"");
+            assert_eq!(application_bytes(&core, pane, &mut socket).await, b"");
             driver
                 .shutdown()
                 .await
@@ -708,7 +705,7 @@ mod tests {
                 run_input_command(&core, &mut driver, line, KeyEvent::default());
             }
             // Then
-            assert_eq!(application_bytes(&core, &mut driver, pane, &mut socket).await, b"pq");
+            assert_eq!(application_bytes(&core, pane, &mut socket).await, b"pq");
             driver
                 .shutdown()
                 .await
@@ -748,7 +745,7 @@ mod tests {
                 },
             );
             // Then
-            assert_eq!(application_bytes(&core, &mut driver, pane, &mut socket).await, b"\x1b[A");
+            assert_eq!(application_bytes(&core, pane, &mut socket).await, b"\x1b[A");
             assert_eq!(
                 core.mux_borrow()
                     .screens()
@@ -829,76 +826,56 @@ mod tests {
             assert!(!Modes::new(core.ui_borrow()).is_current(pane, &WINDOW_CLOCK_MODE));
             assert!(
                 core.mux_borrow()
-                    .with_pane_process(pane, |record| record
+                    .with_pane_process(pane, |record| !record
                         .io()
-                        .descriptor()
-                        .is_none())
+                        .has_live_pty())
                     .unwrap()
             );
         }
 
-        /// Installs a small real application socket; queued encoder output is flushed by the ordinary endpoint.
+        /// Installs a small real application socket; queued encoder output is flushed by the ordinary pump.
         fn application_socket(core: &CommandFixture, pane: PaneKey) -> UnixStream {
             let (writer, reader) = UnixStream::pair().unwrap();
             reader
                 .set_nonblocking(true)
                 .unwrap();
-            core.mux_borrow()
-                .with_pane_process_mut(pane, |record| {
-                    record
-                        .io_mut()
-                        .install_endpoint(NativeEndpoint::create(writer.into(), false, true));
-                });
+            test_fixtures::install_pty(core.mux_borrow(), pane, writer.into());
             reader
         }
 
         /// Drains a bounded small write through the real transport and returns the exact application bytes.
-        async fn application_bytes(
-            core: &CommandFixture,
-            driver: &mut IoFixture,
-            pane: PaneKey,
-            reader: &mut UnixStream,
-        ) -> Vec<u8> {
-            for _ in 0..16 {
-                let pending = core
-                    .mux_borrow()
-                    .with_pane_process_mut(pane, |record| {
-                        let endpoint = record
-                            .io_mut()
-                            .endpoint_mut()
-                            .unwrap();
-                        let mut io = driver.io_context();
-                        let (resources, ready) = io
-                            .io()
-                            .resources_and_endpoint_ready();
-                        endpoint.open(resources, ready);
-                        let _ = endpoint.service();
-                        endpoint.pending_write_bytes()
-                    })
-                    .unwrap();
-                if pending == 0 {
-                    let mut bytes = Vec::new();
-                    assert_eq!(
-                        reader
-                            .read_to_end(&mut bytes)
-                            .unwrap_err()
-                            .kind(),
-                        ErrorKind::WouldBlock
-                    );
-                    return bytes;
-                }
-                // Pending core work makes role progress ready without allowing the reactor to run.
-                time::sleep(Duration::from_millis(1)).await;
-            }
-            panic!("application output did not drain");
+        async fn application_bytes(core: &CommandFixture, pane: PaneKey, reader: &mut UnixStream) -> Vec<u8> {
+            let mux = core.mux_borrow();
+            let pty = mux
+                .with_pane_process(pane, |record| {
+                    record
+                        .io()
+                        .pty()
+                        .unwrap()
+                })
+                .unwrap();
+            test_fixtures::flush_stream(
+                mux.streams()
+                    .io(),
+                pty,
+            )
+            .await;
+            let mut bytes = Vec::new();
+            assert_eq!(
+                reader
+                    .read_to_end(&mut bytes)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::WouldBlock
+            );
+            bytes
         }
 
-        /// C window.c:2149–2153: INPUTOFF suppresses real application writes, not merely endpointless input.
+        /// C window.c:2149–2153: INPUTOFF suppresses real application writes, not merely input without a PTY.
         #[tokio::test(flavor = "current_thread")]
-        async fn inputoff_with_an_endpoint_suppresses_bytes_until_reenabled() {
+        async fn inputoff_with_a_stream_suppresses_bytes_until_reenabled() {
             let owner = test_fixtures::test_core();
             let core = owner.shared_state();
-            let mut driver = IoFixture::start(owner).unwrap();
             let pane = root::pane(
                 &core,
                 Size {
@@ -918,7 +895,7 @@ mod tests {
                 });
             let input = || PaneKeyInput::new(None, Key::from_char('x'), None);
             assert_eq!(send_key(core.command_borrow(), pane, input()), Ok(()));
-            assert_eq!(application_bytes(&core, &mut driver, pane, &mut socket).await, b"");
+            assert_eq!(application_bytes(&core, pane, &mut socket).await, b"");
 
             core.mux_borrow()
                 .with_registry_mut(|models| {
@@ -928,7 +905,7 @@ mod tests {
                         .remove_flags(PaneFlags::INPUTOFF)
                 });
             assert_eq!(send_key(core.command_borrow(), pane, input()), Ok(()));
-            assert_eq!(application_bytes(&core, &mut driver, pane, &mut socket).await, b"x");
+            assert_eq!(application_bytes(&core, pane, &mut socket).await, b"x");
         }
 
         /// C window.c:2095–2102,2152–2158: synchronization re-encodes each eligible peer and never fans out mouse.
@@ -959,7 +936,6 @@ mod tests {
             let owner = test_fixtures::test_core();
             let core = owner.shared_state();
             let mux = core.mux_borrow();
-            let mut driver = IoFixture::start(owner).unwrap();
             root::refresh_settings(&core);
             input_key_build(
                 core.format_borrow()
@@ -1023,11 +999,7 @@ mod tests {
                 .zip(&mut sockets)
                 .zip([b"\x1bOA".as_slice(), b"\x1b[A", b"", b"", b"", b"", b""])
             {
-                assert_eq!(
-                    application_bytes(&core, &mut driver, pane, socket).await,
-                    expected,
-                    "target {pane:?}"
-                );
+                assert_eq!(application_bytes(&core, pane, socket).await, expected, "target {pane:?}");
             }
             assert!(Modes::new(core.ui_borrow()).is_current(mode, &WINDOW_CLOCK_MODE));
             let pane_id = mux.with_registry(|models| {
@@ -1059,8 +1031,8 @@ mod tests {
                 ),
                 Ok(())
             );
-            assert_eq!(application_bytes(&core, &mut driver, source, &mut sockets[0]).await, b"\x1b[<0;3;2M");
-            assert_eq!(application_bytes(&core, &mut driver, peer, &mut sockets[1]).await, b"");
+            assert_eq!(application_bytes(&core, source, &mut sockets[0]).await, b"\x1b[<0;3;2M");
+            assert_eq!(application_bytes(&core, peer, &mut sockets[1]).await, b"");
         }
 
         /// C window.c:2152–2158: source encoding errors stop synchronization, but peer encoding errors are ignored.
@@ -1068,7 +1040,6 @@ mod tests {
         async fn source_encoding_failure_stops_fanout_but_peer_failure_does_not_escape() {
             let owner = test_fixtures::test_core();
             let core = owner.shared_state();
-            let mut driver = IoFixture::start(owner).unwrap();
             root::refresh_settings(&core);
             let (_, source, peer) = root::split_window(&core, 41, 5);
             let mut source_socket = application_socket(&core, source);
@@ -1094,8 +1065,8 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(send_key(core.command_borrow(), source, input()), Err(UnencodableKey));
-            assert_eq!(application_bytes(&core, &mut driver, source, &mut source_socket).await, b"");
-            assert_eq!(application_bytes(&core, &mut driver, peer, &mut peer_socket).await, b"");
+            assert_eq!(application_bytes(&core, source, &mut source_socket).await, b"");
+            assert_eq!(application_bytes(&core, peer, &mut peer_socket).await, b"");
 
             mux.screens()
                 .with_pane_mut(source, |screens| {
@@ -1112,11 +1083,8 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(send_key(core.command_borrow(), source, input()), Ok(()));
-            assert_eq!(
-                application_bytes(&core, &mut driver, source, &mut source_socket).await,
-                b"\x1b[27;5;127~"
-            );
-            assert_eq!(application_bytes(&core, &mut driver, peer, &mut peer_socket).await, b"");
+            assert_eq!(application_bytes(&core, source, &mut source_socket).await, b"\x1b[27;5;127~");
+            assert_eq!(application_bytes(&core, peer, &mut peer_socket).await, b"");
         }
     }
 

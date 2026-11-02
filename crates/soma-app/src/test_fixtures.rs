@@ -1,9 +1,9 @@
-use std::io::Write;
 use std::os::fd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync;
+use std::rc::Rc;
 use std::time::Duration;
+use std::{future, pin, sync};
 
 use soma_cell::geometry::Size;
 use soma_client::client_messages::ClientIdentify;
@@ -27,8 +27,12 @@ use soma_mux::layout::layout_tree::{allocate_tiled_split, parse_tiled_split};
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::session::sessions::SessionInit;
 use soma_mux::spawn::flags::SpawnFlags;
-use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+use soma_resource::handle::{Handle as ResourceHandle, Ref};
+use soma_resource::io::Read;
+use soma_resource::kind::ByteStream;
+use soma_resource::pump;
 use soma_runtime::runtime_startup;
+use soma_runtime::stream::fd_stream::FdStream;
 use soma_runtime::witness::descriptor::Descriptor;
 use soma_server::server_io::ServerIo;
 use soma_server::{client_lifecycle, layout_fix, pane_create, session_lifecycle, window_lifecycle};
@@ -45,8 +49,6 @@ use crate::core::CoreState;
 #[cfg(soma_internal_resource_probe)]
 use crate::core_owner::CoreOwner;
 use crate::driver::{IoState, RoleDriver};
-
-type EndpointEdit<'a> = &'a mut (dyn FnMut(&mut NativeEndpoint) + 'a);
 
 /// Receives a frame through the real transport, also when the caller is already in a role runtime.
 pub(crate) fn received_message(
@@ -123,59 +125,42 @@ pub(crate) fn received_message(
     })
 }
 
-/// Read fixture bytes through a real peer and the ordinary endpoint service, without routing owner callbacks.
-pub(crate) async fn receive_input(
-    driver: &mut RoleDriver,
-    mut with_endpoint: impl FnMut(EndpointEdit<'_>),
-    peer: &mut UnixStream,
-    bytes: &[u8],
-) {
-    let mut expected_length = bytes.len();
-    with_endpoint(&mut |endpoint| {
-        expected_length += endpoint
-            .ingress()
-            .len()
-    });
-    peer.write_all(bytes)
-        .expect("fixture input");
-    with_endpoint(&mut |endpoint| {
-        let mut io = driver.io_context();
-        let (resources, ready) = io
-            .io()
-            .resources_and_endpoint_ready();
-        endpoint.open(resources, ready);
-    });
-    for _ in 0..16 {
-        let mut received = 0;
-        with_endpoint(&mut |endpoint| {
-            received = endpoint
-                .ingress()
-                .len()
-        });
-        if received == expected_length {
-            return;
-        }
-        time::timeout(Duration::from_millis(250), driver.wait_for_progress())
-            .await
-            .expect("fixture endpoint made no progress")
-            .expect("fixture endpoint progress");
-        driver.dispatch_endpoint_turn(|_, source| {
-            with_endpoint(&mut |endpoint| {
-                if endpoint.is_source(source) {
-                    let _ = endpoint.service();
-                }
-            });
-        });
-    }
-    with_endpoint(&mut |endpoint| {
-        assert_eq!(
-            endpoint
-                .ingress()
-                .len(),
-            expected_length,
-            "fixture input was not read"
-        );
-    });
+/// Opens a fixture socket in the pane's real resource table without starting its session tasks.
+pub(crate) fn open_stream<K: ByteStream>(core: &CoreState, fd: fd::OwnedFd) -> ResourceHandle<K> {
+    let stream = FdStream::new(fd).expect("fixture stream");
+    let streams = core
+        .mux_borrow()
+        .streams();
+    streams
+        .io()
+        .open(Box::new(stream))
+}
+
+/// Services a real stream read without routing pane callbacks, so tests can observe the policy boundary.
+pub(crate) async fn read_stream<K: ByteStream>(core: &CoreState, reference: Ref<K>) -> Read {
+    use std::future::Future;
+
+    let streams = core
+        .mux_borrow()
+        .streams();
+    let io = streams.io();
+    // The fixture pump and role root share the table while the read waits for reactor readiness.
+    let mut pumping = pin::pin!(pump::pump(Rc::clone(io), reference));
+    let mut reading = pin::pin!(io.read(reference));
+    time::timeout(
+        Duration::from_secs(2),
+        future::poll_fn(|context| {
+            let _ = pumping
+                .as_mut()
+                .poll(context);
+            reading
+                .as_mut()
+                .poll(context)
+        }),
+    )
+    .await
+    .expect("fixture stream made no progress")
+    .expect("fixture stream read")
 }
 
 /// Connects a client over `fd` the way the server adopts its starting client's socket, with the server's complete

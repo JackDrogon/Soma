@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
-use soma_runtime::pending_work::PendingWork;
-use soma_runtime::turn_queue::TurnQueue;
+use soma_turn::pending_work::PendingWork;
+use soma_turn::turn_queue::TurnQueue;
 
 use crate::job_registry::JobRequest;
 

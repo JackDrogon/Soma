@@ -131,36 +131,41 @@ fn cmd_paste_buffer_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResu
 
 #[cfg(test)]
 mod tests {
-    use std::future::poll_fn;
     use std::io::Read;
     use std::os::unix::net::UnixStream;
-    use std::sync::Arc;
+    use std::rc::Rc;
     use std::time::Duration;
 
     use soma_id::model_key::PaneKey;
     use soma_pane_io::pane_io::PaneIo;
     use soma_pane_io::pane_streams::PaneStreamState;
-    use soma_runtime::io_resources::io_resources::IoResources;
-    use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
-    use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+    use soma_resource::io::Io;
+    use soma_resource::kind::Pty;
     use soma_runtime::runtime_startup::build_current_thread;
+    use soma_runtime::stream::fd_stream::FdStream;
     use soma_slots::slot_map::SlotMap;
     use soma_text::width::width_table::WidthTable;
-    use tokio::time;
 
     use super::write_paste_bytes;
+    use crate::test_fixtures;
 
-    /// Observes the ordinary companion write through a real endpoint and its peer, without a root host.
+    /// Observes the ordinary companion write through a real stream and its peer, without a root host.
     fn assert_written(bytes: &[u8], literal: bool, expected: &[u8]) {
         let widths = WidthTable::default();
-        let streams = PaneStreamState::new();
+        let runtime = build_current_thread().unwrap();
+        let entered = runtime.enter();
+        let streams = PaneStreamState::new(Rc::new(Io::default()));
         let mut panes = SlotMap::<PaneKey, ()>::new();
         let key = panes.insert(());
         let (stream, mut peer) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
         let mut io = PaneIo::default();
-        io.install_endpoint(NativeEndpoint::create(stream.into(), false, true));
+        let stream = FdStream::new(stream.into()).unwrap();
+        let handle = streams
+            .io()
+            .open::<Pty>(Box::new(stream));
+        io.install_pty(handle, streams.gates());
         streams
             .streams()
             .borrow_mut()
@@ -174,27 +179,19 @@ mod tests {
             .borrow_mut()
             .take(key)
             .unwrap();
-        let endpoint = io
-            .endpoint_mut()
+        let pty = io
+            .pty()
             .unwrap();
-        assert_eq!(endpoint.pending_write_bytes(), expected.len());
-        let runtime = build_current_thread().unwrap();
+        assert_eq!(
+            streams
+                .io()
+                .pending_write(pty),
+            expected.len()
+        );
+        drop(entered);
         runtime.block_on(async {
-            let mut resources = IoResources::default();
-            let ready = Arc::new(EndpointReadyQueue::default());
-            endpoint.open(&mut resources, &ready);
-            time::timeout(Duration::from_secs(1), async {
-                while endpoint.pending_write_bytes() != 0 {
-                    poll_fn(|context| ready.poll_ready(context)).await;
-                    while let Some(source) = ready.pop() {
-                        assert!(endpoint.is_source(source));
-                        let _ = endpoint.service();
-                    }
-                }
-            })
-            .await
-            .expect("paste output was not flushed");
-            NativeEndpoint::begin_close_set(&mut resources, &mut [endpoint]).unwrap();
+            test_fixtures::flush_stream(streams.io(), pty).await;
+            drop(io.take_pty(streams.gates()));
         });
         let mut received = Vec::new();
         peer.read_to_end(&mut received)
@@ -223,7 +220,7 @@ mod tests {
     #[test]
     fn missing_process_record_is_a_no_op() {
         let widths = WidthTable::default();
-        let streams = PaneStreamState::new();
+        let streams = PaneStreamState::new(Rc::new(Io::default()));
         let mut panes = SlotMap::<PaneKey, ()>::new();
         let key = panes.insert(());
         write_paste_bytes(&widths, &streams, key, b"\0\x1b\xff", false);

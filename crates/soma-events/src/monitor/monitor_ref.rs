@@ -775,15 +775,17 @@ impl MonitorLink {
 }
 
 /// Applies the live-FD guard in `monitor_check_pane()` and resolves its public ID/current window.
-/// Missing pane, endpoint, descriptor or window membership yields `None`; no ownership is retained.
+/// Missing pane, live PTY stream or window membership yields `None`; no ownership is retained.
 fn live_pane(mux: MuxBorrow<'_>, key: PaneKey) -> Option<(u32, WindowKey)> {
     mux.with_registry_and_pane_process(|registry, processes| {
         let pane = registry.pane(key)?;
-        let endpoint = processes
+        if !processes
             .streams()
             .get(key)?
-            .endpoint()?;
-        endpoint.descriptor()?;
+            .has_live_pty()
+        {
+            return None;
+        }
         let window = pane.window_key()?;
         Some((
             pane.id()

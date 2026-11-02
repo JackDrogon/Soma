@@ -16,9 +16,15 @@ soma-id.workspace = true
 soma-log.workspace = true
 soma-platform.workspace = true
 
-soma-runtime.workspace = true
+soma-turn.workspace = true
+soma-resource.workspace = true
 soma-slots.workspace = true
 soma-resource-probe.workspace = true
+
+bytes.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util"] }
 
 [lints]
 workspace = true

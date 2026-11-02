@@ -3603,7 +3603,6 @@ pub(crate) mod tests {
         use soma_id::model_key::WindowKey;
         use soma_mux::layout::layout_tree;
         use soma_mux::spawn;
-        use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
         use soma_server::{layout_fix, pane_create, session_links, terminal_viewport, window_lifecycle};
         use soma_tty::client_tty::tty::DragAction;
         use soma_ui::prompt::continuation::PromptContinuation;
@@ -3688,12 +3687,7 @@ pub(crate) mod tests {
         /// Retains a real application sink so capture and queued forwarding have observable byte counts.
         fn application_sink(core: &CommandFixture, pane: PaneKey) -> UnixStream {
             let (writer, reader) = UnixStream::pair().unwrap();
-            core.mux_borrow()
-                .with_pane_process_mut(pane, |record| {
-                    record
-                        .io_mut()
-                        .install_endpoint(NativeEndpoint::create(writer.into(), true, true));
-                });
+            command_test_support::install_pty(core, pane, writer.into());
             reader
         }
 
@@ -3853,15 +3847,7 @@ pub(crate) mod tests {
                             );
                         });
                     assert_eq!(
-                        self.core
-                            .mux_borrow()
-                            .with_pane_process(self.pane, |record| {
-                                let endpoint = record
-                                    .io()
-                                    .endpoint()
-                                    .unwrap();
-                                endpoint.pending_write_bytes()
-                            }),
+                        command_test_support::pending_pty_write(&self.core, self.pane),
                         Some(bytes),
                         "unexpected bytes forwarded to the application"
                     );
@@ -4290,14 +4276,7 @@ pub(crate) mod tests {
                     .is_some())
                     .unwrap()
             );
-            assert_eq!(
-                mux.with_pane_process(pane, |record| record
-                    .io()
-                    .endpoint()
-                    .unwrap()
-                    .pending_write_bytes()),
-                Some(1)
-            );
+            assert_eq!(command_test_support::pending_pty_write(&core, pane), Some(1));
 
             mux.with_registry_mut(|models| {
                 models
@@ -4333,14 +4312,7 @@ pub(crate) mod tests {
                     .is_none()),
                 Some(true)
             );
-            assert_eq!(
-                mux.with_pane_process(pane, |record| record
-                    .io()
-                    .endpoint()
-                    .unwrap()
-                    .pending_write_bytes()),
-                Some(1)
-            );
+            assert_eq!(command_test_support::pending_pty_write(&core, pane), Some(1));
         }
 
         /// Uses the same closed continuation as confirm-before while keeping command effects observable.
@@ -4585,15 +4557,18 @@ pub(crate) mod tests {
                 let mux = context
                     .command_borrow()
                     .mux();
-                let pending = mux
+                let pty = mux
                     .with_pane_process(pane, |record| {
-                        let endpoint = record
+                        record
                             .io()
-                            .endpoint()
-                            .unwrap();
-                        endpoint.pending_write_bytes()
+                            .pty()
+                            .unwrap()
                     })
                     .unwrap();
+                let pending = mux
+                    .streams()
+                    .io()
+                    .pending_write(pty);
                 assert_eq!(pending, usize::from(!handled), "inserted key did not precede the tail");
                 record_trace(context.state(), "tail");
                 Ok(QueueFlow::Normal)
@@ -4793,14 +4768,7 @@ pub(crate) mod tests {
                 if handled { 2 } else { 4 }
             );
             assert_eq!(queue_trace(&trace), ["status", "pane", "anchor", "tail"]);
-            assert_eq!(
-                mux.with_pane_process(pane, |record| record
-                    .io()
-                    .endpoint()
-                    .unwrap()
-                    .pending_write_bytes()),
-                Some(if handled { 0 } else { 2 })
-            );
+            assert_eq!(command_test_support::pending_pty_write(&core, pane), Some(if handled { 0 } else { 2 }));
             mux.with_registry_mut(|models| {
                 models
                     .session_mut(session)

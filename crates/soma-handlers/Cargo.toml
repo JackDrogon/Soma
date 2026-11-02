@@ -50,6 +50,7 @@ soma-child.workspace = true
 soma-proc.workspace = true
 
 soma-runtime.workspace = true
+soma-resource.workspace = true
 soma-text.workspace = true
 
 tokio.workspace = true
@@ -63,6 +64,7 @@ jiff.workspace = true
 [dev-dependencies]
 soma-buffer.workspace = true
 
+soma-turn.workspace = true
 soma-timer.workspace = true
 soma-tmux-transport.workspace = true
 soma-slots.workspace = true

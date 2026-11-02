@@ -22,10 +22,10 @@ use soma_mux::options::option_view::OptionView;
 use soma_mux::pane_companions::{PaneCompanion, PaneCompanions};
 use soma_mux::pane_mode_facts::PaneModeFacts;
 use soma_queue::queue_store::QueueStore;
-use soma_runtime::pending_work::PendingWork;
 use soma_slots::companion_slots::CompanionSlots;
 use soma_text::width::width_table::WidthTable;
 use soma_time::time_locale::TimeLocale;
+use soma_turn::pending_work::PendingWork;
 
 use super::format_start_state::FormatStartState;
 use super::jobs::format_job_registry::FormatJobRegistry;

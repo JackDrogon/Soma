@@ -3,7 +3,7 @@ use soma_pane_io::pane_streams::PaneStreams;
 
 use super::flags::PaneFlags;
 use super::pane::Pane;
-use super::pane_close_set::{PaneCloseAction, PaneLifecycleResult};
+use super::pane_close_slots::{PaneCloseAction, PaneLifecycleResult};
 use super::pane_records::PaneRecords;
 use super::window_close_set::WindowCloseSet;
 use super::window_pending_lifecycle::WindowQueuedAction;
@@ -182,8 +182,8 @@ impl<'a> PaneRecordsMut<'a> {
         active
     }
 
-    /// Serializes an owned action behind the parent's window barrier, or the pane's own FIFO.
-    /// The pane must exist; always returns `Pending` and performs no endpoint closure in this call.
+    /// Serializes an owned action behind the parent's window lifecycle, or the pane's own FIFO.
+    /// The pane must exist; always returns `Pending` and performs no stream closure in this call.
     ///
     /// # Panics
     /// Panics if the pane no longer exists.
@@ -216,9 +216,9 @@ impl<'a> PaneRecordsMut<'a> {
             .enqueue_lifecycle(facts, action)
     }
 
-    /// Takes a retained barrier or builds one for the window's current respawn request.
+    /// Captures selected stream slots for the window's current respawn request.
     /// Returns `None` for no live window/lifecycle/respawn or while independent pane actions remain.
-    /// The caller must restore an unfinished barrier; closure happens after the registry borrow ends.
+    /// Closure happens after the registry borrow ends.
     ///
     /// # Panics
     /// Panics if lifecycle identity disagrees with the window or an ordered pane is absent.
@@ -235,13 +235,6 @@ impl<'a> PaneRecordsMut<'a> {
         let panes = PaneRecords::new(registry);
         if !pending.has_respawn() || panes.window_has_pending_pane_lifecycle(key) {
             return None;
-        }
-        let pending = registry
-            .window_mut(key)?
-            .pending_lifecycle_mut()
-            .as_mut()?;
-        if let Some(close) = pending.take_close() {
-            return Some(close);
         }
         Some(PaneRecords::new(registry).window_close_set(key, |key| {
             streams

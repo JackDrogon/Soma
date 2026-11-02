@@ -31,13 +31,16 @@ soma-log.workspace = true
 soma-json.workspace = true
 soma-platform.workspace = true
 
-soma-runtime.workspace = true
+soma-turn.workspace = true
+soma-resource.workspace = true
 soma-timer.workspace = true
 soma-slots.workspace = true
 soma-text.workspace = true
 soma-resource-probe.workspace = true
 
 tokio.workspace = true
+
+bytes.workspace = true
 
 rustix.workspace = true
 
@@ -49,6 +52,8 @@ bitflags.workspace = true
 
 [dev-dependencies]
 soma-buffer.workspace = true
+
+soma-runtime.workspace = true
 
 soma-test-harness.workspace = true
 

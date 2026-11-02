@@ -4,8 +4,6 @@ use soma_id::model_key::PaneKey;
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::window::flags::PaneFlags;
 use soma_mux::window::pane_stream_facts::PaneStreamFacts;
-use soma_runtime::flow::write_protocol::ResourceEpoch;
-use soma_runtime::native_endpoint::native_endpoint::EndpointEvent;
 #[cfg(feature = "usdt-probes")]
 use soma_runtime::trace;
 
@@ -13,98 +11,82 @@ use crate::server_actions::ServerActions;
 use crate::server_borrow::ServerBorrow;
 use crate::{pane_input, pane_wait};
 
-/// Route an endpoint event to the pane owning `source`.
-/// Ports `window_pane_read_callback()`/`window_pane_error_callback()`; stale keys/epochs are ignored.
+/// Ports `window_pane_read_callback()`; a stale session is cancelled with its stream's scope.
 /// Output reaches pipe, control clients and parser in that order before PTY reads are disabled.
-/// Terminal events mark exit and request destruction only when buffered data/status allow it;
-/// parsing, control output and server teardown run after releasing the registry borrow.
+/// Parsing and control output run after releasing the registry borrow.
 ///
 /// # Panics
 /// Panics if a store borrow is already held or live parser/teardown state violates its invariants.
-pub fn window_pane_endpoint_event(
-    server: ServerBorrow<'_>,
-    key: PaneKey,
-    source: ResourceEpoch,
-    event: &EndpointEvent,
-) {
-    // Step 1: validate the endpoint epoch and commit pipe/exit state under the joint borrow.
+pub fn pane_output(server: ServerBorrow<'_>, key: PaneKey) {
+    // Step 1: forward the batch to the pipe under the joint borrow.
+    let mux = server.mux();
+    let forwarded = mux.with_registry_and_pane_process_mut(|registry, processes| {
+        let pane = registry.pane_mut(key)?;
+        let mut record = processes.get_mut(key)?;
+        #[cfg(feature = "usdt-probes")]
+        trace::pane_output_consumed(|| {
+            use soma_slots::key::Key;
+
+            let pty = record
+                .io()
+                .pty()
+                .expect("output session has a PTY");
+            let resource = pty.key();
+            let data = resource.data();
+            // The resource slot generation is also the stream epoch now.
+            (data.slot(), data.generation(), u64::from(data.generation()))
+        });
+        record
+            .io_mut()
+            .forward_output_to_pipe(
+                pane.id()
+                    .get(),
+            );
+        Some(())
+    });
+    if forwarded.is_none() {
+        return;
+    }
+
+    // Step 2: control output and parsing may re-enter or remove the pane; no store borrow survives here.
+    consume_output(server, key);
+}
+
+/// Ports `window_pane_error_callback()`; a stale session is cancelled with its stream's scope.
+/// Marks exit before checking buffered data/status, then requests destruction outside the registry borrow.
+///
+/// # Panics
+/// Panics if a store borrow is already held or teardown state violates its invariants.
+pub fn pane_terminal(server: ServerBorrow<'_>, key: PaneKey) {
     let mux = server.mux();
     let awaits_status = pane_wait::awaits_exit_status(server, key);
     let destroy = mux.with_registry_and_pane_process_mut(|registry, processes| {
         let pane = registry.pane_mut(key)?;
-        let mut record = processes.get_mut(key)?;
-        if !record
-            .io()
-            .endpoint()
-            .is_some_and(|endpoint| endpoint.is_source(source))
-        {
-            return None;
-        }
-        match event {
-            EndpointEvent::Output => {
-                #[cfg(feature = "usdt-probes")]
-                trace::pane_output_consumed(|| {
-                    use soma_slots::key::Key;
-
-                    let resource = source.resource();
-                    (
-                        resource
-                            .data()
-                            .slot(),
-                        resource
-                            .data()
-                            .generation(),
-                        source
-                            .epoch()
-                            .get(),
-                    )
-                });
-                record
-                    .io_mut()
-                    .forward_output_to_pipe(
-                        pane.id()
-                            .get(),
-                    );
-                Some(false)
-            }
-            EndpointEvent::WriteProgress {
-                ..
-            } => Some(false),
-            EndpointEvent::Terminal {
-                ..
-            } => {
-                soma_log::log_debug!(
-                    "%{} error",
+        let record = processes.get_mut(key)?;
+        soma_log::log_debug!(
+            "%{} error",
+            pane.id()
+                .get()
+        );
+        pane.insert_flags(PaneFlags::EXITED);
+        Some(
+            pane.is_destroy_ready(
+                PaneStreamFacts::for_destroy_check(
                     pane.id()
-                        .get()
-                );
-                pane.insert_flags(PaneFlags::EXITED);
-                Some(
-                    pane.is_destroy_ready(
-                        PaneStreamFacts::for_destroy_check(
-                            pane.id()
-                                .get(),
-                            record.io(),
-                        ),
-                        awaits_status,
-                    ),
-                )
-            }
-        }
+                        .get(),
+                    record.io(),
+                ),
+                awaits_status,
+            ),
+        )
     });
     let Some(destroy) = destroy else { return };
-
-    // Step 2: control output and parsing may re-enter or remove the pane; no store borrow survives here.
-    if matches!(event, EndpointEvent::Output) {
-        consume_output(server, key, source);
-    }
-    // Step 3: destruction runs only after output handling and its endpoint recheck have finished.
     if destroy {
         ServerActions::new(server).destroy_pane(key, true);
     }
 }
 
-/// Sends parser replies to the pane's endpoint.
+/// Sends parser replies to the pane's PTY stream.
 pub(crate) struct PaneReplies<'a> {
     mux: MuxBorrow<'a>,
 }
@@ -119,7 +101,7 @@ impl<'a> PaneReplies<'a> {
 }
 
 impl ReplyOutput for PaneReplies<'_> {
-    /// Endpoint writes only enqueue bytes, so no registry borrow is held when the parser continues.
+    /// Stream writes only enqueue bytes, so no registry borrow is held when the parser continues.
     fn write_reply(&self, pane: PaneKey, bytes: &[u8]) {
         self.mux
             .with_pane_process_mut(pane, |record| {
@@ -130,20 +112,22 @@ impl ReplyOutput for PaneReplies<'_> {
     }
 }
 
-/// Delivers control output before parsing, then disables reads only for the still-current endpoint.
-/// Parsing may replace or remove the endpoint, so the source check must follow both deliveries.
-fn consume_output(server: ServerBorrow<'_>, key: PaneKey, source: ResourceEpoch) {
+/// Delivers control output before parsing, then closes the read gate if the pane still has a PTY.
+/// Replaced streams cancel their old session through its scope rather than an epoch recheck.
+fn consume_output(server: ServerBorrow<'_>, key: PaneKey) {
     write_control_output(server, key);
     pane_input::parse_input(server, key);
     server
         .mux()
         .with_pane_process_mut(key, |record| {
-            if let Some(endpoint) = record
-                .io_mut()
-                .endpoint_mut()
-                && endpoint.is_source(source)
+            if record
+                .io()
+                .pty()
+                .is_some()
             {
-                endpoint.set_read_enabled(false);
+                record
+                    .io_mut()
+                    .set_reads_wanted(false);
             }
         });
 }
@@ -185,7 +169,7 @@ mod tests {
         use crate::event_dispatch;
         use crate::event_dispatch::SinkExecutor;
         use crate::server_borrow::ServerBorrow;
-        use crate::test_fixtures::{self as S, ServerFixture, ServerIoFixture, refresh_settings};
+        use crate::test_fixtures::{self as S, ServerFixture, refresh_settings};
 
         fn observe_pipe(server: ServerBorrow<'_>, notification: &Notification) {
             if notification.name() != b"pane-activity" {
@@ -215,7 +199,8 @@ mod tests {
 
             use soma_emulator::input::parser::input_parser::InputOwner;
             use soma_emulator::input::parser::input_parser_handle::InputParserHandle;
-            use soma_runtime::native_endpoint::native_endpoint::{EndpointEvent, NativeEndpoint};
+            use soma_resource::kind::Fd;
+            use soma_runtime::stream::fd_stream::FdStream;
             use soma_test_harness::local_runtime::run_local;
 
             use crate::{layout_fix, pane_create, pane_endpoint, session_links, window_lifecycle};
@@ -251,26 +236,21 @@ mod tests {
                 let client = fixture.control_client(
                     b"clipboard-control", ClientFlags::CONTROL, Some(session),
                 );
-                let mut io = ServerIoFixture::new();
-
-                // The endpoint path admits the pane's entire output before parsing that same batch.
+                // The output session admits the pane's entire output before parsing that same batch.
                 let bytes = b"\x1b]52;c;b2xk\x1b\\\x1b]52;c;bmV3\x1b\\";
                 let (socket, _peer) = net::UnixStream::pair().unwrap();
-                let mut endpoint = NativeEndpoint::create(socket.into(), false, false);
-                endpoint.restore_ingress(bytes.to_vec());
-                let source = {
-                    let mut io = io.io_context();
-                    let (resources, ready) = io.io().resources_and_endpoint_ready();
-                    endpoint.open(resources, ready);
-                    endpoint.source().unwrap()
-                };
+                let streams = mux.streams();
+                let pty = S::open_pty(streams, socket.into());
                 let (pipe, _pipe_peer) = net::UnixStream::pair().unwrap();
+                let pipe = FdStream::new(pipe.into()).unwrap();
+                let pipe = streams.io().open::<Fd>(Box::new(pipe));
                 mux.with_pane_process_mut(pane, |record| {
-                    record.io_mut().install_endpoint(endpoint);
-                    record.io_mut().start_pipe(NativeEndpoint::create(pipe.into(), false, false));
+                    record.io_mut().install_pty(pty, streams.gates());
+                    record.io_mut().restore_unread(bytes.as_slice().into());
+                    record.io_mut().start_pipe(pipe, /* reads */ false, /* writes */ false);
                 }).unwrap();
                 let sink = Events::new(events.dispatch()).add_sink(b"pane-activity", SinkKind::Control);
-                pane_endpoint::window_pane_endpoint_event(server, pane, source, &EndpointEvent::Output);
+                pane_endpoint::pane_output(server, pane);
                 assert_eq!(S::tags(server), [b"activity".to_vec()]);
                 Events::new(events.dispatch()).remove_sink(sink);
                 ControlClients::new(controls).dispatch();

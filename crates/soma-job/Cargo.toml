@@ -19,6 +19,7 @@ soma-log.workspace = true
 soma-child.workspace = true
 
 soma-runtime.workspace = true
+soma-turn.workspace = true
 
 tokio.workspace = true
 

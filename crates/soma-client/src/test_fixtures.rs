@@ -56,7 +56,7 @@ use soma_pane_io::pane_streams::PaneStreamState;
 use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
 use soma_queue::queue_store::QueueStore;
-use soma_runtime::deferred_frees::DeferredFrees;
+use soma_resource::io::Io;
 use soma_runtime::flow::core_flow_state::IoTaskExit;
 use soma_runtime::flow::data_entry_receiver::{DataEntryReceiver, data_entry};
 use soma_runtime::flow::data_entry_sender::DataEntrySender;
@@ -65,8 +65,6 @@ use soma_runtime::flow::transport_progress::TransportProgress;
 use soma_runtime::io_context::IoContext;
 use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
 use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
-use soma_runtime::pending_work::PendingWork;
-use soma_runtime::turn_clock::TurnClock;
 use soma_runtime::witness::descriptor::Descriptor;
 use soma_test_harness::local_runtime;
 use soma_text::width::width_table::WidthTable;
@@ -83,6 +81,9 @@ use soma_tty::client_tty::tty_driver::{TtyDriver, TtyTransport};
 use soma_tty::driver::tty_transport::{tty_event_channel, tty_output_channel};
 use soma_tty::term::{TermCaps, TermDiscoveryInput, tty_term_create};
 use soma_tty::tty_state::TtyState;
+use soma_turn::deferred_frees::DeferredFrees;
+use soma_turn::pending_work::PendingWork;
+use soma_turn::turn_clock::TurnClock;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -183,7 +184,7 @@ impl ClientStores {
         Self {
             mux: MuxState::new(),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(),
+            streams: PaneStreamState::new(Rc::new(Io::default())),
             ranks: DispatchOrders::default(),
             globals: ConfigGlobals::new(),
             screens: PaneScreenStore::default(),

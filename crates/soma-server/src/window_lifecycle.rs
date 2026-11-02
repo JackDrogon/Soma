@@ -9,7 +9,7 @@ use soma_mux::deferred_free::DeferredFree;
 use soma_mux::mux_timer::MuxTimerOwner;
 use soma_mux::target_navigator::SessionChoice;
 use soma_mux::window::links::WinLinkMap;
-use soma_mux::window::pane_close_set::PaneCloseAction;
+use soma_mux::window::pane_close_slots::PaneCloseAction;
 use soma_mux::window::panes::Panes;
 use soma_mux::window::windows::Windows;
 use soma_ui::overlay::menu::take_menu;

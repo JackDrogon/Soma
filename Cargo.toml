@@ -20,6 +20,8 @@ members = [
     "crates/soma-sort",
     "crates/soma-version",
     "crates/soma-platform",
+    "crates/soma-turn",
+    "crates/soma-resource",
     "crates/soma-runtime",
     "crates/soma-timer",
     "crates/soma-resource-probe",
@@ -112,6 +114,8 @@ soma-proc = { path = "crates/soma-proc" }
 
 # Base libraries (no domain words)
 soma-runtime = { path = "crates/soma-runtime" }
+soma-turn = { path = "crates/soma-turn" }
+soma-resource = { path = "crates/soma-resource" }
 soma-timer = { path = "crates/soma-timer" }
 soma-tmux-transport = { path = "crates/soma-tmux-transport" }
 soma-tmux-ipc = { path = "crates/soma-tmux-ipc" }
@@ -127,6 +131,15 @@ soma-test-harness = { path = "crates/soma-test-harness" }
 # External crates, grouped by what they are for.
 # Async runtime and stream utilities
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
+# `poll_read_buf`/`poll_write_buf` for the generic pump in soma-resource (docs/resource-layer-design.md §4.3).
+tokio-util = { version = "0.7", default-features = false, features = ["io"] }
+tokio-test = "0.4"
+
+# Task allocation, wakers and cancellation for the phase scheduler in soma-turn (docs/resource-layer-design.md §5.1).
+async-task = { version = "4", default-features = false, features = ["std"] }
+
+# Byte buffers
+bytes = { version = "1", default-features = false, features = ["std"] }
 
 # OS interfaces
 rustix = { version = "1", default-features = false, features = ["std", "event", "fs", "net", "pipe", "process", "pty", "rand", "stdio", "system", "termios", "thread", "time", "use-libc"] }
@@ -197,6 +210,8 @@ dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
 allow_attributes_without_reason = "warn"
+# A RefCell borrow must not live across an .await (docs/resource-layer-design.md §5.1).
+await_holding_refcell_ref = "deny"
 
 # The root package owns the `tmux` binary, the integration tests and the parser bench. Unit tests run in the crate of
 # the code they test.
@@ -285,7 +300,8 @@ soma-error.workspace = true
 soma-log.workspace = true
 soma-platform.workspace = true
 
-soma-runtime.workspace = true
+soma-turn.workspace = true
+soma-resource.workspace = true
 soma-timer.workspace = true
 soma-text.workspace = true
 soma-time.workspace = true

@@ -77,7 +77,6 @@ mod tests {
                 use soma_pane_io::pane_resizes::PaneResize;
                 use soma_queue::queue_item_batch::cmdq_get_command;
                 use soma_queue::queue_owner::QueueOwner;
-                use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
                 use soma_server::server_timer::{ServerTimer, ServerTimerOwner};
                 use soma_server::{pane_mode, window_lifecycle};
                 use soma_ui::mode::clock::clock_mode::{ClockMode, WINDOW_CLOCK_MODE};
@@ -104,10 +103,18 @@ mod tests {
                     mux.with_pane_process_mut(key, |record| {
                         record
                             .io_mut()
-                            .install_endpoint(NativeEndpoint::create(pty.into(), true, true));
+                            .install_pty(
+                                test_fixtures::open_stream(&core, pty.into()),
+                                mux.streams()
+                                    .gates(),
+                            );
                         record
                             .io_mut()
-                            .start_pipe(NativeEndpoint::create(pipe.into(), true, true));
+                            .start_pipe(
+                                test_fixtures::open_stream(&core, pipe.into()),
+                                /* reads */ true,
+                                /* writes */ true,
+                            );
                         record
                             .io_mut()
                             .queue_resize(PaneResize::new(1, 1, 0, 0));
@@ -247,14 +254,12 @@ mod tests {
                                 .get(key)
                                 .unwrap()
                                 .io()
-                                .descriptor()
-                                .is_some()
+                                .has_live_pty()
                                 && processes
                                     .get(key)
                                     .unwrap()
                                     .io()
-                                    .pipe_descriptor()
-                                    .is_some()
+                                    .has_live_pipe()
                         );
                     });
                     assert!(!driver.has_deferred_frees());
@@ -293,9 +298,10 @@ mod tests {
                 use soma_events::events::Events;
                 use soma_events::payload::notification::Notification;
                 use soma_handlers::{pane_lifecycle as command_pane_lifecycle, table};
+                use soma_mux::spawn::flags::SpawnFlags;
                 use soma_mux::window::flags::PaneFlags;
-                use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
                 use soma_server::event_dispatch::{self, SinkExecutor};
+                use soma_server::pane_create;
                 use soma_server::server_actions::ServerActions;
                 use soma_server::server_borrow::ServerBorrow;
 
@@ -319,10 +325,10 @@ mod tests {
                                 .get(key)
                                 .unwrap();
                             assert!(
-                                io.endpoint()
+                                io.pty()
                                     .is_none()
                                     && io
-                                        .pipe_endpoint()
+                                        .pipe()
                                         .is_none()
                             );
                             assert!(
@@ -341,32 +347,18 @@ mod tests {
                                         .unwrap(),
                                 )
                                 .unwrap();
-                            let witness = window
+                            let witnesses: Vec<_> = window
                                 .pane_keys()
-                                .find(|pane| *pane != key)
-                                .unwrap();
-                            let io = processes
-                                .streams()
-                                .get(witness)
-                                .unwrap();
-                            assert_eq!(
-                                rustix_io::read(
-                                    io.descriptor()
-                                        .unwrap(),
-                                    &mut [0]
-                                )
-                                .unwrap(),
-                                0
-                            );
-                            assert_eq!(
-                                rustix_io::read(
-                                    io.pipe_descriptor()
-                                        .unwrap(),
-                                    &mut [0]
-                                )
-                                .unwrap(),
-                                0
-                            );
+                                .filter(|pane| *pane != key)
+                                .collect();
+                            assert_eq!(witnesses.len(), 2);
+                            for witness in witnesses {
+                                let io = processes
+                                    .streams()
+                                    .get(witness)
+                                    .unwrap();
+                                assert_eq!(io.with_pty_fd(|fd| rustix_io::read(fd, &mut [0]).unwrap()), Some(0));
+                            }
                             assert_eq!(
                                 processes
                                     .get(key)
@@ -400,7 +392,14 @@ mod tests {
                     let owner = tables_core(&table::EXECUTOR, &SINKS);
                     let core = owner.shared_state();
                     let mux = core.mux_borrow();
-                    let (_, key, witness) = test_fixtures::split_window(&core, 81, 24);
+                    let (window, key, witness) = test_fixtures::split_window(&core, 81, 24);
+                    let pipe_witness = pane_create::add_pane(
+                        core.server_borrow(),
+                        window,
+                        Some(witness),
+                        0,
+                        SpawnFlags::empty(),
+                    );
                     let (pty, pty_peer) = UnixStream::pair().unwrap();
                     let (pipe, pipe_peer) = UnixStream::pair().unwrap();
                     let mut peers = [pty_peer, pipe_peer];
@@ -408,35 +407,44 @@ mod tests {
                         peer.set_nonblocking(true)
                             .unwrap();
                     }
-                    mux.with_pane_process_mut(witness, |record| {
-                        record
-                            .io_mut()
-                            .install_endpoint(NativeEndpoint::create(
-                                peers[0]
-                                    .try_clone()
-                                    .unwrap()
-                                    .into(),
-                                false,
-                                false,
-                            ));
-                        record
-                            .io_mut()
-                            .start_pipe(NativeEndpoint::create(
-                                peers[1]
-                                    .try_clone()
-                                    .unwrap()
-                                    .into(),
-                                false,
-                                false,
-                            ));
-                    });
+                    // Observation sockets use PTY slots: only PTY handles expose synchronous fd borrowing.
+                    for (witness, peer) in [witness, pipe_witness]
+                        .into_iter()
+                        .zip(&peers)
+                    {
+                        mux.with_pane_process_mut(witness, |record| {
+                            record
+                                .io_mut()
+                                .install_pty(
+                                    test_fixtures::open_stream(
+                                        &core,
+                                        peer.try_clone()
+                                            .unwrap()
+                                            .into(),
+                                    ),
+                                    mux.streams()
+                                        .gates(),
+                                );
+                            record
+                                .io_mut()
+                                .set_reads_wanted(false);
+                        });
+                    }
                     mux.with_pane_process_mut(key, |record| {
                         record
                             .io_mut()
-                            .install_endpoint(NativeEndpoint::create(pty.into(), true, true));
+                            .install_pty(
+                                test_fixtures::open_stream(&core, pty.into()),
+                                mux.streams()
+                                    .gates(),
+                            );
                         record
                             .io_mut()
-                            .start_pipe(NativeEndpoint::create(pipe.into(), true, true));
+                            .start_pipe(
+                                test_fixtures::open_stream(&core, pipe.into()),
+                                /* reads */ true,
+                                /* writes */ true,
+                            );
                     });
                     mux.with_registry_and_pane_process_mut(|registry, processes| {
                         let pane = registry
@@ -552,13 +560,13 @@ mod tests {
                                     .get(key)
                                     .unwrap()
                                     .io()
-                                    .endpoint()
+                                    .pty()
                                     .is_none()
                                     && processes
                                         .get(key)
                                         .unwrap()
                                         .io()
-                                        .pipe_endpoint()
+                                        .pipe()
                                         .is_none()
                             );
                         });
@@ -664,14 +672,11 @@ mod tests {
                 use soma_handlers::{pane_lifecycle as command_pane_lifecycle, table};
                 use soma_mux::window::flags::PaneFlags;
                 use soma_mux::window::panes::Panes;
-                use soma_runtime::io_terminal::StreamTerminalCause;
-                use soma_runtime::native_endpoint::native_endpoint::{EndpointEvent, NativeEndpoint};
-                use soma_server::event_dispatch;
+                use soma_resource::io::Read as StreamRead;
                 use soma_server::event_dispatch::SinkExecutor;
-                use soma_server::pane_endpoint::window_pane_endpoint_event;
                 use soma_server::server_actions::ServerActions;
                 use soma_server::server_borrow::ServerBorrow;
-                use tokio::time;
+                use soma_server::{event_dispatch, pane_endpoint};
 
                 use crate::core::test_support::tables_core;
                 use crate::driver::{RoleDriver, run_role};
@@ -724,11 +729,11 @@ mod tests {
                             assert!(
                                 record
                                     .io()
-                                    .endpoint()
+                                    .pty()
                                     .is_none()
                                     && record
                                         .io()
-                                        .pipe_endpoint()
+                                        .pipe()
                                         .is_none()
                             );
                             assert!(
@@ -754,8 +759,15 @@ mod tests {
                     let (pipe, mut pipe_peer) = UnixStream::pair().unwrap();
                     pipe_peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                     mux.with_pane_process_mut(key, |record| {
-                        record.io_mut().install_endpoint(NativeEndpoint::create(pty.into(), true, true));
-                        record.io_mut().start_pipe(NativeEndpoint::create(pipe.into(), true, true));
+                        record.io_mut().install_pty(
+                            test_fixtures::open_stream(&core, pty.into()),
+                            mux.streams().gates(),
+                        );
+                        record.io_mut().start_pipe(
+                            test_fixtures::open_stream(&core, pipe.into()),
+                            /* reads */ true,
+                            /* writes */ true,
+                        );
                     });
                     let sink = Events::new(
                         core.events_borrow()
@@ -766,7 +778,7 @@ mod tests {
                         SinkKind::HookEvent,
                     );
                     let mut driver = RoleDriver::start(owner).unwrap();
-                    let source = mux.with_registry_and_pane_process_mut(|registry, processes| {
+                    let pty = mux.with_registry_and_pane_process_mut(|registry, processes| {
                         let pane = registry
                             .pane_mut(key)
                             .unwrap();
@@ -780,61 +792,15 @@ mod tests {
                             ),
                             "EXITED is required"
                         );
-                        let mut io = driver.io_context();
-                        let (resources, ready) = io
-                            .io()
-                            .resources_and_endpoint_ready();
-                        let mut record = processes.get_mut(key).unwrap();
-                        let endpoint = record
-                            .io_mut()
-                            .endpoint_mut()
-                            .unwrap();
-                        endpoint.open(resources, ready);
                         processes.streams().get(key).unwrap()
-                            .endpoint()
-                            .unwrap()
-                            .source()
+                            .pty()
                             .unwrap()
                     });
 
-                    // When: service a real EOF, then route the terminal event through the production path.
+                    // When: service a real EOF, then run the session's terminal callback.
                     drop(pty_peer);
-                    let mut terminal = None;
-                    for _ in 0..16 {
-                        driver.dispatch_endpoint_turn(|_, ready| {
-                            if ready != source {
-                                return;
-                            }
-                            terminal = mux
-                                .with_pane_process_mut(key, |record| {
-                                    record
-                                        .io_mut()
-                                        .endpoint_mut()
-                                        .unwrap()
-                                        .service()
-                                        .into_iter()
-                                        .flatten()
-                                        .find(|event| {
-                                            matches!(
-                                                event,
-                                                EndpointEvent::Terminal {
-                                                    cause: StreamTerminalCause::Eof
-                                                }
-                                            )
-                                        })
-                                })
-                                .flatten();
-                        });
-                        if terminal.is_some() {
-                            break;
-                        }
-                        time::timeout(Duration::from_millis(250), driver.wait_for_progress())
-                            .await
-                            .unwrap()
-                            .unwrap();
-                    }
-                    let event = terminal.expect("real PTY-slot EOF");
-                    window_pane_endpoint_event(core.server_borrow(), key, source, &event);
+                    assert_eq!(test_fixtures::read_stream(&core, pty).await, StreamRead::Eof);
+                    pane_endpoint::pane_terminal(core.server_borrow(), key);
                     let awaits_status = pane_wait::awaits_exit_status(core.server_borrow(), key);
                     mux.with_registry_and_pane_process(|registry, processes| {
                         let pane = registry
@@ -861,11 +827,8 @@ mod tests {
                             )
                         );
                     });
-                    // Pending teardown prevents the unopened pipe from acquiring a new registration.
-                    let mut io = driver.io_context();
-                    let (resources, ready) = io.io().resources_and_endpoint_ready();
-                    Panes::new(mux).open_lifecycle_endpoints(key, resources, ready);
-                    assert!(mux.with_pane_process(key, |record| record.io().pipe_endpoint().unwrap().source().is_none()).unwrap());
+                    // Pending teardown prevents the pipe's pump and sessions from starting.
+                    Panes::new(mux).start_streams(key, |_| panic!("pending teardown must keep streams stopped"));
                     record(core.server_borrow(), b"EOF sets EXITED without status|");
                     command_pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
                     assert_eq!(
@@ -922,9 +885,8 @@ mod tests {
 
                 use soma_cell::geometry::Size;
                 use soma_handlers::pane_lifecycle as command_pane_lifecycle;
-                use soma_mux::window::pane_close_set::PaneCloseAction;
+                use soma_mux::window::pane_close_slots::PaneCloseAction;
                 use soma_mux::window::panes::Panes;
-                use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
                 use soma_server::window_lifecycle;
 
                 use crate::core::test_support::test_core;
@@ -947,10 +909,18 @@ mod tests {
                     mux.with_pane_process_mut(key, |record| {
                         record
                             .io_mut()
-                            .install_endpoint(NativeEndpoint::create(pty.into(), true, true));
+                            .install_pty(
+                                test_fixtures::open_stream(&core, pty.into()),
+                                mux.streams()
+                                    .gates(),
+                            );
                         record
                             .io_mut()
-                            .start_pipe(NativeEndpoint::create(pipe.into(), true, true));
+                            .start_pipe(
+                                test_fixtures::open_stream(&core, pipe.into()),
+                                /* reads */ true,
+                                /* writes */ true,
+                            );
                     });
                     let log: Trace = Rc::new(RefCell::new(Vec::new()));
                     assert!(mux.with_registry(|registry| {
@@ -991,13 +961,13 @@ mod tests {
                                 .get(key)
                                 .unwrap()
                                 .io()
-                                .endpoint()
+                                .pty()
                                 .is_none()
                                 && processes
                                     .get(key)
                                     .unwrap()
                                     .io()
-                                    .pipe_endpoint()
+                                    .pipe()
                                     .is_none()
                         );
                     });
@@ -1009,7 +979,7 @@ mod tests {
                         );
                     }
                     log.borrow_mut()
-                        .push("endpoints closed at completion");
+                        .push("streams closed at completion");
                     assert!(mux.with_registry(|registry| {
                         registry
                             .pane(key)
@@ -1030,7 +1000,7 @@ mod tests {
                     assert_eq!(
                         *log.borrow(),
                         [
-                            "endpoints closed at completion",
+                            "streams closed at completion",
                             "zero pins enqueue DeferredFree without reclaim",
                             "DeferredFree reclaims pane"
                         ]
@@ -1250,7 +1220,6 @@ mod tests {
 
                 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
                 use soma_config::options;
-                use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
                 use soma_test_harness::child_test;
 
                 use crate::core::test_support;
@@ -1295,7 +1264,12 @@ mod tests {
                                 .streams_mut()
                                 .get_mut(pane)
                                 .unwrap()
-                                .install_endpoint(NativeEndpoint::create(endpoint.into(), true, true));
+                                .install_pty(
+                                    test_fixtures::open_stream(&core, endpoint.into()),
+                                    core.mux_borrow()
+                                        .streams()
+                                        .gates(),
+                                );
                             registry
                                 .pane(pane)
                                 .unwrap()
@@ -1346,127 +1320,6 @@ mod tests {
                         .expect("test shutdown");
                 })
                 .expect("test runtime");
-            }
-        }
-
-        mod endpoint_routing {
-            use std::os::unix::net;
-
-            use soma_cell::geometry::Size;
-            use soma_id::model_key::PaneKey;
-            use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
-            use soma_server::pane_create;
-
-            use crate::test_fixtures::receive_input;
-            use crate::{core, driver, test_fixtures};
-
-            /// Given an open pipe and a pending PTY, when dispatch services binary pipe input, then only its pane queues it.
-            #[test]
-            fn dispatch_routes_pipe_output_to_its_pane() {
-                use std::io::Write;
-                use std::time::Duration;
-
-                use tokio::time;
-
-                use crate::core::test_support;
-                use crate::driver;
-
-                // Given
-                driver::run_role(|| async {
-                    let core = test_support::test_core();
-                    let root = core.shared_state();
-                    let mut driver = driver::RoleDriver::start(core).expect("test driver");
-                    let (key, [_pane_peer, mut pipe_peer]) = registered_pipe_pane(&root, &mut driver, b"").await;
-                    let mux = root.mux_borrow();
-                    mux.with_pane_process_mut(key, |record| {
-                        let pane = record.io_mut();
-                        let mut io = driver.io_context();
-                        let (resources, ready) = io
-                            .io()
-                            .resources_and_endpoint_ready();
-                        pane.pipe_endpoint_mut()
-                            .expect("pipe endpoint")
-                            .open(resources, ready);
-                    });
-
-                    // When
-                    pipe_peer
-                        .write_all(b"in\0\xff")
-                        .expect("binary pipe input");
-                    for _ in 0..16 {
-                        if let Ok(progress) =
-                            time::timeout(Duration::from_millis(250), driver.wait_for_progress()).await
-                        {
-                            progress.expect("endpoint progress");
-                        }
-                        driver.dispatch_endpoints();
-                        if mux
-                            .with_pane_process(key, |record| {
-                                let pane = record.io();
-                                pane.endpoint()
-                                    .expect("pane endpoint")
-                                    .pending_write_bytes()
-                                    == 4
-                            })
-                            .unwrap()
-                        {
-                            break;
-                        }
-                    }
-
-                    // Then
-                    mux.with_pane_process(key, |record| {
-                        let pane = record.io();
-                        assert_eq!(
-                            pane.endpoint()
-                                .expect("pane endpoint")
-                                .pending_write_bytes(),
-                            4
-                        );
-                        assert!(
-                            pane.pipe_endpoint()
-                                .expect("pipe endpoint")
-                                .ingress()
-                                .is_empty()
-                        );
-                    });
-                    driver
-                        .shutdown()
-                        .await
-                        .expect("test shutdown");
-                })
-                .expect("test runtime");
-            }
-
-            /// A retained pane with a pending PTY and a pipe that has read its input from a live peer.
-            async fn registered_pipe_pane(
-                core: &core::CoreState,
-                driver: &mut driver::RoleDriver,
-                input: &[u8],
-            ) -> (PaneKey, [net::UnixStream; 2]) {
-                use std::os::unix::net::UnixStream;
-
-                let window = test_fixtures::window(
-                    core,
-                    Size {
-                        width: 80,
-                        height: 24,
-                    },
-                );
-                let key = pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
-                let (pane_socket, pane_peer) = UnixStream::pair().expect("pane socket");
-                let (pipe_socket, mut pipe_peer) = UnixStream::pair().expect("pipe socket");
-                let mut pipe = NativeEndpoint::create(pipe_socket.into(), true, true);
-                if !input.is_empty() {
-                    receive_input(driver, |edit| edit(&mut pipe), &mut pipe_peer, input).await;
-                }
-                core.mux_borrow()
-                    .with_pane_process_mut(key, |record| {
-                        let pane = record.io_mut();
-                        pane.install_endpoint(NativeEndpoint::create(pane_socket.into(), true, true));
-                        pane.start_pipe(pipe);
-                    });
-                (key, [pane_peer, pipe_peer])
             }
         }
 

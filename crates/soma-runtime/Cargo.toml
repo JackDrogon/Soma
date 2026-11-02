@@ -17,6 +17,7 @@ bench = false
 usdt-probes = ["dep:usdt"]
 
 [dependencies]
+soma-resource.workspace = true
 soma-slots.workspace = true
 
 tokio.workspace = true
@@ -30,7 +31,7 @@ usdt = { workspace = true, optional = true }
 [dev-dependencies]
 soma-test-harness.workspace = true
 
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["io-util", "test-util"] }
 
 [lints]
 workspace = true

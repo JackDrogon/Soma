@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -46,7 +47,7 @@ use soma_format::format_borrow;
 use soma_format::format_start_state::FormatStartState;
 use soma_format::jobs::format_job_store::FormatJobStore;
 use soma_grid::hyperlinks::HyperlinkStore;
-use soma_id::model_key::{ClientKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
 use soma_id::queue_item::{QueueFlow, QueueItemId};
 use soma_id::root_id;
 use soma_job::job_io::JobIo;
@@ -75,15 +76,15 @@ use soma_queue::queue_item_batch::{QueueItemBatch, cmdq_get_command};
 use soma_queue::queue_state::QueueState;
 use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
-use soma_runtime::deferred_frees::DeferredFrees;
+use soma_resource::io::Io;
+use soma_resource::kind::Pty;
 use soma_runtime::flow::core_flow_state::IoTaskExit;
 use soma_runtime::flow::data_entry_receiver::{DataEntryReceiver, data_entry};
 use soma_runtime::flow::data_entry_sender::DataEntrySender;
 use soma_runtime::io_context::IoContext;
 use soma_runtime::io_resources::io_resources::IoResources;
 use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
-use soma_runtime::pending_work::PendingWork;
-use soma_runtime::turn_clock;
+use soma_runtime::stream::pty_stream::PtyStream;
 use soma_server::event_dispatch::SinkExecutor;
 use soma_server::server_borrow::ServerBorrow;
 use soma_server::server_io::ServerIo;
@@ -98,6 +99,9 @@ use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peers::Peers;
 use soma_tty::driver::tty_transport::{TtyEventReceiver, TtyEventSender, tty_event_channel};
 use soma_tty::tty_state::TtyState;
+use soma_turn::deferred_frees::DeferredFrees;
+use soma_turn::pending_work::PendingWork;
+use soma_turn::turn_clock;
 use soma_ui::client_view_store::ClientViewStore;
 use soma_ui::mode::list::tree_continuations;
 use soma_ui::pane_ui_state::PaneUiState;
@@ -195,7 +199,8 @@ impl CommandFixture {
             hook_monitors: HookMonitorRegistry::default(),
             window_ui: WindowUiState::new(),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(),
+            // The fixture owns the table; pane handles share it without owning the fixture.
+            streams: PaneStreamState::new(Rc::new(Io::default())),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
             pane_ui: PaneUiState::new(),
@@ -671,6 +676,37 @@ pub(crate) fn in_job_sandbox(test: &str, scenario: impl FnOnce()) {
     );
 }
 
+/// Installs a runtime-backed PTY handle, releasing any previous stream and its read condition.
+pub(crate) fn install_pty(core: &CommandFixture, pane: PaneKey, descriptor: OwnedFd) {
+    let mux = core.mux_borrow();
+    let streams = mux.streams();
+    let stream = PtyStream::new(descriptor).unwrap();
+    let handle = streams
+        .io()
+        .open::<Pty>(Box::new(stream));
+    let previous = mux.with_pane_process_mut(pane, |record| {
+        let io = record.io_mut();
+        let previous = io.take_pty(streams.gates());
+        io.install_pty(handle, streams.gates());
+        previous
+    });
+    drop(previous);
+}
+
+/// Samples queued application bytes without driving the pump or changing input-routing observations.
+pub(crate) fn pending_pty_write(core: &CommandFixture, pane: PaneKey) -> Option<usize> {
+    let mux = core.mux_borrow();
+    mux.with_pane_process(pane, |record| {
+        let pty = record
+            .io()
+            .pty()
+            .expect("application fixture has a PTY");
+        mux.streams()
+            .io()
+            .pending_write(pty)
+    })
+}
+
 /// The root helpers command tests used, over the command fixture; each forwards to the same lower step the root's
 /// version forwards to.
 pub(crate) mod root {
@@ -687,11 +723,12 @@ pub(crate) mod root {
     use soma_emulator::input::parser::input_parser_handle::InputParserHandle;
     use soma_emulator::pane_screens::ScreenFlags;
     use soma_id::model_key::{ClientKey, PaneKey, WindowKey};
-    use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+    use soma_runtime::runtime_startup;
     use soma_server::{client_lifecycle, layout_fix, pane_input, session_links, terminal_viewport};
     use soma_tty::client_terminal::ClientTerminal;
     use soma_tty::term::{TermDiscoveryInput, tty_term_create};
     use soma_ui::mode::copy::copy_mode_state::{CopyBacking, CopyModeState};
+    use tokio::runtime::Runtime;
 
     use super::{CommandFixture, CommandOwner, IoFixture, pane_create, window_lifecycle};
 
@@ -790,8 +827,10 @@ pub(crate) mod root {
         pane: PaneKey,
         clients: Vec<ClientKey>,
         transcripts: cell::RefCell<Vec<Vec<u8>>>,
-        /// Keeps the pane endpoint's peer open so pane writes do not fail on a closed socket.
+        /// Keeps the pane stream's peer open so pane writes do not fail on a closed socket.
         _reply_peer: UnixStream,
+        /// Keeps the fixture stream's reactor alive even in synchronous tests without a role runtime.
+        reply_runtime: Option<Runtime>,
     }
 
     impl PaneFixture {
@@ -915,19 +954,18 @@ pub(crate) mod root {
                 .screens()
                 .remove_flags(pane, ScreenFlags::REDRAW);
             let (socket, peer) = UnixStream::pair().unwrap();
-            let endpoint = NativeEndpoint::create(socket.into(), false, true);
-            core.mux_borrow()
-                .with_pane_process_mut(pane, |record| {
-                    record
-                        .io_mut()
-                        .install_endpoint(endpoint);
-                });
+            let runtime = runtime_startup::build_current_thread().unwrap();
+            {
+                let _entered = runtime.enter();
+                super::install_pty(&core, pane, socket.into());
+            }
             Self {
                 core,
                 pane,
                 clients,
                 transcripts: cell::RefCell::new(vec![Vec::new(); client_count]),
                 _reply_peer: peer,
+                reply_runtime: Some(runtime),
             }
         }
 
@@ -998,6 +1036,12 @@ pub(crate) mod root {
                 )
                 .release();
                 client_lifecycle::free_deferred(server, client);
+            }
+            if let Some(runtime) = self
+                .reply_runtime
+                .take()
+            {
+                runtime.shutdown_background();
             }
         }
     }

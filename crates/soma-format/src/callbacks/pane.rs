@@ -117,12 +117,10 @@ pub(super) fn format_cb_current_command(tree: &mut FormatTree<'_>) -> Option<BSt
         let process = record.process();
         process.shell()?;
         // This synchronous OS query cannot re-enter the registry; the descriptor stays borrowed from the pane.
-        Some(osdep_get_name(
-            record
-                .io()
-                .descriptor(),
-            process.tty(),
-        ))
+        let name = record
+            .io()
+            .with_pty_fd(|fd| osdep_get_name(Some(fd), process.tty()));
+        Some(name.unwrap_or_else(|| osdep_get_name(None, process.tty())))
     })??;
     let command = match process_name {
         Some(name)
@@ -167,11 +165,10 @@ pub(super) fn format_cb_current_command(tree: &mut FormatTree<'_>) -> Option<BSt
 /// Returns `None` without a target pane or when the OS cannot provide its current working directory.
 pub(super) fn format_cb_current_path(tree: &mut FormatTree<'_>) -> Option<BString> {
     let cwd = with_pane_process(tree, |_, record| {
-        osdep_get_cwd(
-            record
-                .io()
-                .descriptor(),
-        )
+        record
+            .io()
+            .with_pty_fd(|fd| osdep_get_cwd(Some(fd)))
+            .unwrap_or_else(|| osdep_get_cwd(None))
     })??;
     Some(literal_value(&cwd))
 }
@@ -372,9 +369,7 @@ pub(super) fn format_cb_pane_dead(ft: &mut FormatTree<'_>) -> Option<BString> {
     let dead = with_pane_process(ft, |pane, record| {
         let has_fd = record
             .io()
-            .endpoint()
-            .and_then(|endpoint| endpoint.descriptor())
-            .is_some();
+            .has_live_pty();
         !has_fd
             && pane
                 .flags()
@@ -620,40 +615,42 @@ pub(super) fn format_cb_pane_mode(ft: &mut FormatTree<'_>) -> Option<BString> {
     ))
 }
 /// Port of `format_cb_pane_pid()`; produces `#{pane_pid}` as the first pane process's decimal PID.
-/// Returns `None` without a target pane, an open pane endpoint descriptor or a recorded PID.
+/// Returns `None` without a target pane, a live PTY stream or a recorded PID.
 /// An open descriptor always has a recorded PID in production.
 pub(super) fn format_cb_pane_pid(tree: &mut FormatTree<'_>) -> Option<BString> {
     let pid = with_pane_process(tree, |_, record| {
-        record
+        if !record
             .io()
-            .endpoint()?
-            .descriptor()?;
+            .has_live_pty()
+        {
+            return None;
+        }
         record
             .process()
             .pid()
     })??;
     number_value(i64::from(pid))
 }
-/// Port of `format_cb_pane_pipe()`; produces `#{pane_pipe}` as `1` for an open pipe endpoint, otherwise `0`.
+/// Port of `format_cb_pane_pipe()`; produces `#{pane_pipe}` as `1` for a live pipe stream, otherwise `0`.
 /// Returns `None` without a target pane.
 pub(super) fn format_cb_pane_pipe(ft: &mut FormatTree<'_>) -> Option<BString> {
     let active = with_pane_process(ft, |_, record| {
         record
             .io()
-            .pipe_endpoint()
-            .and_then(|endpoint| endpoint.descriptor())
-            .is_some()
+            .has_live_pipe()
     })?;
     number_value(active as u8)
 }
 /// Port of `format_cb_pane_pipe_pid()`; produces `#{pane_pipe_pid}` as the pipe child's decimal PID.
-/// An open pipe must have a child; returns `None` without a target pane or open pipe endpoint descriptor.
+/// A live pipe must have a child; returns `None` without a target pane or live pipe stream.
 pub(super) fn format_cb_pane_pipe_pid(tree: &mut FormatTree<'_>) -> Option<BString> {
     let pid = with_pane_process(tree, |_, record| {
-        record
+        if !record
             .io()
-            .pipe_endpoint()?
-            .descriptor()?;
+            .has_live_pipe()
+        {
+            return None;
+        }
         Some(
             record
                 .process()
@@ -929,12 +926,16 @@ mod tests {
 
         #[test]
         fn pane_pid_requires_both_an_open_descriptor_and_a_recorded_pid() {
-            use std::fs;
+            use std::os::unix::net::UnixStream;
 
-            use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+            use soma_resource::kind::Pty;
+            use soma_runtime::runtime_startup;
+            use soma_runtime::stream::pty_stream::PtyStream;
 
             use crate::callbacks::pane::format_cb_pane_pid;
 
+            let runtime = runtime_startup::build_current_thread().unwrap();
+            let _entered = runtime.enter();
             for (open, pid, expected) in [
                 (false, None, None),
                 (false, Some(42), None),
@@ -943,6 +944,10 @@ mod tests {
             ] {
                 let fixture = FormatFixture::new();
                 let key = fixture.model_pane(Size::default());
+                let streams = fixture
+                    .mux()
+                    .streams();
+                let (socket, _peer) = UnixStream::pair().unwrap();
                 fixture
                     .mux()
                     .with_pane_process_mut(key, |record| {
@@ -950,10 +955,13 @@ mod tests {
                             .process_mut()
                             .set_pid(pid);
                         if open {
-                            let file = fs::File::open("/dev/null").unwrap();
+                            let stream = PtyStream::new(socket.into()).unwrap();
+                            let pty = streams
+                                .io()
+                                .open::<Pty>(Box::new(stream));
                             record
                                 .io_mut()
-                                .install_endpoint(NativeEndpoint::create(file.into(), true, true));
+                                .install_pty(pty, streams.gates());
                         }
                     });
                 let mut tree = fixture.tree();
@@ -1025,7 +1033,9 @@ mod tests {
 
     mod foreground_process {
         use soma_cell::geometry::Size;
-        use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
+        use soma_resource::kind::Pty;
+        use soma_runtime::runtime_startup;
+        use soma_runtime::stream::pty_stream::PtyStream;
 
         use super::super::{BString, format_cb_current_command, format_cb_current_path};
         use crate::test_fixtures::FormatFixture;
@@ -1112,12 +1122,21 @@ mod tests {
             assert!(command_line.starts_with(b"foreground-\xff-job\0"), "raw argv[0] was not installed");
             let fixture = FormatFixture::new();
             let key = fixture.model_pane(Size::default());
+            let runtime = runtime_startup::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let streams = fixture
+                .mux()
+                .streams();
+            let stream = PtyStream::new(pty_master).unwrap();
+            let pty = streams
+                .io()
+                .open::<Pty>(Box::new(stream));
             fixture
                 .mux()
                 .with_pane_process_mut(key, |record| {
                     record
                         .io_mut()
-                        .install_endpoint(NativeEndpoint::create(pty_master, true, true));
+                        .install_pty(pty, streams.gates());
                     record
                         .process_mut()
                         .set_shell(BString::from(b"/bin/sh"));
@@ -1151,19 +1170,28 @@ mod tests {
         /// Given no PTY or a non-terminal descriptor, when queried, then raw start-command bytes supply the name.
         #[test]
         fn missing_foreground_process_uses_the_start_command_and_has_no_cwd() {
-            use std::fs;
+            use std::os::unix::net::UnixStream;
             // Given
+            let runtime = runtime_startup::build_current_thread().unwrap();
+            let _entered = runtime.enter();
             for with_descriptor in [false, true] {
                 let fixture = FormatFixture::new();
                 let key = fixture.model_pane(Size::default());
+                let streams = fixture
+                    .mux()
+                    .streams();
+                let (socket, _peer) = UnixStream::pair().unwrap();
                 fixture
                     .mux()
                     .with_pane_process_mut(key, |record| {
                         if with_descriptor {
-                            let file = fs::File::open("/dev/null").unwrap();
+                            let stream = PtyStream::new(socket.into()).unwrap();
+                            let pty = streams
+                                .io()
+                                .open::<Pty>(Box::new(stream));
                             record
                                 .io_mut()
-                                .install_endpoint(NativeEndpoint::create(file.into(), true, true));
+                                .install_pty(pty, streams.gates());
                         }
                         record
                             .process_mut()

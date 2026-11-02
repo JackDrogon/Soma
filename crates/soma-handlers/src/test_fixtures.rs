@@ -49,10 +49,10 @@ use soma_format::format_borrow;
 use soma_format::format_start_state::FormatStartState;
 use soma_format::jobs::format_job_store::FormatJobStore;
 use soma_grid::hyperlinks::HyperlinkStore;
-use soma_id::model_key::{ClientKey, SessionKey, WinLinkKey, WindowKey};
+use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
 use soma_id::queue_item::{QueueFlow, QueueItemId};
 use soma_id::resolved_target::ResolvedTarget;
-use soma_id::{model_key, root_id};
+use soma_id::root_id;
 use soma_job::job_io::JobIo;
 use soma_job::job_registry::JobRegistry;
 use soma_job::job_requests::JobRequests;
@@ -80,7 +80,10 @@ use soma_queue::queue_item_batch::{QueueItemBatch, cmdq_get_command};
 use soma_queue::queue_state::QueueState;
 use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
-use soma_runtime::deferred_frees::DeferredFrees;
+use soma_resource::handle::Ref;
+use soma_resource::io::Io;
+use soma_resource::kind::{ByteStream, Fd, Pty};
+use soma_resource::pump;
 use soma_runtime::flow::core_flow_state::IoTaskExit;
 use soma_runtime::flow::data_entry_receiver::{DataEntryReceiver, data_entry};
 use soma_runtime::flow::data_entry_sender::DataEntrySender;
@@ -88,8 +91,7 @@ use soma_runtime::io_context::IoContext;
 use soma_runtime::io_resources::io_resources::IoResources;
 use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
 use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
-use soma_runtime::pending_work::PendingWork;
-use soma_runtime::turn_clock;
+use soma_runtime::stream::fd_stream::FdStream;
 use soma_server::event_dispatch::SinkExecutor;
 use soma_server::server_borrow::ServerBorrow;
 use soma_server::server_io::ServerIo;
@@ -104,6 +106,9 @@ use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peers::Peers;
 use soma_tty::driver::tty_transport::{TtyEventReceiver, TtyEventSender, tty_event_channel};
 use soma_tty::tty_state::TtyState;
+use soma_turn::deferred_frees::DeferredFrees;
+use soma_turn::pending_work::PendingWork;
+use soma_turn::turn_clock;
 use soma_ui::client_view_store::ClientViewStore;
 use soma_ui::mode::list::tree_continuations;
 use soma_ui::pane_ui_state::PaneUiState;
@@ -202,7 +207,7 @@ impl CommandFixture {
             hook_monitors: HookMonitorRegistry::default(),
             window_ui: WindowUiState::new(),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(),
+            streams: PaneStreamState::new(Rc::new(Io::default())),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
             pane_ui: PaneUiState::new(),
@@ -408,6 +413,69 @@ pub(crate) fn test_core() -> CommandOwner {
 pub(crate) fn production_core() -> CommandOwner {
     use crate::table;
     Rc::new(CommandFixture::with_executor(&table::EXECUTOR))
+}
+
+/// Installs a socket-backed PTY handle without starting any pane tasks.
+pub(crate) fn install_pty(mux: mux_borrow::MuxBorrow<'_>, pane: PaneKey, descriptor: fd::OwnedFd) {
+    let streams = mux.streams();
+    let stream = FdStream::new(descriptor).expect("fixture PTY stream");
+    let handle = streams
+        .io()
+        .open::<Pty>(Box::new(stream));
+    mux.with_pane_process_mut(pane, |record| {
+        record
+            .io_mut()
+            .install_pty(handle, streams.gates());
+    })
+    .expect("fixture pane process");
+}
+
+/// Installs a socket-backed pipe handle with the requested read and write gates.
+pub(crate) fn install_pipe(
+    mux: mux_borrow::MuxBorrow<'_>,
+    pane: PaneKey,
+    descriptor: fd::OwnedFd,
+    reads: bool,
+    writes: bool,
+) {
+    let stream = FdStream::new(descriptor).expect("fixture pipe stream");
+    let handle = mux
+        .streams()
+        .io()
+        .open::<Fd>(Box::new(stream));
+    mux.with_pane_process_mut(pane, |record| {
+        record
+            .io_mut()
+            .start_pipe(handle, reads, writes);
+    })
+    .expect("fixture pane process");
+}
+
+/// Polls the ordinary pump until the fixture's queued bytes reach its peer.
+pub(crate) async fn flush_stream<K: ByteStream>(io: &Rc<Io>, stream: Ref<K>) {
+    use std::future::{self, Future};
+    use std::pin::pin;
+    use std::task::Poll;
+    use std::time::Duration;
+
+    // The fixture and its pump share the resource table, exactly as the role and its tasks do.
+    let mut pumping = pin!(pump::pump(Rc::clone(io), stream));
+    time::timeout(
+        Duration::from_secs(2),
+        future::poll_fn(|cx| {
+            let finished = pumping
+                .as_mut()
+                .poll(cx)
+                .is_ready();
+            if io.pending_write(stream) == 0 {
+                return Poll::Ready(());
+            }
+            assert!(!finished, "fixture stream failed with queued output");
+            Poll::Pending
+        }),
+    )
+    .await
+    .expect("fixture output did not drain");
 }
 
 /// Registers a real session with deterministic activity and attachment facts for target selection.
@@ -701,7 +769,6 @@ pub(crate) mod root {
     use soma_emulator::input::parser::input_parser_handle::InputParserHandle;
     use soma_emulator::pane_screens::ScreenFlags;
     use soma_id::model_key::{ClientKey, PaneKey, WindowKey};
-    use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     use soma_server::{client_lifecycle, layout_fix, pane_input, session_links, terminal_viewport};
     use soma_tty::client_terminal::ClientTerminal;
     use soma_tty::term::{TermDiscoveryInput, tty_term_create};
@@ -814,7 +881,7 @@ pub(crate) mod root {
         core: CommandOwner,
         pane: PaneKey,
         clients: Vec<ClientKey>,
-        /// Keeps the pane endpoint's peer open so pane writes do not fail on a closed socket.
+        /// Keeps the pane stream's peer open so pane writes do not fail on a closed socket.
         _reply_peer: UnixStream,
     }
 
@@ -939,13 +1006,7 @@ pub(crate) mod root {
                 .screens()
                 .remove_flags(pane, ScreenFlags::REDRAW);
             let (socket, peer) = UnixStream::pair().unwrap();
-            let endpoint = NativeEndpoint::create(socket.into(), false, true);
-            core.mux_borrow()
-                .with_pane_process_mut(pane, |record| {
-                    record
-                        .io_mut()
-                        .install_endpoint(endpoint);
-                });
+            super::install_pty(core.mux_borrow(), pane, socket.into());
             Self {
                 core,
                 pane,
@@ -1154,7 +1215,7 @@ pub(crate) mod root {
 }
 
 /// Creates an attached session with a current window and active pane for config cause routing.
-pub(crate) fn config_cause_target(server: ServerBorrow<'_>, name: &[u8]) -> (SessionKey, model_key::PaneKey) {
+pub(crate) fn config_cause_target(server: ServerBorrow<'_>, name: &[u8]) -> (SessionKey, PaneKey) {
     let session = Sessions::new(server.mux()).register_session(SessionInit {
         prefix: None,
         name: Some(name),

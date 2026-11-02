@@ -44,6 +44,8 @@ use soma_mux::window::win_link::WinLink;
 use soma_mux::{environment, layout, window};
 use soma_pane_process::pane_process::PaneProcess;
 use soma_platform::shell::checkshell;
+use soma_resource::kind::Pty;
+use soma_runtime::stream::pty_stream::PtyStream;
 use soma_server::layout_fix::{self, resize_pane};
 use soma_server::pane_create::add_pane;
 use soma_server::server_actions::ServerActions;
@@ -520,7 +522,7 @@ pub fn spawn_window(
 }
 
 /// Checks the retained pane before `spawn_window()` tears down any layout or other panes.
-/// Native endpoints must already be closed, unlike C's synchronous close path.
+/// PTY handles must already be dropped by the lifecycle pass.
 /// # Panics
 /// The session, link and nonempty window must remain live.
 /// # Errors
@@ -554,10 +556,7 @@ fn validate_window_respawn(
                     processes
                         .streams()
                         .get(key)
-                        .is_some_and(|io| {
-                            io.descriptor()
-                                .is_some()
-                        })
+                        .is_some_and(|io| io.has_live_pty())
                 })
         {
             return Err(MuxError::WindowActive {
@@ -569,7 +568,7 @@ fn validate_window_respawn(
             .into());
         }
         // The first pane is the one respawned and keeps its pipe (C `spawn_window()` respawns `wp0`); every other
-        // endpoint must have retired behind the window's close barrier.
+        // stream handle must have been dropped by the window's lifecycle pass.
         if window
             .pane_keys()
             .enumerate()
@@ -578,11 +577,11 @@ fn validate_window_respawn(
                     .get(key)
                     .is_some_and(|record| {
                         let io = record.io();
-                        io.endpoint()
+                        io.pty()
                             .is_some()
                             || (index > 0
                                 && io
-                                    .pipe_endpoint()
+                                    .pipe()
                                     .is_some())
                     })
             })
@@ -997,7 +996,7 @@ fn resolve_pane_cwd(
 /// # Panics
 /// The pane's target session/window must remain live.
 /// # Errors
-/// Returns active first unless kill is set, then rejects any endpoint still awaiting native close.
+/// Returns active first unless kill is set, then rejects any PTY handle awaiting the lifecycle pass.
 fn validate_pane_respawn(
     input: MuxBorrow<'_>,
     target: &PaneSpawnTarget,
@@ -1008,14 +1007,13 @@ fn validate_pane_respawn(
     let session_key = target.session;
     let window_key = target.window;
     let window_index = target.window_index;
-    // Only the PTY endpoint must have retired: a respawned pane keeps its pipe (C `spawn_pane()`).
+    // Only the PTY handle must have been dropped: a respawned pane keeps its pipe (C `spawn_pane()`).
     let (has_descriptor, close_pending) = input
         .with_pane_process(pane_key, |record| {
             let pane = record.io();
             (
-                pane.descriptor()
-                    .is_some(),
-                pane.endpoint()
+                pane.has_live_pty(),
+                pane.pty()
                     .is_some(),
             )
         })
@@ -1725,12 +1723,26 @@ fn reset_respawn_input(command: CommandBorrow<'_>, key: PaneKey) {
     }
 }
 
-/// Installs endpoint and parser ownership together after fork restores the signal mask.
+/// Installs PTY handle and parser ownership together after fork restores the signal mask.
 /// Port of the `window_pane_set_event()` phase of `spawn_pane()`; notifications follow all releases.
 ///
 /// # Panics
 /// The spawned pane and both companions must remain registered.
 fn install_spawn_event(command: CommandBorrow<'_>, key: PaneKey, descriptor: Option<OwnedFd>) {
+    let streams = command
+        .mux()
+        .streams();
+    let pty = descriptor.and_then(|descriptor| match PtyStream::new(descriptor) {
+        Ok(stream) => Some(
+            streams
+                .io()
+                .open::<Pty>(Box::new(stream)),
+        ),
+        Err(error) => {
+            soma_log::log_debug!("failed to open pane PTY stream: {error}");
+            None
+        }
+    });
     let previous = command
         .mux()
         .with_registry_and_pane_process_and_screens_mut(|models, processes, records| {
@@ -1746,7 +1758,7 @@ fn install_spawn_event(command: CommandBorrow<'_>, key: PaneKey, descriptor: Opt
                 .expect("spawn pane screens are live");
             command
                 .server()
-                .with_input(None, |input| pane.set_event(input, io, screens, descriptor))
+                .with_input(None, |input| pane.set_event(input, io, screens, pty, streams.gates()))
         });
     if let Some(previous) = previous {
         command
@@ -2140,14 +2152,17 @@ mod tests {
                 })
                 .unwrap();
             }
-            let endpoint = mux
+            let pty = mux
                 .with_pane_process_mut(key, |record| {
                     record
                         .io_mut()
-                        .take_endpoint()
+                        .take_pty(
+                            mux.streams()
+                                .gates(),
+                        )
                 })
                 .unwrap();
-            drop(endpoint);
+            drop(pty);
             assert_eq!(spawn_pane(core.command_borrow(), &mut context, None, None).unwrap(), key);
         }
 
@@ -2204,18 +2219,21 @@ mod tests {
             let mut context = context_for(&fixture);
             context.flags = SpawnFlags::RESPAWN | SpawnFlags::EMPTY;
 
-            // A pane still holding its PTY endpoint is "still active"; respawn needs it retired first.
-            let endpoint = mux
+            // A pane still holding its PTY handle is "still active"; respawn needs it dropped first.
+            let pty = mux
                 .with_pane_process_mut(key, |record| {
                     let process = record.process_mut();
                     process.set_shell(b"/bin/sh".into());
                     process.set_cwd(b"/".into());
                     record
                         .io_mut()
-                        .take_endpoint()
+                        .take_pty(
+                            mux.streams()
+                                .gates(),
+                        )
                 })
                 .unwrap();
-            drop(endpoint);
+            drop(pty);
 
             assert_eq!(spawn_pane(core.command_borrow(), &mut context, None, None).unwrap(), key);
 
@@ -2786,11 +2804,15 @@ mod tests {
             let core = fixture.core();
             core.mux_borrow()
                 .with_pane_process_mut(fixture.pane(), |record| {
-                    // The input fixture's reply endpoint is not a running pane process.
+                    // The input fixture's reply stream is not a running pane process.
                     drop(
                         record
                             .io_mut()
-                            .take_endpoint(),
+                            .take_pty(
+                                core.mux_borrow()
+                                    .streams()
+                                    .gates(),
+                            ),
                     );
                     let pane = record.process_mut();
                     pane.set_argv(Vec::new());
@@ -2990,12 +3012,11 @@ mod tests {
                     "cwd crossed its NUL boundary"
                 );
                 assert!(
-                    processes
+                    !processes
                         .get(pane_key)
                         .unwrap()
                         .io()
-                        .descriptor()
-                        .is_none(),
+                        .has_live_pty(),
                     "empty pane acquired a PTY"
                 );
                 assert!(

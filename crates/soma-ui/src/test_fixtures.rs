@@ -91,15 +91,13 @@ use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
 use soma_queue::prepared_command::PreparedCommand;
 use soma_queue::queue_store::QueueStore;
-use soma_runtime::deferred_frees::DeferredFrees;
+use soma_resource::io::Io;
 use soma_runtime::flow::data_entry_receiver::data_entry;
 use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
 use soma_runtime::flow::transport_progress::TransportProgress;
 use soma_runtime::io_context::IoContext;
 use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
-use soma_runtime::pending_work::PendingWork;
 use soma_runtime::runtime_startup;
-use soma_runtime::turn_clock::TurnClock;
 use soma_slots::slot_map::SlotMap;
 use soma_test_harness::local_runtime;
 use soma_time::time_locale::TimeLocale;
@@ -112,6 +110,9 @@ use soma_tty::client_tty::tty_viewport::{TtyViewport, ViewportInput};
 use soma_tty::driver::tty_transport::{tty_event_channel, tty_output_channel};
 use soma_tty::term::{TermCaps, TermDiscoveryInput, tty_term_create};
 use soma_tty::tty_state::TtyState;
+use soma_turn::deferred_frees::DeferredFrees;
+use soma_turn::pending_work::PendingWork;
+use soma_turn::turn_clock::TurnClock;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::{task, time};
@@ -1349,7 +1350,7 @@ impl EmulatorFixture {
             clock: TurnClock::default(),
             turn_time: TurnTime::new(Instant::now()),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(),
+            streams: PaneStreamState::new(Rc::new(Io::default())),
             buffers: BufferState::default(),
         }
     }

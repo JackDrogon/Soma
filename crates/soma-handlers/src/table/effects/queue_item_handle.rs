@@ -14,7 +14,6 @@ mod buffer_failures {
     use soma_language::target::FindFlags;
     use soma_queue::queue_item_batch::cmdq_get_command;
     use soma_queue::queue_state::{QueueState, QueueStateFlags};
-    use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
     use soma_server::server_io::ServerIo;
     use soma_test_harness::local_runtime;
 
@@ -149,16 +148,7 @@ mod buffer_failures {
             let (window, pane, _) = root::split_window(core, 80, 24);
             let mux = core.mux_borrow();
             let (socket, _peer) = net::UnixStream::pair().unwrap();
-            mux.with_registry_and_pane_process_mut(|registry, processes| {
-                let pane = registry
-                    .pane_mut(pane)
-                    .unwrap();
-                processes
-                    .streams_mut()
-                    .get_mut(pane.model_key())
-                    .unwrap()
-                    .install_endpoint(NativeEndpoint::create(socket.into(), true, true));
-            });
+            test_fixtures::install_pty(mux, pane, socket.into());
             let session = clients::session(core, b"buffers");
             let link = session_links::attach(core.server_borrow(), session, window, 0).unwrap();
             session_links::set_current(core.server_borrow(), session, Some(link));
