@@ -17,6 +17,7 @@ import difflib
 import hashlib
 import json
 import math
+import multiprocessing
 import os
 import random
 import re
@@ -25,10 +26,11 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -37,11 +39,11 @@ from diff_common import DiffParser, prepare, run_cli, sandbox_command
 SCRIPT = Path(__file__).resolve()
 SANDBOX_WORK = "/tmp/work"
 
-# Measured on the idle 96-core dev host (2026-10-30, debug candidate against the
-# frozen debug baseline): --jobs 16 ~0.42 s wall per seed (169 s for 400), --jobs 32
-# ~0.31 s (123-131 s), --jobs 48 no faster (127 s). Each case spawns hundreds of
-# short tmux clients, so past 32 jobs process start-up, not idle workers, limits
-# throughput.  The budget stops starting new cases (they count as skipped, which
+# Measured on the idle 96-core dev host (2026-11-01, debug candidate against the
+# frozen debug baseline, worker processes): --jobs 32 86-87 s for 400 seeds (48% of
+# the budget), 93 s while upstream regression and repeated nextest runs load the
+# host; --jobs 48 67 s, --jobs 64 59 s. Each case runs about 750 serial tmux
+# clients. The budget stops starting new cases (they count as skipped, which
 # fails the run); minimisation then gets what is left of --deadline.
 PROFILES = {
     "default": {"seeds": 400, "budget": 180.0},
@@ -358,12 +360,21 @@ class CaseError(Exception):
 
 
 class Log:
-    """Thread-safe trace log: one line per stage with seed, binary and timing."""
+    """Trace log: one line per stage with seed, binary and timing.
 
-    def __init__(self, path):
+    Shared by the threads of one process and, through pickling, by the worker processes: each reopens the same file
+    in append mode and writes every line with one call, so lines from different processes never interleave. Times stay
+    comparable because the monotonic clock is system-wide.
+    """
+
+    def __init__(self, path, start=None):
+        self.path = path
         self.lock = threading.Lock()
         self.handle = open(path, "a", buffering=1)
-        self.start = time.monotonic()
+        self.start = time.monotonic() if start is None else start
+
+    def __reduce__(self):
+        return (Log, (self.path, self.start))
 
     def write(self, stage, seed="-", binary="-", message=""):
         line = "%9.3f %-14s seed=%s bin=%s %s\n" % (time.monotonic() - self.start, stage, seed, binary, message)
@@ -829,19 +840,14 @@ class Context:
     keep_work: bool
     # No case may run past this point, so the run ends inside --deadline.
     hard_deadline: float
-    counter: int = 0
-    lock: threading.Lock = dataclasses.field(default_factory=threading.Lock)
 
     def host_path(self, path):
         return str(path).replace(SANDBOX_WORK, self.host_root, 1)
 
     def workdir(self, seed, label):
-        with self.lock:
-            self.counter += 1
-            number = self.counter
-        path = self.work / ("%d-%s-%d" % (seed, label, number))
-        path.mkdir(parents=True)
-        return str(path)
+        # Worker processes each get their own copy of this context, and the minimiser replays one seed
+        # concurrently, so only the file system can hand out unique names.
+        return tempfile.mkdtemp(prefix="%d-%s-" % (seed, label), dir=self.work)
 
 
 def run_binary(ctx, label, binary, case):
@@ -1000,7 +1006,11 @@ def inner_main(config):
     summary = {"cases": len(cases), "match": 0, "mismatch": [], "error": [], "skipped": 0, "flaky": [],
                "render_flaky": []}
     failures = []
-    with ThreadPoolExecutor(config["jobs"]) as pool:
+    # Replays run in worker processes: every tmux client costs about 0.4 ms of interpreter work, and under one GIL
+    # threads capped the whole run near 2600 clients/s however many jobs were given. The threads below only wait
+    # for these futures. Spawned workers keep nothing in TMPDIR, which the run removes before the interpreter exits
+    # (the forkserver's socket directory would still be there for its exit-time cleanup).
+    with ProcessPoolExecutor(config["jobs"], mp_context=multiprocessing.get_context("spawn")) as pool:
         def one(case):
             if time.monotonic() > budget_end:
                 return case, None, None

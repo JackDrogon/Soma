@@ -66,7 +66,7 @@ just verify --full
 R=$PWD/_ref/tmp/verify-accept
 just verify --full --run-root "$R" --only static,check
 just verify --full --run-root "$R" --only test
-just verify --full --run-root "$R" --only runtime   # 约 3 分钟；单次命令预算更紧时把 diff-terminal 单列一段
+just verify --full --run-root "$R" --only runtime   # 约 2 分钟；单次命令预算更紧时把 diff-terminal 单列一段
 just verify --full --run-root "$R" --report
 ```
 
