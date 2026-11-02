@@ -15,54 +15,65 @@ bench = false
 usdt-probes = ["soma-runtime/usdt-probes", "soma-child/usdt-probes", "soma-job/usdt-probes", "soma-server/usdt-probes", "soma-handlers/usdt-probes"]
 
 [dependencies]
-soma-text.workspace = true
-soma-time.workspace = true
-soma-platform.workspace = true
-soma-runtime.workspace = true
-soma-resource-probe.workspace = true
-soma-tmux-transport.workspace = true
-soma-child.workspace = true
-soma-proc.workspace = true
-soma-job.workspace = true
+soma-handlers.workspace = true
+soma-interaction.workspace = true
+soma-command.workspace = true
+
+soma-server.workspace = true
+soma-ui.workspace = true
+soma-control.workspace = true
+soma-events.workspace = true
+soma-format.workspace = true
+
+soma-client.workspace = true
+soma-tty.workspace = true
+soma-mux.workspace = true
+soma-pane-io.workspace = true
 soma-pane-process.workspace = true
-soma-buffer.workspace = true
-soma-language.workspace = true
+soma-emulator.workspace = true
+soma-grid.workspace = true
+
 soma-queue.workspace = true
 soma-config.workspace = true
-soma-emulator.workspace = true
-soma-mux.workspace = true
-soma-tty.workspace = true
-soma-client.workspace = true
-soma-format.workspace = true
-soma-events.workspace = true
-soma-control.workspace = true
-soma-ui.workspace = true
-soma-server.workspace = true
-soma-command.workspace = true
-soma-interaction.workspace = true
-soma-handlers.workspace = true
+soma-language.workspace = true
+soma-job.workspace = true
+soma-buffer.workspace = true
+
+soma-version.workspace = true
+soma-environ.workspace = true
+soma-id.workspace = true
+soma-error.workspace = true
+soma-log.workspace = true
+soma-platform.workspace = true
+soma-child.workspace = true
+soma-proc.workspace = true
+
+soma-runtime.workspace = true
+soma-timer.workspace = true
+soma-tmux-transport.workspace = true
 soma-tmux-ipc.workspace = true
+soma-text.workspace = true
+soma-time.workspace = true
+soma-resource-probe.workspace = true
+
+tokio.workspace = true
+
+rustix.workspace = true
+nix.workspace = true
+
 bstr.workspace = true
 jiff.workspace = true
-nix.workspace = true
-rustix.workspace = true
-tokio.workspace = true
-soma-environ.workspace = true
-soma-error.workspace = true
-soma-id.workspace = true
-soma-log.workspace = true
-soma-grid.workspace = true
-soma-version.workspace = true
-soma-timer.workspace = true
-soma-pane-io.workspace = true
 
 [dev-dependencies]
-soma-test-harness.workspace = true
-soma-slots.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
 soma-cell.workspace = true
 soma-colour.workspace = true
 soma-key.workspace = true
+
+soma-slots.workspace = true
+
+soma-test-harness.workspace = true
+
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

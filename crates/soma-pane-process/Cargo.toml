@@ -12,7 +12,9 @@ bench = false
 
 [dependencies]
 soma-id.workspace = true
+
 soma-slots.workspace = true
+
 bstr.workspace = true
 
 [lints]

@@ -11,39 +11,48 @@ path = "src/lib.rs"
 bench = false
 
 [dependencies]
-soma-text.workspace = true
-soma-slots.workspace = true
-soma-platform.workspace = true
-soma-runtime.workspace = true
-soma-tmux-transport.workspace = true
-soma-job.workspace = true
+soma-tty.workspace = true
+soma-mux.workspace = true
 soma-pane-process.workspace = true
+soma-emulator.workspace = true
+
 soma-queue.workspace = true
 soma-config.workspace = true
-soma-emulator.workspace = true
-soma-mux.workspace = true
-soma-tty.workspace = true
-soma-tmux-ipc.workspace = true
-bstr.workspace = true
-jiff.workspace = true
-nix.workspace = true
-rustix.workspace = true
-tokio.workspace = true
+soma-job.workspace = true
+
+soma-sort.workspace = true
 soma-cell.workspace = true
 soma-colour.workspace = true
-soma-environ.workspace = true
-soma-error.workspace = true
-soma-id.workspace = true
 soma-key.workspace = true
+soma-environ.workspace = true
+soma-id.workspace = true
+soma-error.workspace = true
 soma-log.workspace = true
-bitflags.workspace = true
-soma-sort.workspace = true
+soma-platform.workspace = true
+
+soma-runtime.workspace = true
 soma-timer.workspace = true
+soma-tmux-transport.workspace = true
+soma-tmux-ipc.workspace = true
+soma-slots.workspace = true
+soma-text.workspace = true
+
+tokio.workspace = true
+
+rustix.workspace = true
+nix.workspace = true
+
+bstr.workspace = true
+jiff.workspace = true
+
+bitflags.workspace = true
 
 [dev-dependencies]
-soma-grid.workspace = true
-soma-language.workspace = true
 soma-pane-io.workspace = true
+soma-grid.workspace = true
+
+soma-language.workspace = true
+
 soma-test-harness.workspace = true
 
 [lints]

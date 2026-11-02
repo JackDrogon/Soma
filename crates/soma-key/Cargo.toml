@@ -10,11 +10,14 @@ path = "src/lib.rs"
 bench = false
 
 [dependencies]
-soma-text.workspace = true
 soma-char.workspace = true
 soma-id.workspace = true
-bitflags.workspace = true
+
+soma-text.workspace = true
+
 bstr.workspace = true
+
+bitflags.workspace = true
 
 [lints]
 workspace = true

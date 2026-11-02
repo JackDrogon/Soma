@@ -11,24 +11,29 @@ path = "src/lib.rs"
 bench = false
 
 [dependencies]
-soma-text.workspace = true
-soma-slots.workspace = true
-soma-platform.workspace = true
-soma-buffer.workspace = true
-bitflags.workspace = true
-bstr.workspace = true
-smallvec.workspace = true
-soma-cell.workspace = true
-soma-char.workspace = true
-soma-colour.workspace = true
-soma-error.workspace = true
-soma-id.workspace = true
-soma-key.workspace = true
-soma-log.workspace = true
 soma-grid.workspace = true
+
 soma-config.workspace = true
+soma-buffer.workspace = true
+
 soma-version.workspace = true
+soma-cell.workspace = true
+soma-colour.workspace = true
+soma-key.workspace = true
+soma-char.workspace = true
+soma-id.workspace = true
+soma-error.workspace = true
+soma-log.workspace = true
+soma-platform.workspace = true
+
 soma-timer.workspace = true
+soma-slots.workspace = true
+soma-text.workspace = true
+
+bstr.workspace = true
+
+smallvec.workspace = true
+bitflags.workspace = true
 
 [dev-dependencies]
 soma-test-harness.workspace = true

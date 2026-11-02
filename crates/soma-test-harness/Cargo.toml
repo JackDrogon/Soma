@@ -13,9 +13,10 @@ path = "src/lib.rs"
 bench = false
 
 [dependencies]
-nix.workspace = true
-rustix.workspace = true
 tokio = { workspace = true, features = ["rt"] }
+
+rustix.workspace = true
+nix.workspace = true
 
 [lints]
 workspace = true

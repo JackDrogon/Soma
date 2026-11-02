@@ -11,11 +11,14 @@ path = "src/lib.rs"
 bench = false
 
 [dependencies]
-soma-text.workspace = true
-bstr.workspace = true
-nix.workspace = true
-rustix.workspace = true
 soma-error.workspace = true
+
+soma-text.workspace = true
+
+rustix.workspace = true
+nix.workspace = true
+
+bstr.workspace = true
 
 [dev-dependencies]
 soma-test-harness.workspace = true

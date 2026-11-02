@@ -10,48 +10,60 @@ path = "src/lib.rs"
 bench = false
 
 [dependencies]
-soma-text.workspace = true
-soma-platform.workspace = true
-soma-runtime.workspace = true
-soma-child.workspace = true
-soma-job.workspace = true
+soma-command.workspace = true
+
+soma-server.workspace = true
+soma-ui.workspace = true
+soma-control.workspace = true
+soma-events.workspace = true
+soma-format.workspace = true
+
+soma-client.workspace = true
+soma-tty.workspace = true
+soma-mux.workspace = true
 soma-pane-process.workspace = true
-soma-buffer.workspace = true
-soma-language.workspace = true
+soma-emulator.workspace = true
+soma-grid.workspace = true
+
 soma-queue.workspace = true
 soma-config.workspace = true
-soma-emulator.workspace = true
-soma-mux.workspace = true
-soma-tty.workspace = true
-soma-client.workspace = true
-soma-format.workspace = true
-soma-events.workspace = true
-soma-control.workspace = true
-soma-ui.workspace = true
-soma-server.workspace = true
-soma-command.workspace = true
-bstr.workspace = true
-jiff.workspace = true
-rustix.workspace = true
-smallvec.workspace = true
-tokio.workspace = true
+soma-language.workspace = true
+soma-job.workspace = true
+soma-buffer.workspace = true
+
+soma-sort.workspace = true
 soma-cell.workspace = true
 soma-colour.workspace = true
-soma-environ.workspace = true
-soma-error.workspace = true
-soma-id.workspace = true
 soma-key.workspace = true
+soma-environ.workspace = true
+soma-id.workspace = true
+soma-error.workspace = true
 soma-log.workspace = true
-soma-grid.workspace = true
-soma-sort.workspace = true
+soma-platform.workspace = true
+soma-child.workspace = true
+
+soma-runtime.workspace = true
 soma-timer.workspace = true
+soma-text.workspace = true
+
+tokio.workspace = true
+
+rustix.workspace = true
+
+bstr.workspace = true
+jiff.workspace = true
+
+smallvec.workspace = true
 
 [dev-dependencies]
-nix.workspace = true
 soma-pane-io.workspace = true
-soma-test-harness.workspace = true
-soma-time.workspace = true
+
 soma-tmux-transport.workspace = true
+soma-time.workspace = true
+
+soma-test-harness.workspace = true
+
+nix.workspace = true
 
 [lints]
 workspace = true

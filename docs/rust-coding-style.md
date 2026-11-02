@@ -64,6 +64,23 @@
   路径写在文件头或函数内的 `use` 里。测试同样适用：`mod tests` 开头 `use`，不在断言里拼全路径。宏定义体内的 `$crate::…` 不受限。
 - 分组顺序 std/core → 外部 crate → 本 workspace（rustfmt `group_imports = "StdExternalCrate"`）。
 
+### 1.3 依赖声明（`Cargo.toml`）
+
+**Soma 加严**：
+
+- 外部依赖的版本只在根 `Cargo.toml` 的 `[workspace.dependencies]` 写一次，各 crate 用 `xxx.workspace = true`，按需加 `features`。
+- 版本只锁大版本：`tokio = "1"`、`bitflags = "2"`；`0.x` 的 crate 锁到次版本（`nix = "0.31"`），与 Cargo 的兼容规则一致。
+  不写补丁号，不用 `=` 精确锁定；具体版本由 `Cargo.lock` 固定，升级用 `cargo update`。不在 crates.io 上的依赖用 git `rev` 固定，
+  并在上一行注释说明原因。
+- 每个依赖表（`[dependencies]`、`[dev-dependencies]`、`[build-dependencies]`）先写 soma crate，再写外部依赖，按内容分组，组之间空一行：
+  - soma crate 按 [crate 地图](../crates/AGENTS.md)的层次从上往下分组（组合根、命令、应用服务、模型、数据与语言、共享值、基础库、
+    开发依赖），组内按地图中的行序。
+  - 外部依赖按用途分组，如 Tokio 系（`tokio`、`tokio-util`、`tokio-test`）、字节缓冲（`bytes`）、OS 接口（`rustix`、`nix`）、
+    文本与时间、数据结构、错误与诊断、基准测试；组的划分与顺序以根 `[workspace.dependencies]` 为准，新增依赖归入已有的组，
+    没有合适的组时新开一组。
+  - 根 `[workspace.dependencies]` 每组上方用一行注释写组名；各 crate 的依赖表只用空行分组，不重复组名注释。
+- 用途不明显的外部依赖，在根里它的上一行注释写为什么需要它（指向设计文档的章节）。注释跟着条目移动。
+
 ## 2. 格式
 
 - 用 rustfmt 格式化（`just fmt`，检查 `just fmt-check`，配置在根 `rustfmt.toml`）：每行最多 113 列（`max_width = 113`）、

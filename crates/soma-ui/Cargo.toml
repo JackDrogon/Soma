@@ -11,44 +11,54 @@ path = "src/lib.rs"
 bench = false
 
 [dependencies]
-soma-text.workspace = true
-soma-time.workspace = true
-soma-slots.workspace = true
-soma-platform.workspace = true
-soma-runtime.workspace = true
-soma-buffer.workspace = true
-soma-language.workspace = true
+soma-events.workspace = true
+soma-format.workspace = true
+
+soma-client.workspace = true
+soma-tty.workspace = true
+soma-mux.workspace = true
+soma-emulator.workspace = true
+soma-grid.workspace = true
+
 soma-queue.workspace = true
 soma-config.workspace = true
-soma-emulator.workspace = true
-soma-mux.workspace = true
-soma-tty.workspace = true
-soma-client.workspace = true
-soma-format.workspace = true
-soma-events.workspace = true
-bitflags.workspace = true
+soma-language.workspace = true
+soma-buffer.workspace = true
+
+soma-sort.workspace = true
+soma-cell.workspace = true
+soma-colour.workspace = true
+soma-key.workspace = true
+soma-char.workspace = true
+soma-environ.workspace = true
+soma-id.workspace = true
+soma-error.workspace = true
+soma-log.workspace = true
+soma-platform.workspace = true
+
+soma-runtime.workspace = true
+soma-timer.workspace = true
+soma-slots.workspace = true
+soma-text.workspace = true
+soma-time.workspace = true
+
+tokio.workspace = true
+
 bstr.workspace = true
 jiff.workspace = true
+
 smallvec.workspace = true
-tokio.workspace = true
-soma-cell.workspace = true
-soma-char.workspace = true
-soma-colour.workspace = true
-soma-environ.workspace = true
-soma-error.workspace = true
-soma-id.workspace = true
-soma-key.workspace = true
-soma-log.workspace = true
-soma-grid.workspace = true
-soma-sort.workspace = true
-soma-timer.workspace = true
+bitflags.workspace = true
 
 [dev-dependencies]
-soma-job.workspace = true
-soma-pane-process.workspace = true
-soma-tmux-transport.workspace = true
-soma-test-harness.workspace = true
 soma-pane-io.workspace = true
+soma-pane-process.workspace = true
+
+soma-job.workspace = true
+
+soma-tmux-transport.workspace = true
+
+soma-test-harness.workspace = true
 
 [lints]
 workspace = true

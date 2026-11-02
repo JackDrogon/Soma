@@ -10,38 +10,48 @@ path = "src/lib.rs"
 bench = false
 
 [dependencies]
-soma-slots.workspace = true
-soma-platform.workspace = true
-soma-runtime.workspace = true
-soma-resource-probe.workspace = true
-soma-pane-process.workspace = true
-soma-mux.workspace = true
-soma-client.workspace = true
-soma-format.workspace = true
 soma-events.workspace = true
-soma-text.workspace = true
-bitflags.workspace = true
-bstr.workspace = true
-rustix.workspace = true
-smallvec.workspace = true
-tokio.workspace = true
-soma-error.workspace = true
-soma-id.workspace = true
-soma-log.workspace = true
+soma-format.workspace = true
+
+soma-client.workspace = true
+soma-mux.workspace = true
 soma-pane-io.workspace = true
+soma-pane-process.workspace = true
+
+soma-id.workspace = true
+soma-error.workspace = true
+soma-log.workspace = true
+soma-platform.workspace = true
+
+soma-runtime.workspace = true
+soma-slots.workspace = true
+soma-text.workspace = true
+soma-resource-probe.workspace = true
+
+tokio.workspace = true
+
+rustix.workspace = true
+
+bstr.workspace = true
+
+smallvec.workspace = true
+bitflags.workspace = true
 
 [dev-dependencies]
-soma-buffer.workspace = true
-soma-config.workspace = true
-soma-emulator.workspace = true
-soma-job.workspace = true
-soma-queue.workspace = true
-soma-time.workspace = true
-soma-tmux-transport.workspace = true
 soma-tty.workspace = true
-jiff.workspace = true
+soma-emulator.workspace = true
 soma-grid.workspace = true
+
+soma-queue.workspace = true
+soma-config.workspace = true
+soma-job.workspace = true
+soma-buffer.workspace = true
+
 soma-timer.workspace = true
+soma-tmux-transport.workspace = true
+soma-time.workspace = true
+
+jiff.workspace = true
 
 [lints]
 workspace = true

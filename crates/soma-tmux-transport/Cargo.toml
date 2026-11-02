@@ -16,12 +16,16 @@ bench = false
 [dependencies]
 soma-runtime.workspace = true
 soma-tmux-ipc.workspace = true
-log.workspace = true
-rustix.workspace = true
+
 tokio.workspace = true
+
+rustix.workspace = true
+
+log.workspace = true
 
 [dev-dependencies]
 soma-test-harness.workspace = true
+
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

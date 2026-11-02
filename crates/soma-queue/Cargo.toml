@@ -12,14 +12,18 @@ bench = false
 
 [dependencies]
 soma-language.workspace = true
-soma-text.workspace = true
-bitflags.workspace = true
-bstr.workspace = true
-smallvec.workspace = true
-soma-error.workspace = true
-soma-id.workspace = true
+
 soma-key.workspace = true
+soma-id.workspace = true
+soma-error.workspace = true
 soma-log.workspace = true
+
+soma-text.workspace = true
+
+bstr.workspace = true
+
+smallvec.workspace = true
+bitflags.workspace = true
 
 [dev-dependencies]
 soma-slots.workspace = true

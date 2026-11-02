@@ -13,9 +13,12 @@ bench = false
 
 [dependencies]
 soma-text.workspace = true
-terminfokit.workspace = true
-bstr.workspace = true
+
 rustix.workspace = true
+
+terminfokit.workspace = true
+
+bstr.workspace = true
 
 [dev-dependencies]
 soma-test-harness.workspace = true

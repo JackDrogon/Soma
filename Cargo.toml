@@ -61,70 +61,101 @@ authors = ["JackDrogon"]
 publish = false
 
 [workspace.dependencies]
-soma-text = { path = "crates/soma-text" }
-soma-time = { path = "crates/soma-time" }
-soma-terminfo = { path = "crates/soma-terminfo" }
-soma-error = { path = "crates/soma-error" }
-soma-log = { path = "crates/soma-log" }
-soma-id = { path = "crates/soma-id" }
-soma-char = { path = "crates/soma-char" }
-soma-colour = { path = "crates/soma-colour" }
-soma-cell = { path = "crates/soma-cell" }
-soma-key = { path = "crates/soma-key" }
-soma-environ = { path = "crates/soma-environ" }
+# Soma crates, grouped by the layers of crates/AGENTS.md, top layer first.
+# Composition root
+soma-app = { path = "crates/soma-app" }
+
+# Commands
+soma-handlers = { path = "crates/soma-handlers" }
+soma-interaction = { path = "crates/soma-interaction" }
+soma-command = { path = "crates/soma-command" }
+
+# Application services
+soma-server = { path = "crates/soma-server" }
+soma-ui = { path = "crates/soma-ui" }
+soma-control = { path = "crates/soma-control" }
+soma-events = { path = "crates/soma-events" }
+soma-format = { path = "crates/soma-format" }
+
+# Model
+soma-client = { path = "crates/soma-client" }
+soma-tty = { path = "crates/soma-tty" }
+soma-mux = { path = "crates/soma-mux" }
+soma-pane-io = { path = "crates/soma-pane-io" }
+soma-pane-process = { path = "crates/soma-pane-process" }
+soma-emulator = { path = "crates/soma-emulator" }
 soma-grid = { path = "crates/soma-grid" }
-soma-json = { path = "crates/soma-json" }
+
+# Data and language
+soma-queue = { path = "crates/soma-queue" }
+soma-parser = { path = "crates/soma-parser" }
+soma-config = { path = "crates/soma-config" }
+soma-language = { path = "crates/soma-language" }
+soma-job = { path = "crates/soma-job" }
+soma-buffer = { path = "crates/soma-buffer" }
+
+# Shared values
 soma-sort = { path = "crates/soma-sort" }
 soma-version = { path = "crates/soma-version" }
+soma-cell = { path = "crates/soma-cell" }
+soma-colour = { path = "crates/soma-colour" }
+soma-key = { path = "crates/soma-key" }
+soma-char = { path = "crates/soma-char" }
+soma-environ = { path = "crates/soma-environ" }
+soma-id = { path = "crates/soma-id" }
+soma-error = { path = "crates/soma-error" }
+soma-log = { path = "crates/soma-log" }
+soma-json = { path = "crates/soma-json" }
 soma-platform = { path = "crates/soma-platform" }
-soma-runtime = { path = "crates/soma-runtime" }
-soma-timer = { path = "crates/soma-timer" }
-soma-resource-probe = { path = "crates/soma-resource-probe" }
-soma-buffer = { path = "crates/soma-buffer" }
-soma-tmux-transport = { path = "crates/soma-tmux-transport" }
-soma-language = { path = "crates/soma-language" }
-soma-config = { path = "crates/soma-config" }
-soma-parser = { path = "crates/soma-parser" }
 soma-child = { path = "crates/soma-child" }
 soma-proc = { path = "crates/soma-proc" }
-soma-job = { path = "crates/soma-job" }
-soma-pane-process = { path = "crates/soma-pane-process" }
-soma-pane-io = { path = "crates/soma-pane-io" }
-soma-queue = { path = "crates/soma-queue" }
-soma-emulator = { path = "crates/soma-emulator" }
-soma-mux = { path = "crates/soma-mux" }
-soma-tty = { path = "crates/soma-tty" }
-soma-client = { path = "crates/soma-client" }
-soma-format = { path = "crates/soma-format" }
-soma-events = { path = "crates/soma-events" }
-soma-control = { path = "crates/soma-control" }
-soma-ui = { path = "crates/soma-ui" }
-soma-server = { path = "crates/soma-server" }
-soma-command = { path = "crates/soma-command" }
-soma-interaction = { path = "crates/soma-interaction" }
-soma-handlers = { path = "crates/soma-handlers" }
-soma-app = { path = "crates/soma-app" }
-soma-slots = { path = "crates/soma-slots" }
+
+# Base libraries (no domain words)
+soma-runtime = { path = "crates/soma-runtime" }
+soma-timer = { path = "crates/soma-timer" }
+soma-tmux-transport = { path = "crates/soma-tmux-transport" }
 soma-tmux-ipc = { path = "crates/soma-tmux-ipc" }
+soma-terminfo = { path = "crates/soma-terminfo" }
+soma-slots = { path = "crates/soma-slots" }
+soma-text = { path = "crates/soma-text" }
+soma-time = { path = "crates/soma-time" }
+soma-resource-probe = { path = "crates/soma-resource-probe" }
+
+# Development only
 soma-test-harness = { path = "crates/soma-test-harness" }
-nix = { version = "0.31.3", default-features = false, features = ["process", "signal"] }
-signal-hook-registry = "1.4.8"
-rustix = { version = "1.1.5", default-features = false, features = ["std", "event", "fs", "net", "pipe", "process", "pty", "rand", "stdio", "system", "termios", "thread", "time", "use-libc"] }
-terminfokit = { version = "0.1.0", default-features = false }
-tokio = { version = "1.53.1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
-usdt = { version = "0.6.0", default-features = false }
-# Logging facade for the standalone crates; platform's logger implements it (docs/transport-extraction-design.md §3.4).
-log = { version = "0.4.34", default-features = false }
-bstr = { version = "1.13.1", default-features = false, features = ["std"] }
-smallvec = { version = "1.16.2", default-features = false, features = ["union"] }
-bitflags = { version = "2.13.2", default-features = false }
-regex = { version = "1.13.1", default-features = false, features = ["std", "perf", "unicode"] }
-jiff = { version = "0.2.37", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-pure-rust-locales = "0.8.2"
+
+# External crates, grouped by what they are for.
+# Async runtime and stream utilities
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
+
+# OS interfaces
+rustix = { version = "1", default-features = false, features = ["std", "event", "fs", "net", "pipe", "process", "pty", "rand", "stdio", "system", "termios", "thread", "time", "use-libc"] }
+nix = { version = "0.31", default-features = false, features = ["process", "signal"] }
+signal-hook-registry = "1"
+
+# Terminal descriptions
+terminfokit = { version = "0.1", default-features = false }
+
+# Text, time and locale
+bstr = { version = "1", default-features = false, features = ["std"] }
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 unicode-width = "0.2"
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+pure-rust-locales = "0.8"
+
+# Data structures
+smallvec = { version = "1", default-features = false, features = ["union"] }
+bitflags = { version = "2", default-features = false }
+
+# Errors and diagnostics
 # Domain errors (`#[xerror::code]`); not published on crates.io, so pinned to a revision.
 xerror = { git = "https://github.com/JackDrogon/xerror-rs", rev = "82f176f55b00255a81e6e244168f5537a124100b" }
-criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support", "html_reports"] }
+# Logging facade for the standalone crates; platform's logger implements it (docs/transport-extraction-design.md §3.4).
+log = { version = "0.4", default-features = false }
+usdt = { version = "0.6", default-features = false }
+
+# Benchmarks
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support", "html_reports"] }
 
 # Rules from docs/rust-coding-style.md, enforced by the compiler and Clippy. `just lint` denies every warning, so a
 # lint listed here at "warn" already fails the gate; "deny" also fails `just typecheck`.
@@ -225,39 +256,48 @@ soma-app.workspace = true
 ignored-paths = ["benches/parser/table.rs"]
 
 [dev-dependencies]
-soma-command.workspace = true
 soma-handlers.workspace = true
-soma-config.workspace = true
-soma-format.workspace = true
-soma-language.workspace = true
-soma-platform.workspace = true
-soma-queue.workspace = true
-soma-text.workspace = true
-rustix.workspace = true
-bstr.workspace = true
-smallvec.workspace = true
-criterion.workspace = true
-soma-buffer.workspace = true
-soma-client.workspace = true
+soma-command.workspace = true
+
+soma-server.workspace = true
+soma-ui.workspace = true
 soma-control.workspace = true
-soma-emulator.workspace = true
 soma-events.workspace = true
+soma-format.workspace = true
+
+soma-client.workspace = true
+soma-tty.workspace = true
 soma-mux.workspace = true
-soma-parser.workspace = true
-soma-job.workspace = true
 soma-pane-io.workspace = true
 soma-pane-process.workspace = true
-soma-runtime.workspace = true
-soma-server.workspace = true
-soma-time.workspace = true
-soma-tty.workspace = true
-soma-ui.workspace = true
-jiff.workspace = true
-soma-error.workspace = true
-soma-id.workspace = true
-soma-log.workspace = true
+soma-emulator.workspace = true
 soma-grid.workspace = true
+
+soma-queue.workspace = true
+soma-parser.workspace = true
+soma-config.workspace = true
+soma-language.workspace = true
+soma-job.workspace = true
+soma-buffer.workspace = true
+
+soma-id.workspace = true
+soma-error.workspace = true
+soma-log.workspace = true
+soma-platform.workspace = true
+
+soma-runtime.workspace = true
 soma-timer.workspace = true
+soma-text.workspace = true
+soma-time.workspace = true
+
+rustix.workspace = true
+
+bstr.workspace = true
+jiff.workspace = true
+
+smallvec.workspace = true
+
+criterion.workspace = true
 
 [[bench]]
 name = "parser"

@@ -15,9 +15,10 @@ soma-cell.workspace = true
 soma-id.workspace = true
 soma-log.workspace = true
 soma-platform.workspace = true
-soma-resource-probe.workspace = true
+
 soma-runtime.workspace = true
 soma-slots.workspace = true
+soma-resource-probe.workspace = true
 
 [lints]
 workspace = true

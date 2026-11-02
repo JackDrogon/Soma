@@ -10,8 +10,10 @@ path = "src/lib.rs"
 bench = false
 
 [dependencies]
-bstr.workspace = true
 soma-text.workspace = true
+
+bstr.workspace = true
+
 xerror.workspace = true
 
 [lints]

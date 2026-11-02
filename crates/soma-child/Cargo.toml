@@ -18,13 +18,16 @@ soma-environ.workspace = true
 soma-error.workspace = true
 soma-log.workspace = true
 soma-platform.workspace = true
+
 soma-runtime = { workspace = true, optional = true }
 soma-text.workspace = true
-nix.workspace = true
+
 rustix.workspace = true
+nix.workspace = true
 
 [dev-dependencies]
 soma-runtime.workspace = true
+
 soma-test-harness.workspace = true
 
 [lints]

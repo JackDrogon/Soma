@@ -18,14 +18,18 @@ usdt-probes = ["dep:usdt"]
 
 [dependencies]
 soma-slots.workspace = true
-nix.workspace = true
-rustix.workspace = true
-signal-hook-registry.workspace = true
+
 tokio.workspace = true
+
+rustix.workspace = true
+nix.workspace = true
+signal-hook-registry.workspace = true
+
 usdt = { workspace = true, optional = true }
 
 [dev-dependencies]
 soma-test-harness.workspace = true
+
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

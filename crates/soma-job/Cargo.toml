@@ -14,18 +14,24 @@ bench = false
 usdt-probes = ["soma-child/usdt-probes", "soma-runtime/usdt-probes"]
 
 [dependencies]
-soma-child.workspace = true
 soma-id.workspace = true
 soma-log.workspace = true
+soma-child.workspace = true
+
 soma-runtime.workspace = true
-bitflags.workspace = true
-bstr.workspace = true
-rustix.workspace = true
+
 tokio.workspace = true
+
+rustix.workspace = true
+
+bstr.workspace = true
+
+bitflags.workspace = true
 
 [dev-dependencies]
 soma-environ.workspace = true
 soma-platform.workspace = true
+
 soma-test-harness.workspace = true
 
 [lints]
