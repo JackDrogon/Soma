@@ -1,7 +1,6 @@
 use std::os::fd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::Duration;
 use std::{future, pin, sync};
 
@@ -28,9 +27,8 @@ use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::session::sessions::SessionInit;
 use soma_mux::spawn::flags::SpawnFlags;
 use soma_resource::handle::{Handle as ResourceHandle, Ref};
-use soma_resource::io::Read;
 use soma_resource::kind::ByteStream;
-use soma_resource::pump;
+use soma_resource::port::Read;
 use soma_runtime::runtime_startup;
 use soma_runtime::stream::fd_stream::FdStream;
 use soma_runtime::witness::descriptor::Descriptor;
@@ -143,10 +141,15 @@ pub(crate) async fn read_stream<K: ByteStream>(core: &CoreState, reference: Ref<
     let streams = core
         .mux_borrow()
         .streams();
-    let io = streams.io();
+    let port = streams
+        .io()
+        .port(reference);
     // The fixture pump and role root share the table while the read waits for reactor readiness.
-    let mut pumping = pin::pin!(pump::pump(Rc::clone(io), reference));
-    let mut reading = pin::pin!(io.read(reference));
+    let mut pumping = pin::pin!(
+        port.clone()
+            .pump()
+    );
+    let mut reading = pin::pin!(port.read());
     time::timeout(
         Duration::from_secs(2),
         future::poll_fn(|context| {

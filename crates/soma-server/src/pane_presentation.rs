@@ -882,7 +882,8 @@ mod tests {
                 assert_eq!(
                     streams
                         .io()
-                        .pending_write(r),
+                        .port(r)
+                        .pending_write(),
                     0
                 );
                 pane.options_mut()
@@ -904,7 +905,8 @@ mod tests {
                 assert_eq!(
                     streams
                         .io()
-                        .pending_write(r),
+                        .port(r)
+                        .pending_write(),
                     b"\x1b[?997;1n".len()
                 );
             });

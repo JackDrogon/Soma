@@ -185,7 +185,8 @@ mod tests {
         assert_eq!(
             streams
                 .io()
-                .pending_write(pty),
+                .port(pty)
+                .pending_write(),
             expected.len()
         );
         drop(entered);

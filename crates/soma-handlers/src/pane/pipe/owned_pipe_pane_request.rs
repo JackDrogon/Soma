@@ -1108,12 +1108,10 @@ pub(crate) mod tests {
     mod pipe_input {
         use std::io::Write;
         use std::os::unix::net;
-        use std::rc::Rc;
         use std::time::Duration;
 
         use soma_cell::geometry::Size;
-        use soma_resource::io::Read;
-        use soma_resource::pump;
+        use soma_resource::port::Read;
         use soma_server::pane_create;
         use tokio::time;
 
@@ -1158,8 +1156,8 @@ pub(crate) mod tests {
                 // The fixture and its pump share the table while the ordinary reader retains the input.
                 time::timeout(Duration::from_secs(2), async {
                     tokio::select! {
-                        () = pump::pump(Rc::clone(io), pipe) => panic!("pipe closed before fixture input"),
-                        result = io.read(pipe) => assert_eq!(result.unwrap(), Read::Data(input.len())),
+                        () = io.port(pipe).pump() => panic!("pipe closed before fixture input"),
+                        result = io.port(pipe).read() => assert_eq!(result.unwrap(), Read::Data(input.len())),
                     }
                 })
                 .await
@@ -1195,8 +1193,13 @@ pub(crate) mod tests {
                         let pipe = pane
                             .pipe()
                             .expect("pipe stream");
-                        assert_eq!(io.pending_write(pty), 4);
-                        assert_eq!(io.start(pipe), io.end(pipe));
+                        let pipe = io.port(pipe);
+                        assert_eq!(
+                            io.port(pty)
+                                .pending_write(),
+                            4
+                        );
+                        assert_eq!(pipe.start(), pipe.end());
                     });
                 driver
                     .shutdown()

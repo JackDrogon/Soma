@@ -672,7 +672,7 @@ mod tests {
                 use soma_handlers::{pane_lifecycle as command_pane_lifecycle, table};
                 use soma_mux::window::flags::PaneFlags;
                 use soma_mux::window::panes::Panes;
-                use soma_resource::io::Read as StreamRead;
+                use soma_resource::port::Read as StreamRead;
                 use soma_server::event_dispatch::SinkExecutor;
                 use soma_server::server_actions::ServerActions;
                 use soma_server::server_borrow::ServerBorrow;

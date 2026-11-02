@@ -108,7 +108,13 @@ pub fn pipe_input(command: CommandBorrow<'_>, key: PaneKey) {
         let io = mux
             .streams()
             .io();
-        let length = io.with_unread(pipe, io.start(pipe), <[u8]>::len);
+        let length = io
+            .port(pipe)
+            .with_unread(
+                io.port(pipe)
+                    .start(),
+                <[u8]>::len,
+            );
         soma_log::log_debug!(
             "%{} pipe read {}",
             pane.id()

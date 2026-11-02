@@ -1,7 +1,5 @@
-use std::rc::Rc;
-
 use soma_resource::handle::{Handle, Ref};
-use soma_resource::io::Io;
+use soma_resource::port::Port;
 use soma_turn::condition::CondRef;
 use soma_turn::scope::Scope;
 
@@ -35,10 +33,10 @@ impl<K> PaneStream<K> {
         &mut self.tasks
     }
 
-    /// Upgrades the handle's weak table reference only for the current operation.
-    pub(crate) fn io(&self) -> Option<Rc<Io>> {
+    /// The stream's operations for the current call; the handle itself keeps the table only weakly.
+    pub(crate) fn port(&self) -> Option<Port<K>> {
         self.handle
-            .io()
+            .port()
     }
 
     /// The PTY read condition; ordinary pipe streams have no read gate.
@@ -47,11 +45,12 @@ impl<K> PaneStream<K> {
     }
 
     /// Hands the stream to its starter exactly once, without running tasks inside the borrow.
-    pub(crate) fn start(&mut self) -> Option<(Ref<K>, &mut Scope)> {
+    pub(crate) fn start(&mut self) -> Option<(Port<K>, &mut Scope)> {
         if self.started {
             return None;
         }
+        let port = self.port()?;
         self.started = true;
-        Some((self.reference(), self.tasks_mut()))
+        Some((port, self.tasks_mut()))
     }
 }

@@ -4568,7 +4568,8 @@ pub(crate) mod tests {
                 let pending = mux
                     .streams()
                     .io()
-                    .pending_write(pty);
+                    .port(pty)
+                    .pending_write();
                 assert_eq!(pending, usize::from(!handled), "inserted key did not precede the tail");
                 record_trace(context.state(), "tail");
                 Ok(QueueFlow::Normal)

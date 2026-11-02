@@ -7,7 +7,6 @@ use std::task::{Context, Poll, Waker};
 use soma_resource::handle::{Handle, Ref};
 use soma_resource::io::Io;
 use soma_resource::kind::ByteStream;
-use soma_resource::pump;
 use soma_resource::stream::Stream;
 use tokio::io::{self as tokio_io, AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 
@@ -52,9 +51,13 @@ pub(crate) fn assert_output<K: ByteStream>(io: &Rc<Io>, r: Ref<K>, peer: &mut Du
     use tokio::io::AsyncReadExt;
 
     // The test and this short-lived pump share only the resource table.
-    let mut pumping = pin!(pump::pump(Rc::clone(io), r));
+    let port = io.port(r);
+    let mut pumping = pin!(
+        port.clone()
+            .pump()
+    );
     assert!(poll_once(pumping.as_mut()).is_pending());
-    assert_eq!(io.pending_write(r), 0);
+    assert_eq!(port.pending_write(), 0);
     let mut actual = vec![0; expected.len()];
     {
         let mut reading = pin!(peer.read_exact(&mut actual));

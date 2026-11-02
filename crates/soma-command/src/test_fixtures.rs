@@ -71,7 +71,6 @@ use soma_queue::wait_state::WaitState;
 use soma_resource::handle::Ref;
 use soma_resource::io::Io;
 use soma_resource::kind::Pty;
-use soma_resource::pump;
 use soma_runtime::flow::core_flow_state::IoTaskExit;
 use soma_runtime::flow::data_entry_receiver::{DataEntryReceiver, data_entry};
 use soma_runtime::flow::data_entry_sender::DataEntrySender;
@@ -1509,7 +1508,9 @@ fn drain_endpoint(
     use tokio::sync::oneshot;
 
     let io = streams.io();
-    let length = io.pending_write(pty);
+    let length = io
+        .port(pty)
+        .pending_write();
     if length == 0 {
         return Vec::new();
     }
@@ -1524,9 +1525,16 @@ fn drain_endpoint(
         });
         let deadline = Instant::now() + Duration::from_secs(2);
         // The fixture and this pump share only the resource table while replies are flushed.
-        let mut pumping = pin!(pump::pump(Rc::clone(io), pty));
+        let mut pumping = pin!(
+            io.port(pty)
+                .pump()
+        );
         let mut cx = Context::from_waker(Waker::noop());
-        while io.pending_write(pty) != 0 {
+        while io
+            .port(pty)
+            .pending_write()
+            != 0
+        {
             assert!(Instant::now() < deadline, "pane reply flush timed out");
             assert!(
                 pumping

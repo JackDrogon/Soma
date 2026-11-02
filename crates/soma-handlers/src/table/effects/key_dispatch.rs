@@ -487,7 +487,8 @@ mod dispatch_witnesses {
                                 .mux_borrow()
                                 .streams()
                                 .io()
-                                .pending_write(pty)
+                                .port(pty)
+                                .pending_write()
                         }),
                     Some(bytes),
                     "unexpected bytes forwarded to the application"

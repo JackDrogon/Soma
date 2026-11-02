@@ -363,6 +363,33 @@ flowchart TB
     PUMPT -->|读写| ENTRY
 ```
 
+对一条流的全部操作都挂在 `Port<K>` 上：它是「资源表 + 这条流的名字」，`Rc<Io>` 加 `Ref<K>`，可以克隆。任务手里拿的是
+`Port`，领域记录里存的是 `Handle` 或 `Ref`：
+
+```rust
+/// One stream as its tasks and owner act on it; keeps the table alive, never the stream.
+#[derive(Clone)]
+pub struct Port<K> { io: Rc<Io>, r: Ref<K> }
+
+impl Io      { pub fn port<K>(self: &Rc<Self>, r: Ref<K>) -> Port<K>; }   // name -> operations
+impl<K> Handle<K> { pub fn port(&self) -> Option<Port<K>>; }               // owner -> operations, while the table lives
+```
+
+| 类型 | 谁持有 | 能做什么 |
+|---|---|---|
+| `Handle<K>` | 领域记录（pane、client 的 control 状态） | 唯一所有者：`close`、`detach`，丢弃即关闭 |
+| `Ref<K>` | 需要记住「是哪条流」的地方 | 可复制的名字，不持有表，不会成环 |
+| `Port<K>` | 泵与会话任务；同步调用方临时取一个 | `read`、`write`、`decode`、`drained`、`with_unread`……以及 `pump` |
+| `Io` | 根与 `Port` 共享 | 只管表本身：`open`、`port`、`payload` |
+
+例如 control 的输入会话只拿一个 `Port<Fd>`，不再同时传 `io` 和 `r`：
+
+```rust
+let line = input.read().await?;            // was: io.read(r).await?
+while let Some(line) = input.decode(&mut lines)? { /* ... */ }
+spawner.spawn(tasks, "control-input-pump", ENDPOINT, true, input.clone().pump());
+```
+
 - 种类按 OS 性质命名，资源层不出现领域词。pane 的 pipe 和 job 的流都是 `Handle<Fd>`，区别只在它们存在哪个记录里。
 - 对过期的 `Ref` 做操作：读和等待返回 `Closed`，写被忽略。与现在 `ResourceEpoch` 的语义相同。
 - `-CC` 的两个方向共用一个资源，就是同一个 `Handle`，不再需要 `Rc<RefCell<NativeEndpoint>>`。
@@ -482,35 +509,41 @@ classDiagram
 借用它，按表项里的意图做事，算法就是现在 `NativeEndpoint::service`（`soma-runtime/src/native_endpoint/native_endpoint.rs:1007-1108`）：
 每次服务先做一次写，再做一次读。
 
+泵是 `Port::pump(self)`，它把一次服务交给表项自己的状态机 `Entry::service`：表项的状态和推进它的规则在同一个类型里。
+
 ```rust
-/// One per stream, running in the stream's home phase.
-async fn pump(io: IoRoot, me: ResourceId) -> io::Result<()> {
-    poll_fn(|cx| io.with_entry(me, |entry| {                     // borrow lasts for this poll only
-        let Some(entry) = entry else { return Ready(Ok(())) };   // closed with Discard: the stream is already gone
-        let stream = &mut entry.stream;
+/// One per stream, running in the stream's home phase; the task owns its port.
+impl<K: ByteStream> Port<K> { pub async fn pump(self); }
+
+/// One service of the entry's intent; the pump calls it once per poll.
+impl Entry {
+    fn service(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let stream = &mut self.stream;
         // Step 1: one write attempt out of the write queue; a short write keeps the rest.
-        if entry.wants_write() {
-            match poll_write_buf(Pin::new(stream), cx, &mut entry.outbox) {
-                Ready(Ok(_)) => entry.wake_flush_waiters_if_empty(),
+        if self.wants_write() {
+            match poll_write_buf(Pin::new(stream), cx, &mut self.outbox) {
+                Ready(Ok(_)) => self.wake_flush_waiters_if_empty(),
                 Ready(Err(e)) => return Ready(Err(e)),
                 Pending => {}
             }
         }
         // Step 2: one read, only while an owner is waiting for one (upstream EV_READ).
-        if entry.wants_read() {
-            entry.log.reserve(READ_QUANTUM);
-            match poll_read_buf(Pin::new(stream), cx, &mut entry.log) {
-                Ready(Ok(0)) => entry.finish_read(Read::Eof),
-                Ready(Ok(n)) => entry.finish_read(Read::Data(n)),
+        if self.wants_read() {
+            self.log.reserve(READ_QUANTUM);
+            match poll_read_buf(Pin::new(stream), cx, &mut self.log) {
+                Ready(Ok(0)) => self.finish_read(Read::Eof),
+                Ready(Ok(n)) => self.finish_read(Read::Data(n)),
                 Ready(Err(e)) => return Ready(Err(e)),
                 Pending => {}
             }
         }
         // Step 3: done once a requested close has drained.
-        if entry.close_ready() { Ready(Ok(())) } else { Pending }
-    })).await
+        if self.close_ready() { Ready(Ok(())) } else { Pending }
+    }
 }
 ```
+
+`pump` 每次 poll 借用一次表项、调一次 `service`；表项已删就返回，`service` 报完成或失败时分别调 `finish`、`fail`。
 
 - `poll_read_buf` 与 `poll_write_buf` 是 tokio-util 的标准函数（<https://docs.rs/tokio-util/latest/tokio_util/io/fn.poll_read_buf.html>），日志和写队列都是
   `BytesMut`。
@@ -524,22 +557,26 @@ async fn pump(io: IoRoot, me: ResourceId) -> io::Result<()> {
 classDiagram
     direction TB
     class Io {
-        +read(r) Read
-        +write(r, bytes)
-        +drained(r, low)
-        +wait(child) WaitStatus
+        +open(stream) Handle
+        +port(r) Port
+        +payload()
+    }
+    class Port {
+        -Rc~Io~ io
+        -Ref r
+        +read() Read
+        +write(bytes)
+        +drained(low)
+        +decode(codec)
+        +pump()
     }
     class Entry {
         -Stream stream
-        -Life life
         -BytesMut log
         -BytesMut outbox
-        -Waker reader
+        -ReadState read
         -CloseMode close
-    }
-    class Pump {
-        -ResourceId me
-        +run() Result
+        +service(cx) Poll
     }
     class Stream {
         <<interface>>
@@ -550,7 +587,8 @@ classDiagram
     class FdStream
     class PeerSocket
     Io "1" *-- "*" Entry
-    Pump ..> Entry : 每次 poll 借用
+    Port --> Io : 共享
+    Port ..> Entry : 每次操作或 poll 借用
     Entry *-- Stream : 拥有
     PtyStream ..|> Stream
     FdStream ..|> Stream
@@ -589,21 +627,27 @@ flowchart TB
 ### 4.4 操作
 
 ```rust
-impl Io {
-    pub async fn read<K: ByteStream>(&self, s: Ref<K>) -> io::Result<Read>;      // Data(n) | Eof
-    pub fn write<K: ByteStream>(&self, s: Ref<K>, bytes: &[u8]);               // enqueue, never waits
-    pub async fn drained<K: ByteStream>(&self, s: Ref<K>, low: usize) -> io::Result<()>;  // queue <= low
-    pub async fn flushed<K: ByteStream>(&self, s: Ref<K>) -> io::Result<()>;              // drained(s, 0)
-    pub fn pending_write<K: ByteStream>(&self, s: Ref<K>) -> usize;
-    pub fn with_unread<K: ByteStream, R>(&self, s: Ref<K>, from: Offset, f: impl FnOnce(&[u8]) -> R) -> R;
-    pub fn consume<K: ByteStream>(&self, s: Ref<K>, upto: Offset);
-    pub fn decode<K: ByteStream, D: Decoder>(&self, s: Ref<K>, codec: &mut D) -> Result<Option<D::Item>, D::Error>;
-    pub fn next_frame<D: Decoder>(&self, s: Ref<Socket>, codec: &mut D) -> Result<Option<(D::Item, FdQueue)>, D::Error>;
-    pub fn write_with_fds(&self, s: Ref<Socket>, bytes: &[u8], fds: Vec<OwnedFd>);
-    pub fn with_fd<K: PtyControl, R>(&self, pty: Ref<K>, f: impl FnOnce(BorrowedFd<'_>) -> R) -> Option<R>;  // TIOCSWINSZ, FIONREAD
-    pub async fn wait(&self, child: Ref<Child>) -> WaitStatus;
-    pub async fn accept(&self, listener: Ref<Listener>) -> io::Result<Handle<Socket>>;
+impl<K: ByteStream> Port<K> {
+    pub async fn read(&self) -> io::Result<Read>;                         // Data(n) | Eof
+    pub fn write(&self, bytes: &[u8]);                                    // enqueue, never waits
+    pub async fn drained(&self, low: usize) -> io::Result<()>;            // queue <= low
+    pub async fn flushed(&self) -> io::Result<()>;                        // drained(0)
+    pub async fn written(&self) -> io::Result<usize>;                     // next write progress
+    pub fn pending_write(&self) -> usize;
+    pub fn with_unread<R>(&self, from: Offset, f: impl FnOnce(&[u8]) -> R) -> R;
+    pub fn consume(&self, upto: Offset);
+    pub fn decode<D: Decoder>(&self, codec: &mut D) -> Result<Option<D::Item>, D::Error>;
+    pub async fn pump(self);
 }
+impl<K: PtyControl> Port<K> {
+    pub fn with_fd<R>(&self, f: impl FnOnce(BorrowedFd<'_>) -> R) -> Option<R>;  // TIOCSWINSZ, FIONREAD
+}
+impl Port<Socket> {
+    pub fn next_frame<D: Decoder>(&self, codec: &mut D) -> Result<Option<(D::Item, FdQueue)>, D::Error>;
+    pub fn write_with_fds(&self, bytes: &[u8], fds: Vec<OwnedFd>);
+}
+impl Port<Child>    { pub async fn wait(&self) -> WaitStatus; }
+impl Port<Listener> { pub async fn accept(&self) -> io::Result<Handle<Socket>>; }
 impl<K: ByteStream> Handle<K> {
     pub async fn close(self, mode: CloseMode) -> CloseOutcome;               // consumes the owner
     pub fn detach<S: Stream>(self) -> Option<S>;                             // take the stream back out of the table
@@ -753,7 +797,7 @@ of a Reactor, such as select, epoll or kqueue」（<https://www.boost.org/doc/li
 | 事件分离器 | `role_main` 里唯一的 Tokio 级 await |
 | Proactor（分派完成） | 回合：按阶段运行被唤醒的任务 |
 | 完成处理器 | 不是回调，而是 `.await` 之后的那段代码 |
-| 发起者 | 任务里写 `io.read(r).await` 的那一行 |
+| 发起者 | 任务里写 `port.read().await` 的那一行 |
 
 Asio 列出 Proactor 的缺点之一是发起与完成分离、控制流倒置；async/await 把发起、等待、继续写在一个函数里，消除了这一点。
 
@@ -1130,14 +1174,17 @@ pub fn notify(cond: CondRef) {
 **`read`**：所有者登记意图并唤醒泵，泵完成后把结果放回表项，再唤醒所有者。
 
 ```rust
-pub fn read<K: ByteStream>(&self, s: Ref<K>) -> impl Future<Output = io::Result<Read>> + '_ {
-    poll_fn(move |cx| self.with_entry(s, |entry| {
-        if let Some(result) = entry.take_read_result() {       // the pump finished one read
-            return Ready(result);
-        }
-        entry.want_read(cx.waker());                           // first poll also wakes the pump
-        Pending
-    }))
+impl<K: ByteStream> Port<K> {
+    pub fn read(&self) -> impl Future<Output = io::Result<Read>> + use<K> {
+        let port = self.clone();                               // the future owns its port, so it is 'static
+        poll_fn(move |cx| port.with_entry_mut(|entry| {
+            if let Some(result) = entry.take_read_result() {   // the pump finished one read
+                return Ready(result);
+            }
+            entry.want_read(cx.waker());                       // first poll also wakes the pump
+            Pending
+        }).unwrap_or(Ready(Err(NotConnected.into()))))         // stale stream
+    }
 }
 ```
 
@@ -1421,8 +1468,8 @@ flowchart TB
 
 ```rust
 /// Job completion: output drained AND child reaped (upstream JOB_DEAD / JOB_CLOSED, job.c:339-384).
-async fn finished(job: &Job, io: &Io) -> JobDone {
-    let (output, status) = join(job.drain_output(io), io.wait(job.child)).await;
+async fn finished(job: &Job) -> JobDone {
+    let (output, status) = join(job.drain_output(), job.child.wait()).await;   // child: Port<Child>
     JobDone { output, status }
 }
 
@@ -1972,7 +2019,7 @@ while cx.io().read(cx.sock).await? != Read::Eof {
 
 // turn edge, once per turn: replies from dispatch and from maintenance join the write queues together
 for (sock, frames) in staging.drain() {
-    io.write_with_fds(sock, &frames.bytes, frames.fds);     // the pump writes them in the next peer phase
+    sock.write_with_fds(&frames.bytes, frames.fds);         // sock: Port<Socket>; the pump writes them in the next peer phase
 }
 
 // a bad peer stops reading and ends once its output has drained (upstream PEER_BAD)
@@ -2098,14 +2145,14 @@ stateDiagram-v2
 
 ```rust
 /// Job completion: output drained AND child reaped (upstream JOB_DEAD / JOB_CLOSED, job.c:339-384).
-async fn finished(job: &Job, io: &Io) -> JobDone {
-    let (output, status) = join(job.drain_output(io), io.wait(job.child)).await;
+async fn finished(job: &Job) -> JobDone {
+    let (output, status) = join(job.drain_output(), job.child.wait()).await;   // child: Port<Child>
     JobDone { output, status }
 }
 
 // signal phase: reap every exited child once, as upstream server_child_signal does
 while let Some((pid, status)) = reap_any_child() {        // waitpid(-1, WNOHANG); stopped children get SIGCONT as today
-    io.complete_wait(pid, status);                        // wakes whoever awaits io.wait(child)
+    io.complete_wait(pid, status);                        // wakes whoever awaits child.wait()
 }
 ```
 

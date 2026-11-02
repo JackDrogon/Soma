@@ -132,7 +132,7 @@ soma-test-harness = { path = "crates/soma-test-harness" }
 # Async runtime and stream utilities
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
 # `poll_read_buf`/`poll_write_buf` for the generic pump in soma-resource (docs/resource-layer-design.md §4.3).
-tokio-util = { version = "0.7", default-features = false, features = ["io"] }
+tokio-util = { version = "0.7", default-features = false, features = ["io", "codec"] }
 tokio-test = "0.4"
 
 # Task allocation, wakers and cancellation for the phase scheduler in soma-turn (docs/resource-layer-design.md §5.1).

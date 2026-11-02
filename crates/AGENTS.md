@@ -22,7 +22,7 @@
 | 模型 | `soma-client` | server 侧 client 会话与文件传输 |
 | | `soma-tty` | 终端输出 |
 | | `soma-mux` | session、window、pane 与布局 |
-| | `soma-pane-io` | pane 的字节流：终端与 pipe-pane 的 endpoint、入口缓冲里各消费者的偏移、待发的尺寸变化 |
+| | `soma-pane-io` | pane 的字节流：终端与 pipe-pane 的资源句柄、入口缓冲里各消费者的偏移、待发的尺寸变化 |
 | | `soma-pane-process` | pane 背后的程序：身份与退出状态（纯数据，不依赖 runtime） |
 | | `soma-emulator` | 终端输入解析与屏幕 |
 | | `soma-grid` | grid 存储、历史与超链接仓库 |

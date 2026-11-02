@@ -5369,7 +5369,7 @@ mod tests {
                 ".dispatch_jobs();",
                 ".dispatch_endpoints()",
                 ".drain_phase(ENDPOINT)",
-                "pane_session::start_pane_streams(",
+                "PaneSession::start_all(",
                 "pane_lifecycle::dispatch_lifecycle(",
                 ".dispatch_format_starts(",
                 ".dispatch_file_work(",
@@ -5377,7 +5377,7 @@ mod tests {
                 ".dispatch_client_deadlines()",
                 "drain_command_queues(core, driver)",
                 "server_client_loop(core.server_borrow(), &mut driver.io_context())",
-                "pane_session::start_pane_streams(",
+                "PaneSession::start_all(",
                 "pane_lifecycle::dispatch_lifecycle(",
                 "control_lifecycle_dispatch(",
                 ".dispatch();",
@@ -5874,11 +5874,8 @@ mod tests {
     /// still queued behind it. The pump reads a real descriptor in its home
     /// phase: ingress here is native data progress, not a test-only activation.
     async fn prove_signal_and_endpoint_fairness(driver: &mut RoleDriver) -> io::Result<()> {
-        use std::rc::Rc;
-
-        use soma_resource::io::Read as StreamRead;
         use soma_resource::kind::Fd;
-        use soma_resource::pump;
+        use soma_resource::port::Read as StreamRead;
         use soma_runtime::stream::fd_stream::FdStream;
         use soma_turn::scope::Scope;
 
@@ -5895,18 +5892,29 @@ mod tests {
             .tracked_task_count();
         let (endpoint_stream, mut peer) = StdUnixStream::pair()?;
         let root = driver.root();
-        let io = root.io();
+        let mux = root.mux_borrow();
+        let io = mux
+            .streams()
+            .io();
         let handle = io.open::<Fd>(Box::new(FdStream::new(endpoint_stream.into())?));
-        let stream = handle.reference();
+        let stream = io.port(handle.reference());
         let mut scope = Scope::default();
         root.spawner()
-            .spawn(&mut scope, "fairness-pump", ENDPOINT, true, pump::pump(Rc::clone(io), stream));
+            .spawn(
+                &mut scope,
+                "fairness-pump",
+                ENDPOINT,
+                true,
+                stream
+                    .clone()
+                    .pump(),
+            );
         // The reader shares only the resource table, never the role root or driver.
-        let reader_io = Rc::clone(io);
+        let reader = stream.clone();
         root.spawner()
             .spawn(&mut scope, "fairness-reader", ENDPOINT, false, async move {
-                while let Ok(StreamRead::Data(_)) = reader_io
-                    .read(stream)
+                while let Ok(StreamRead::Data(_)) = reader
+                    .read()
                     .await
                 {}
             });
@@ -5918,7 +5926,7 @@ mod tests {
             .scheduler
             .begin_turn();
         driver.drain_phase(ENDPOINT);
-        assert_eq!(io.start(stream), io.end(stream));
+        assert_eq!(stream.start(), stream.end());
 
         let mut delivered = 0;
         let mut dispatched = 0;
@@ -5955,14 +5963,14 @@ mod tests {
                 })?;
                 dispatched += signals;
 
-                let before = io
-                    .start(stream)
-                    .distance(io.end(stream));
+                let before = stream
+                    .start()
+                    .distance(stream.end());
                 driver.drain_phase(ENDPOINT);
                 driver.dispatch_io_turn()?;
-                let ingress = io
-                    .start(stream)
-                    .distance(io.end(stream));
+                let ingress = stream
+                    .start()
+                    .distance(stream.end());
 
                 if turn == 1 {
                     assert_eq!(
@@ -5978,7 +5986,7 @@ mod tests {
                 }
             }
             assert!(round_settled, "endpoint ingress and signal backlog did not both settle in bounded turns");
-            io.with_unread(stream, io.start(stream), |bytes| {
+            stream.with_unread(stream.start(), |bytes| {
                 assert_eq!(bytes, written.as_slice(), "the phase reordered or duplicated native data");
             });
         }
@@ -5989,7 +5997,7 @@ mod tests {
         // Handle drop closes the descriptor synchronously; scope cancellation retires the tasks.
         drop(handle);
         scope.close();
-        assert!(!io.is_open(stream), "closed stream kept its resource entry");
+        assert!(!stream.is_open(), "closed stream kept its resource entry");
         let mut context = driver.io_context();
         assert_eq!(
             context
@@ -6966,7 +6974,6 @@ mod tests {
             use std::io::Read;
             use std::os::unix::net::UnixStream;
             use std::pin::pin;
-            use std::rc::Rc;
             use std::task::Poll;
             use std::time::Duration;
 
@@ -6976,7 +6983,6 @@ mod tests {
             use soma_events::events::Events;
             use soma_events::payload::notification::Notification;
             use soma_resource::kind::Pty;
-            use soma_resource::pump;
             use soma_runtime::runtime_startup;
             use soma_runtime::stream::pty_stream::PtyStream;
             use soma_server::event_dispatch::SinkExecutor;
@@ -7114,6 +7120,8 @@ mod tests {
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
                 let handle = core
+                    .mux_borrow()
+                    .streams()
                     .io()
                     .open::<Pty>(Box::new(PtyStream::new(endpoint.into()).unwrap()));
                 let pty = handle.reference();
@@ -7165,18 +7173,22 @@ mod tests {
                     calls
                 );
                 runtime.block_on(async {
-                    let mut pump = pin!(pump::pump(Rc::clone(core.io()), pty));
+                    let pty = core
+                        .mux_borrow()
+                        .streams()
+                        .io()
+                        .port(pty);
+                    let mut pump = pin!(
+                        pty.clone()
+                            .pump()
+                    );
                     time::timeout(
                         Duration::from_secs(2),
                         poll_fn(|context| {
                             let _ = pump
                                 .as_mut()
                                 .poll(context);
-                            if core
-                                .io()
-                                .pending_write(pty)
-                                == 0
-                            {
+                            if pty.pending_write() == 0 {
                                 Poll::Ready(())
                             } else {
                                 Poll::Pending

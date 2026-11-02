@@ -314,7 +314,8 @@ mod tests {
             let (socket, _peer) = UnixStream::pair().unwrap();
             let io = root.io();
             let handle = io.open::<Fd>(Box::new(FdStream::new(socket.into()).unwrap()));
-            io.write(handle.reference(), b"queued pane payload");
+            io.port(handle.reference())
+                .write(b"queued pane payload");
             let payload = io.payload();
             let mut census = ResourceCensus::new(&OWNER_FAMILIES);
             resource_census::census_endpoints(&root, &mut census);

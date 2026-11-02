@@ -703,7 +703,8 @@ pub(crate) fn pending_pty_write(core: &CommandFixture, pane: PaneKey) -> Option<
             .expect("application fixture has a PTY");
         mux.streams()
             .io()
-            .pending_write(pty)
+            .port(pty)
+            .pending_write()
     })
 }
 

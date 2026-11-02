@@ -14,7 +14,7 @@
 | `role_timers.rs` | 各领域的定时器表合成一个视图：driver 等最早的到期时刻，按 `(到期时刻, 次序)` 派发 |
 | `endpoint_owner.rs` | endpoint 就绪事件到其 owner 的路由 |
 | `phases.rs` | app 定义的任务家阶段与阶段数 |
-| `pane_session.rs` | pane 流通过 open gate 后启动的泵、PTY 会话、pipe reader 与写进展 watcher |
+| `pane_session.rs` | `PaneSession`：pane 流通过 open gate 后启动的泵、PTY 会话、pipe reader 与写进展 watcher |
 | `resource_census.rs` | 根对各资源 owner 的 census 汇总 |
 | `connection/` | server 侧入站协议分发：一帧一个 `match`，解码后调一个底层操作；identify 的收尾顺序 |
 | `role/client/` | client 角色（上游 `client.c`）与 fork 继承的启动锁 |

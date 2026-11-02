@@ -59,11 +59,12 @@ use tokio::{task, time};
 use crate::core::CoreState;
 use crate::core_owner::CoreOwner;
 use crate::driver::{IoState, RoleDriver, run_role};
+use crate::pane_session::PaneSession;
 use crate::phases::ENDPOINT;
 #[cfg(feature = "usdt-probes")]
 use crate::role;
 use crate::role::client::server_lock::ServerLock;
-use crate::{driver, pane_session, resource_census};
+use crate::{driver, resource_census};
 
 /// Server-side listener supervision: the active epoch and cancellation handle plus roots awaiting retirement.
 /// Sockets and join obligations belong to the driver; replaced listeners remain tracked until quiescence.
@@ -599,7 +600,7 @@ fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
     driver.dispatch_jobs();
     driver.dispatch_endpoints();
     driver.drain_phase(ENDPOINT);
-    pane_session::start_pane_streams(&driver.root());
+    PaneSession::start_all(&driver.root());
     pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
     driver.dispatch_format_starts(&mut format_remaining);
     driver.dispatch_file_work(&mut file_remaining);
@@ -612,7 +613,7 @@ fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
         drain_command_queues(core, driver);
     }
     server_client_loop(core.server_borrow(), &mut driver.io_context());
-    pane_session::start_pane_streams(&driver.root());
+    PaneSession::start_all(&driver.root());
     pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
     control_transport::control_lifecycle_dispatch(
         core.control_borrow(),

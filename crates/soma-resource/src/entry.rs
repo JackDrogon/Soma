@@ -1,11 +1,16 @@
-use std::task::Waker;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
 use std::{io, mem};
 
 use bytes::BytesMut;
+use tokio_util::io as poll_io;
 
 use crate::handle::CloseMode;
-use crate::io::Read;
+use crate::port::Read;
 use crate::stream::Stream;
+
+// Matches soma_runtime::io_terminal::READ_QUANTUM; that copy leaves with NativeEndpoint.
+pub(crate) const READ_QUANTUM: usize = 16 * 1024;
 
 /// The single read wish survives cancellation until its completion is taken.
 #[derive(Default)]
@@ -129,6 +134,109 @@ impl Entry {
     pub(crate) fn fail(&mut self, error: io::Error) {
         self.failure = Some((error.kind(), error.raw_os_error()));
         self.wake_waiters();
+    }
+
+    /// Services intent in write/close/read order for the stream's pump, which holds no borrow across an await.
+    ///
+    /// Each call performs at most one write and one read. `Ready` reports a finished graceful close or a failure.
+    pub(crate) fn service(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        use bytes::BufMut;
+        use tokio::io::AsyncWrite;
+
+        // Step 1: short writes leave their suffix queued for a later service.
+        if self.writable
+            && !self
+                .outbox
+                .is_empty()
+        {
+            let stream = self
+                .stream
+                .as_mut()
+                .expect("service requires a live stream");
+            match poll_io::poll_write_buf(Pin::new(stream), cx, &mut self.outbox) {
+                Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
+                Poll::Ready(Ok(bytes)) => {
+                    self.written_total += bytes as u64;
+                    if self
+                        .outbox
+                        .is_empty()
+                    {
+                        // A drained queue gives its storage back; a retained, reshaped buffer would make the
+                        // payload census change with every write and never settle.
+                        self.outbox = BytesMut::new();
+                    } else {
+                        cx.waker()
+                            .wake_by_ref();
+                    }
+                    self.wake_progress();
+                    self.wake_drained();
+                }
+                Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => cx
+                    .waker()
+                    .wake_by_ref(),
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => {}
+            }
+        }
+
+        // Step 2: shutdown is a distinct state; polling it again after success could repeat side effects.
+        if self
+            .outbox
+            .is_empty()
+        {
+            match self.close {
+                Some(CloseMode::Drain) => return Poll::Ready(Ok(())),
+                Some(CloseMode::ShutdownWrite) if !self.write_shutdown => {
+                    let stream = self
+                        .stream
+                        .as_mut()
+                        .expect("service requires a live stream");
+                    match Pin::new(stream).poll_shutdown(cx) {
+                        Poll::Ready(Ok(())) => self.write_shutdown = true,
+                        Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => {
+                            cx.waker()
+                                .wake_by_ref();
+                        }
+                        Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                        Poll::Pending => {}
+                    }
+                }
+                None | Some(CloseMode::Discard | CloseMode::ShutdownWrite) => {}
+            }
+        }
+
+        // Step 3: ordinary reads require a wish; half-close drains input even without a reader.
+        if !self.eof && (matches!(self.read, ReadState::Wanted(_)) || self.write_shutdown) {
+            let stream = self
+                .stream
+                .as_mut()
+                .expect("service requires a live stream");
+            self.log
+                .reserve(READ_QUANTUM);
+            let mut limited = (&mut self.log).limit(READ_QUANTUM);
+            match poll_io::poll_read_buf(Pin::new(stream), cx, &mut limited) {
+                Poll::Ready(Ok(0)) => {
+                    self.eof = true;
+                    self.complete_read(Read::Eof);
+                }
+                Poll::Ready(Ok(bytes)) => {
+                    self.complete_read(Read::Data(bytes));
+                    if self.write_shutdown {
+                        cx.waker()
+                            .wake_by_ref();
+                    }
+                }
+                Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => cx
+                    .waker()
+                    .wake_by_ref(),
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => {}
+            }
+        }
+        if self.write_shutdown && self.eof {
+            return Poll::Ready(Ok(()));
+        }
+        Poll::Pending
     }
 
     /// Every write observer must recheck its own snapshot after progress or termination.

@@ -84,7 +84,6 @@ use soma_queue::wait_state::WaitState;
 use soma_resource::handle::{Handle, Ref};
 use soma_resource::io::Io;
 use soma_resource::kind::Pty;
-use soma_resource::pump;
 use soma_runtime::flow::core_flow_state::IoTaskExit;
 use soma_runtime::flow::data_entry_receiver::{DataEntryReceiver, data_entry};
 use soma_runtime::flow::data_entry_sender::DataEntrySender;
@@ -1727,7 +1726,12 @@ pub(crate) async fn flush_pty(streams: &PaneStreamState, pty: Ref<Pty>) {
     use std::task::Poll;
 
     // The fixture and this pump share the same table for the duration of the flush.
-    let mut pumping = pin!(pump::pump(Rc::clone(streams.io()), pty));
+    let mut pumping = pin!(
+        streams
+            .io()
+            .port(pty)
+            .pump()
+    );
     poll_fn(|cx| {
         assert!(
             pumping
@@ -1738,7 +1742,8 @@ pub(crate) async fn flush_pty(streams: &PaneStreamState, pty: Ref<Pty>) {
         );
         if streams
             .io()
-            .pending_write(pty)
+            .port(pty)
+            .pending_write()
             == 0
         {
             Poll::Ready(())
@@ -1757,7 +1762,8 @@ fn drain_pty(runtime: &Runtime, streams: &PaneStreamState, pty: Ref<Pty>, peer: 
 
     let length = streams
         .io()
-        .pending_write(pty);
+        .port(pty)
+        .pending_write();
     if length == 0 {
         return Vec::new();
     }

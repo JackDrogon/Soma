@@ -83,7 +83,6 @@ use soma_queue::wait_state::WaitState;
 use soma_resource::handle::Ref;
 use soma_resource::io::Io;
 use soma_resource::kind::{ByteStream, Fd, Pty};
-use soma_resource::pump;
 use soma_runtime::flow::core_flow_state::IoTaskExit;
 use soma_runtime::flow::data_entry_receiver::{DataEntryReceiver, data_entry};
 use soma_runtime::flow::data_entry_sender::DataEntrySender;
@@ -459,7 +458,10 @@ pub(crate) async fn flush_stream<K: ByteStream>(io: &Rc<Io>, stream: Ref<K>) {
     use std::time::Duration;
 
     // The fixture and its pump share the resource table, exactly as the role and its tasks do.
-    let mut pumping = pin!(pump::pump(Rc::clone(io), stream));
+    let mut pumping = pin!(
+        io.port(stream)
+            .pump()
+    );
     time::timeout(
         Duration::from_secs(2),
         future::poll_fn(|cx| {
@@ -467,7 +469,11 @@ pub(crate) async fn flush_stream<K: ByteStream>(io: &Rc<Io>, stream: Ref<K>) {
                 .as_mut()
                 .poll(cx)
                 .is_ready();
-            if io.pending_write(stream) == 0 {
+            if io
+                .port(stream)
+                .pending_write()
+                == 0
+            {
                 return Poll::Ready(());
             }
             assert!(!finished, "fixture stream failed with queued output");

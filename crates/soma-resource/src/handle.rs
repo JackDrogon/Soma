@@ -8,6 +8,7 @@ use std::task::{Context, Poll};
 
 use crate::io::Io;
 use crate::kind::ByteStream;
+use crate::port::Port;
 use crate::stream::Stream;
 
 soma_slots::key_type! {
@@ -57,7 +58,7 @@ impl<K> fmt::Debug for Ref<K> {
 /// The single owner of a resource; dropping it synchronously discards pending output.
 ///
 /// The role root owns `Rc<Io>`. A weak reference lets Drop reach that table without keeping
-/// it alive. A handle must not be dropped inside a [`Io::with_unread`] callback: that callback
+/// it alive. A handle must not be dropped inside a [`Port::with_unread`] callback: that callback
 /// already borrows the table. Waking the pump schedules it; Drop never polls it or waits for IO.
 pub struct Handle<K> {
     r: Ref<K>,
@@ -82,13 +83,14 @@ impl<K> Handle<K> {
         self.r
     }
 
-    /// Reaches the owner's table while its role root or pump still keeps it alive.
+    /// Returns the stream's operations while its role root or pump still keeps the table alive.
     ///
-    /// The returned `Rc` shares table ownership with the caller; the handle itself remains weak.
+    /// The port shares table ownership with the caller; the handle itself remains weak.
     #[must_use]
-    pub fn io(&self) -> Option<Rc<Io>> {
+    pub fn port(&self) -> Option<Port<K>> {
         self.io
             .upgrade()
+            .map(|io| io.port(self.r))
     }
 }
 
@@ -98,7 +100,7 @@ impl<K: ByteStream> Handle<K> {
     /// `Discard` removes the entry on the first poll, without waiting for the pump. Cancelling
     /// a graceful close leaves it running and delegates final removal to the pump. The future
     /// owns an upgraded table reference and does not borrow the handle or the caller.
-    /// Re-enable writes with [`Io::set_writable`] before graceful close: a disabled output queue
+    /// Re-enable writes with [`Port::set_writable`] before graceful close: a disabled output queue
     /// cannot drain, so `Drain` and `ShutdownWrite` would keep waiting for queued bytes.
     ///
     /// # Examples

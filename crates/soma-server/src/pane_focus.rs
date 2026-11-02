@@ -141,7 +141,8 @@ pub(super) mod tests {
             let streams = mux.streams();
             let queued = streams
                 .io()
-                .pending_write(pty);
+                .port(pty)
+                .pending_write();
             assert_eq!(queued, if old_flag { 6 } else { 3 });
             assert_eq!(focused, old_flag);
         });

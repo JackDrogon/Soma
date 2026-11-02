@@ -8,6 +8,7 @@ use soma_cell::geometry::Size;
 use soma_platform::osdep_linux;
 use soma_resource::handle::{Handle, Ref};
 use soma_resource::kind::{Fd, Pty};
+use soma_resource::port::Port;
 use soma_resource_probe::recorder::imp;
 use soma_turn::condition::{CondRef, Conditions};
 use soma_turn::scope::Scope;
@@ -42,10 +43,10 @@ pub struct PaneIo {
 
 /// Unstarted streams whose pane has passed its lifecycle open gate.
 pub struct StreamsToStart<'a> {
-    /// PTY reference, read condition and cancellation scope for its pump and session.
-    pub pty: Option<(Ref<Pty>, CondRef, &'a mut Scope)>,
-    /// Pipe reference, read-direction flag and cancellation scope for its tasks.
-    pub pipe: Option<(Ref<Fd>, bool, &'a mut Scope)>,
+    /// PTY port, read condition and cancellation scope for its pump and session.
+    pub pty: Option<(Port<Pty>, CondRef, &'a mut Scope)>,
+    /// Pipe port, read-direction flag and cancellation scope for its tasks.
+    pub pipe: Option<(Port<Fd>, bool, &'a mut Scope)>,
 }
 
 /// PTY size transitions, including the intermediate resize needed when a batch returns to its start.
@@ -256,8 +257,8 @@ impl PaneIo {
     /// Starts piping from the current output position (C `cmd_pipe_pane_exec`).
     pub fn start_pipe(&mut self, handle: Handle<Fd>, reads: bool, writes: bool) {
         self.pipe_offset = self.offset;
-        if !writes && let Some(io) = handle.io() {
-            io.set_writable(handle.reference(), false);
+        if !writes && let Some(port) = handle.port() {
+            port.set_writable(false);
         }
         self.pipe = Some(PaneStream::new(handle, None));
         self.pipe_reads = reads;
@@ -307,29 +308,34 @@ impl PaneIo {
     /// Borrows the PTY descriptor only within a synchronous control operation.
     /// The callback must not reenter the resource table or drop a stream handle.
     pub fn with_pty_fd<R>(&self, f: impl FnOnce(BorrowedFd<'_>) -> R) -> Option<R> {
-        let pty = self
-            .pty
-            .as_ref()?;
-        pty.io()?
-            .with_fd(pty.reference(), f)
+        self.pty_port()?
+            .with_fd(f)
     }
 
     /// Whether the installed PTY still has an open entry in its resource table.
     pub fn has_live_pty(&self) -> bool {
-        let Some(pty) = &self.pty else {
-            return false;
-        };
-        pty.io()
-            .is_some_and(|io| io.is_open(pty.reference()))
+        self.pty_port()
+            .is_some_and(|pty| pty.is_open())
     }
 
     /// Whether the installed pipe still has an open entry in its resource table.
     pub fn has_live_pipe(&self) -> bool {
-        let Some(pipe) = &self.pipe else {
-            return false;
-        };
-        pipe.io()
-            .is_some_and(|io| io.is_open(pipe.reference()))
+        self.pipe_port()
+            .is_some_and(|pipe| pipe.is_open())
+    }
+
+    /// The installed PTY's operations while its table is alive.
+    fn pty_port(&self) -> Option<Port<Pty>> {
+        self.pty
+            .as_ref()?
+            .port()
+    }
+
+    /// The installed pipe's operations while its table is alive.
+    fn pipe_port(&self) -> Option<Port<Fd>> {
+        self.pipe
+            .as_ref()?
+            .port()
     }
 
     /// Non-owning reference to the pane's PTY, if installed.
@@ -356,43 +362,29 @@ impl PaneIo {
     /// Borrows the whole retained PTY log, or an empty slice without a PTY.
     /// The callback must not reenter the resource table or drop a stream handle.
     pub fn with_ingress<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
-        let Some(pty) = &self.pty else {
+        let Some(pty) = self.pty_port() else {
             return f(&[]);
         };
-        let Some(io) = pty.io() else {
-            return f(&[]);
-        };
-        let r = pty.reference();
-        io.with_unread(r, io.start(r), f)
+        pty.with_unread(pty.start(), f)
     }
 
     /// Length of the PTY ingress still held for the slowest consumer.
     pub fn input_len(&self) -> usize {
-        let Some(pty) = &self.pty else {
+        let Some(pty) = self.pty_port() else {
             return 0;
         };
-        let Some(io) = pty.io() else {
-            return 0;
-        };
-        let r = pty.reference();
-        io.start(r)
-            .distance(io.end(r))
+        pty.start()
+            .distance(pty.end())
     }
 
     /// Consumes a prepared PTY-log prefix when a stream exists; the caller updates modular offsets.
     pub fn drain_input(&mut self, length: usize) {
-        let Some(pty) = &self.pty else {
-            return;
-        };
-        let Some(io) = pty.io() else {
-            return;
-        };
-        let r = pty.reference();
-        io.consume(
-            r,
-            io.start(r)
-                .advanced(length),
-        );
+        if let Some(pty) = self.pty_port() {
+            pty.consume(
+                pty.start()
+                    .advanced(length),
+            );
+        }
     }
 
     /// Whether maintenance permits the PTY session to request its next read.
@@ -407,45 +399,30 @@ impl PaneIo {
 
     /// Moves retained PTY input out so parsing may write back into the same resource table.
     pub fn take_unread(&mut self) -> BytesMut {
-        let Some(pty) = &self.pty else {
-            return BytesMut::new();
-        };
-        let Some(io) = pty.io() else {
-            return BytesMut::new();
-        };
-        io.take_unread(pty.reference())
+        self.pty_port()
+            .map(|pty| pty.take_unread())
+            .unwrap_or_default()
     }
 
     /// Restores taken input ahead of bytes read meanwhile, leaving modular offsets unchanged.
     pub fn restore_unread(&mut self, taken: BytesMut) {
-        let Some(pty) = &self.pty else {
-            return;
-        };
-        if let Some(io) = pty.io() {
-            io.restore_unread(pty.reference(), taken);
+        if let Some(pty) = self.pty_port() {
+            pty.restore_unread(taken);
         }
     }
 
     /// Queue bytes for the pane PTY.
     /// Does nothing without a stream; writes enqueue and wake the pump, not synchronous PTY I/O.
     pub fn write(&mut self, bytes: &[u8]) {
-        let Some(pty) = &self.pty else {
-            return;
-        };
-        if let Some(io) = pty.io() {
-            io.write(pty.reference(), bytes);
+        if let Some(pty) = self.pty_port() {
+            pty.write(bytes);
         }
     }
 
     /// Bytes queued for the pipe-pane child but not yet written.
     pub fn pipe_queue(&self) -> usize {
-        let Some(pipe) = &self.pipe else {
-            return 0;
-        };
-        let Some(io) = pipe.io() else {
-            return 0;
-        };
-        io.pending_write(pipe.reference())
+        self.pipe_port()
+            .map_or(0, |pipe| pipe.pending_write())
     }
 
     /// Port of `window_pane_get_new_data()`: the PTY output after a consumer's position, empty when it is
@@ -463,31 +440,24 @@ impl PaneIo {
     /// Queues the pipe consumer's unread PTY bytes when both streams exist, leaving ingress/offsets intact.
     /// The caller advances the pipe offset after enqueueing; writes do not re-enter pane callbacks.
     fn enqueue_new_pipe_data(&mut self) {
-        let (Some(pty), Some(pipe)) = (&self.pty, &self.pipe) else {
-            return;
-        };
-        let (Some(pty_io), Some(pipe_io)) = (pty.io(), pipe.io()) else {
+        let (Some(pty), Some(pipe)) = (self.pty_port(), self.pipe_port()) else {
             return;
         };
         // Both streams share a table: release its input borrow before enqueueing, then restore the log.
-        let ingress = pty_io.take_unread(pty.reference());
-        pipe_io.write(
-            pipe.reference(),
+        let ingress = pty.take_unread();
+        pipe.write(
             self.pipe_offset
                 .unread_in(self.base_offset, &ingress),
         );
-        pty_io.restore_unread(pty.reference(), ingress);
+        pty.restore_unread(ingress);
     }
 
     /// Forwards and consumes the pipe's whole unread log without borrowing the table during a PTY write.
     pub fn forward_pipe_input(&mut self) {
-        let Some(pipe) = &self.pipe else {
+        let Some(pipe) = self.pipe_port() else {
             return;
         };
-        let Some(io) = pipe.io() else {
-            return;
-        };
-        let ingress = io.take_unread(pipe.reference());
+        let ingress = pipe.take_unread();
         self.write(&ingress);
     }
 
@@ -709,19 +679,19 @@ mod tests {
         let gates = Conditions::default();
         let mut pane = PaneIo::default();
         let (pipe, _pipe_peer) = test_fixtures::open(&io);
-        let pipe_ref = pipe.reference();
+        let pipe_port = io.port(pipe.reference());
         pane.start_pipe(pipe, true, false);
-        io.restore_unread(pipe_ref, BytesMut::from(&b"discarded"[..]));
+        pipe_port.restore_unread(BytesMut::from(&b"discarded"[..]));
         pane.forward_pipe_input();
-        io.with_unread(pipe_ref, io.start(pipe_ref), |bytes| assert!(bytes.is_empty()));
+        pipe_port.with_unread(pipe_port.start(), |bytes| assert!(bytes.is_empty()));
 
         let (pty, mut pty_peer) = test_fixtures::open(&io);
         pane.install_pty(pty, &gates);
         let payload = b"in\0\xffput";
-        io.restore_unread(pipe_ref, BytesMut::from(&payload[..]));
+        pipe_port.restore_unread(BytesMut::from(&payload[..]));
         pane.forward_pipe_input();
         pane.forward_pipe_input();
-        io.with_unread(pipe_ref, io.start(pipe_ref), |bytes| assert!(bytes.is_empty()));
+        pipe_port.with_unread(pipe_port.start(), |bytes| assert!(bytes.is_empty()));
         test_fixtures::assert_output(
             &io,
             pane.pty()
@@ -795,7 +765,7 @@ mod tests {
         let (started_ref, started_gate, tasks) = start
             .pty
             .expect("unstarted PTY");
-        assert_eq!(started_ref, r);
+        assert_eq!(started_ref.reference(), r);
         assert_eq!(started_gate, gate);
         assert!(tasks.is_empty());
         assert!(
@@ -840,9 +810,16 @@ mod tests {
                 .is_none()
         );
         assert!(!pane.has_live_pty());
-        assert!(io.is_open(r), "the returned stream owns the fd until dropped");
+        assert!(
+            io.port(r)
+                .is_open(),
+            "the returned stream owns the fd until dropped"
+        );
         drop(retired);
-        assert!(!io.is_open(r));
+        assert!(
+            !io.port(r)
+                .is_open()
+        );
         assert!(pane.has_live_pipe());
         let (replacement, _replacement_peer) = test_fixtures::open(&io);
         pane.install_pty(replacement, &gates);
@@ -858,7 +835,10 @@ mod tests {
             .expect("installed pipe");
         let pipe_ref = retired_pipe.reference();
         drop(retired_pipe);
-        assert!(!io.is_open(pipe_ref));
+        assert!(
+            !io.port(pipe_ref)
+                .is_open()
+        );
     }
 
     /// Disabling pipe writes retains queued output until the resource write gate is reopened.
@@ -869,7 +849,6 @@ mod tests {
 
         use bytes::BytesMut;
         use soma_resource::io::Io;
-        use soma_resource::pump;
         use soma_turn::condition::Conditions;
 
         use crate::test_fixtures;
@@ -885,10 +864,14 @@ mod tests {
         pane.restore_unread(BytesMut::from(&b"queued"[..]));
         pane.forward_output_to_pipe(0);
         // The test retains the table while the independently polled pump borrows its entries.
-        let mut pumping = pin!(pump::pump(Rc::clone(&io), r));
+        let mut pumping = pin!(
+            io.port(r)
+                .pump()
+        );
         assert!(test_fixtures::poll_once(pumping.as_mut()).is_pending());
         assert_eq!(pane.pipe_queue(), 6);
-        io.set_writable(r, true);
+        io.port(r)
+            .set_writable(true);
         test_fixtures::assert_output(&io, r, &mut peer, b"queued");
     }
 }

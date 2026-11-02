@@ -13,13 +13,14 @@ IO 失败只停止泵并唤醒等待者，流与 fd 保留到所有者关闭或�
 | ---- | ---- |
 | `kind` | `Pty`、`Fd`；`ByteStream`、`PtyControl` 限定可用操作 |
 | `stream` | `Stream`：标准异步读写，可选的同步 fd 借用 |
-| `handle` | `Handle<K>`、`Ref<K>`、`ResourceKey`；所有权、非拥有引用与代际身份，`Handle::io` 升级弱引用以访问资源表 |
+| `handle` | `Handle<K>`、`Ref<K>`、`ResourceKey`；所有权、非拥有引用与代际身份，`Handle::port` 在表存活时取得操作入口 |
 | `handle` | `CloseMode`、`CloseOutcome`；丢弃、写完再关、关闭写方向后读到 EOF，报告未发送字节数 |
-| `io` | `Io`：open、read、write、drained、flushed、pending_write、is_open、with_fd |
-| `io` | `written` 等待下一次实际写进展；`set_writable` 控制写门，关闭时保留队列；`payload` 汇总保留与排队字节及容量 |
-| `io` | `Read`、`Offset`；start、end、with_unread、consume 管理保留输入 |
-| `io` | `take_unread`、`restore_unread`；移出输入以允许解析时回写同一资源表，再放回新读入字节之前 |
-| `pump` | `pump`：调用方单独启动的通用流任务 |
+| `io` | `Io`：资源表本身；open、`port(r)`、`payload` 汇总保留与排队字节及容量 |
+| `port` | `Port<K>`：一条流的操作入口（`Rc<Io>` 加 `Ref<K>`）；read、write、drained、flushed、pending_write、is_open、with_fd |
+| `port` | `written` 等待下一次实际写进展；`set_writable` 控制写门，关闭时保留队列；`decode` 就地解出一帧 |
+| `port` | `Read`、`Offset`；start、end、with_unread、consume 管理保留输入 |
+| `port` | `take_unread`、`restore_unread`；移出输入以允许解析时回写同一资源表，再放回新读入字节之前 |
+| `pump` | `Port::pump`：调用方单独启动的通用流任务 |
 
 下面的函数接收调用方实现了 `Stream` 的流，在 current-thread Tokio runtime 中调用：
 
@@ -29,20 +30,20 @@ use std::rc::Rc;
 use tokio::task::{self, LocalSet};
 
 use soma_resource::handle::CloseMode;
-use soma_resource::io::{Io, Read};
+use soma_resource::io::Io;
 use soma_resource::kind::Fd;
-use soma_resource::pump;
+use soma_resource::port::Read;
 use soma_resource::stream::Stream;
 
 async fn receive(stream: Box<dyn Stream>) -> std::io::Result<()> {
     LocalSet::new().run_until(async move {
         let io = Rc::new(Io::default());
         let handle = io.open::<Fd>(stream);
-        let r = handle.reference();
-        let pumping = task::spawn_local(pump::pump(Rc::clone(&io), r));
-        while let Read::Data(_) = io.read(r).await? {
-            io.with_unread(r, io.start(r), |bytes| assert!(!bytes.is_empty()));
-            io.consume(r, io.end(r));
+        let port = io.port(handle.reference());
+        let pumping = task::spawn_local(port.clone().pump());
+        while let Read::Data(_) = port.read().await? {
+            port.with_unread(port.start(), |bytes| assert!(!bytes.is_empty()));
+            port.consume(port.end());
         }
         let outcome = handle.close(CloseMode::Drain).await;
         assert_eq!(outcome.unsent, 0);
@@ -52,7 +53,8 @@ async fn receive(stream: Box<dyn Stream>) -> std::io::Result<()> {
 }
 ```
 
-同一资源最多一个 reader；后一个 poller 替换前一个的 waker。`with_unread` 和 `with_fd` 的回调内不能重入 `Io` 或丢弃句柄。
+同一资源最多一个 reader；后一个 poller 替换前一个的 waker。`with_unread` 和 `with_fd` 的回调内不能重入资源表或丢弃句柄。
+`Port` 持有表、不持有流：任务和同步调用方用它，领域记录存 `Handle` 或 `Ref`。
 `Drain` 等待写队列清空，`ShutdownWrite` 还要等待对端 EOF；取消这两种关闭 future 后仍继续关闭。
 写门默认开启；`set_writable(false)` 后字节仍可入队但泵不写出，所有者必须在平滑关闭前重新开启写门，否则队列无法排空。
 `written` 从 future 首次 poll 时开始计数，返回此后流实际接受的字节数；新建的下一次等待不会重复报告此前进展。
