@@ -766,6 +766,7 @@ pub(crate) mod tests {
 
     mod ordering {
         use soma_control::control_clients::ControlClients;
+        use soma_control::transport::control_stdio::{ControlInput, ControlOutput};
         use soma_queue::queue_item_batch::{QueueItemBatch, cmdq_get_command};
         use soma_queue::queue_owner::QueueOwner;
 
@@ -932,7 +933,7 @@ pub(crate) mod tests {
                 });
                 ControlClients::new(core.control_borrow())
                     .context(client)
-                    .start();
+                    .start(ControlInput::Missing, ControlOutput::Unavailable);
                 let mut driver = test_fixtures::IoFixture::start(owner).unwrap();
                 let mut first = None;
                 for label in ["error", "middle", "tail"] {

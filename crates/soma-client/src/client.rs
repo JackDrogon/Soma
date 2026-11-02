@@ -86,18 +86,6 @@ impl IdentifiedDescriptors {
     pub(crate) fn replace_stdout(&mut self, descriptor: Option<Descriptor<OwnedFd>>) {
         self.stdout = descriptor;
     }
-
-    /// Whether identification still owns stdin, rather than having transferred it to a terminal/control endpoint.
-    pub(crate) fn has_stdin(&self) -> bool {
-        self.stdin
-            .is_some()
-    }
-
-    /// Whether identification still owns stdout, rather than having transferred it to a control endpoint.
-    pub(crate) fn has_stdout(&self) -> bool {
-        self.stdout
-            .is_some()
-    }
 }
 
 /// Identity, identified descriptors and exit policy from C's `struct client`, without lifecycle orchestration.
@@ -3134,16 +3122,8 @@ mod tests {
             );
             assert_eq!(identity.exit_deadline_order(), None);
             assert!(!identity.teardown_started());
-            assert!(
-                !identity
-                    .identified()
-                    .has_stdin()
-            );
-            assert!(
-                !identity
-                    .identified()
-                    .has_stdout()
-            );
+            let (stdin, stdout) = identity.take_identified();
+            assert!(stdin.is_none() && stdout.is_none());
             assert!(
                 identity
                     .take_peer()
@@ -3244,16 +3224,6 @@ mod tests {
                 .identified()
                 .replace_stdout(Some(Descriptor::owned(stdout.into())));
             let (stdin, stdout) = identity.take_identified();
-            assert!(
-                !identity
-                    .identified()
-                    .has_stdin()
-            );
-            assert!(
-                !identity
-                    .identified()
-                    .has_stdout()
-            );
             let (empty_stdin, empty_stdout) = identity.take_identified();
             assert!(empty_stdin.is_none() && empty_stdout.is_none());
             let stdin = stdin

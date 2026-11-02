@@ -1,15 +1,19 @@
 use std::io;
 use std::os::fd::BorrowedFd;
 
+use bytes::BytesMut;
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::read;
-use soma_runtime::buffer::{Buffer, BufferLineEnding};
+use tokio_util::codec::{AnyDelimiterCodec, Decoder};
 
 /// Drains complete LF-delimited lines until an empty exit line is found.
 /// A partial tail remains buffered; raw non-UTF-8 bytes require no decoding.
 /// Ports the buffered-line scan in `control_wait_exit()`, separate from descriptor polling.
-fn received_exit_line(buffer: &mut Buffer) -> bool {
-    while let Some(line) = buffer.take_line_bytes(BufferLineEnding::EVBUFFER_EOL_LF) {
+fn received_exit_line(lines: &mut AnyDelimiterCodec, buffer: &mut BytesMut) -> bool {
+    while let Some(line) = lines
+        .decode(buffer)
+        .expect("an unbounded line codec does not fail")
+    {
         if line.is_empty() {
             return true;
         }
@@ -22,10 +26,11 @@ fn received_exit_line(buffer: &mut Buffer) -> bool {
 /// would-block reads retry, while other poll/read errors end the wait without closing the caller's fd.
 pub fn control_wait_exit(fd: BorrowedFd<'_>) {
     let mut descriptors = [PollFd::new(&fd, PollFlags::IN)];
-    let mut buffer = Buffer::new();
+    let mut lines = AnyDelimiterCodec::new(b"\n".to_vec(), Vec::new());
+    let mut buffer = BytesMut::new();
     let mut bytes = [0; 8192];
     loop {
-        if received_exit_line(&mut buffer) {
+        if received_exit_line(&mut lines, &mut buffer) {
             break;
         }
 
@@ -37,7 +42,7 @@ pub fn control_wait_exit(fd: BorrowedFd<'_>) {
 
         match read(fd, &mut bytes).map_err(io::Error::from) {
             Ok(0) => break,
-            Ok(n) => buffer.append(&bytes[..n]),
+            Ok(n) => buffer.extend_from_slice(&bytes[..n]),
             Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
                 continue;
             }
@@ -48,7 +53,10 @@ pub fn control_wait_exit(fd: BorrowedFd<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Buffer, received_exit_line};
+    use bytes::BytesMut;
+    use tokio_util::codec::AnyDelimiterCodec;
+
+    use super::received_exit_line;
 
     mod exit_wait {
         use std::io::Write;
@@ -99,20 +107,16 @@ mod tests {
 
     #[test]
     fn wait_exit_lines_preserve_split_non_utf8_and_stop_on_empty_line() {
-        let mut buffer = Buffer::new();
-        buffer.append(b"\xffsplit");
-        assert!(!received_exit_line(&mut buffer));
-        assert_eq!(buffer.as_bytes(), b"\xffsplit");
-        buffer.append(b"\nnext\n");
-        assert!(!received_exit_line(&mut buffer));
-        assert_eq!(
-            buffer
-                .as_bytes()
-                .len(),
-            0
-        );
-        buffer.append(b"\nremaining");
-        assert!(received_exit_line(&mut buffer));
-        assert_eq!(buffer.as_bytes(), b"remaining");
+        let mut lines = AnyDelimiterCodec::new(b"\n".to_vec(), Vec::new());
+        let mut buffer = BytesMut::new();
+        buffer.extend_from_slice(b"\xffsplit");
+        assert!(!received_exit_line(&mut lines, &mut buffer));
+        assert_eq!(&buffer[..], b"\xffsplit");
+        buffer.extend_from_slice(b"\nnext\n");
+        assert!(!received_exit_line(&mut lines, &mut buffer));
+        assert!(buffer.is_empty());
+        buffer.extend_from_slice(b"\nremaining");
+        assert!(received_exit_line(&mut lines, &mut buffer));
+        assert_eq!(&buffer[..], b"remaining");
     }
 }

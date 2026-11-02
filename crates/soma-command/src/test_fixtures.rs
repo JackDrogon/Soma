@@ -77,7 +77,6 @@ use soma_runtime::flow::data_entry_sender::DataEntrySender;
 use soma_runtime::io_context::IoContext;
 use soma_runtime::io_resources::io_resources::IoResources;
 use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
-use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
 use soma_server::event_dispatch::SinkExecutor;
 use soma_server::server_borrow::ServerBorrow;
 use soma_server::server_io::ServerIo;
@@ -895,21 +894,22 @@ pub(crate) mod root {
     pub(crate) mod control {
         use std::os::unix::net::UnixStream;
 
-        use soma_client::client_messages::ClientIdentify;
         use soma_control::control_clients::ControlClients;
+        use soma_control::transport::control_stdio::{ControlInput, ControlOutput, ImmediateOutput};
         use soma_id::model_key::ClientKey;
-        use soma_runtime::witness::descriptor::Descriptor;
 
-        use crate::test_fixtures::{CommandFixture, ControlCapture, drain_control_endpoint};
+        use crate::test_fixtures::{CommandFixture, ControlCapture};
 
-        /// Registers a control output endpoint; bytes stay pending until `replies` drains its socket.
+        /// Registers a control client whose output is written straight into a socket; `replies` reads it back.
         pub(crate) fn queued_client(core: &CommandFixture) -> ClientKey {
             let key = super::clients::register_test_client(core, b"control-ordering");
             let (socket, peer) = UnixStream::pair().unwrap();
-            ClientIdentify::new(core.client_borrow(), key).stdout(Some(Descriptor::owned(socket.into())));
+            peer.set_nonblocking(true)
+                .unwrap();
+            let output = ControlOutput::Immediate(ImmediateOutput::new(Box::new(socket)));
             ControlClients::new(core.control_borrow())
                 .context(key)
-                .start();
+                .start(ControlInput::Missing, output);
             core.control_output
                 .borrow_mut()
                 .insert(
@@ -922,13 +922,16 @@ pub(crate) mod root {
             key
         }
 
-        /// Snapshots queued control reply lines in protocol production order.
+        /// Snapshots written control reply lines in protocol production order.
         pub(crate) fn replies(core: &CommandFixture, client: ClientKey) -> Vec<Vec<u8>> {
-            let control = core.control_borrow();
-            let state = control
-                .store()
-                .state(client)
-                .expect("control fixture state");
+            use std::io::{ErrorKind, Read};
+
+            assert!(
+                core.control_borrow()
+                    .store()
+                    .contains(client),
+                "control fixture state"
+            );
             let mut captures = core
                 .control_output
                 .borrow_mut();
@@ -938,18 +941,19 @@ pub(crate) mod root {
             } = captures
                 .get_mut(&client)
                 .expect("control capture socket");
-            state.visit_endpoints(|endpoint| {
-                let bytes = drain_control_endpoint(endpoint, peer);
-                if !bytes.is_empty() {
-                    assert_eq!(bytes.last(), Some(&b'\n'), "control replies end at line boundaries");
-                    lines.extend(
-                        bytes[..bytes.len() - 1]
-                            .split(|byte| *byte == b'\n')
-                            .map(<[u8]>::to_vec),
-                    );
-                }
-                false
-            });
+            let mut bytes = Vec::new();
+            match peer.read_to_end(&mut bytes) {
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                result => panic!("control capture socket closed: {result:?}"),
+            }
+            if !bytes.is_empty() {
+                assert_eq!(bytes.last(), Some(&b'\n'), "control replies end at line boundaries");
+                lines.extend(
+                    bytes[..bytes.len() - 1]
+                        .split(|byte| *byte == b'\n')
+                        .map(<[u8]>::to_vec),
+                );
+            }
             lines.clone()
         }
     }
@@ -1556,65 +1560,6 @@ fn drain_endpoint(
                 Err(error) => panic!("pane reply read failed: {error}"),
             }
         }
-        let _ = stop.send(());
-        driver
-            .join()
-            .unwrap();
-        bytes
-    })
-}
-
-/// Keeps control endpoint capture on its existing runtime path until control streams migrate.
-fn drain_control_endpoint(endpoint: &mut NativeEndpoint, peer: &mut UnixStream) -> Vec<u8> {
-    use std::io::Read;
-    use std::time::Instant;
-    use std::{mem, thread};
-
-    use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
-    use soma_runtime::runtime_startup;
-    use tokio::sync::oneshot;
-    use tokio::time::Duration;
-
-    let length = endpoint.pending_write_bytes();
-    if length == 0 {
-        return Vec::new();
-    }
-    let descriptor = endpoint
-        .descriptor()
-        .unwrap()
-        .try_clone_to_owned()
-        .unwrap();
-    let mut outgoing = mem::replace(endpoint, NativeEndpoint::create(descriptor, false, true));
-    peer.set_nonblocking(true)
-        .unwrap();
-    let runtime = runtime_startup::build_current_thread().unwrap();
-    let mut resources = IoResources::default();
-    let ready = Arc::new(EndpointReadyQueue::default());
-    {
-        let _entered = runtime.enter();
-        outgoing.open(&mut resources, &ready);
-    }
-    thread::scope(|scope| {
-        let (stop, stopped) = oneshot::channel();
-        let driver = scope.spawn(move || {
-            runtime.block_on(async {
-                let _ = time::timeout(Duration::from_secs(2), stopped).await;
-            });
-        });
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut bytes = Vec::new();
-        while bytes.len() < length {
-            assert!(Instant::now() < deadline, "pane reply drain timed out");
-            outgoing.service();
-            let mut buffer = [0; 4096];
-            match peer.read(&mut buffer) {
-                Ok(0) => panic!("pane reply socket closed before draining"),
-                Ok(count) => bytes.extend_from_slice(&buffer[..count]),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::yield_now(),
-                Err(error) => panic!("pane reply read failed: {error}"),
-            }
-        }
-        NativeEndpoint::begin_close_set(&mut resources, &mut [&mut outgoing]).unwrap();
         let _ = stop.send(());
         driver
             .join()

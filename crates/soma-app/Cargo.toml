@@ -59,6 +59,7 @@ soma-time.workspace = true
 soma-resource-probe.workspace = true
 
 tokio.workspace = true
+tokio-util.workspace = true
 
 rustix.workspace = true
 nix.workspace = true

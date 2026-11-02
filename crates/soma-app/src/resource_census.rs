@@ -20,12 +20,11 @@ use soma_runtime::flow::data_entry_receiver::DataEntryReceiver;
 use soma_runtime::flow::data_entry_sender::DataEntrySender;
 #[cfg(soma_internal_resource_probe)]
 use soma_runtime::io_resources::io_resources::IoResources;
-use soma_runtime::native_endpoint::native_endpoint::NativeEndpoint;
 #[cfg(soma_internal_resource_probe)]
 use soma_tty::client_tty::tty::Tty;
 
+#[cfg(soma_internal_resource_probe)]
 use crate::core::CoreState;
-use crate::endpoint_owner::EndpointOwner;
 
 /// Descriptors passed over a peer socket as `SCM_RIGHTS`. Each one carries
 /// its own witness from the moment the role acquires it -- a raw fd handed
@@ -74,7 +73,7 @@ pub(crate) fn collect(
     soma_runtime::channel::ledger::census(&mut census);
     resources.census(&mut census);
     census_endpoints(core, &mut census);
-    ControlClients::new(core.control_borrow()).census(&mut census);
+    census_control(core, &mut census);
     jobs.census(&mut census);
     ClientFiles::new(core.client_borrow()).census_client_files(&mut census);
     census_peers(&mut census);
@@ -86,50 +85,29 @@ pub(crate) fn collect(
     census.finish()
 }
 
-/// Control endpoints and pane stream payload share the endpoint family.
-/// A `-CC` control client shares one endpoint, visited only once.
+/// Pane and control streams share the role's resource table, whose payload is the endpoint family.
 #[cfg(soma_internal_resource_probe)]
 fn census_endpoints(core: &CoreState, census: &mut ResourceCensus) {
-    visit_owned_endpoints(core, |_, endpoint| {
-        endpoint.census(census);
-        false
-    });
     let (bytes, capacity) = core
+        .mux_borrow()
+        .streams()
         .io()
         .payload();
     census.add_payload(bytes, capacity);
     census.cover(OwnerFamily::ENDPOINT);
 }
 
-/// Visits control read/write endpoints once each; `true` stops the walk.
-/// The callback runs inside the owner's borrow and may touch only the endpoint it receives.
-pub(crate) fn visit_owned_endpoints(
-    core: &CoreState,
-    mut visit: impl FnMut(EndpointOwner, &mut NativeEndpoint) -> bool,
-) {
-    let clients = core
-        .client_borrow()
-        .with_clients(|clients| clients.client_keys());
-    for key in clients {
-        let stopped = core
-            .client_borrow()
-            .with_clients(|clients| {
-                let Some(state) = clients
-                    .active_client(key)
-                    .and_then(|_| {
-                        core.control_borrow()
-                            .store()
-                            .state(key)
-                    })
-                else {
-                    return false;
-                };
-                state.visit_endpoints(|endpoint| visit(EndpointOwner::Control(key), endpoint))
-            });
-        if stopped {
-            return;
-        }
-    }
+/// Control clients: reply lines queued in blocks and notifications held back behind an open guard block.
+/// Neither has reached an output stream yet, so neither is part of the endpoint family's backlog.
+#[cfg(soma_internal_resource_probe)]
+pub(crate) const CONTROL: OwnerFamily = OwnerFamily::new("control");
+
+/// Counts control payload not yet handed to an output.
+#[cfg(soma_internal_resource_probe)]
+fn census_control(core: &CoreState, census: &mut ResourceCensus) {
+    let (bytes, storage) = ControlClients::new(core.control_borrow()).owned_payload();
+    census.add_payload(bytes, storage);
+    census.cover(CONTROL);
 }
 
 /// The receiver distinguishes queued facts from permits still held by a producer.
@@ -312,7 +290,10 @@ mod tests {
             let _entered = runtime.enter();
             let root = test_support::test_core();
             let (socket, _peer) = UnixStream::pair().unwrap();
-            let io = root.io();
+            let mux = root.mux_borrow();
+            let io = mux
+                .streams()
+                .io();
             let handle = io.open::<Fd>(Box::new(FdStream::new(socket.into()).unwrap()));
             io.port(handle.reference())
                 .write(b"queued pane payload");
@@ -522,14 +503,14 @@ mod tests {
                 .split_once("pub(crate) fn collect(")
                 .unwrap();
             let (body, _) = body
-                .split_once("/// Control endpoints and pane stream payload")
+                .split_once("/// Pane and control streams share the role's resource table")
                 .unwrap();
             let stages = [
                 "census_flow(",
                 "soma_runtime::channel::ledger::census(",
                 ".census(&mut census)",
                 "census_endpoints(",
-                "ControlClients::new(core.control_borrow())",
+                "census_control(",
                 "jobs.census(",
                 "ClientFiles::new(core.client_borrow())",
                 "census_peers(",
@@ -693,60 +674,5 @@ mod tests {
             );
             assert!(!lines[2].contains("coverage=complete"), "{text}");
         }
-    }
-
-    /// Given shared or separate control directions, when owners are visited, then each endpoint is visited once.
-    #[test]
-    fn shared_endpoint_is_visited_once() {
-        use std::os::unix::net::UnixStream;
-
-        use soma_client::client_flags::ClientFlags;
-        use soma_client::client_messages::ClientIdentify;
-        use soma_control::control_clients::ControlClients;
-        use soma_runtime::witness::descriptor::Descriptor;
-
-        use crate::core::test_support::test_core;
-        use crate::driver::run_role;
-        use crate::endpoint_owner::EndpointOwner;
-        use crate::resource_census;
-        use crate::test_fixtures::clients::register_test_client_with_flags;
-
-        run_role(|| async {
-            for shared in [true, false] {
-                let root = test_core();
-                let flags = if shared {
-                    ClientFlags::CONTROL | ClientFlags::CONTROL_CONTROL
-                } else {
-                    ClientFlags::CONTROL
-                };
-                let key = register_test_client_with_flags(&root, b"census", flags);
-                // Given
-                let (read_socket, _read_peer) = UnixStream::pair().expect("control read socket");
-                let (write_socket, _write_peer) = UnixStream::pair().expect("control write socket");
-                let identify = ClientIdentify::new(root.client_borrow(), key);
-                identify.stdin(Some(Descriptor::owned(read_socket.into())));
-                identify.stdout(Some(Descriptor::owned(write_socket.into())));
-                ControlClients::new(root.control_borrow())
-                    .context(key)
-                    .start();
-                // When
-                let mut visited = 0;
-                resource_census::visit_owned_endpoints(&root, |owner, _| {
-                    assert_eq!(owner, EndpointOwner::Control(key));
-                    visited += 1;
-                    false
-                });
-
-                // Then
-                assert_eq!(visited, if shared { 1 } else { 2 }, "shared={shared}");
-                let mut stopped = 0;
-                resource_census::visit_owned_endpoints(&root, |_, _| {
-                    stopped += 1;
-                    true
-                });
-                assert_eq!(stopped, 1, "visitor ignored its stop result");
-            }
-        })
-        .expect("test runtime");
     }
 }

@@ -20,6 +20,7 @@ use super::control_replies::ControlReplies;
 use super::control_state::{AgedOutput, ControlBlockSequence, ControlState};
 use super::control_store::ControlStore;
 use super::output_message::OutputMessage;
+/// Output queue depth at or below which upstream's write callback tops up pane output.
 pub(super) const CONTROL_BUFFER_LOW: usize = 512;
 const CONTROL_BUFFER_HIGH: usize = 8192;
 const CONTROL_WRITE_MINIMUM: usize = 32;
@@ -565,12 +566,18 @@ impl<'a> ControlOutputQueue<'a> {
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixStream;
+    use std::rc::Rc;
+
+    use soma_resource::io::Io;
+    use soma_resource::kind::Fd;
+    use soma_runtime::runtime_startup;
+    use soma_runtime::stream::fd_stream::FdStream;
 
     use super::{CONTROL_BUFFER_LOW, ControlOutputQueue};
     use crate::control_replies::ControlLine;
     use crate::control_state::{ControlBlockKind, ControlState};
     use crate::test_fixtures::ControlFixture;
-    use crate::transport::control_output::ControlOutput;
+    use crate::transport::control_stdio::{ControlInput, ControlOutput};
 
     mod backpressure {
         use super::{CONTROL_BUFFER_LOW, encode_with_queued};
@@ -591,16 +598,16 @@ mod tests {
     }
 
     fn encode_with_queued(queued: usize) -> (bool, usize) {
+        let runtime = runtime_startup::build_current_thread().unwrap();
+        let _entered = runtime.enter();
         let (stream, _peer) = UnixStream::pair().expect("failed to create control output");
-        let output = ControlOutput::from_descriptor(stream.into());
-        let endpoint = output
-            .endpoint()
-            .expect("a socket must use the pollable endpoint");
-        endpoint
-            .borrow_mut()
+        // No pump runs, so the queued bytes stay in the table as an unwritten backlog.
+        let io = Rc::new(Io::default());
+        let output = io.open::<Fd>(Box::new(FdStream::new(stream.into()).unwrap()));
+        io.port(output.reference())
             .write(&vec![b'o'; queued]);
         let mut state = ControlState::new();
-        state.install_endpoints(None, output);
+        state.install_stdio(ControlInput::Missing, ControlOutput::Stream(output));
         let line = ControlLine::new(|writer| writer.bytes(b"%pause %7"));
         state.append_block(ControlBlockKind::Reply(line));
         let fixture = ControlFixture::new();

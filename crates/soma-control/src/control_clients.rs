@@ -16,10 +16,6 @@ use soma_mux::mux_state::MuxState;
 use soma_pane_io::pane_buffer_offset::PaneBufferOffset;
 use soma_pane_io::pane_streams::PaneStreamState;
 use soma_resource_probe::recorder::{ControlDecisionReason, imp};
-#[cfg(soma_internal_resource_probe)]
-use soma_runtime::census::resource_census::OwnerFamily;
-#[cfg(soma_internal_resource_probe)]
-use soma_runtime::census::resource_census::ResourceCensus;
 
 use super::control_borrow::ControlBorrow;
 use super::control_guard::ControlGuard;
@@ -29,7 +25,8 @@ use super::control_output_queue::{
 use super::control_replies::ControlReplies;
 use super::control_state::{ControlPaneFlags, ControlState};
 use super::control_store::ControlStore;
-use super::transport::control_transport::ControlTransport;
+use super::transport::control_stdio::{ControlInput, ControlOutput};
+use super::transport::control_transport::{ControlTransport, InputLine, ReadGate};
 
 /// Control-specific operations over registered clients, including retained closing clients.
 #[derive(Clone, Copy)]
@@ -323,10 +320,10 @@ impl<'a> ControlCtx<'a> {
             .unsubscribe(name);
     }
 
-    /// Installs control endpoints from the identified descriptors.
-    pub fn start(&self) {
+    /// Installs control state over the stdio the role opened (upstream `control_start()`).
+    pub fn start(&self, input: ControlInput, output: ControlOutput) {
         self.transport
-            .start();
+            .start(input, output);
     }
 
     /// Enables reads after the initial command completes.
@@ -335,10 +332,52 @@ impl<'a> ControlCtx<'a> {
             .ready();
     }
 
-    /// Requests endpoint retirement without dropping pending control state early.
+    /// Stops control mode: closes the stdio and releases the protocol state (upstream `control_stop()`).
     pub fn stop(&self) {
         self.transport
             .stop();
+    }
+
+    /// Whether the input task may read now.
+    pub fn read_gate(&self) -> ReadGate {
+        self.transport
+            .read_gate()
+    }
+
+    /// Interprets one decoded input line.
+    pub fn input_line(&self, line: &[u8]) -> InputLine {
+        self.transport
+            .input_line(line)
+    }
+
+    /// Reports input EOF or failure.
+    pub fn input_closed(&self) {
+        self.transport
+            .input_closed();
+    }
+
+    /// Reports an output stream failure.
+    pub fn output_failed(&self) {
+        self.transport
+            .output_failed();
+    }
+
+    /// Whether an encode request waits for the output task.
+    pub fn encode_requested(&self) -> bool {
+        self.transport
+            .encode_requested()
+    }
+
+    /// Consumes the output task's encode request.
+    pub fn take_encode_request(&self) -> bool {
+        self.transport
+            .take_encode_request()
+    }
+
+    /// Tops up output at the low watermark, as upstream's write callback does.
+    pub fn encode_at_low_watermark(&self) {
+        self.transport
+            .encode_at_low_watermark();
     }
 }
 
@@ -941,39 +980,32 @@ impl<'a> ControlClients<'a> {
         }
     }
 
-    /// Control clients: reply lines queued in blocks and notifications held
-    /// back behind an open guard block. Neither has reached an endpoint yet,
-    /// so neither is part of the endpoint family's backlog.
+    /// Reply and deferred-notification payload and storage not yet handed to an output, summed over clients.
+    /// Queued output bytes belong to the resource table and are counted there.
     #[cfg(soma_internal_resource_probe)]
-    pub const CENSUS_FAMILY: OwnerFamily = OwnerFamily::new("control");
-
-    /// Counts reply and deferred-notification payload not yet handed to endpoints.
-    #[cfg(soma_internal_resource_probe)]
-    pub fn census(&self, census: &mut ResourceCensus) {
-        {
-            let clients = borrow_clients(
-                self.core
-                    .clients()
-                    .clients(),
-            );
-            // The owner walk includes detached clients retained by their endpoint close barrier.
-            for client in clients.retained_clients() {
-                // The store is keyed by client identity, so a client stored without one owns no protocol state.
-                let Some(key) = client.key() else {
-                    continue;
-                };
-                let Some(state) = self
-                    .core
-                    .store()
-                    .state(key)
-                else {
-                    continue;
-                };
-                let (bytes, storage) = state.owned_payload();
-                census.add_payload(bytes, storage);
-            }
+    pub fn owned_payload(&self) -> (usize, usize) {
+        let clients = borrow_clients(
+            self.core
+                .clients()
+                .clients(),
+        );
+        let mut total = (0, 0);
+        for client in clients.retained_clients() {
+            // The store is keyed by client identity, so a client stored without one owns no protocol state.
+            let Some(key) = client.key() else {
+                continue;
+            };
+            let Some(state) = self
+                .core
+                .store()
+                .state(key)
+            else {
+                continue;
+            };
+            let (bytes, storage) = state.owned_payload();
+            total = (total.0 + bytes, total.1 + storage);
         }
-        census.cover(Self::CENSUS_FAMILY);
+        total
     }
 }
 
@@ -1406,7 +1438,6 @@ mod tests {
         use crate::control_state::{ControlBlockKind, ControlState};
         use crate::control_subscriptions::control_sub_change;
         use crate::test_fixtures::ControlFixture;
-        use crate::transport::control_transport_state::ControlLifecycle;
 
         fn subscribing_client(fixture: &ControlFixture) -> ClientKey {
             let key = fixture.client(b"control-subs");
@@ -1619,7 +1650,7 @@ mod tests {
         }
 
         #[test]
-        fn control_stop_destroys_the_subscription_set_and_leaves_finalize_nothing() {
+        fn control_stop_destroys_the_subscription_set_and_releases_the_state() {
             use tokio::runtime;
             let runtime = runtime::Builder::new_current_thread()
                 .enable_time()
@@ -1656,32 +1687,8 @@ mod tests {
                 .context(client)
                 .stop();
 
-            fixture
-                .borrow()
-                .clients()
-                .with_clients(|clients| {
-                    let state = clients
-                        .client(client)
-                        .and_then(|_| store.state(client))
-                        .expect("stopping control removed the control state");
-                    assert!(
-                        state
-                            .monitor()
-                            .is_none()
-                    );
-                    assert_eq!(
-                        state
-                            .transport()
-                            .lifecycle(),
-                        ControlLifecycle::CloseUnopened
-                    );
-                });
+            assert!(!store.contains(client), "stopping control mode releases the control state");
             assert!(!armed());
-
-            let state = store
-                .take(client)
-                .expect("subscription test client lost its control state");
-            drop(state);
             let owner = fixture.remove_client(client);
             drop(owner);
         }

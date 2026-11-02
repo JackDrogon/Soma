@@ -1944,39 +1944,56 @@ fn close_endpoints(&self, io: &mut IoContext<'_>, endpoints: Vec<ControlEndpoint
 }
 ```
 
-第三版：读入是会话任务的一个循环，关闭是一个流程函数。
+第三版：读入和输出各是 `ControlSession` 上的一个循环，关闭是同步的 `stop`。
 
 ```rust
-/// One control client's input: upstream control_start … control_stop.
-async fn control_session(cx: ControlCx) -> io::Result<()> {
-    let mut lines = AnyDelimiterCodec::new_with_max_length(b"\n".to_vec(), Vec::new(), MAX_LINE);
-    cx.ready().await;                                        // control_ready(): nothing is read before it
-    while cx.io().read(cx.stdin).await? != Read::Eof {
-        while let Some(line) = cx.io().decode(cx.stdin, &mut lines)? {
-            submit_command(cx.app(), cx.client, line);       // into cmdq, sync as today
-        }
-        if cx.discarding() {                                 // control_discard(): upstream never reads again
-            return Ok(());
+/// One control client as its stdio tasks see it; holds the role root weakly, never across a wait.
+struct ControlSession { root: Weak<CoreState>, client: ClientKey, conditions: Rc<Conditions>, cond: CondRef }
+
+impl ControlSession {
+    /// upstream control_read_callback()
+    async fn run_input(self, input: Port<Fd>) {
+        self.conditions.until(self.cond, || self.read_gate() != ReadGate::Waiting).await;  // control_ready()
+        let mut lines = AnyDelimiterCodec::new(b"\n".to_vec(), Vec::new());              // no max length, as upstream
+        while self.read_gate() == ReadGate::Reading {                // control_discard(): never reads again
+            let read = input.read().await;
+            self.with(|core, control| {
+                while let Some(line) = input.decode(&mut lines)? {   // complete lines only, never decode_eof
+                    submit_or_claim_probe(core, control, line);      // probe requests go to the driver
+                }
+                if read is Eof or Err { control.input_closed(); }    // dispatch requests exit after encoding
+            });
         }
     }
-    Ok(())
+
+    /// upstream control_write_callback() with its EV_WRITE low watermark
+    async fn run_output(self, output: Port<Fd>) {
+        loop {
+            let progressed = select! { () = self.conditions.until(self.cond, || self.encode_requested()) => false,
+                                       r = output.written() => { if r.is_err() { return self.failed() } true } };
+            let requested = self.take_encode_request();
+            // upstream encodes only from its write callback: a request against a nonempty queue waits for the
+            // descriptor to take bytes, so blocks behind a stalled reader age toward pause-after
+            if !progressed && !(requested && output.pending_write() == 0) { continue; }
+            self.with(|_, control| control.encode_at_low_watermark());
+        }
+    }
 }
 
-/// control_stop(): stop reading, close the stdio, then report the client closed.
-async fn stop_control(cx: ControlCx) {
-    cx.close_scope(Scope::Control(cx.client));               // the session above is dropped here
-    for stdio in cx.take_stdio() {                           // -CC: one Handle; -C: input, then output
-        stdio.close(cx.io(), CloseMode::Discard).await;      // upstream bufferevent_free
-    }
-    finalize(cx);                                            // client close notification
+/// control_stop(): synchronous, as upstream frees both bufferevents in place.
+fn stop(&self) {
+    let mut state = store.take(client);           // monitors removed with the state
+    state.stdio.close();                          // cancel tasks, drop output then input handle (fd closes now), drop wake
 }
 ```
+
+内部资源探针的请求行由输入会话认领，交给 driver 在同一回合 `drain_phase(ENDPOINT)` 之后回答，因为只有 driver 拥有 census 要走的全部状态。
 
 | 变化 | 为什么 |
 |---|---|
 | `Rc<RefCell<NativeEndpoint>>` 消失 | `-CC` 的两个方向是同一个资源，就是同一个 `Handle`；读的一方只需要 `Ref`，不用共享可变借用 |
 | 三处 `set_read_enabled`（就绪、停止、丢弃）消失 | 就绪前不 `read`、丢弃后退出循环、停止时任务被丢弃，都是会话自己的控制流 |
-| `ControlLifecycle` 的 `Closing` 与 begin/poll 两个入口消失 | 进度就是 `stop_control` 执行到哪一行；`close` 完成之前流程不往下走，也不会被再次进入 |
+| `ControlLifecycle` 的 `Closing` 与 begin/poll 两个入口消失 | `stop` 当场丢弃句柄，fd 在同一调用里关闭，没有可重入的中间状态 |
 | 「失败报一次、下回合重试」消失 | 关闭不再等别处的租约：流只在表项里，删除表项即关 fd |
 
 ### 8.6 例子：peer 的一次服务

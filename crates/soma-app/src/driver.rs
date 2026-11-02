@@ -17,9 +17,6 @@ use soma_client::file::file_transport::{
 use soma_client::key_event::from_terminal;
 use soma_command::format_jobs::start as format_job_start;
 use soma_command::pending::{file_operation, jobs as pending_jobs};
-use soma_command::queue::queues::CommandQueues;
-use soma_control::transport::control_transport;
-use soma_control::transport::control_transport::ControlEndpointOutcome;
 use soma_emulator::emulator_timer::{EmulatorDue, EmulatorTimer, EmulatorTimerOwner};
 use soma_emulator::input::parser::input_parser::input_handle_deadline;
 use soma_emulator::screen_write::synchronized_output::screen_write_handle_synchronized_output_due;
@@ -51,7 +48,6 @@ use soma_runtime::io_context::IoContext;
 use soma_runtime::io_resources::io_resources::{IoResources, IoTaskKind, TaskMetadata, TrackTaskError};
 use soma_runtime::io_resources::lifecycle::TaskFailure;
 use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
-use soma_runtime::native_endpoint::native_endpoint::EndpointEvent;
 use soma_runtime::signal::SignalReceivers;
 use soma_runtime::{flow, runtime_startup};
 use soma_server::client_loop::server_client_handle_redraw_due;
@@ -87,9 +83,7 @@ use tokio::{task as tokio_task, time};
 use crate::connection;
 use crate::core::CoreState;
 use crate::core_owner::CoreOwner;
-use crate::endpoint_owner::EndpointOwner;
 use crate::phases::PHASE_COUNT;
-use crate::resource_census::visit_owned_endpoints;
 use crate::role::client::client_role::client_dispatch;
 use crate::role::server::server_handle_tidy_due;
 use crate::role_timers::RoleDue;
@@ -108,7 +102,7 @@ pub(crate) const OWNER_FAMILIES: [soma_runtime::census::resource_census::OwnerFa
     soma_runtime::census::resource_census::OwnerFamily::RESOURCES,
     soma_runtime::census::resource_census::OwnerFamily::PUBLIC_FLOW,
     soma_runtime::census::resource_census::OwnerFamily::ENDPOINT,
-    soma_control::control_clients::ControlClients::CENSUS_FAMILY,
+    crate::resource_census::CONTROL,
     JobRegistry::CENSUS_FAMILY,
     ClientFiles::CENSUS_FAMILY,
     Peers::CENSUS_FAMILY,
@@ -162,7 +156,8 @@ pub(crate) struct IoState {
     file_event_sender: FileEventSender,
     file_event_receiver: FileEventReceiver,
     pending_file_event: Option<FileDriverEvent>,
-    // Control endpoints still run fused I/O here; pane streams now run in the phase scheduler.
+    // `IoContext` still names a fused-endpoint readiness queue; pane and control streams run in the phase
+    // scheduler, so nothing in this role queues here. It leaves with the peer sockets' fused endpoints.
     endpoint_ready: Arc<EndpointReadyQueue>,
     // IPC peer sockets are fused the same way; their service runs dispatch
     // callbacks that need the whole driver, so they queue separately.
@@ -686,9 +681,6 @@ impl RoleDriver {
             let tty = io.poll_tty(context);
             let job = io.poll_job(context);
             let file = io.poll_file(context);
-            let endpoint = io
-                .endpoint_ready
-                .poll_ready(context);
             let peer = io
                 .peer_ready
                 .poll_ready(context);
@@ -702,7 +694,6 @@ impl RoleDriver {
                 || tty.is_ready()
                 || job.is_ready()
                 || file.is_ready()
-                || endpoint.is_ready()
                 || peer.is_ready()
                 || runnable.is_ready();
 
@@ -742,9 +733,11 @@ impl RoleDriver {
         Ok((data, joined))
     }
 
-    /// Hand each peer queued at the start of this turn to `dispatch`, with the
-    /// cutoff rule of `dispatch_endpoint_turn`. A peer's service runs its
-    /// owner's dispatch callbacks, which take the whole driver.
+    /// Hand each peer queued at the start of this turn to `dispatch`, at most
+    /// `PEER_DISPATCH_QUANTUM` of them. The cutoff is taken first: a peer that
+    /// queues itself again while it is serviced waits for the next turn, so no
+    /// peer is serviced twice in one turn. A peer's service runs its owner's
+    /// dispatch callbacks, which take the whole driver.
     pub(crate) fn dispatch_peer_turn(
         &mut self,
         mut dispatch: impl FnMut(&mut RoleDriver, ResourceEpoch),
@@ -880,40 +873,6 @@ impl RoleDriver {
         }
     }
 
-    /// Hand each endpoint queued at the start of this turn to `dispatch`, at
-    /// most `DATA_DISPATCH_QUANTUM` of them. The cutoff is taken first: an
-    /// endpoint that queues itself again while it is serviced waits for the
-    /// next turn, so no endpoint is serviced twice in one turn.
-    pub(crate) fn dispatch_endpoint_turn(
-        &mut self,
-        mut dispatch: impl FnMut(&mut IoState, ResourceEpoch),
-    ) -> usize {
-        let cutoff = self
-            .io
-            .endpoint_ready
-            .len()
-            .min(DATA_DISPATCH_QUANTUM);
-        let mut dispatched = 0;
-        while dispatched < cutoff {
-            let Some(source) = self
-                .io
-                .endpoint_ready
-                .pop()
-            else {
-                break;
-            };
-            dispatch(&mut self.io, source);
-            dispatched += 1;
-        }
-        dispatched
-    }
-
-    /// Services ready owner endpoints before routing events that may re-enter the registry.
-    pub(crate) fn dispatch_endpoints(&mut self) {
-        // Step 1: freeze and consume the same readiness quantum as every endpoint turn.
-        self.dispatch_endpoint_turn(Self::service_endpoint);
-    }
-
     /// Runs this turn's runnable tasks of `phase`, at most `DATA_DISPATCH_QUANTUM` of them.
     pub(crate) fn drain_phase(&mut self, phase: Phase) -> usize {
         self.scheduler
@@ -927,57 +886,16 @@ impl RoleDriver {
             .shared_state()
     }
 
-    /// Services one readiness identity, then delivers its events outside the owner walk's borrows.
-    /// A retired identity is ignored; callbacks may re-enter model storage.
-    fn service_endpoint(state: &mut IoState, source: ResourceEpoch) {
-        // Step 1: find and service the owner before callbacks can mutate storage.
-        let core: &CoreState = &state.core;
-        let mut found = None;
-        visit_owned_endpoints(core, |owner, endpoint| {
-            let matched = endpoint.is_source(source);
-            if matched {
-                found = Some((owner, endpoint.service()));
-            }
-            matched
-        });
-        // A closed endpoint queued earlier may no longer have an owner.
-        let Some((owner, events)) = found else { return };
-        // Step 2: preserve the endpoint's event order while routing owner effects.
-        for event in events
-            .into_iter()
-            .flatten()
-        {
-            match owner {
-                EndpointOwner::Control(client) => {
-                    Self::dispatch_control_endpoint(state, client, source, &event);
-                }
-            }
-        }
-    }
-
-    /// Admits each control line before reading the next, preserving parse side effects and probe order.
-    fn dispatch_control_endpoint(
-        state: &IoState,
-        client: ClientKey,
-        source: ResourceEpoch,
-        event: &EndpointEvent,
-    ) {
-        let core: &CoreState = &state.core;
-        let ControlEndpointOutcome::ReadReady =
-            control_transport::control_endpoint_event(core.control_borrow(), client, source, event)
-        else {
-            return;
-        };
-        while let Some(line) = control_transport::next_control_line(
-            core.client_borrow()
-                .clients(),
-            core.control_borrow()
-                .store(),
-            client,
-            || state.resource_snapshot(),
-        ) {
-            CommandQueues::new(core.command_borrow()).submit_control_line(client, &line);
-        }
+    /// Answers the probe requests control input handed over this turn, before queued commands run.
+    pub(crate) fn answer_control_probes(&self) {
+        let core: &CoreState = &self
+            .io
+            .core;
+        core.control_probes()
+            .answer(core, || {
+                self.io
+                    .resource_snapshot()
+            });
     }
 
     /// Transfers file-task events in channel order up to the data quantum, including the wait-phase event.
@@ -2610,6 +2528,8 @@ mod tests {
         // Store the peer in a real pane so the synchronous recipient can witness its EOF.
         let witness = test_fixtures::pane(&core, Size::default());
         let pty = core
+            .mux_borrow()
+            .streams()
             .io()
             .open::<Pty>(Box::new(PtyStream::new(terminal_peer.into()).unwrap()));
         let mux = core.mux_borrow();
@@ -2697,7 +2617,7 @@ mod tests {
         use soma_client::client_view::ClientView;
         use soma_client::exit_reply::ExitReply;
         use soma_command::queue::queues::cmdq_next;
-        use soma_control::transport::control_transport;
+        use soma_control::transport::control_stdio::{ControlInput, ControlOutput};
         use soma_error::error::ClientError;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
@@ -2790,7 +2710,7 @@ mod tests {
             });
             ControlClients::new(core.control_borrow())
                 .context(key)
-                .start();
+                .start(ControlInput::Missing, ControlOutput::Unavailable);
             core.mux_borrow()
                 .globals()
                 .global_options()
@@ -2842,12 +2762,6 @@ mod tests {
                 )
                 .remove_sink(observer);
             }
-            control_transport::control_lifecycle_dispatch(
-                core.control_borrow(),
-                driver
-                    .io_context()
-                    .io(),
-            );
             assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(2));
             assert_eq!(cmdq_next(core.command_borrow(), Some(key), &mut driver.io_context()), 1);
             assert!(
@@ -3033,8 +2947,10 @@ mod tests {
             use soma_client::client_view;
             use soma_client::client_view::ClientView;
             use soma_control::control_clients::ControlClients;
+            use soma_control::transport::control_stdio::{ControlInput, ControlOutput};
             use soma_key::key::Key;
             use soma_language::cmd_list::CmdList;
+            use soma_resource::kind::Fd;
             use soma_runtime::runtime_startup;
             use soma_runtime::witness::descriptor::Descriptor;
 
@@ -3055,18 +2971,22 @@ mod tests {
             let key = connect_client(&core, &mut driver, socket.into());
             let client = ClientView::new(clients, key);
             let mut probes = Vec::new();
+            // The first pair becomes control-mode streams; the second stays identified on the client.
             for _ in 0..2 {
                 let (stdin, stdin_peer) = UnixStream::pair().unwrap();
                 let (stdout, stdout_peer) = UnixStream::pair().unwrap();
+                probes.extend([stdin_peer, stdout_peer]);
+                if probes.len() == 2 {
+                    let input = test_fixtures::open_stream::<Fd>(&core, stdin.into());
+                    let output = test_fixtures::open_stream::<Fd>(&core, stdout.into());
+                    ControlClients::new(core.control_borrow())
+                        .context(key)
+                        .start(ControlInput::Stream(input), ControlOutput::Stream(output));
+                    continue;
+                }
                 let identify = ClientIdentify::new(clients, key);
                 identify.stdin(Some(Descriptor::owned(stdin.into())));
                 identify.stdout(Some(Descriptor::owned(stdout.into())));
-                probes.extend([stdin_peer, stdout_peer]);
-                if probes.len() == 2 {
-                    ControlClients::new(core.control_borrow())
-                        .context(key)
-                        .start();
-                }
             }
             for probe in &mut probes {
                 probe
@@ -3182,7 +3102,6 @@ mod tests {
             use soma_client::file::client_files::{ClientFiles, FileWriteMode};
             use soma_control::control_clients::ControlClients;
             use soma_mux::deferred_free::DeferredFree;
-            use soma_runtime::witness::descriptor::Descriptor;
             use soma_tmux_ipc::frame;
             use soma_tmux_ipc::message_type::MessageType;
 
@@ -3216,8 +3135,8 @@ mod tests {
             use std::io::{ErrorKind, Read};
             use std::os::unix::net::UnixStream;
 
-            use soma_client::client_messages::ClientIdentify;
-            use soma_control::transport::control_transport;
+            use soma_control::transport::control_stdio::{ControlInput, ControlOutput};
+            use soma_resource::kind::Fd;
             use soma_server::{client_lifecycle, client_loop, client_loss};
             use tokio::time;
 
@@ -3268,7 +3187,7 @@ mod tests {
                         .unwrap();
                     assert_eq!(read_exit_frame(&mut peer).0, u32::from(MessageType::MSG_WRITE_OPEN));
                     let (control_stdout, _control_peer) = UnixStream::pair().unwrap();
-                    ClientIdentify::new(clients, key).stdout(Some(Descriptor::owned(control_stdout.into())));
+                    let output = test_fixtures::open_stream::<Fd>(&core, control_stdout.into());
                     view.update(|client| {
                         client.apply_flags(ClientFlags::CONTROL, ClientFlags::empty());
                         client.set_exit_status(7);
@@ -3288,7 +3207,7 @@ mod tests {
                     });
                     controls
                         .context(key)
-                        .start();
+                        .start(ControlInput::Missing, ControlOutput::Stream(output));
                     controls
                         .context(key)
                         .write_fmt(|line| line.bytes(b"control bytes\xff"));
@@ -3404,12 +3323,6 @@ mod tests {
                         prompt
                             .upgrade()
                             .is_none()
-                    );
-                    control_transport::control_lifecycle_dispatch(
-                        control,
-                        driver
-                            .io_context()
-                            .io(),
                     );
                     let mut budget = 64;
                     driver.dispatch_file_work(&mut budget);
@@ -5367,8 +5280,8 @@ mod tests {
                 ".dispatch_tty_events()",
                 ".dispatch_job_requests(",
                 ".dispatch_jobs();",
-                ".dispatch_endpoints()",
                 ".drain_phase(ENDPOINT)",
+                ".answer_control_probes()",
                 "PaneSession::start_all(",
                 "pane_lifecycle::dispatch_lifecycle(",
                 ".dispatch_format_starts(",
@@ -5379,7 +5292,7 @@ mod tests {
                 "server_client_loop(core.server_borrow(), &mut driver.io_context())",
                 "PaneSession::start_all(",
                 "pane_lifecycle::dispatch_lifecycle(",
-                "control_lifecycle_dispatch(",
+                "ControlSession::start_all(",
                 ".dispatch();",
                 ".request_core_turn()",
                 "let exit_empty",

@@ -1,5 +1,4 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -113,11 +112,6 @@ use soma_ui::window_ui_state::WindowUiState;
 use tokio::task::JoinSet;
 use tokio::time;
 
-/// Owns one control client's capture socket, so its output endpoint keeps a live peer.
-struct ControlCapture {
-    _peer: UnixStream,
-}
-
 /// Owns the production stores in the role root's destruction order, without lower-layer fixtures.
 pub(crate) struct CommandFixture {
     hook_monitors: HookMonitorRegistry,
@@ -167,8 +161,6 @@ pub(crate) struct CommandFixture {
     tree_continuations: tree_continuations::TreeContinuations,
     message_log: MessageLog,
     prompt_history: PromptHistory,
-    // Capture sockets carry no domain owners and outlive the stores whose output they collect.
-    control_output: RefCell<BTreeMap<ClientKey, ControlCapture>>,
     executor: &'static Executor,
     sinks: &'static SinkExecutor,
 }
@@ -244,7 +236,6 @@ impl CommandFixture {
             tree_continuations: Default::default(),
             message_log: MessageLog::new(),
             prompt_history: PromptHistory::new(),
-            control_output: RefCell::default(),
             executor,
             sinks,
         }
@@ -1154,31 +1145,22 @@ pub(crate) mod root {
 
     /// Control-client output-ordering scenes and captured protocol replies.
     pub(crate) mod control {
-        use std::os::unix::net::UnixStream;
+        use std::io;
 
-        use soma_client::client_messages::ClientIdentify;
         use soma_control::control_clients::ControlClients;
+        use soma_control::transport::control_stdio::{ControlInput, ControlOutput, ImmediateOutput};
         use soma_id::model_key::ClientKey;
-        use soma_runtime::witness::descriptor::Descriptor;
 
-        use crate::test_fixtures::{CommandFixture, ControlCapture};
+        use crate::test_fixtures::CommandFixture;
 
-        /// Registers a control output endpoint; bytes stay pending until `replies` drains its socket.
+        /// Registers a control client whose output is discarded: these scenes observe queue state, not replies,
+        /// and a sink never blocks or fails however much a scene writes.
         pub(crate) fn queued_client(core: &CommandFixture) -> ClientKey {
             let key = super::clients::register_test_client(core, b"control-ordering");
-            let (socket, peer) = UnixStream::pair().unwrap();
-            ClientIdentify::new(core.client_borrow(), key).stdout(Some(Descriptor::owned(socket.into())));
+            let output = ControlOutput::Immediate(ImmediateOutput::new(Box::new(io::sink())));
             ControlClients::new(core.control_borrow())
                 .context(key)
-                .start();
-            core.control_output
-                .borrow_mut()
-                .insert(
-                    key,
-                    ControlCapture {
-                        _peer: peer,
-                    },
-                );
+                .start(ControlInput::Missing, output);
             key
         }
     }

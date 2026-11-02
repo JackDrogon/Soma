@@ -76,6 +76,7 @@ use soma_ui::ui_borrow::UiBorrow;
 use soma_ui::ui_timer::UiTimerTable;
 use soma_ui::window_ui_state::WindowUiState;
 
+use crate::control_probe::ControlProbes;
 use crate::role::client::client_role::ClientRole;
 use crate::role_timers;
 use crate::role_timers::{ROLE_TIMER_TABLES, RoleCutoffs, RoleDue, RoleTimerTable};
@@ -86,8 +87,8 @@ use crate::role_timers::{ROLE_TIMER_TABLES, RoleCutoffs, RoleDue, RoleTimerTable
 /// role-global state such as the options and environment in upstream `tmux.c`.
 /// `CoreOwner` shares it through `Arc`, but its cells and `Rc` values keep it on the role thread.
 /// The driver waits outside domain borrows, then dispatches ordinary synchronous calls against
-/// this root. Pane streams share its resource table; control endpoints live with their model owners,
-/// while other transport roots live in the driver's I/O state. Registry borrows must end before reentrant
+/// this root. Pane and control streams share its resource table, while other transport roots live in the
+/// driver's I/O state. Registry borrows must end before reentrant
 /// callbacks or owner destruction; queued frees are reclaimed at turn boundaries.
 pub(crate) struct CoreState {
     handle: RootId,
@@ -97,11 +98,10 @@ pub(crate) struct CoreState {
     sinks: &'static SinkExecutor,
     // Registration metadata has no drop effects and precedes model and event owners.
     hook_monitors: hooks::hook_monitor_registry::HookMonitorRegistry,
-    // Shared with pane stream state and waiting tasks, which must not retain the role root.
-    // Handles hold Weak<Io>, so this field's position relative to `streams` does not affect safe teardown.
-    io: Rc<Io>,
     // The driver installs its admission handle once; it has no model-owner drop effects.
     spawner: OnceCell<Spawner>,
+    // Probe requests copied out of control input; they name clients and streams but own neither.
+    control_probes: ControlProbes,
     // Declared before model stores so residual menu cancellation still sees window/pane owners.
     // Preserve the pre-split observable order: menu cancellation before pane teardown.
     window_ui: WindowUiState,
@@ -275,11 +275,11 @@ impl CoreState {
             executor: &table::EXECUTOR,
             sinks: &event_dispatch::SINKS,
             hook_monitors: hooks::hook_monitor_registry::HookMonitorRegistry::default(),
-            io: Rc::clone(&io),
             spawner: OnceCell::new(),
+            control_probes: ControlProbes::default(),
             window_ui: WindowUiState::new(),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(Rc::clone(&io)),
+            streams: PaneStreamState::new(io),
             job_requests: JobRequests::new(),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
@@ -398,9 +398,9 @@ impl CoreState {
             .expect("role driver has not installed its spawner")
     }
 
-    /// Shares the resource table with pane streams and their independently waiting tasks.
-    pub(crate) fn io(&self) -> &Rc<Io> {
-        &self.io
+    /// Probe requests the control input tasks hand to the driver.
+    pub(crate) fn control_probes(&self) -> &ControlProbes {
+        &self.control_probes
     }
 
     /// Installs the client-process state after connection selects the client role.

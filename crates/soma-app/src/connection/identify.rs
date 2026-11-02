@@ -1,5 +1,9 @@
 //! Port of C `server_client_dispatch_identify()`: commit fields, then finish the selected transport.
 
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::AsFd;
+
 use soma_client::client_flags::ClientFlags;
 use soma_client::client_messages::{
     ClientIdentify, IdentifiedClient, InstalledTerminal, finish_identified_client, install_identified_terminal,
@@ -8,11 +12,16 @@ use soma_client::client_view::ClientView;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::configuration;
 use soma_control::control_clients::ControlClients;
+use soma_control::transport::control_stdio::{ControlInput, ControlOutput, ImmediateOutput};
 use soma_error::error::{ClientError, Error, Result};
 use soma_events::payload::notification::Notification;
 use soma_id::model_key::ClientKey;
 use soma_job::job_io::JobIo;
+use soma_resource::kind::Fd;
+use soma_runtime::fd::FdClass;
 use soma_runtime::io_context::IoContext;
+use soma_runtime::stream::fd_stream::FdStream;
+use soma_runtime::witness::descriptor::Descriptor;
 use soma_server::client_requests::client_notification;
 use soma_server::server_borrow::ServerBorrow;
 use soma_server::{client_terminal, event_dispatch};
@@ -128,12 +137,73 @@ fn transport(
 ) -> Result<Option<InstalledTerminal>> {
     match identified {
         IdentifiedClient::Control => {
+            let (input, output) = open_control_stdio(server, client);
             ControlClients::new(server.control())
                 .context(key)
-                .start();
+                .start(input, output);
             Ok(None)
         }
         IdentifiedClient::Terminal(stdin) => install_identified_terminal(client, stdin, io),
+    }
+}
+
+/// Opens the identified stdio in the role's resource table, as `control_start()` creates its bufferevents.
+/// `-CC` closes stdout and writes through stdin. A descriptor the reactor cannot register is reported by the
+/// start pass, where upstream would have failed to add the event.
+fn open_control_stdio(server: ServerBorrow<'_>, client: &ClientView<'_>) -> (ControlInput, ControlOutput) {
+    let (control_control, stdin, stdout) = client.update(|client| {
+        let control_control = client
+            .flags()
+            .intersects(ClientFlags::CONTROL_CONTROL);
+        let identified = client.identified();
+        (control_control, identified.take_stdin(), identified.take_stdout())
+    });
+    let io = server
+        .mux()
+        .streams()
+        .io();
+    let input = match stdin.map(|stdin| FdStream::new(stdin.release_ownership())) {
+        None => ControlInput::Missing,
+        Some(Ok(stream)) => ControlInput::Stream(io.open::<Fd>(Box::new(stream))),
+        Some(Err(_)) => ControlInput::Failed,
+    };
+    if control_control {
+        // -CC multiplexes both directions over stdin, so stdout is closed rather than becoming a write target.
+        drop(stdout);
+        let output = match input {
+            ControlInput::Missing => ControlOutput::Unavailable,
+            ControlInput::Failed | ControlInput::Stream(_) => ControlOutput::Input,
+        };
+        return (input, output);
+    }
+    let Some(stdout) = stdout else {
+        return (input, ControlOutput::Unavailable);
+    };
+    let stdout = stdout.release_ownership();
+    // A regular file or similar cannot be polled; upstream's bufferevent writes it as soon as it is queued.
+    if matches!(FdClass::of(stdout.as_fd()), Ok(FdClass::Immediate(_))) {
+        let file = WitnessedFile(Descriptor::owned(File::from(stdout)));
+        return (input, ControlOutput::Immediate(ImmediateOutput::new(Box::new(file))));
+    }
+    let output = match FdStream::new(stdout) {
+        Ok(stream) => ControlOutput::Stream(io.open::<Fd>(Box::new(stream))),
+        Err(_) => ControlOutput::Failed,
+    };
+    (input, output)
+}
+
+/// A synchronously written control stdout that keeps its descriptor witness until dropped.
+struct WitnessedFile(Descriptor<File>);
+
+impl Write for WitnessedFile {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut file: &File = &self.0;
+        file.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut file: &File = &self.0;
+        file.flush()
     }
 }
 

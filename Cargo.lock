@@ -843,6 +843,7 @@ dependencies = [
  "soma-ui",
  "soma-version",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1010,9 +1011,9 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "bstr",
+ "bytes",
  "jiff",
  "rustix",
- "smallvec",
  "soma-buffer",
  "soma-client",
  "soma-config",
@@ -1040,6 +1041,7 @@ dependencies = [
  "soma-tty",
  "soma-turn",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

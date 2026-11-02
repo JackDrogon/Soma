@@ -937,6 +937,7 @@ pub(crate) mod tests {
                 use soma_config::options::option_def::OptionDef;
                 use soma_config::options::option_owner::OptionOwner;
                 use soma_config::options::schema::OptionScope;
+                use soma_control::control_clients::ControlClients;
                 use soma_events::event_registry::SinkKind;
                 use soma_events::events::Events;
                 use soma_events::hooks::hook_monitor_state::release_hook_monitor;
@@ -967,25 +968,10 @@ pub(crate) mod tests {
                                 item.client()
                                     .unwrap()
                             });
-                        let expected = server
-                            .formats()
-                            .options(OptionOwner::Global)
-                            .string(b"@expected-errors");
-                        let expected: usize = str::from_utf8(&expected)
-                            .unwrap()
-                            .parse()
-                            .unwrap();
-                        let mut bytes = 0;
-                        server
-                            .control()
-                            .store()
-                            .state(client)
-                            .unwrap()
-                            .visit_endpoints(|endpoint| {
-                                bytes += endpoint.pending_write_bytes();
-                                false
-                            });
-                        assert_eq!(bytes, expected * b"unknown command: not-an-event-command\n".len());
+                        // The client's output shows which parse failures were reported before this sink ran.
+                        ControlClients::new(server.control())
+                            .context(client)
+                            .write_fmt(|line| line.bytes(b"%sink"));
                         server
                             .mux()
                             .globals()
@@ -1017,25 +1003,15 @@ pub(crate) mod tests {
                         .append(Some(client), test_fixtures::empty_command(core.client_borrow()));
                     let mut driver = IoFixture::start(owner).unwrap();
                     configuration::startup::finish_startup(core.command_borrow());
-                    for (name, item, selected, expected_client_errors) in [
-                        (b"@invalid".as_slice(), Some(origin), None, 0),
-                        (b"terminal-overrides", Some(origin), Some(OptionScope::WINDOW), 1),
-                        (b"terminal-overrides", None, Some(OptionScope::WINDOW), 1),
+                    for (name, item, selected) in [
+                        (b"@invalid".as_slice(), Some(origin), None),
+                        (b"terminal-overrides", Some(origin), Some(OptionScope::WINDOW)),
+                        (b"terminal-overrides", None, Some(OptionScope::WINDOW)),
                     ] {
                         let events = Events::new(
                             core.events_borrow()
                                 .dispatch(),
                         );
-                        globals
-                            .global_options()
-                            .borrow_mut()
-                            .set_string(
-                                b"@expected-errors",
-                                expected_client_errors
-                                    .to_string()
-                                    .as_bytes(),
-                                false,
-                            );
                         globals
                             .global_options()
                             .borrow_mut()
@@ -1123,7 +1099,16 @@ pub(crate) mod tests {
                             events.remove_sink(parser);
                         }
                     }
-                    assert_eq!(replies(&core, client), [b"unknown command: not-an-event-command".to_vec()]);
+                    // Only the second scene's queue-origin failure reaches the client, before its sink.
+                    assert_eq!(
+                        replies(&core, client),
+                        [
+                            b"%sink".to_vec(),
+                            b"unknown command: not-an-event-command".to_vec(),
+                            b"%sink".to_vec(),
+                            b"%sink".to_vec(),
+                        ]
+                    );
                     let messages = core
                         .ui_borrow()
                         .message_log()
@@ -1437,6 +1422,7 @@ pub(crate) mod tests {
             use std::rc::Rc;
 
             use soma_config::options::option_owner::OptionOwner;
+            use soma_control::control_clients::ControlClients;
             use soma_events::event_registry::SinkKind;
             use soma_id::queue_item::QueueFlow;
             use soma_language::command_id::CommandId;
@@ -1491,26 +1477,14 @@ pub(crate) mod tests {
                         .with_item(item, |item| {
                             assert_eq!(item.client(), if error { None } else { item.target_client() });
                             if !error {
-                                assert!(
-                                    item.client()
-                                        .is_some()
-                                );
-                                // The command's output is already queued to the control client before its
-                                // after hook; the framing lines around it make the exact byte count unspecific.
-                                let mut bytes = 0;
-                                server
-                                    .control()
-                                    .store()
-                                    .state(
+                                // A marker written by the after hook lands after the command's output only if that
+                                // output already reached the control client.
+                                ControlClients::new(server.control())
+                                    .context(
                                         item.client()
                                             .unwrap(),
                                     )
-                                    .unwrap()
-                                    .visit_endpoints(|endpoint| {
-                                        bytes += endpoint.pending_write_bytes();
-                                        false
-                                    });
-                                assert!(bytes >= b"exec\n".len());
+                                    .write_fmt(|line| line.bytes(b"%after-hook"));
                             }
                         });
                     let name = if error { b"@errors".as_slice() } else { b"@after" };
@@ -1627,6 +1601,7 @@ pub(crate) mod tests {
                         b"can't find pane: absent-source".to_vec(),
                         b"can't find pane: absent-target".to_vec(),
                         b"exec".to_vec(),
+                        b"%after-hook".to_vec(),
                     ],
                     "restored clientless items must not emit end guards to the temporary client"
                 );

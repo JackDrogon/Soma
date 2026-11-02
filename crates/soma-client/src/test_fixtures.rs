@@ -276,13 +276,6 @@ impl ClientFixture {
             .mux()
     }
 
-    /// The reclamation queue the driver would drain at its next safe point.
-    pub(crate) fn deferred_frees(&self) -> &DeferredFrees<DeferredFree> {
-        &self
-            .stores
-            .deferred_frees
-    }
-
     /// The role's wakeup and shutdown state.
     pub(crate) fn pending_work(&self) -> &PendingWork {
         &self

@@ -11,10 +11,11 @@ mod test_allocator {
 pub(crate) mod connection;
 pub(crate) mod role;
 
+pub(crate) mod control_probe;
+pub(crate) mod control_session;
 pub(crate) mod core;
 pub(crate) mod core_owner;
 pub(crate) mod driver;
-pub(crate) mod endpoint_owner;
 pub(crate) mod pane_session;
 pub(crate) mod phases;
 pub(crate) mod resource_census;

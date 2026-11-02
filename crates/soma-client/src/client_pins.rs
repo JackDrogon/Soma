@@ -2,7 +2,6 @@ use soma_id::model_key::{ClientKey, ClientPin};
 use soma_mux::deferred_free::{DeferredFree, DeferredFreeQueue};
 
 use super::client_state::ClientState;
-use crate::client_flags::ClientFlags;
 
 /// Issues client keep-alive pins and defers reclamation until the driver's safe point.
 #[derive(Clone, Copy)]
@@ -53,37 +52,5 @@ impl<'a> ClientPins<'a> {
             self.deferred
                 .defer_free(DeferredFree::Client(key));
         }
-    }
-
-    /// Releases the active-list owner's pin after the control endpoint and terminal fences have joined.
-    pub fn release_closed_control(self, client: ClientKey) {
-        // Step 1: verify the close barrier completed before giving up its owner pin.
-        {
-            let mut clients = self
-                .clients
-                .registry()
-                .borrow_mut();
-            let client = clients
-                .client_mut(client)
-                .expect("client model registration missing");
-            assert!(
-                client
-                    .flags()
-                    .contains(ClientFlags::CONTROL)
-            );
-            assert!(client.teardown_started());
-            assert!(
-                !client
-                    .identified()
-                    .has_stdin()
-            );
-            assert!(
-                !client
-                    .identified()
-                    .has_stdout()
-            );
-        }
-        // Step 2: release outside the client borrow, preserving deferred reclamation and wakeup.
-        self.release(ClientPin::new(client));
     }
 }

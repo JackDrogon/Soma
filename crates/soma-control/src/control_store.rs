@@ -1,13 +1,18 @@
 use std::cell::{Ref, RefCell, RefMut};
+use std::rc::Rc;
 
 use soma_id::model_key::ClientKey;
 use soma_slots::companion_slots::CompanionSlots;
+use soma_turn::condition::Conditions;
 
 use super::control_state::ControlState;
+use super::transport::control_stdio::ControlWake;
 
 /// Protocol owners attached to client identities, released independently of client storage.
 pub struct ControlStore {
     records: RefCell<CompanionSlots<ClientKey, ControlState>>,
+    // Each client's stdio tasks wait here, outside the records they inspect; they share the table, not the store.
+    conditions: Rc<Conditions>,
 }
 
 impl ControlStore {
@@ -15,6 +20,7 @@ impl ControlStore {
     pub fn new() -> Self {
         Self {
             records: RefCell::new(CompanionSlots::default()),
+            conditions: Rc::default(),
         }
     }
 
@@ -50,8 +56,12 @@ impl ControlStore {
             .is_some()
     }
 
-    /// Installs an owner, preserving replacement semantics without dropping it under a store borrow.
-    pub(crate) fn install(&self, client: ClientKey, state: ControlState) {
+    /// Installs an owner with a fresh wake condition, preserving replacement semantics without dropping it under
+    /// a store borrow.
+    pub(crate) fn install(&self, client: ClientKey, mut state: ControlState) {
+        state
+            .stdio_mut()
+            .set_wake(ControlWake::new(&self.conditions));
         let previous = {
             let mut records = self
                 .records
@@ -65,7 +75,7 @@ impl ControlStore {
         drop(previous);
     }
 
-    /// Transfers a protocol owner after its close barrier, or immediately before client destruction.
+    /// Transfers a protocol owner when control mode stops, or immediately before client destruction.
     pub fn take(&self, client: ClientKey) -> Option<ControlState> {
         self.records
             .borrow_mut()
@@ -224,7 +234,8 @@ mod tests {
             control
                 .state_mut(key)
                 .unwrap()
-                .take_encode_request()
+                .stdio_mut()
+                .take_dispatch_encode()
         );
         control
             .state_mut(key)
@@ -233,7 +244,11 @@ mod tests {
         let mut state = control
             .take(key)
             .unwrap();
-        assert!(state.take_encode_request());
+        assert!(
+            state
+                .stdio_mut()
+                .take_dispatch_encode()
+        );
         assert!(
             control
                 .state(key)
@@ -278,7 +293,8 @@ mod tests {
             !control
                 .state_mut(key)
                 .unwrap()
-                .take_encode_request()
+                .stdio_mut()
+                .take_dispatch_encode()
         );
     }
 }

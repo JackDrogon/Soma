@@ -1098,12 +1098,11 @@ mod tests {
                 use std::os::unix::ffi::OsStrExt;
 
                 use soma_client::client_flags::ClientFlags;
-                use soma_client::client_messages::ClientIdentify;
                 use soma_control::control_clients::ControlClients;
+                use soma_control::transport::control_stdio::{ControlInput, ControlOutput, ImmediateOutput};
                 use soma_events::events::Events;
                 use soma_events::payload::notification::Notification;
                 use soma_mux::session::sessions::WindowSelection;
-                use soma_runtime::witness::descriptor::Descriptor;
                 use soma_test_harness::child_run;
 
                 use crate::event_dispatch::{self, SinkExecutor};
@@ -1144,16 +1143,10 @@ mod tests {
                 let root = child_run::new_run_root("session-links-output");
                 let path = root.join("stdout");
                 let output = File::create(&path).unwrap();
-                let identify = ClientIdentify::new(server.clients(), observer);
-                identify.stdin(Some(Descriptor::owned(
-                    File::open("/dev/null")
-                        .unwrap()
-                        .into(),
-                )));
-                identify.stdout(Some(Descriptor::owned(output.into())));
+                let sink = ImmediateOutput::new(Box::new(output));
                 ControlClients::new(server.control())
                     .context(observer)
-                    .start();
+                    .start(ControlInput::Missing, ControlOutput::Immediate(sink));
                 ControlClients::new(server.control()).build_events();
                 Events::new(
                     server

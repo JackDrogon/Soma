@@ -536,6 +536,7 @@ pub(crate) mod client_tty {
 /// Root-bound control fixtures: a registered client (with its ui view) whose replies queue, and reading them back.
 pub(crate) mod control {
     use soma_control::control_clients::ControlClients;
+    use soma_control::transport::control_stdio::{ControlInput, ControlOutput};
     use soma_id::model_key::ClientKey;
 
     use crate::core::CoreState;
@@ -546,7 +547,7 @@ pub(crate) mod control {
         let key = register_test_client(core, b"control-ordering");
         ControlClients::new(core.control_borrow())
             .context(key)
-            .start();
+            .start(ControlInput::Missing, ControlOutput::Unavailable);
         key
     }
 }

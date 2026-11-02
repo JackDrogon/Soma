@@ -2902,10 +2902,9 @@ mod tests {
         use std::io::{Read, Seek, SeekFrom};
 
         use soma_client::client_flags::ClientFlags;
-        use soma_client::client_messages::ClientIdentify;
         use soma_control::control_clients::ControlClients;
+        use soma_control::transport::control_stdio::{ControlInput, ControlOutput, ImmediateOutput};
         use soma_id::model_key::{ClientKey, SessionKey};
-        use soma_runtime::witness::descriptor::Descriptor;
         use soma_test_harness::child_run;
 
         use crate::test_fixtures as S;
@@ -2926,30 +2925,18 @@ mod tests {
                 .create_new(true)
                 .open(root.join("stdout"))
                 .unwrap();
-            let identify = ClientIdentify::new(
-                fixture
-                    .borrow()
-                    .clients(),
-                key,
-            );
-            identify.stdin(Some(Descriptor::owned(
-                File::open("/dev/null")
-                    .unwrap()
-                    .into(),
-            )));
-            identify.stdout(Some(Descriptor::owned(
+            let sink = ImmediateOutput::new(Box::new(
                 output
                     .try_clone()
-                    .unwrap()
-                    .into(),
-            )));
+                    .unwrap(),
+            ));
             ControlClients::new(
                 fixture
                     .borrow()
                     .control(),
             )
             .context(key)
-            .start();
+            .start(ControlInput::Missing, ControlOutput::Immediate(sink));
             (key, output)
         }
 

@@ -52,6 +52,11 @@ pub mod imp {
         Measured
     }
 
+    /// No control line is a probe request in an ordinary build.
+    pub fn is_request(_line: &[u8]) -> bool {
+        false
+    }
+
     /// Leave every control line to ordinary command handling; never invoke the ingress-release closure.
     pub fn answer_request<S>(
         _line: &[u8],
@@ -634,7 +639,7 @@ pub mod imp {
     }
 
     /// Claim only the exact internal request prefix or that prefix followed by a space.
-    fn is_request(line: &[u8]) -> bool {
+    pub fn is_request(line: &[u8]) -> bool {
         line == REQUEST_PREFIX || line.starts_with(&[REQUEST_PREFIX, b" "].concat())
     }
 

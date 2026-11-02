@@ -1,11 +1,10 @@
-//! Control-client transport lifecycle and endpoint-event routing.
+//! Control-client stdio lifecycle and the events its tasks report.
 //!
 //! Ports `control_start()`, `control_ready()`, `control_stop()` and `control_wait_exit()`
-//! from upstream `control.c`; native endpoint admission and close barriers run on the owning turn.
+//! from upstream `control.c`; the role opens the descriptors and runs the stdio tasks.
 
-pub(crate) mod control_endpoint;
-pub(crate) mod control_output;
+/// The client's stdio streams, immediate sink and the state their tasks wait on.
+pub mod control_stdio;
 pub mod control_transport;
-pub(crate) mod control_transport_state;
 /// Exit-handshake input draining from tmux `control_wait_exit()`.
 pub mod control_wait_exit;

@@ -23,18 +23,19 @@ soma-error.workspace = true
 soma-log.workspace = true
 soma-platform.workspace = true
 
-soma-runtime.workspace = true
+soma-turn.workspace = true
+soma-resource.workspace = true
 soma-slots.workspace = true
 soma-text.workspace = true
 soma-resource-probe.workspace = true
 
-tokio.workspace = true
+tokio-util.workspace = true
 
 rustix.workspace = true
 
 bstr.workspace = true
+bytes.workspace = true
 
-smallvec.workspace = true
 bitflags.workspace = true
 
 [dev-dependencies]
@@ -47,11 +48,12 @@ soma-config.workspace = true
 soma-job.workspace = true
 soma-buffer.workspace = true
 
-soma-turn.workspace = true
-soma-resource.workspace = true
+soma-runtime.workspace = true
 soma-timer.workspace = true
 soma-tmux-transport.workspace = true
 soma-time.workspace = true
+
+tokio.workspace = true
 
 jiff.workspace = true
 

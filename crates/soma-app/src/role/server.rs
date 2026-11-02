@@ -17,7 +17,6 @@ use soma_command::queue::queues::cmdq_next;
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::widths::update_widths;
 use soma_control::control_clients::ControlClients;
-use soma_control::transport::control_transport;
 use soma_emulator::keys::input_key_build;
 use soma_error::error;
 use soma_error::error::{Error, Message, ServerError};
@@ -56,6 +55,7 @@ use tokio::net::UnixListener;
 use tokio::sync::watch;
 use tokio::{task, time};
 
+use crate::control_session::ControlSession;
 use crate::core::CoreState;
 use crate::core_owner::CoreOwner;
 use crate::driver::{IoState, RoleDriver, run_role};
@@ -598,8 +598,8 @@ fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
     driver.dispatch_tty_events();
     driver.dispatch_job_requests(&mut job_remaining);
     driver.dispatch_jobs();
-    driver.dispatch_endpoints();
     driver.drain_phase(ENDPOINT);
+    driver.answer_control_probes();
     PaneSession::start_all(&driver.root());
     pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
     driver.dispatch_format_starts(&mut format_remaining);
@@ -615,12 +615,7 @@ fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
     server_client_loop(core.server_borrow(), &mut driver.io_context());
     PaneSession::start_all(&driver.root());
     pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
-    control_transport::control_lifecycle_dispatch(
-        core.control_borrow(),
-        driver
-            .io_context()
-            .io(),
-    );
+    ControlSession::start_all(&driver.root());
     let control_exit_requested = ControlClients::new(core.control_borrow()).dispatch();
     // An exit requested by that dispatch (stdin EOF) completes only in the client loop's exit check, which upstream
     // reaches through the next `server_loop()`; nothing else may wake this server, so ask for that turn.

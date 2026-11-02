@@ -317,8 +317,7 @@ impl ServerFixture {
         flags: ClientFlags,
         session: Option<SessionKey>,
     ) -> ClientKey {
-        use soma_client::client_messages::ClientIdentify;
-        use soma_runtime::witness::descriptor::Descriptor;
+        use soma_control::transport::control_stdio::{ControlInput, ControlOutput, ImmediateOutput};
 
         let key = register_client(self.borrow(), name, flags, session);
         let root = child_run::new_run_root("server-control");
@@ -330,28 +329,18 @@ impl ServerFixture {
             .open(&path)
             .unwrap();
         fs::remove_file(path).unwrap();
-        let identify = ClientIdentify::new(
-            self.borrow()
-                .clients(),
-            key,
-        );
-        identify.stdin(Some(Descriptor::owned(
-            File::open("/dev/null")
-                .unwrap()
-                .into(),
-        )));
-        identify.stdout(Some(Descriptor::owned(
+        // A regular file is written as soon as output is queued, as the role does for an unpollable stdout.
+        let sink = ImmediateOutput::new(Box::new(
             output
                 .try_clone()
-                .unwrap()
-                .into(),
-        )));
+                .unwrap(),
+        ));
         ControlClients::new(
             self.borrow()
                 .control(),
         )
         .context(key)
-        .start();
+        .start(ControlInput::Missing, ControlOutput::Immediate(sink));
         self.control_outputs
             .borrow_mut()
             .push((key, output));

@@ -1,9 +1,8 @@
-//! Control-client transport lifecycle and endpoint-event routing.
+//! Control-client stdio lifecycle and the events its tasks report.
 //!
-//! Ports `control_start()`, `control_ready()`, `control_stop()` and `control_wait_exit()`
-//! from upstream `control.c`; native endpoint admission and close barriers run on the owning turn.
+//! Ports `control_start()`, `control_ready()`, `control_stop()` and the bufferevent callbacks of upstream
+//! `control.c`. The role opens the descriptors and runs the tasks; this module decides what each event means.
 
-use smallvec::SmallVec;
 use soma_client::client_flags::ClientFlags;
 use soma_client::client_state::ClientState;
 use soma_error::error::{Error, Message};
@@ -11,10 +10,6 @@ use soma_events::monitor::monitor_ref::MonitorRef;
 use soma_events::monitor::monitor_set::monitor_create_client;
 use soma_id::model_key::ClientKey;
 use soma_log::log_bytes::LogBytes;
-use soma_resource_probe::recorder::imp;
-use soma_runtime::flow::write_protocol::ResourceEpoch;
-use soma_runtime::io_context::IoContext;
-use soma_runtime::native_endpoint::native_endpoint::{EndpointEvent, NativeEndpoint};
 use soma_text::c_string::c_string_bytes;
 
 use super::super::control_borrow::ControlBorrow;
@@ -22,216 +17,74 @@ use super::super::control_output_queue::{ControlOutputQueue, borrow_clients};
 use super::super::control_replies::ControlReplies;
 use super::super::control_state::ControlState;
 use super::super::control_store::ControlStore;
-use super::control_endpoint::ControlEndpoint;
-use super::control_output::ControlOutput;
-use super::control_transport_state::ControlLifecycle;
+use super::control_stdio::{ControlInput, ControlOutput, ControlStreams};
 
-/// Open and close control endpoints from their owning server turn. Clients
-/// remain registered after leaving the active list until every endpoint root
-/// of theirs is retired.
-/// Shared `-CC` endpoints are opened/closed once; endpoint borrows and direction snapshots
-/// must be dropped before finalization releases state and notifies the client-close callback.
-/// Admission failure requests exit; close failure retains state and reports the error for a later turn.
-/// Unlike `control_start()`/`control_stop()`, native admission and closure complete on the owning turn.
+/// Hands each control client's opened streams to `start` once, after reporting descriptors that failed to open.
+/// Runs on the server turn where upstream admission ran, so an initial command completes before a failure exits.
+/// `start` runs inside the store borrow and may only spawn tasks.
 ///
 /// # Panics
-/// Panics on conflicting client/endpoint borrows; callers must not hold them across dispatch.
-pub fn control_lifecycle_dispatch(core: ControlBorrow<'_>, io: &mut IoContext<'_>) {
-    let client_state = core
-        .clients()
-        .clients();
-    // Step 1: include retained clients, since leaving the active list must not bypass endpoint closure.
+/// Panics on conflicting client or store borrows; callers must not hold them across the pass.
+pub fn start_streams(core: ControlBorrow<'_>, mut start: impl FnMut(ClientKey, ControlStreams<'_>)) {
     let clients: Vec<_> = {
-        let clients = borrow_clients(client_state);
+        let clients = borrow_clients(
+            core.clients()
+                .clients(),
+        );
         clients
             .client_storage_keys()
             .collect()
     };
     for key in clients {
-        // Step 2: snapshot direction owners before dispatch, releasing registry borrows before endpoint service.
-        let transport = ControlTransport::new(core, key);
-        let (endpoints, lifecycle, read, write, read_ready) = {
-            let clients = borrow_clients(client_state);
-            let Some(state) = clients
-                .client(key)
-                .and_then(|_| {
-                    core.store()
-                        .state(key)
-                })
-            else {
-                continue;
-            };
-            (
+        // Step 1: report a descriptor that failed to open, outside the store borrow.
+        let failed = core
+            .store()
+            .state_mut(key)
+            .is_some_and(|mut state| {
                 state
-                    .endpoints()
-                    .cloned()
-                    .collect::<Vec<_>>(),
-                state
-                    .transport()
-                    .lifecycle(),
-                state
-                    .read_endpoint()
-                    .cloned(),
-                state
-                    .output()
-                    .endpoint()
-                    .cloned(),
-                state
-                    .transport()
-                    .read_ready(),
-            )
+                    .stdio_mut()
+                    .take_open_failure()
+            });
+        if failed {
+            ControlTransport::new(core, key).report_open_failure();
+        }
+        // Step 2: hand out the streams exactly once.
+        let Some(mut state) = core
+            .store()
+            .state_mut(key)
+        else {
+            continue;
         };
-        let shared = match (&read, &write) {
-            (Some(read), Some(write)) => read.shares_owner(write),
-            _ => false,
-        };
-        // Step 3: advance admission or close exactly once per owner; finalization drops snapshots before callbacks.
-        match lifecycle {
-            ControlLifecycle::OpenPending => {
-                transport.admit_endpoints(io, &endpoints, read.as_ref(), read_ready, shared);
-            }
-            ControlLifecycle::Active => {
-                if !read_ready || shared {
-                    continue;
-                }
-                let Some(read) = &read else { continue };
-                if read
-                    .borrow()
-                    .source()
-                    .is_some()
-                {
-                    continue;
-                }
-                let (resources, ready) = io.resources_and_endpoint_ready();
-                read.borrow_mut()
-                    .open(resources, ready);
-                if read
-                    .borrow()
-                    .terminal()
-                    .is_some()
-                {
-                    transport.report_open_failure();
-                }
-            }
-            ControlLifecycle::CloseRequested | ControlLifecycle::Closing | ControlLifecycle::CloseUnopened => {
-                transport.close_endpoints(io, endpoints, lifecycle, read, write);
-            }
+        if let Some(streams) = state
+            .stdio_mut()
+            .start()
+        {
+            start(key, streams);
         }
     }
 }
 
-/// Work remaining for the role driver after a control endpoint event.
-#[must_use]
-pub enum ControlEndpointOutcome {
-    /// The driver must pull available command lines and submit them in order.
-    ReadReady,
-    /// No command-line drain is required, including for stale or ignored events.
-    Handled,
+/// What the input task does next (`control_ready()` and `control_discard()` gate upstream's `EV_READ`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadGate {
+    /// The initial command has not completed yet.
+    Waiting,
+    /// Reads are enabled.
+    Reading,
+    /// Reading has stopped for good, or the client left control mode.
+    Stopped,
 }
 
-/// Route an endpoint event to the control client owning `source`.
-/// Unknown or stale sources are ignored. Ports the `control_read_callback()`,
-/// `control_write_callback()` and `control_error_callback()` routing from `control.c`:
-/// input readiness is returned, write progress encodes pending output, and terminal input defers exit until dispatch.
-/// A write-only terminal event requests exit immediately; dead clients are not changed.
-pub fn control_endpoint_event(
-    core: ControlBorrow<'_>,
-    key: ClientKey,
-    source: ResourceEpoch,
-    event: &EndpointEvent,
-) -> ControlEndpointOutcome {
-    let Some((is_read, is_write)) = endpoint_directions(core, key, source) else {
-        return ControlEndpointOutcome::Handled;
-    };
-    if !is_read && !is_write {
-        return ControlEndpointOutcome::Handled;
-    }
-    match event {
-        EndpointEvent::Output if is_read => return ControlEndpointOutcome::ReadReady,
-        EndpointEvent::WriteProgress {
-            ..
-        } if is_write => {
-            ControlOutputQueue::new(
-                core.clients()
-                    .clients(),
-                core.store(),
-                core.mux()
-                    .mux(),
-                core.mux()
-                    .streams(),
-                key,
-            )
-            .encode_at_low_watermark();
-        }
-        EndpointEvent::Terminal {
-            ..
-        } => {
-            let clients = core
-                .clients()
-                .clients();
-            let mut clients = clients
-                .registry()
-                .borrow_mut();
-            let Some(client) = clients.client_mut(key) else {
-                return ControlEndpointOutcome::Handled;
-            };
-            if client
-                .flags()
-                .contains(ClientFlags::DEAD)
-            {
-                return ControlEndpointOutcome::Handled;
-            }
-            if is_read {
-                if let Some(mut state) = core
-                    .store()
-                    .state_mut(key)
-                {
-                    state
-                        .transport_mut()
-                        .set_read_eof_pending(true);
-                }
-            } else {
-                client.request_exit();
-            }
-        }
-        EndpointEvent::Output
-        | EndpointEvent::WriteProgress {
-            ..
-        } => {}
-    }
-    ControlEndpointOutcome::Handled
+/// One decoded command line (upstream `control_read_callback()`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum InputLine {
+    /// Command text to parse and queue, CR-stripped and truncated at NUL.
+    Command(Vec<u8>),
+    /// An empty line requested exit; the rest of this read is not processed.
+    Exit,
 }
 
-/// Whether `source` is the client's read and/or write endpoint; `None` when the client has no control state.
-/// The client borrow ends before any output encoding or exit request.
-fn endpoint_directions(core: ControlBorrow<'_>, key: ClientKey, source: ResourceEpoch) -> Option<(bool, bool)> {
-    let clients = borrow_clients(
-        core.clients()
-            .clients(),
-    );
-    clients.client(key)?;
-    let state = core
-        .store()
-        .state(key)?;
-    let is_read = state
-        .read_endpoint()
-        .is_some_and(|read| {
-            read.borrow()
-                .is_source(source)
-        });
-    let is_write = state
-        .output()
-        .endpoint()
-        .is_some_and(|write| {
-            write
-                .borrow()
-                .is_source(source)
-        });
-    Some((is_read, is_write))
-}
-
-/// Endpoint lifecycle orchestration borrowing control state and one registered client key.
-/// Descriptors remain owned by client control state until the owning turn completes its close barrier.
+/// Stdio lifecycle for one registered control client.
 #[derive(Clone, Copy)]
 pub(crate) struct ControlTransport<'a> {
     core: ControlBorrow<'a>,
@@ -247,153 +100,78 @@ impl<'a> ControlTransport<'a> {
         }
     }
 
-    /// Admits each startup endpoint once, leaving a separate unreadied input direction unopened.
-    /// Native counterpart of `control_start()`/`control_ready()` admission: marks Active before reporting failure.
-    /// Registry and endpoint guards never cross each other or the failure callback.
-    ///
-    /// # Panics
-    /// Panics if a caller retains a conflicting client or endpoint borrow across admission.
-    fn admit_endpoints(
-        &self,
-        io: &mut IoContext<'_>,
-        endpoints: &[ControlEndpoint],
-        read: Option<&ControlEndpoint>,
-        read_ready: bool,
-        shared: bool,
-    ) {
-        for endpoint in endpoints {
-            if !read_ready && !shared && read.is_some_and(|read| read.shares_owner(endpoint)) {
-                continue;
-            }
-            let (resources, ready) = io.resources_and_endpoint_ready();
-            endpoint
-                .borrow_mut()
-                .open(resources, ready);
-        }
-        let failed = endpoints
-            .iter()
-            .any(|endpoint| {
-                endpoint
-                    .borrow()
-                    .terminal()
-                    .is_some()
-            });
-        {
-            let clients = self
-                .core
-                .clients()
-                .clients();
-            let mut clients = clients
-                .registry()
-                .borrow_mut();
-            if clients
-                .client_mut(self.client)
-                .is_some()
-                && let Some(mut state) = self
-                    .core
-                    .store()
-                    .state_mut(self.client)
-            {
-                state
-                    .transport_mut()
-                    .set_lifecycle(ControlLifecycle::Active);
-            }
-        }
-        if failed {
-            self.report_open_failure();
-        }
-    }
-
-    /// Advances the native close barrier replacing `control_stop()`'s immediate descriptor release.
-    /// Takes all direction snapshots so success can drop read then write before finalization notifies client close.
-    /// Failure retains client state and reports once, allowing the owning turn to retry polling.
-    ///
-    /// # Panics
-    /// Panics if the supplied owner list contains duplicates or a conflicting endpoint/client borrow remains open.
-    fn close_endpoints(
-        &self,
-        io: &mut IoContext<'_>,
-        endpoints: Vec<ControlEndpoint>,
-        lifecycle: ControlLifecycle,
-        read: Option<ControlEndpoint>,
-        write: Option<ControlEndpoint>,
-    ) {
-        // Step 1: commit Closing before touching endpoints so later turns poll rather than restart the barrier.
-        let close_unopened = lifecycle == ControlLifecycle::CloseUnopened;
-        if lifecycle != ControlLifecycle::Closing {
-            let clients = self
-                .core
-                .clients()
-                .clients();
-            let mut clients = clients
-                .registry()
-                .borrow_mut();
-            if let Some(mut state) = clients
-                .client_mut(self.client)
-                .and_then(|_| {
-                    self.core
-                        .store()
-                        .state_mut(self.client)
-                })
-            {
-                state
-                    .transport_mut()
-                    .set_lifecycle(ControlLifecycle::Closing);
-            }
-        }
-        // Step 2: close the selected owner set, then release every endpoint borrow before releasing state.
-        let mut borrowed: SmallVec<[_; 2]> = endpoints
-            .iter()
-            .filter(|endpoint| {
-                close_unopened
-                    || endpoint
-                        .borrow()
-                        .source()
-                        .is_some()
-            })
-            .map(ControlEndpoint::borrow_mut)
-            .collect();
-        let mut close_endpoints: SmallVec<[_; 2]> = borrowed
-            .iter_mut()
-            .map(|endpoint| &mut **endpoint)
-            .collect();
-        let result = if lifecycle != ControlLifecycle::Closing {
-            NativeEndpoint::begin_close_set(io.resources_mut(), &mut close_endpoints)
-        } else {
-            NativeEndpoint::poll_close_set(io.resources_mut(), &mut close_endpoints)
-        };
-        drop(close_endpoints);
-        drop(borrowed);
-        // Step 3: release direction snapshots before the close callback, or retain state for a later retry.
-        match result {
-            Ok(()) => {
-                drop(read);
-                drop(write);
-                self.finalize(endpoints);
-            }
-            Err(error) => {
-                let clients = self
-                    .core
+    /// Installs control state over the opened stdio. Port of `control_start()`; the client must still be
+    /// registered. `-CC` queues the DCS prefix on its input stream, which also carries output.
+    pub(crate) fn start(&self, input: ControlInput, output: ControlOutput) {
+        let control_control = {
+            let clients = borrow_clients(
+                self.core
                     .clients()
-                    .clients();
-                let mut clients = clients
-                    .registry()
-                    .borrow_mut();
-                if let Some(mut state) = clients
-                    .client_mut(self.client)
-                    .and_then(|_| {
-                        self.core
-                            .store()
-                            .state_mut(self.client)
-                    })
-                {
-                    state.report_close_failure(&error);
-                }
-            }
+                    .clients(),
+            );
+            clients
+                .client(self.client)
+                .expect("control context client is not registered")
+                .flags()
+                .intersects(ClientFlags::CONTROL_CONTROL)
+        };
+        let subscription = monitor_create_client(
+            self.core
+                .monitors()
+                .monitors(),
+            self.core
+                .mux()
+                .ranks(),
+            self.client,
+        );
+
+        let mut state = ControlState::new();
+        state.install_monitor(subscription);
+        state.install_stdio(input, output);
+        if control_control {
+            state.queue_bytes(b"\x1BP1000p");
         }
+        self.core
+            .store()
+            .install(self.client, state);
     }
 
-    /// Commits pending transport work before encoding output or reporting EOF.
+    /// Enables reads after the initial control command has completed.
+    /// Port of `control_ready()`; the registered client must already have control state.
+    pub(crate) fn ready(&self) {
+        self.core
+            .store()
+            .state_mut(self.client)
+            .expect("control client missing state")
+            .stdio_mut()
+            .set_read_ready();
+    }
+
+    /// Port of `control_stop()`: removes the subscription monitor, cancels the stdio tasks, closes output then
+    /// input with unwritten bytes discarded, and releases the remaining protocol state. Missing state is ignored.
+    pub(crate) fn stop(&self) {
+        let Some(mut state) = self
+            .core
+            .store()
+            .take(self.client)
+        else {
+            return;
+        };
+        if let Some(subscription) = state.take_monitor() {
+            MonitorRef::new(
+                self.core
+                    .monitors(),
+                subscription,
+            )
+            .remove();
+        }
+        state
+            .stdio_mut()
+            .close();
+        state.reset_offsets();
+    }
+
+    /// Commits pending work for outputs without a stream before reporting EOF.
     /// Missing client/state is ignored. Immediate write failure requests exit before encoding;
     /// pending EOF requests exit afterwards, matching the deferred `control_error_callback()` path.
     /// Returns whether this dispatch requested the client's exit, which only a later client loop can complete.
@@ -419,34 +197,15 @@ impl<'a> ControlTransport<'a> {
             let was_exiting = client
                 .flags()
                 .contains(ClientFlags::EXIT);
-            let immediate_failed = state
-                .output()
-                .has_failed();
-            let encode_requested = state.take_encode_request();
-            let read_eof_pending = state
-                .transport_mut()
-                .take_read_eof_pending();
-            if immediate_failed {
+            let stdio = state.stdio_mut();
+            if stdio.immediate_failed() {
                 client.request_exit();
             }
-            (was_exiting, encode_requested, read_eof_pending)
+            (was_exiting, stdio.take_dispatch_encode(), stdio.take_read_eof_pending())
         };
         if encode_requested {
-            ControlOutputQueue::new(
-                self.core
-                    .clients()
-                    .clients(),
-                self.core
-                    .store(),
-                self.core
-                    .mux()
-                    .mux(),
-                self.core
-                    .mux()
-                    .streams(),
-                self.client,
-            )
-            .encode_at_low_watermark();
+            self.output_queue()
+                .encode_at_low_watermark();
         }
         // Encoding may also request exit (output too far behind), so the new request is judged after it.
         let clients = self
@@ -468,8 +227,153 @@ impl<'a> ControlTransport<'a> {
                 .contains(ClientFlags::EXIT)
     }
 
-    /// Reports failed endpoint admission and requests exit if the client is still registered.
-    /// Counterpart of `control_error_callback()` for the native admission boundary.
+    /// Whether the input task may read, must wait for `control_ready()`, or is done.
+    pub(crate) fn read_gate(&self) -> ReadGate {
+        let Some(state) = self
+            .core
+            .store()
+            .state(self.client)
+        else {
+            return ReadGate::Stopped;
+        };
+        let stdio = state.stdio();
+        if stdio.reading_stopped() {
+            ReadGate::Stopped
+        } else if stdio.read_ready() {
+            ReadGate::Reading
+        } else {
+            ReadGate::Waiting
+        }
+    }
+
+    /// Interprets one LF-delimited input line (upstream `evbuffer_readln(EVBUFFER_EOL_LF)` in
+    /// `control_read_callback()`): an optional CR is removed and the text ends at NUL. An empty line requests
+    /// exit. A client that has left the registry yields `Exit`, ending the batch.
+    pub(crate) fn input_line(&self, line: &[u8]) -> InputLine {
+        let mut text = line.to_vec();
+        if text.ends_with(b"\r") {
+            text.truncate(text.len() - 1);
+        }
+        text.truncate(c_string_bytes(&text).len());
+        let client_name = {
+            let mut clients = self
+                .core
+                .clients()
+                .clients()
+                .registry()
+                .borrow_mut();
+            let Some(client) = clients.client_mut(self.client) else {
+                return InputLine::Exit;
+            };
+            if text.is_empty() {
+                client.request_exit();
+            }
+            Vec::from(client.name())
+        };
+        soma_log::log_debug!("control_read_callback: {}: {}", LogBytes::new(&client_name), LogBytes::new(&text));
+        if text.is_empty() {
+            return InputLine::Exit;
+        }
+        InputLine::Command(text)
+    }
+
+    /// Input ended or failed (upstream `control_error_callback()` for the read event): exit is requested on the
+    /// next dispatch, after pending output encodes. Dead clients are not changed.
+    pub(crate) fn input_closed(&self) {
+        let clients = self
+            .core
+            .clients()
+            .clients();
+        let clients = clients
+            .registry()
+            .borrow();
+        let Some(client) = clients.client(self.client) else {
+            return;
+        };
+        if client
+            .flags()
+            .contains(ClientFlags::DEAD)
+        {
+            return;
+        }
+        if let Some(mut state) = self
+            .core
+            .store()
+            .state_mut(self.client)
+        {
+            state
+                .stdio_mut()
+                .set_read_eof_pending();
+        }
+    }
+
+    /// Output failed (upstream `control_error_callback()` for the write event). A separate stdout requests exit
+    /// at once; `-CC` output is the input stream, so its failure ends input as EOF does. Dead clients are not
+    /// changed.
+    pub(crate) fn output_failed(&self) {
+        let shares_input = self
+            .core
+            .store()
+            .state(self.client)
+            .is_some_and(|state| {
+                state
+                    .stdio()
+                    .output_is_input()
+            });
+        if shares_input {
+            self.input_closed();
+            return;
+        }
+        let clients = self
+            .core
+            .clients()
+            .clients();
+        let mut clients = clients
+            .registry()
+            .borrow_mut();
+        let Some(client) = clients.client_mut(self.client) else {
+            return;
+        };
+        if !client
+            .flags()
+            .contains(ClientFlags::DEAD)
+        {
+            client.request_exit();
+        }
+    }
+
+    /// Whether an encode request waits for the output task; a client without control state has none.
+    pub(crate) fn encode_requested(&self) -> bool {
+        self.core
+            .store()
+            .state(self.client)
+            .is_some_and(|state| {
+                state
+                    .stdio()
+                    .encode_requested()
+            })
+    }
+
+    /// Consumes the output task's encode request.
+    pub(crate) fn take_encode_request(&self) -> bool {
+        self.core
+            .store()
+            .state_mut(self.client)
+            .is_some_and(|mut state| {
+                state
+                    .stdio_mut()
+                    .take_stream_encode()
+            })
+    }
+
+    /// Upstream `control_write_callback()`: tops up output only at the low watermark.
+    pub(crate) fn encode_at_low_watermark(&self) {
+        self.output_queue()
+            .encode_at_low_watermark();
+    }
+
+    /// Reports a stdio descriptor that failed to join the reactor and requests exit if the client is still
+    /// registered. Counterpart of `control_error_callback()` at the admission boundary.
     fn report_open_failure(&self) {
         eprintln!("control endpoint open failed");
         let clients = self
@@ -484,201 +388,21 @@ impl<'a> ControlTransport<'a> {
         }
     }
 
-    /// Takes identified descriptors and installs this client's control endpoints.
-    /// Port of `control_start()`; the client must still be registered. `-CC` drops stdout
-    /// before installing its shared stdin endpoint and queues the DCS prefix on that owner.
-    /// Reads stay gated until `ready`; pollable endpoints are admitted by the owning turn.
-    pub(crate) fn start(&self) {
-        let (control_control, stdin, mut stdout) = {
-            let clients = self
-                .core
-                .clients()
-                .clients();
-            let mut clients = clients
-                .registry()
-                .borrow_mut();
-            let client = clients
-                .client_mut(self.client)
-                .expect("control context client is not registered");
-            let control_control = client
-                .flags()
-                .intersects(ClientFlags::CONTROL_CONTROL);
-            let identified = client.identified();
-            (control_control, identified.take_stdin(), identified.take_stdout())
-        };
-        if control_control {
-            // -CC multiplexes both directions over stdin, so stdout is closed
-            // rather than becoming a write target.
-            stdout = None;
-        }
-
-        let subscription = monitor_create_client(
+    fn output_queue(&self) -> ControlOutputQueue<'a> {
+        ControlOutputQueue::new(
             self.core
-                .monitors()
-                .monitors(),
+                .clients()
+                .clients(),
+            self.core
+                .store(),
             self.core
                 .mux()
-                .ranks(),
+                .mux(),
+            self.core
+                .mux()
+                .streams(),
             self.client,
-        );
-
-        let mut state = ControlState::new();
-        state.install_monitor(subscription);
-        // Reading is enabled by `ready`. The owner pump opens and closes the
-        // endpoints that exist; an unidentified direction simply has none.
-        let read_endpoint = stdin.map(|stdin| ControlEndpoint::new(stdin.release_ownership(), false, true));
-        let output = if control_control {
-            read_endpoint
-                .as_ref()
-                .map_or(ControlOutput::Unavailable, |read| ControlOutput::Endpoint(read.clone()))
-        } else if let Some(stdout) = stdout {
-            ControlOutput::from_descriptor(stdout.release_ownership())
-        } else {
-            ControlOutput::Unavailable
-        };
-        state.install_endpoints(read_endpoint, output);
-        if control_control {
-            state.queue_bytes(b"\x1BP1000p");
-        }
-
-        let clients = self
-            .core
-            .clients()
-            .clients();
-        let mut clients = clients
-            .registry()
-            .borrow_mut();
-        clients
-            .client_mut(self.client)
-            .expect("control context client is not registered");
-        self.core
-            .store()
-            .install(self.client, state);
-    }
-
-    /// Enables reads after the initial control command has completed.
-    /// Port of `control_ready()`; the registered client must already have control state.
-    pub(crate) fn ready(&self) {
-        let clients = self
-            .core
-            .clients()
-            .clients();
-        let mut clients = clients
-            .registry()
-            .borrow_mut();
-        clients
-            .client_mut(self.client)
-            .expect("control context client is not registered");
-        let mut state = self
-            .core
-            .store()
-            .state_mut(self.client)
-            .expect("control client missing state");
-        state
-            .transport_mut()
-            .set_read_ready(true);
-        if let Some(read) = state.read_endpoint() {
-            read.borrow_mut()
-                .set_read_enabled(true);
-        }
-    }
-
-    /// Starts the explicit endpoint close barrier without releasing control state early.
-    /// Port of the first phase of `control_stop()`: the first request clears encoding,
-    /// disables reads and removes the monitor outside registry borrows. Missing or closing state is ignored.
-    pub(crate) fn stop(&self) {
-        let subscription = {
-            let clients = self
-                .core
-                .clients()
-                .clients();
-            let mut clients = clients
-                .registry()
-                .borrow_mut();
-            let Some(mut state) = clients
-                .client_mut(self.client)
-                .and_then(|_| {
-                    self.core
-                        .store()
-                        .state_mut(self.client)
-                })
-            else {
-                return;
-            };
-            if !state
-                .transport_mut()
-                .request_close()
-            {
-                return;
-            }
-            let subscription = state.take_monitor();
-            state.take_encode_request();
-            if let Some(read) = state.read_endpoint() {
-                read.borrow_mut()
-                    .set_read_enabled(false);
-            }
-            subscription
-        };
-        if let Some(subscription) = subscription {
-            MonitorRef::new(
-                self.core
-                    .monitors(),
-                subscription,
-            )
-            .remove();
-        }
-    }
-
-    /// Completes `control_stop()` after every endpoint close barrier has retired its root.
-    /// Removes any remaining monitor outside registry borrows, resets offsets, then drops state
-    /// and the last endpoint snapshots before the client-close callback. Missing state is ignored.
-    fn finalize(&self, endpoints: Vec<ControlEndpoint>) {
-        let core = self.core;
-        let client_key = self.client;
-        let subscription = {
-            let clients = core
-                .clients()
-                .clients();
-            let mut clients = clients
-                .registry()
-                .borrow_mut();
-            clients
-                .client_mut(client_key)
-                .and_then(|_| {
-                    core.store()
-                        .state_mut(client_key)
-                })
-                .and_then(|mut state| state.take_monitor())
-        };
-        if let Some(key) = subscription {
-            MonitorRef::new(core.monitors(), key).remove();
-        }
-        let state = {
-            let clients = core
-                .clients()
-                .clients();
-            let mut clients = clients
-                .registry()
-                .borrow_mut();
-            clients
-                .client_mut(client_key)
-                .and_then(|_| {
-                    core.store()
-                        .take(client_key)
-                })
-        };
-        if let Some(mut state) = state {
-            state.reset_offsets();
-            drop(state);
-            drop(endpoints);
-            assert!(
-                !core
-                    .store()
-                    .contains(client_key)
-            );
-            core.pins()
-                .release_closed_control(client_key);
-        }
+        )
     }
 }
 
@@ -695,87 +419,18 @@ pub fn write_control_parse_error(
     });
 }
 
-/// Pull one command line from the read endpoint (upstream `control_read_callback`
-/// with `evbuffer_readln EOL_LF`), removing an optional CR and truncating at NUL.
-/// Probe requests are answered inline; an empty line requests exit and stops reading.
-/// Returns `None` for incomplete input or a missing client/endpoint. The caller must
-/// parse and queue each returned line before pulling another; no registry or endpoint borrow escapes.
-/// The app supplies census assembly; the probe invokes it only after releasing idle ingress.
-pub fn next_control_line(
-    clients: &ClientState,
-    store: &ControlStore,
-    client_key: ClientKey,
-    #[cfg(soma_internal_resource_probe)]
-    mut collect_snapshot: impl FnMut() -> soma_runtime::census::native_resource_snapshot::NativeResourceSnapshot,
-    #[cfg(not(soma_internal_resource_probe))] mut collect_snapshot: impl FnMut(),
-) -> Option<Vec<u8>> {
-    let read = {
-        let clients = borrow_clients(clients);
-        let state = clients
-            .client(client_key)
-            .and_then(|_| store.state(client_key))?;
-        state
-            .read_endpoint()
-            .cloned()?
-    };
-    loop {
-        // Command parsing and probe census may borrow this endpoint again.
-        let mut text = {
-            let mut endpoint = read.borrow_mut();
-            let ingress = endpoint.ingress();
-            let newline = ingress
-                .iter()
-                .position(|byte| *byte == b'\n')?;
-            let text = ingress[..newline].to_vec();
-            endpoint.consume_ingress(newline + 1);
-            text
-        };
-        if text.ends_with(b"\r") {
-            text.truncate(text.len() - 1);
-        }
-        text.truncate(c_string_bytes(&text).len());
-        let client_name = {
-            let mut clients = clients
-                .registry()
-                .borrow_mut();
-            let client = clients.client_mut(client_key)?;
-            if text.is_empty() {
-                client.request_exit();
-            }
-            Vec::from(client.name())
-        };
-        soma_log::log_debug!("control_read_callback: {}: {}", LogBytes::new(&client_name), LogBytes::new(&text));
-        if text.is_empty() {
-            return None;
-        }
-        if let Some(response) = imp::answer_request(
-            &text,
-            || {
-                read.borrow_mut()
-                    .release_empty_ingress();
-            },
-            &mut collect_snapshot,
-        ) {
-            let response = response.as_bytes();
-            assert!(!response.contains(&0), "internal resource probe response contains NUL");
-            ControlReplies::new(clients, store, client_key).write_fmt(|line| line.bytes(response));
-            continue;
-        }
-        return Some(text);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     mod immediate_output {
         use std::fs::OpenOptions;
 
-        use super::super::{ClientFlags, ControlOutput};
+        use super::super::{ClientFlags, ControlInput, ControlOutput};
         use crate::control_clients::ControlClients;
         use crate::control_state::ControlState;
         use crate::test_fixtures::ControlFixture;
+        use crate::transport::control_stdio::ImmediateOutput;
 
-        /// Given an immediate sink that rejects writes, when dispatch runs, then the client exits without a pollable endpoint.
+        /// Given an immediate sink that rejects writes, when dispatch runs, then the client exits.
         #[test]
         fn failed_immediate_writes_request_exit_on_dispatch() {
             // Given
@@ -786,14 +441,12 @@ mod tests {
                 .open("/dev/full")
                 .expect("full sink");
             let mut state = ControlState::new();
-            state.install_endpoints(None, ControlOutput::from_descriptor(sink.into()));
-            assert!(
-                state
-                    .endpoints()
-                    .next()
-                    .is_none()
+            state.install_stdio(
+                ControlInput::Missing,
+                ControlOutput::Immediate(ImmediateOutput::new(Box::new(sink))),
             );
             state.queue_bytes(b"rejected\xff\n");
+            assert_eq!(state.write_queue_bytes(), 0, "immediate output keeps no queue");
             fixture
                 .borrow()
                 .store()
@@ -817,7 +470,8 @@ mod tests {
                 });
         }
 
-        /// Given pending encoding and EOF beside a client without control state, when dispatched, then requests are consumed and only the EOF client exits.
+        /// Given pending encoding and EOF beside a client without control state, when dispatched, then requests are
+        /// consumed and only the EOF client exits.
         #[test]
         fn dispatch_consumes_pending_requests_and_skips_clients_without_state() {
             // Given
@@ -832,8 +486,8 @@ mod tests {
                     .unwrap();
                 state.request_encode();
                 state
-                    .transport_mut()
-                    .set_read_eof_pending(true);
+                    .stdio_mut()
+                    .set_read_eof_pending();
             }
 
             // When
@@ -856,10 +510,14 @@ mod tests {
                     let mut state = store
                         .state_mut(client)
                         .unwrap();
-                    assert!(!state.take_encode_request());
                     assert!(
                         !state
-                            .transport_mut()
+                            .stdio_mut()
+                            .take_dispatch_encode()
+                    );
+                    assert!(
+                        !state
+                            .stdio_mut()
                             .take_read_eof_pending()
                     );
                     assert!(
@@ -873,69 +531,204 @@ mod tests {
         }
     }
 
-    mod read_lines {
+    mod input_lines {
         use soma_client::client_flags::ClientFlags;
 
-        use super::super::next_control_line;
+        use super::super::{ControlTransport, InputLine};
         use crate::test_fixtures::ControlFixture;
-        use crate::transport::control_endpoint::ControlEndpoint;
-        use crate::transport::control_output::ControlOutput;
 
-        /// Given an empty control line and a partial tail, when lines are read, then exit is requested and the tail remains.
+        /// Given CR-terminated and NUL-carrying lines, when interpreted, then CR is removed and text ends at NUL.
         #[test]
-        fn read_lines_exit_on_empty_line_and_keep_the_partial_tail() {
-            use std::os::unix::net::UnixStream;
-
-            // Given: the line and tail already read; how the endpoint read them is not under test.
+        fn lines_drop_a_trailing_cr_and_end_at_nul() {
             let fixture = ControlFixture::new();
             let key = fixture.queued_client();
-            let (socket, _peer) = UnixStream::pair().expect("control socket");
-            let read = ControlEndpoint::new(socket.into(), true, false);
-            read.borrow_mut()
-                .restore_ingress(b"\npartial".to_vec());
-            let store = fixture
-                .borrow()
-                .store();
-            {
-                store
-                    .state_mut(key)
-                    .expect("control state")
-                    .install_endpoints(Some(read.clone()), ControlOutput::Unavailable);
-            }
-            // When
-            let _ = next_control_line(
+            let transport = ControlTransport::new(fixture.borrow(), key);
+
+            assert_eq!(transport.input_line(b"list-panes\r"), InputLine::Command(b"list-panes".to_vec()));
+            assert_eq!(transport.input_line(b"show\0ignored\xff"), InputLine::Command(b"show".to_vec()));
+            assert_eq!(transport.input_line(b"raw\xff"), InputLine::Command(b"raw\xff".to_vec()));
+        }
+
+        /// Given an empty line, or one that is empty once CR is removed, when interpreted, then exit is requested.
+        #[test]
+        fn an_empty_line_requests_exit() {
+            for line in [b"".as_slice(), b"\r", b"\0text"] {
+                let fixture = ControlFixture::new();
+                let key = fixture.queued_client();
+
+                assert_eq!(ControlTransport::new(fixture.borrow(), key).input_line(line), InputLine::Exit);
+
                 fixture
                     .borrow()
                     .clients()
-                    .clients(),
-                store,
-                key,
-                || {
-                    // An empty line exits before requesting a diagnostic snapshot.
-                    panic!("empty control line requested a resource census")
-                },
-            );
+                    .with_clients(|clients| {
+                        assert!(
+                            clients
+                                .client(key)
+                                .unwrap()
+                                .flags()
+                                .contains(ClientFlags::EXIT),
+                            "empty line {line:?} did not request exit"
+                        );
+                    });
+            }
+        }
+    }
 
-            // Then
-            fixture
-                .borrow()
-                .clients()
-                .with_clients(|clients| {
-                    let client = clients
-                        .client(key)
-                        .expect("control client");
-                    assert!(
-                        client
-                            .flags()
-                            .contains(ClientFlags::EXIT),
-                        "empty line did not request exit"
-                    );
-                });
-            assert_eq!(
-                read.borrow()
-                    .ingress(),
-                b"partial"
+    mod lifecycle {
+        use std::io::Read;
+        use std::os::unix::net::UnixStream;
+        use std::rc::Rc;
+
+        use soma_client::client_flags::ClientFlags;
+        use soma_resource::io::Io;
+        use soma_resource::kind::Fd;
+        use soma_runtime::runtime_startup;
+        use soma_runtime::stream::fd_stream::FdStream;
+
+        use super::super::{ControlInput, ControlOutput, ControlTransport, ReadGate, start_streams};
+        use crate::test_fixtures::ControlFixture;
+
+        /// Given a `-CC` client over one socket, when control mode starts and stops, then the DCS prefix waits on
+        /// the input stream, the streams are handed out once, and stop closes the socket and drops the state.
+        #[test]
+        fn control_control_writes_through_its_input_and_stop_closes_it() {
+            let runtime = runtime_startup::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = ControlFixture::new();
+            let key = fixture.client_with(b"cc", ClientFlags::CONTROL | ClientFlags::CONTROL_CONTROL, None);
+            let io = Rc::new(Io::default());
+            let (socket, mut peer) = UnixStream::pair().unwrap();
+            let input = io.open::<Fd>(Box::new(FdStream::new(socket.into()).unwrap()));
+            let port = io.port(input.reference());
+            let r = port.reference();
+            let control = fixture.borrow();
+            let transport = ControlTransport::new(control, key);
+
+            // Step 1: start queues the prefix on the shared stream; reads wait for the initial command.
+            transport.start(ControlInput::Stream(input), ControlOutput::Input);
+            assert_eq!(port.pending_write(), 7);
+            assert_eq!(transport.read_gate(), ReadGate::Waiting);
+
+            // Step 2: the start pass hands out input and output as the same stream, once.
+            let mut handed = Vec::new();
+            start_streams(control, |client, streams| {
+                handed.push((
+                    client,
+                    streams
+                        .input()
+                        .map(|input| input.reference()),
+                    streams
+                        .output()
+                        .map(|output| output.reference()),
+                    streams
+                        .wake()
+                        .is_some(),
+                ));
+            });
+            assert_eq!(handed, [(key, Some(r), Some(r), true)]);
+            start_streams(control, |_, _| panic!("streams were handed out twice"));
+            transport.ready();
+            assert_eq!(transport.read_gate(), ReadGate::Reading);
+
+            // Step 3: stop closes the descriptor synchronously and leaves no state.
+            transport.stop();
+            assert!(!port.is_open());
+            assert!(
+                !control
+                    .store()
+                    .contains(key)
             );
+            assert_eq!(transport.read_gate(), ReadGate::Stopped);
+            let mut byte = [0; 1];
+            assert_eq!(
+                peer.read(&mut byte)
+                    .unwrap(),
+                0,
+                "stop must close the control socket"
+            );
+        }
+
+        /// Given stdio that failed to open, when the start pass runs, then stdout fails at once and stdin only
+        /// once reads are enabled, each reported once.
+        #[test]
+        fn open_failures_are_reported_when_upstream_would_have_opened_the_event() {
+            let fixture = ControlFixture::new();
+            let key = fixture.client_with(b"failed", ClientFlags::CONTROL, None);
+            let control = fixture.borrow();
+            let transport = ControlTransport::new(control, key);
+            let exiting = || {
+                control
+                    .clients()
+                    .with_clients(|clients| {
+                        clients
+                            .client(key)
+                            .unwrap()
+                            .flags()
+                            .contains(ClientFlags::EXIT)
+                    })
+            };
+
+            transport.start(ControlInput::Failed, ControlOutput::Unavailable);
+            start_streams(control, |_, _| {});
+            assert!(!exiting(), "stdin failed before reads were enabled");
+            transport.ready();
+            start_streams(control, |_, _| panic!("streams were handed out twice"));
+            assert!(exiting());
+
+            let output_failed = fixture.client_with(b"stdout", ClientFlags::CONTROL, None);
+            ControlTransport::new(control, output_failed).start(ControlInput::Missing, ControlOutput::Failed);
+            start_streams(control, |_, _| {});
+            assert!(
+                control
+                    .clients()
+                    .with_clients(|clients| {
+                        clients
+                            .client(output_failed)
+                            .unwrap()
+                            .flags()
+                            .contains(ClientFlags::EXIT)
+                    })
+            );
+        }
+
+        /// Given input EOF or output failure, when reported, then a separate stdout exits at once while EOF and
+        /// `-CC` output failure wait for dispatch.
+        #[test]
+        fn stdio_failures_follow_the_upstream_error_callback() {
+            let fixture = ControlFixture::new();
+            let control = fixture.borrow();
+            let flags = |key| {
+                control
+                    .clients()
+                    .with_clients(|clients| {
+                        clients
+                            .client(key)
+                            .unwrap()
+                            .flags()
+                    })
+            };
+
+            let separate = fixture.client_with(b"separate", ClientFlags::CONTROL, None);
+            let transport = ControlTransport::new(control, separate);
+            transport.start(ControlInput::Missing, ControlOutput::Unavailable);
+            transport.output_failed();
+            assert!(flags(separate).contains(ClientFlags::EXIT));
+
+            let shared = fixture.client_with(b"shared", ClientFlags::CONTROL, None);
+            let transport = ControlTransport::new(control, shared);
+            transport.start(ControlInput::Missing, ControlOutput::Input);
+            transport.output_failed();
+            assert!(!flags(shared).contains(ClientFlags::EXIT));
+            assert!(transport.dispatch());
+            assert!(flags(shared).contains(ClientFlags::EXIT));
+
+            let closed = fixture.client_with(b"closed", ClientFlags::CONTROL, None);
+            let transport = ControlTransport::new(control, closed);
+            transport.start(ControlInput::Missing, ControlOutput::Unavailable);
+            transport.input_closed();
+            assert!(!flags(closed).contains(ClientFlags::EXIT));
+            assert!(transport.dispatch());
         }
     }
 }

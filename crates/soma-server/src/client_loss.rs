@@ -193,6 +193,8 @@ fn close_loss_resources(server: ServerBorrow<'_>, key: ClientKey) {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixStream;
+
     use soma_client::client_flags::ClientFlags;
     use soma_client::client_messages::ClientIdentify;
     use soma_client::client_view::ClientView;
@@ -238,15 +240,46 @@ mod tests {
         assert!(fire.is_none());
     }
 
+    /// Starts control mode over streams in the server's resource table, as the role opens identified stdio;
+    /// `-CC` writes through stdin. Returns nonblocking peers of stdin and stdout.
+    fn start_control_streams(
+        server: ServerBorrow<'_>,
+        key: ClientKey,
+        shared: bool,
+    ) -> (UnixStream, UnixStream) {
+        use soma_control::transport::control_stdio::{ControlInput, ControlOutput};
+        use soma_resource::kind::Fd;
+        use soma_runtime::stream::fd_stream::FdStream;
+
+        let io = server
+            .mux()
+            .streams()
+            .io();
+        let (stdin, stdin_peer) = UnixStream::pair().unwrap();
+        let (stdout, stdout_peer) = UnixStream::pair().unwrap();
+        for peer in [&stdin_peer, &stdout_peer] {
+            peer.set_nonblocking(true)
+                .unwrap();
+        }
+        let input = io.open::<Fd>(Box::new(FdStream::new(stdin.into()).unwrap()));
+        let output = if shared {
+            drop(stdout);
+            ControlOutput::Input
+        } else {
+            ControlOutput::Stream(io.open::<Fd>(Box::new(FdStream::new(stdout.into()).unwrap())))
+        };
+        ControlClients::new(server.control())
+            .context(key)
+            .start(ControlInput::Stream(input), output);
+        (stdin_peer, stdout_peer)
+    }
+
     /// C server-client.c:381,405,441–450 orders prompt/control/FD release; Rust latches reentrant loss once.
     #[test]
-    fn reentrant_loss_keeps_identified_fds_and_owner_until_the_control_barrier() {
-        use std::io::{ErrorKind, Read};
-        use std::os::unix::net::UnixStream;
+    fn reentrant_loss_closes_control_stdio_and_releases_the_owner_once() {
+        use std::io::Read;
 
-        use soma_control::transport::control_transport;
         use soma_runtime::runtime_startup;
-        use soma_runtime::witness::descriptor::Descriptor;
 
         use crate::client_lifecycle;
 
@@ -267,32 +300,16 @@ mod tests {
         let key = io.connect(&fixture, socket.into());
         let view = ClientView::new(clients, key);
         view.retain();
-        let (stdin, mut stdin_peer) = UnixStream::pair().unwrap();
-        let (stdout, mut stdout_peer) = UnixStream::pair().unwrap();
-        stdin_peer
-            .set_nonblocking(true)
-            .unwrap();
-        stdout_peer
-            .set_nonblocking(true)
-            .unwrap();
         view.update(|client| {
             client.apply_flags(ClientFlags::CONTROL, ClientFlags::empty());
         });
-        let identify = ClientIdentify::new(clients, key);
-        identify.stdin(Some(Descriptor::owned(stdin.into())));
-        identify.stdout(Some(Descriptor::owned(stdout.into())));
-        ControlClients::new(
-            fixture
-                .borrow()
-                .control(),
-        )
-        .context(key)
-        .start();
+        let (mut stdin_peer, mut stdout_peer) = start_control_streams(fixture.borrow(), key, false);
         install_prompt(fixture.borrow(), key);
 
         server_client_lost(fixture.borrow(), key);
         server_client_lost(fixture.borrow(), key);
 
+        // `control_stop()` frees both bufferevents inside the loss, and the owner pin goes once.
         assert!(
             fixture
                 .borrow()
@@ -309,40 +326,24 @@ mod tests {
         assert_eq!(
             stdin_peer
                 .read(&mut [0])
-                .unwrap_err()
-                .kind(),
-            ErrorKind::WouldBlock
+                .unwrap(),
+            0
         );
         assert_eq!(
             stdout_peer
                 .read(&mut [0])
-                .unwrap_err()
-                .kind(),
-            ErrorKind::WouldBlock
+                .unwrap(),
+            0
         );
-        assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(2));
-        let deferred = fixture.deferred_frees();
-        assert_eq!(deferred.turn_cutoff(64), 0);
-        control_transport::control_lifecycle_dispatch(
-            fixture
+        assert!(
+            !fixture
                 .borrow()
-                .control(),
-            io.io_context()
-                .io(),
-        );
-        assert_eq!(
-            stdin_peer
-                .read(&mut [0])
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            stdout_peer
-                .read(&mut [0])
-                .unwrap(),
-            0
+                .control()
+                .store()
+                .contains(key)
         );
         assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
+        let deferred = fixture.deferred_frees();
         assert_eq!(deferred.turn_cutoff(64), 0);
         view.release();
         let mut cutoff = deferred.turn_cutoff(64);
@@ -362,14 +363,12 @@ mod tests {
     }
 
     /// Given a prompt and a cancelled pending file on a control client, when loss repeats,
-    /// then callbacks see the latched owner, notifications precede peer close, and barriers release pins last.
+    /// then callbacks see the latched owner, notifications precede peer close, and the file's pin goes last.
     #[test]
-    fn loss_latches_before_prompt_detaches_before_notifications_and_releases_barrier_pins_last() {
-        use std::os::unix::net::UnixStream;
-
+    fn loss_latches_before_prompt_detaches_before_notifications_and_releases_the_file_pin_last() {
         use rustix::io;
         use soma_client::file::client_files::{FileAdmission, FileCompletionEvent};
-        use soma_control::transport::control_transport;
+        use soma_control::transport::control_stdio::{ControlInput, ControlOutput};
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
@@ -481,7 +480,7 @@ mod tests {
                 .control(),
         )
         .context(key)
-        .start();
+        .start(ControlInput::Missing, ControlOutput::Unavailable);
         install_prompt(fixture.borrow(), key);
         for name in [b"client-detached".as_slice(), b"client-closed"] {
             Events::new(
@@ -500,7 +499,8 @@ mod tests {
             view.send(&message::lifecycle::Ready.encode())
                 .is_err()
         );
-        assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(2));
+        // Control mode stopped inside the loss and released the owner pin; the pending file keeps its own.
+        assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
         let deferred = fixture.deferred_frees();
         assert_eq!(deferred.turn_cutoff(64), 0);
         assert_eq!(S::tags(fixture.borrow()), [b"ClientDetached".to_vec(), b"ClientClosed".to_vec()]);
@@ -549,7 +549,7 @@ mod tests {
                     .client_keys()
                     .contains(&key)
             );
-            assert_eq!(clients.client_pins(key), Some(2));
+            assert_eq!(clients.client_pins(key), Some(1));
         });
         fixture
             .borrow()
@@ -561,21 +561,13 @@ mod tests {
         );
         S::record_tag(fixture.borrow(), b"file done after peer close");
         files.finish_completion(file);
-        assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
+        assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(0));
         assert!(
             files
                 .keys(FileScope::Client(key))
                 .is_empty()
         );
-        control_transport::control_lifecycle_dispatch(
-            fixture
-                .borrow()
-                .control(),
-            io.io_context()
-                .io(),
-        );
-        assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(0));
-        S::record_tag(fixture.borrow(), b"control barrier pin released");
+        S::record_tag(fixture.borrow(), b"file pin released");
         let mut cutoff = deferred.turn_cutoff(64);
         assert_eq!(deferred.pop(&mut cutoff), Some(DeferredFree::Client(key)));
         assert_eq!(deferred.pop(&mut cutoff), None);
@@ -586,7 +578,7 @@ mod tests {
                 b"ClientDetached".to_vec(),
                 b"ClientClosed".to_vec(),
                 b"file done after peer close".to_vec(),
-                b"control barrier pin released".to_vec(),
+                b"file pin released".to_vec(),
             ]
         );
     }
@@ -597,12 +589,10 @@ mod tests {
             use std::os::unix::net::UnixStream;
 
             use soma_client::client_flags::ClientFlags;
-            use soma_client::client_messages::ClientIdentify;
             use soma_client::client_view::ClientView;
-            use soma_control::transport::control_transport;
+            use soma_control::control_clients::ControlClients;
             use soma_mux::deferred_free::DeferredFree;
             use soma_runtime::runtime_startup;
-            use soma_runtime::witness::descriptor::Descriptor;
 
             use crate::{client_lifecycle, client_loss, test_fixtures as S};
 
@@ -617,12 +607,6 @@ mod tests {
             let mut io = S::ServerIoFixture::new();
             let (socket, _peer) = UnixStream::pair().unwrap();
             let key = io.connect(&fixture, socket.into());
-            let (stdin, mut stdin_peer) = UnixStream::pair().unwrap();
-            let (stdout, mut stdout_peer) = UnixStream::pair().unwrap();
-            for peer in [&stdin_peer, &stdout_peer] {
-                peer.set_nonblocking(true)
-                    .unwrap();
-            }
             let clients = fixture
                 .borrow()
                 .clients();
@@ -636,21 +620,14 @@ mod tests {
                     };
                 client.apply_flags(flags, ClientFlags::empty());
             });
-            let identify = ClientIdentify::new(clients, key);
-            identify.stdin(Some(Descriptor::owned(stdin.into())));
-            identify.stdout(Some(Descriptor::owned(stdout.into())));
+            let (mut stdin_peer, mut stdout_peer) = super::start_control_streams(fixture.borrow(), key, shared);
             let controls = fixture
                 .borrow()
                 .control();
             let store = controls.store();
-            let transport = soma_control::control_clients::ControlClients::new(controls).context(key);
-            transport.start();
-            transport.ready();
-            control_transport::control_lifecycle_dispatch(
-                controls,
-                io.io_context()
-                    .io(),
-            );
+            ControlClients::new(controls)
+                .context(key)
+                .ready();
             let snapshot = || {
                 clients.with_clients(|clients| {
                     clients
@@ -693,36 +670,12 @@ mod tests {
 
             client_loss::server_client_lost(fixture.borrow(), key);
 
+            // `control_stop()` runs inside the loss: both descriptors close and the owner pin goes with the state.
             assert!(!clients.with_clients(|clients| {
                 clients
                     .client_keys()
                     .contains(&key)
             }));
-            assert_eq!(
-                stdin_peer
-                    .read(&mut [0])
-                    .unwrap_err()
-                    .kind(),
-                ErrorKind::WouldBlock
-            );
-            if !shared {
-                assert_eq!(
-                    stdout_peer
-                        .read(&mut [0])
-                        .unwrap_err()
-                        .kind(),
-                    ErrorKind::WouldBlock
-                );
-            }
-            log.push(("close requested", snapshot()));
-            let deferred = fixture.deferred_frees();
-            assert_eq!(deferred.turn_cutoff(64), 0);
-
-            control_transport::control_lifecycle_dispatch(
-                controls,
-                io.io_context()
-                    .io(),
-            );
             assert_eq!(
                 stdin_peer
                     .read(&mut [0])
@@ -735,11 +688,9 @@ mod tests {
                     .unwrap(),
                 0
             );
-            log.push(("finalized retained", snapshot()));
-            assert_eq!(
-                log,
-                [("before stop", (true, 1)), ("close requested", (true, 1)), ("finalized retained", (false, 0)),]
-            );
+            log.push(("lost", snapshot()));
+            assert_eq!(log, [("before stop", (true, 1)), ("lost", (false, 0))]);
+            let deferred = fixture.deferred_frees();
             let mut cutoff = deferred.turn_cutoff(64);
             assert_eq!(deferred.pop(&mut cutoff), Some(DeferredFree::Client(key)));
             assert_eq!(deferred.pop(&mut cutoff), None);
@@ -751,15 +702,15 @@ mod tests {
             }));
         }
 
-        /// Separate control directions retain state and the owner pin until both endpoints join.
+        /// Separate control directions both close inside the loss, releasing state and the owner pin.
         #[test]
-        fn single_control_keeps_two_endpoints_and_the_owner_pin_until_finalize() {
+        fn single_control_closes_both_streams_and_the_owner_pin_on_loss() {
             assert_control_close_order(false);
         }
 
-        /// Shared control directions close once, while unused stdout closes at admission.
+        /// Shared control directions close once, inside the loss.
         #[test]
-        fn double_control_keeps_one_endpoint_and_the_owner_pin_until_finalize() {
+        fn double_control_closes_its_one_stream_and_the_owner_pin_on_loss() {
             assert_control_close_order(true);
         }
     }

@@ -8,21 +8,18 @@ use soma_log::log_bytes::LogBytes;
 use soma_pane_io::pane_buffer_offset::PaneBufferOffset;
 use soma_platform::osdep_linux::get_timer;
 use soma_resource_probe::recorder::imp;
-use soma_runtime::native_endpoint::native_endpoint::{EndpointCloseError, NativeEndpoint};
 use soma_text::c_string::c_string_bytes;
 
 use super::CONTROL_MAXIMUM_REPLY_BUFFER;
 use super::control_replies::{ControlLine, control_log_precision};
 use super::output_message::OutputMessage;
-use super::transport::control_endpoint::ControlEndpoint;
-use super::transport::control_output::ControlOutput;
-use super::transport::control_transport_state::ControlLifecycle;
+use super::transport::control_stdio::{ControlInput, ControlOutput, ControlStdio};
 const CONTROL_MAXIMUM_AGE: u64 = 300000;
 
-/// Per-client state for control framing, pane output and endpoint flow.
+/// Per-client state for control framing, pane output and stdio flow.
 /// Mirrors `struct control_state`: owns blocks and pane cursors, while pane
 /// queues reference blocks by sequence. Replies cannot overtake older pane
-/// blocks; endpoints and the subscription monitor survive until close completes.
+/// blocks; stdio and the subscription monitor survive until control mode stops.
 #[derive(Default)]
 pub struct ControlState {
     panes: ControlPanes,
@@ -30,14 +27,9 @@ pub struct ControlState {
     pending_panes: VecDeque<PaneId>,
     blocks: ControlBlocks,
     next_block_sequence: u64,
-    // With CLIENT_CONTROLCONTROL both handles are the same endpoint. Encoding
-    // of pending pane output is demand driven: it runs
-    // when output is queued while nothing is in flight, and on write progress.
-    read_endpoint: Option<ControlEndpoint>,
-    output: ControlOutput,
-    encode_requested: bool,
-    transport: ControlTransportState,
-    close_failure_reported: bool,
+    // Encoding of pending pane output is demand driven: it runs when output is
+    // queued while nothing is in flight, and on write progress.
+    stdio: ControlStdio,
     /// The monitor set this client's `refresh-client -B` subscriptions use, taken
     /// when it is torn down so no later teardown destroys it twice.
     subs: Option<MonitorKey>,
@@ -287,63 +279,6 @@ impl ControlReplyBuffer {
     }
 }
 
-/// Lifecycle state advanced only by the control transport's owning turn.
-#[derive(Default)]
-pub(super) struct ControlTransportState {
-    read_ready: bool,
-    read_eof_pending: bool,
-    lifecycle: ControlLifecycle,
-}
-
-impl ControlTransportState {
-    /// Whether the initial command has enabled endpoint reads.
-    pub(crate) fn read_ready(&self) -> bool {
-        self.read_ready
-    }
-
-    /// Records whether the transport may begin reading its endpoint.
-    pub(crate) fn set_read_ready(&mut self, read_ready: bool) {
-        self.read_ready = read_ready;
-    }
-
-    /// Records an EOF request for the next transport dispatch.
-    pub(crate) fn set_read_eof_pending(&mut self, read_eof_pending: bool) {
-        self.read_eof_pending = read_eof_pending;
-    }
-
-    /// Consumes the deferred EOF request, leaving no pending exit.
-    pub(crate) fn take_read_eof_pending(&mut self) -> bool {
-        mem::take(&mut self.read_eof_pending)
-    }
-
-    /// Admission/close stage advanced only on the endpoint owner's turn.
-    pub(super) fn lifecycle(&self) -> ControlLifecycle {
-        self.lifecycle
-    }
-
-    /// Records the admission or close stage committed by the transport owner.
-    pub(crate) fn set_lifecycle(&mut self, lifecycle: ControlLifecycle) {
-        self.lifecycle = lifecycle;
-    }
-
-    /// Records the first close request, distinguishing pending admission from active endpoints.
-    /// Returns false once closing was already requested, so monitor removal and read gating run once.
-    pub(super) fn request_close(&mut self) -> bool {
-        if matches!(
-            self.lifecycle,
-            ControlLifecycle::CloseRequested | ControlLifecycle::Closing | ControlLifecycle::CloseUnopened
-        ) {
-            return false;
-        }
-        self.lifecycle = if self.lifecycle == ControlLifecycle::OpenPending {
-            ControlLifecycle::CloseUnopened
-        } else {
-            ControlLifecycle::CloseRequested
-        };
-        true
-    }
-}
-
 /// One production-order barrier: source bytes still held by a pane, or an
 /// owned reply line. Mirrors the size/line alternatives of `struct control_block`.
 #[derive(Debug)]
@@ -513,13 +448,13 @@ impl ControlState {
         Some(AgedOutput::Exiting)
     }
 
-    /// Borrows the owning turn's admission, read-ready and deferred EOF state.
-    pub(super) fn transport(&self) -> &ControlTransportState {
-        &self.transport
+    /// Borrows the client's stdio and its read and encode state.
+    pub(super) fn stdio(&self) -> &ControlStdio {
+        &self.stdio
     }
-    /// Mutably borrows lifecycle flags; the transport alone advances admission and close stages.
-    pub(super) fn transport_mut(&mut self) -> &mut ControlTransportState {
-        &mut self.transport
+    /// Mutably borrows the client's stdio; only the transport opens, starts and closes it.
+    pub(super) fn stdio_mut(&mut self) -> &mut ControlStdio {
+        &mut self.stdio
     }
     /// Borrows guard depth, deferred notifications and the queued-reply budget for this client.
     pub(super) fn replies(&self) -> &ControlReplyBuffer {
@@ -540,20 +475,10 @@ impl ControlState {
                 } => None,
             })
     }
-    /// Borrowed read owner, absent for an unidentified direction; `-CC` shares it with output.
-    pub(super) fn read_endpoint(&self) -> Option<&ControlEndpoint> {
-        self.read_endpoint
-            .as_ref()
-    }
-    /// Borrowed output sink, which may be pollable, immediate, or unavailable.
-    pub(super) fn output(&self) -> &ControlOutput {
-        &self.output
-    }
-
-    /// Takes endpoint ownership during startup, assigning read before output as in `control_start()`.
-    pub(super) fn install_endpoints(&mut self, read: Option<ControlEndpoint>, output: ControlOutput) {
-        self.read_endpoint = read;
-        self.output = output;
+    /// Takes stdio ownership during startup, assigning input before output as in `control_start()`.
+    pub(super) fn install_stdio(&mut self, input: ControlInput, output: ControlOutput) {
+        self.stdio
+            .install(input, output);
     }
 
     /// Non-owning identity of the subscription monitor whose teardown belongs to this state.
@@ -570,23 +495,10 @@ impl ControlState {
             .take()
     }
 
-    /// Requests writable endpoint service, or records deferred encoding when
-    /// no pollable output endpoint exists. It does not encode data inline.
+    /// Requests encoding at the output's low watermark; it does not encode data inline.
     pub(super) fn request_encode(&mut self) {
-        match self
-            .output
-            .endpoint()
-        {
-            Some(endpoint) => endpoint
-                .borrow_mut()
-                .request_writable(),
-            None => self.encode_requested = true,
-        }
-    }
-
-    /// Consumes the deferred encoding request for an output sink without a pollable endpoint.
-    pub(super) fn take_encode_request(&mut self) -> bool {
-        mem::take(&mut self.encode_requested)
+        self.stdio
+            .request_encode();
     }
     /// Whether production-order barriers still retain pane source bytes or owned replies.
     pub(super) fn has_blocks(&self) -> bool {
@@ -693,16 +605,6 @@ impl ControlState {
             .expect("completed block is first for its pane");
         self.remove_block(sequence);
         true
-    }
-
-    /// Visits each owned endpoint once; the callback may touch only that endpoint.
-    pub fn visit_endpoints(&self, mut visit: impl FnMut(&mut NativeEndpoint) -> bool) -> bool {
-        for endpoint in self.endpoints() {
-            if visit(&mut endpoint.borrow_mut()) {
-                return true;
-            }
-        }
-        false
     }
 
     /// Owns a new barrier at the tail, assigning its sequence and creation
@@ -876,7 +778,7 @@ impl ControlState {
             .clear();
     }
 
-    /// Discards queued pane output and stops further endpoint reads.
+    /// Discards queued pane output and stops further input reads.
     pub fn discard(&mut self) {
         // The panes stay registered; only the output they have queued goes.
         let pane_ids: Vec<PaneId> = self
@@ -888,10 +790,8 @@ impl ControlState {
         for pane in pane_ids {
             self.discard_pane_output(pane);
         }
-        if let Some(read) = &self.read_endpoint {
-            read.borrow_mut()
-                .set_read_enabled(false);
-        }
+        self.stdio
+            .stop_reading();
     }
 
     /// Discards pane output and every queued reply block.
@@ -903,7 +803,7 @@ impl ControlState {
             .clear_queued();
     }
 
-    /// Reports whether every control block and endpoint write has drained.
+    /// Reports whether every control block and queued output write has drained.
     pub fn all_done(&self) -> bool {
         if !self
             .blocks
@@ -914,47 +814,17 @@ impl ControlState {
         self.write_queue_bytes() == 0
     }
 
-    /// Counts encoded bytes still buffered by the pollable endpoint, not
-    /// source bytes in pane blocks. Immediate output has no endpoint queue.
+    /// Counts encoded bytes still queued on the output stream, not source
+    /// bytes in pane blocks. Immediate output has no queue.
     pub(super) fn write_queue_bytes(&self) -> usize {
-        match self
-            .output
-            .endpoint()
-        {
-            Some(endpoint) => endpoint
-                .borrow()
-                .pending_write_bytes(),
-            None => 0,
-        }
+        self.stdio
+            .pending_write()
     }
 
-    /// Sends borrowed protocol bytes unchanged to the owned sink; immediate failures are reported on dispatch.
+    /// Sends borrowed protocol bytes unchanged to the output; immediate failures are reported on dispatch.
     pub(super) fn queue_bytes(&mut self, bytes: &[u8]) {
-        self.output
-            .queue_bytes(bytes);
-    }
-
-    /// Visits read then write ownership, omitting a duplicate write handle
-    /// when `-CC` shares the same endpoint between both directions.
-    pub(super) fn endpoints(&self) -> impl Iterator<Item = &ControlEndpoint> {
-        let read = self
-            .read_endpoint
-            .as_ref();
-        let write = self
-            .output
-            .endpoint()
-            .filter(|write| !read.is_some_and(|read| read.shares_owner(write)));
-        read.into_iter()
-            .chain(write)
-    }
-
-    /// Reports the first close failure to stderr once per control state;
-    /// later close attempts do not duplicate the diagnostic.
-    pub(super) fn report_close_failure(&mut self, error: &EndpointCloseError) {
-        if !self.close_failure_reported {
-            eprintln!("control endpoint close failed: {error:?}");
-            self.close_failure_reported = true;
-        }
+        self.stdio
+            .write(bytes);
     }
 }
 
