@@ -2211,8 +2211,6 @@ pub enum ProcessError {
     PipePaneCompletionUnavailable,
     /// The target pane must still exist when its deferred pipe request is committed.
     PipePaneTargetGone,
-    /// The old pipe endpoint must close before its replacement can be installed.
-    PipePaneEndpointClose,
     /// The pane pipe's parent-child socket pair could not be created.
     PipePaneSocketPair {
         /// Pane-pipe socket-pair creation error printed after `socketpair error: `.
@@ -2257,7 +2255,6 @@ impl Message for ProcessError {
                 out.bytes(b"pipe-pane failed: command completion unavailable")
             }
             Self::PipePaneTargetGone => out.bytes(b"pipe-pane failed: target no longer exists"),
-            Self::PipePaneEndpointClose => out.bytes(b"pipe-pane failed: endpoint close failed"),
         }
     }
 }
@@ -3806,7 +3803,6 @@ mod tests {
                 ),
                 (ProcessError::PipePaneCompletionUnavailable, b"pipe-pane failed: command completion unavailable"),
                 (ProcessError::PipePaneTargetGone, b"pipe-pane failed: target no longer exists"),
-                (ProcessError::PipePaneEndpointClose, b"pipe-pane failed: endpoint close failed"),
                 (
                     ProcessError::PipePaneSocketPair {
                         source: io::Error::from_raw_os_error(24),
