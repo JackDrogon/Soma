@@ -14,15 +14,15 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  ****************************************************************************/
 
-use std::io;
 use std::rc::Weak;
+use std::time::Duration;
+use std::{io, thread};
 
 use rustix::termios::Termios;
 use soma_resource::kind::Tty;
 use soma_resource::port::Port;
 use soma_resource::stream::BlockingMode;
 use soma_terminfo::tparm::{Param, Variables, expand};
-use tokio::time::{Duration, sleep};
 
 use crate::tty_state::TtyState;
 
@@ -122,16 +122,14 @@ impl TtyRestore {
             });
 
         if let Some(expanded) = expanded {
-            self.write_raw(&expanded)
-                .await;
+            self.write_raw(&expanded);
         }
 
         for control in self
             .plan
             .controls()
         {
-            self.write_raw(control)
-                .await;
+            self.write_raw(control);
         }
 
         let _ = self
@@ -141,7 +139,7 @@ impl TtyRestore {
 
     /// Writes a restore sequence with at most five partial-write attempts and 100 us waits on WouldBlock.
     /// Port of `tty_raw()`; zero progress, other errors, a stream gone or attempt exhaustion abandon the tail.
-    async fn write_raw(&self, mut bytes: &[u8]) {
+    fn write_raw(&self, mut bytes: &[u8]) {
         for _ in 0..TTY_RAW_ATTEMPTS {
             if bytes.is_empty() {
                 break;
@@ -157,7 +155,10 @@ impl TtyRestore {
             match written {
                 Ok(0) => break,
                 Ok(written) => bytes = &bytes[written..],
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => sleep(TTY_RAW_RETRY_DELAY).await,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    // Like C tty_raw's usleep(100), restore retries block for at most 0.5 ms per sequence.
+                    thread::sleep(TTY_RAW_RETRY_DELAY);
+                }
                 Err(_) => break,
             }
         }
@@ -182,8 +183,8 @@ mod tests {
     use soma_resource::stream::Stream;
     use soma_runtime::stream::tty_stream::TtyStream;
     use soma_runtime::terminal;
+    use soma_test_harness::local_runtime::{self, timeout};
     use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-    use tokio::time::timeout;
 
     use super::*;
     use crate::test_fixtures::TtyFixture;
@@ -340,7 +341,7 @@ mod tests {
     }
 
     mod restore_variables {
-        use tokio::task;
+        use soma_test_harness::local_runtime as task;
 
         use super::*;
         use crate::term::{TermCaps, TtyCode};
@@ -387,174 +388,192 @@ mod tests {
         }
 
         /// Given a pending restore, when another tty updates a variable, then CSR sees it and shares its writes.
-        #[tokio::test(flavor = "current_thread")]
-        async fn restore_shares_live_role_variables() {
-            // Given
-            let fixture = TtyFixture::new();
-            let (restore, master, _stream) = variable_restore(&fixture);
-            let mut term = TermCaps::new(b"live", None);
-            term.apply(b"setaf=%p1%PA:setab=%p1%Pa%gA%d", true);
+        #[test]
+        fn restore_shares_live_role_variables() {
+            local_runtime::run_local(|| async {
+                // Given
+                let fixture = TtyFixture::new();
+                let (restore, master, _stream) = variable_restore(&fixture);
+                let mut term = TermCaps::new(b"live", None);
+                term.apply(b"setaf=%p1%PA:setab=%p1%Pa%gA%d", true);
 
-            // When
-            assert!(
-                term.string_i(
-                    fixture
-                        .state()
-                        .tparm_variables(),
-                    TtyCode::TTYC_SETAF,
-                    91
-                )
-                .is_empty()
-            );
-            assert_restored_bytes(restore, &master, b"91,0,-1").await;
+                // When
+                assert!(
+                    term.string_i(
+                        fixture
+                            .state()
+                            .tparm_variables(),
+                        TtyCode::TTYC_SETAF,
+                        91
+                    )
+                    .is_empty()
+                );
+                assert_restored_bytes(restore, &master, b"91,0,-1").await;
 
-            // Then
-            assert_eq!(
-                term.string_i(
-                    fixture
-                        .state()
-                        .tparm_variables(),
-                    TtyCode::TTYC_SETAB,
-                    0
-                ),
-                b"123",
-                "CSR did not commit its uppercase write"
-            );
+                // Then
+                assert_eq!(
+                    term.string_i(
+                        fixture
+                            .state()
+                            .tparm_variables(),
+                        TtyCode::TTYC_SETAB,
+                        0
+                    ),
+                    b"123",
+                    "CSR did not commit its uppercase write"
+                );
+            })
+            .unwrap();
         }
 
         /// Given a restore created before shutdown, when the role disappears, then CSR retains its saved variables.
-        #[tokio::test(flavor = "current_thread")]
-        async fn restore_keeps_variables_after_role_shutdown() {
-            // Given
-            let fixture = TtyFixture::new();
-            let mut term = TermCaps::new(b"shutdown", None);
-            term.apply(b"setaf=%p1%PA", true);
-            assert!(
-                term.string_i(
-                    fixture
-                        .state()
-                        .tparm_variables(),
-                    TtyCode::TTYC_SETAF,
-                    41
-                )
-                .is_empty()
-            );
-            let (restore, master, _stream) = variable_restore(&fixture);
+        #[test]
+        fn restore_keeps_variables_after_role_shutdown() {
+            local_runtime::run_local(|| async {
+                // Given
+                let fixture = TtyFixture::new();
+                let mut term = TermCaps::new(b"shutdown", None);
+                term.apply(b"setaf=%p1%PA", true);
+                assert!(
+                    term.string_i(
+                        fixture
+                            .state()
+                            .tparm_variables(),
+                        TtyCode::TTYC_SETAF,
+                        41
+                    )
+                    .is_empty()
+                );
+                let (restore, master, _stream) = variable_restore(&fixture);
 
-            // When
-            drop(fixture);
+                // When
+                drop(fixture);
 
-            // Then
-            assert_restored_bytes(restore, &master, b"41,0,-1").await;
+                // Then
+                assert_restored_bytes(restore, &master, b"41,0,-1").await;
+            })
+            .unwrap();
         }
     }
 
     /// Given a restore plan, when applied to a PTY, then CSR precedes byte-exact controls and blocking is restored.
-    #[tokio::test(flavor = "current_thread")]
-    async fn successful_restore_keeps_control_order_bytes_and_saved_termios() {
-        // Given
-        let fixture = TtyFixture::new();
-        let (mut restore, master, descriptor, _stream) = restore_fixture(&fixture);
-        let saved_termios = restore
-            .plan
-            .saved_termios
-            .clone();
-        restore
-            .plan
-            .csr_format = Some(b"csr(%p1%d,%p2%d)".to_vec());
-        restore
-            .plan
-            .controls = vec![b"first\0".to_vec(), b"second\xff".to_vec()];
+    #[test]
+    fn successful_restore_keeps_control_order_bytes_and_saved_termios() {
+        local_runtime::run_local(|| async {
+            // Given
+            let fixture = TtyFixture::new();
+            let (mut restore, master, descriptor, _stream) = restore_fixture(&fixture);
+            let saved_termios = restore
+                .plan
+                .saved_termios
+                .clone();
+            restore
+                .plan
+                .csr_format = Some(b"csr(%p1%d,%p2%d)".to_vec());
+            restore
+                .plan
+                .controls = vec![b"first\0".to_vec(), b"second\xff".to_vec()];
 
-        // When
-        restore
-            .run()
-            .await;
+            // When
+            restore
+                .run()
+                .await;
 
-        // Then
-        // Each control is its own write to the slave, and the PTY may hand them to the
-        // nonblocking master in pieces; collect until the expected bytes or a deadline.
-        let expected = b"csr(0,-1)first\0second\xff";
-        let mut output = Vec::new();
-        let deadline = time::Instant::now() + Duration::from_secs(2);
+            // Then
+            // Each control is its own write to the slave, and the PTY may hand them to the
+            // nonblocking master in pieces; collect until the expected bytes or a deadline.
+            let expected = b"csr(0,-1)first\0second\xff";
+            let mut output = Vec::new();
+            let deadline = time::Instant::now() + Duration::from_secs(2);
 
-        while output.len() < expected.len() && time::Instant::now() < deadline {
-            let mut bytes = [0; 64];
-            match read(master.as_fd(), &mut bytes) {
-                Ok(length) => output.extend_from_slice(&bytes[..length]),
-                Err(Errno::AGAIN) => thread::sleep(Duration::from_millis(1)),
-                Err(error) => panic!("restore output: {error}"),
+            while output.len() < expected.len() && time::Instant::now() < deadline {
+                let mut bytes = [0; 64];
+                match read(master.as_fd(), &mut bytes) {
+                    Ok(length) => output.extend_from_slice(&bytes[..length]),
+                    Err(Errno::AGAIN) => thread::sleep(Duration::from_millis(1)),
+                    Err(error) => panic!("restore output: {error}"),
+                }
             }
-        }
 
-        assert_eq!(output, expected);
-        assert_eq!(format!("{:?}", tcgetattr(&descriptor).unwrap()), format!("{saved_termios:?}"));
-        assert!(
-            !fcntl_getfl(&descriptor)
-                .unwrap()
-                .contains(OFlags::NONBLOCK)
-        );
+            assert_eq!(output, expected);
+            assert_eq!(format!("{:?}", tcgetattr(&descriptor).unwrap()), format!("{saved_termios:?}"));
+            assert!(
+                !fcntl_getfl(&descriptor)
+                    .unwrap()
+                    .contains(OFlags::NONBLOCK)
+            );
+        })
+        .unwrap();
     }
 
     /// Given saved settings and a changed live terminal, when restored, then modes and control codes revert exactly.
-    #[tokio::test(flavor = "current_thread")]
-    async fn saved_settings_replace_changed_modes_and_control_codes() {
-        // Given
-        let fixture = TtyFixture::new();
-        let (restore, _master, descriptor, _stream) = restore_fixture(&fixture);
-        let saved = restore
-            .plan
-            .saved_termios
-            .clone();
-        let mut changed = saved.clone();
-        changed
-            .local_modes
-            .toggle(LocalModes::ECHO);
-        changed.special_codes[SpecialCodeIndex::VERASE] = 0x08;
+    #[test]
+    fn saved_settings_replace_changed_modes_and_control_codes() {
+        local_runtime::run_local(|| async {
+            // Given
+            let fixture = TtyFixture::new();
+            let (restore, _master, descriptor, _stream) = restore_fixture(&fixture);
+            let saved = restore
+                .plan
+                .saved_termios
+                .clone();
+            let mut changed = saved.clone();
+            changed
+                .local_modes
+                .toggle(LocalModes::ECHO);
+            changed.special_codes[SpecialCodeIndex::VERASE] = 0x08;
 
-        restore
-            .port
-            .apply_termios(&changed)
-            .unwrap()
-            .unwrap();
-        let altered = tcgetattr(&descriptor).unwrap();
-        assert_ne!(format!("{altered:?}"), format!("{saved:?}"), "fixture did not change terminal settings");
+            restore
+                .port
+                .apply_termios(&changed)
+                .unwrap()
+                .unwrap();
+            let altered = tcgetattr(&descriptor).unwrap();
+            assert_ne!(format!("{altered:?}"), format!("{saved:?}"), "fixture did not change terminal settings");
 
-        // When
-        restore
-            .run()
-            .await;
+            // When
+            restore
+                .run()
+                .await;
 
-        // Then
-        let restored = tcgetattr(&descriptor).unwrap();
-        assert_eq!(format!("{restored:?}"), format!("{saved:?}"), "saved termios was not restored");
+            // Then
+            let restored = tcgetattr(&descriptor).unwrap();
+            assert_eq!(format!("{restored:?}"), format!("{saved:?}"), "saved termios was not restored");
+        })
+        .unwrap();
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn winsize_failure_returns_before_termios_controls_and_blocking() {
-        let fixture = TtyFixture::new();
-        let (restore, _stream, effects) = FailingRestoreStream::open(&fixture, RestoreFailure::Size);
+    #[test]
+    fn winsize_failure_returns_before_termios_controls_and_blocking() {
+        local_runtime::run_local(|| async {
+            let fixture = TtyFixture::new();
+            let (restore, _stream, effects) = FailingRestoreStream::open(&fixture, RestoreFailure::Size);
 
-        restore
-            .run()
-            .await;
+            restore
+                .run()
+                .await;
 
-        let effects = effects.borrow();
-        assert_eq!(effects.termios_attempts, 0, "winsize failure must skip tcsetattr");
-        assert_early_return_left_output_and_blocking_untouched(&effects);
+            let effects = effects.borrow();
+            assert_eq!(effects.termios_attempts, 0, "winsize failure must skip tcsetattr");
+            assert_early_return_left_output_and_blocking_untouched(&effects);
+        })
+        .unwrap();
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn tcsetattr_failure_returns_before_controls_and_blocking() {
-        let fixture = TtyFixture::new();
-        let (restore, _stream, effects) = FailingRestoreStream::open(&fixture, RestoreFailure::Termios);
+    #[test]
+    fn tcsetattr_failure_returns_before_controls_and_blocking() {
+        local_runtime::run_local(|| async {
+            let fixture = TtyFixture::new();
+            let (restore, _stream, effects) = FailingRestoreStream::open(&fixture, RestoreFailure::Termios);
 
-        restore
-            .run()
-            .await;
+            restore
+                .run()
+                .await;
 
-        let effects = effects.borrow();
-        assert_eq!(effects.termios_attempts, 1);
-        assert_early_return_left_output_and_blocking_untouched(&effects);
+            let effects = effects.borrow();
+            assert_eq!(effects.termios_attempts, 1);
+            assert_early_return_left_output_and_blocking_untouched(&effects);
+        })
+        .unwrap();
     }
 }
