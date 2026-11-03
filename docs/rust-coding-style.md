@@ -90,6 +90,101 @@
 
 **Soma 加严**：链式调用最多三段（`a.b().c().d()`），更长的拆成有名字的局部变量。
 
+### 2.1 函数体分段（Soma 加严）
+
+rustfmt 不会在函数体里加空行，分段要自己写。总原则：**空行表示「换了一件事」**。只读每段的第一行，就应该能把函数读成
+一串步骤。
+
+**怎么切段**
+
+1. 一段是一个说得出名字的意图：能用一句话概括的几行（「展开路径」「找输出 pane」）是一段。说不出名字，说明切错了位置，
+   或者这一段混了两件事。
+2. 分段是递归的：函数体、循环体、闭包体、match 臂、if/else 分支、`{}` 作用域块，各自是一层，都按同一套规则分段。嵌套块的
+   缩进和大括号已经把它和外层隔开，块内部要不要分段只看它自己的内容。
+3. 同一层的同一件事不空行：一个意图内部的几行紧挨着，在中间空行会让读者以为换了步骤。变量的声明和第一次使用放在同一段，
+   不提前声明、隔几段才用。
+4. 守卫和它检查的东西是一段（取值后紧跟的 `let … else { return }`、`if … { return; }`）。守卫之后空一行，再开始正事。
+
+**哪些边界要空行**
+
+5. 读状态、计算、提交效果之间空行：修改状态或对外产生效果的几行（insert、report、send、设置退出码）前面空一行，让
+   「这里改变了外部」显眼。
+6. async 里每个 `.await` 都是边界：等待前后状态可能已经变了，同步步骤和等待之间空一行。
+7. 控制块前后空行：`for`、`if`、`match`、作用域块整体是外层的一段。例外：紧接着的那一行就是在使用这个块的结果。
+8. 返回值前面如果是另一段工作，空一行；返回值只是上一行的直接结果（`let x = f(); Ok(x)`）时不空。
+9. 注释前空一行，注释紧贴它说明的代码。`// Step N:` 路标、空行和注释标记的是同一个段落边界。
+
+**嵌套块太长、条件太复杂时**
+
+空行只能把长块切开，不能让它变短，长块和难懂的条件要换别的手段：
+
+10. 提出去的代码放在哪里，看它有几个调用方：只有一个调用方的，留在那个函数里，免得读者在文件作用域里多记一个名字。
+    - 用 `let` 定义有名字的闭包，写在使用它的那一行的紧前面，上面一行注释说明 why；读者顺着往下读，不用跳。
+      不写函数体内的 `fn`：放在后面要跳过去找，放在前面又挡住主流程。
+    - 只在定义处调用一次的，不写成闭包（clippy `redundant_closure_call` 也不允许），写成赋给好名字变量的块表达式：
+      `request.flags = { … };`。
+    - 有名字的闭包尽量用参数传值，不隐式捕获外层变量：依赖要在签名里看得见，也避免捕获的借用挡住外层。
+    - 闭包超过二三十行就不再留在函数里，长闭包反而割裂函数的阅读，按下一条提成方法。
+    - 函数开头可以放只在本函数用的小类型（如 `struct EnteredDepth`），让元组有名字。
+    - 下面几种提成类型的方法或关联函数：有多个调用方；超过二三十行；是这个类型的领域操作（被别的函数调用的步骤，
+      例如 `start_read`、`load`、`complete`）；或者需要单独写单元测试（内部 `fn` 测试够不到，边界多的纯计算要能直接测）。
+    - API 要求传闭包的地方（`cx.step`、`with_clients_mut`、builder），闭包只做适配：一次调用加上借用必需的最小动作。
+      这类闭包要 move 所有权，捕获不可避免。
+10a. 复杂条件和含义不明的值先起名：组合条件赋给谓词名的局部变量（`is_verbose_requested`），一组相关判断提成有名字的
+     函数（`parse_flags`），`(usize, bool)` 这种元组改成具名的小结构。名字表达不了的，再写注释。注释只写 why：与上游 C
+     的对应、反直觉的地方、为什么这一段必须在这里。长段落开头用一行注释说明这一段在做什么；字段写清用途和生命周期。
+11. RAII 作用域块：
+    - 块的意义是划定析构点，所以开头写一行注释，说明这里释放了什么、为什么必须在后面的步骤之前释放。
+    - 块很长，往往说明资源持有得太久，先缩小作用域，而不是靠空行撑着。
+12. 循环体超过两段，就把循环体提出去；match 某个臂超过几行，就把这个臂提出去，让 match 读起来像一张分派表。提到哪里按
+    第 10 条。
+13. 嵌套达到两层以上（例如闭包套 async 再套闭包），先用守卫提前返回把它压平，或者按第 10 条提出去，再考虑空行。
+
+**克制**
+
+14. 两三行、只做一件事的函数或块不拆；连续空行最多一行。
+15. 同一个文件里，同类结构用同一种分法（例如每个 `prepare` 都是「准入 → 选项 → 构造 → 返回」）。
+
+**自检**：从外到内，每一层都把每段换成一句话。每一层都应该读得像一张步骤清单，并且对应上游 C 的动作。哪一层换不出来，
+那里就该再拆。
+
+```rust
+// 三段：守卫、提交退出码、排队收尾。只在这里用的一步写成紧挨着使用处的有名字闭包，参数显式传入（第 10 条）。
+fn complete(self, command: CommandBorrow<'_>) {
+    if !command.clients().config().is_finished() {
+        return;
+    }
+
+    // A command-line `tmux source-file` reports failure through its exit code; an attached client keeps running.
+    let mark_unattached_failed = |clients: &mut ClientRegistry, key: ClientKey| { /* … */ };
+    if self.has_failed && let Some(key) = self.pins.client() {
+        command.clients().with_clients_mut(|clients| mark_unattached_failed(clients, key));
+    }
+
+    let after = self.after;
+    let tasks = command.command_state().tasks();
+    tasks.insert_after(command, after, b"cmd_source_file_complete_cb", move |task, item| { /* … */ });
+}
+
+// 只调用一次的一段：块表达式赋给有名字的变量。
+request.flags = {
+    let arguments = command.args();
+    // …
+    flags
+};
+
+// 循环体三段：发起读、等待、处理结果。这两步被 async 主流程调用，是请求的领域操作，所以是方法（第 6、10 条）。
+for path in paths {
+    let (reading, wait) = cx.step(move |ctx| request.start_read(ctx.command_borrow(), &path)).await;
+
+    let done = wait.await;
+
+    request = cx.step(move |ctx| reading.load(ctx.command_borrow(), done)).await;
+}
+```
+
+完整的参照：`crates/soma-handlers/src/flow/source_file.rs`、`crates/soma-handlers/src/buffer/load.rs`。
+
 ## 3. 所有权与借用
 
 - **避免 `Rc` 和 `Arc`**：优先唯一所有权和借用；只有在所有权与借用结构写起来、理解起来、维护起来都过于复杂时才用，
