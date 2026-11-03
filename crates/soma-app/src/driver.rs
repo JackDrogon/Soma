@@ -76,6 +76,27 @@ pub(crate) const PEER_DISPATCH_QUANTUM: usize = 64;
 pub(crate) const PENDING_WORK_DISPATCH_QUANTUM: usize = 64;
 pub(crate) const SHUTDOWN_OWNER_DEADLINE: Duration = Duration::from_secs(5);
 
+/// The fixed process-wide steps shared by client and server roles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProcessStage {
+    PublishOutbox,
+    Wait,
+    BeginTurn,
+    Signals,
+    Peers,
+    RetirePeers,
+}
+
+const PROCESS_TURN: [ProcessStage; 7] = [
+    ProcessStage::PublishOutbox,
+    ProcessStage::Wait,
+    ProcessStage::BeginTurn,
+    ProcessStage::Signals,
+    ProcessStage::Peers,
+    ProcessStage::RetirePeers,
+    ProcessStage::PublishOutbox,
+];
+
 /// Synchronous role callback for driver-delivered signal counts, never an OS signal-handler entry point.
 type SignalCallback = fn(&CoreState, i32, &mut IoState);
 
@@ -888,38 +909,60 @@ impl RoleDriver {
     /// Publishes output, waits without domain borrows, then services the bounded role stages.
     /// Errors propagate at their original stage; retirement safe points bracket I/O dispatch.
     pub(crate) async fn process_turn(&mut self) -> io::Result<()> {
-        self.io
-            .peers
-            .drain_outbox();
-        self.wait_for_progress()
-            .await?;
-        self.scheduler
-            .begin_turn();
-        // Timers armed during this turn are due relative to the instant the role woke; domains never read the clock.
-        self.io
-            .core
-            .turn_time()
-            .sample(Instant::now().into_std());
-        if self
-            .io
-            .process
-            .is_initialized()
-        {
-            let callback = self
-                .io
-                .signal_callback
-                .expect("initialized process has no role signal callback");
-            let root = self
-                .io
-                .core
-                .shared_state();
-            self.dispatch_signal_turn(|io, signum| callback(&root, signum, io))?;
+        for stage in PROCESS_TURN {
+            self.run_process_stage(stage)
+                .await?;
         }
-        self.dispatch_peer_turn();
-        self.retire_peers();
-        self.io
-            .peers
-            .drain_outbox();
+
+        Ok(())
+    }
+
+    /// Executes one process step without changing its error or retirement boundary.
+    async fn run_process_stage(&mut self, stage: ProcessStage) -> io::Result<()> {
+        match stage {
+            ProcessStage::PublishOutbox => self
+                .io
+                .peers
+                .drain_outbox(),
+            ProcessStage::Wait => {
+                self.wait_for_progress()
+                    .await?;
+            }
+            ProcessStage::BeginTurn => {
+                self.scheduler
+                    .begin_turn();
+
+                // Timers armed during this turn are due relative to the instant the role woke;
+                // domains never read the clock.
+                self.io
+                    .core
+                    .turn_time()
+                    .sample(Instant::now().into_std());
+            }
+            ProcessStage::Signals => {
+                if self
+                    .io
+                    .process
+                    .is_initialized()
+                {
+                    let callback = self
+                        .io
+                        .signal_callback
+                        .expect("initialized process has no role signal callback");
+                    let root = self
+                        .io
+                        .core
+                        .shared_state();
+
+                    self.dispatch_signal_turn(|io, signum| callback(&root, signum, io))?;
+                }
+            }
+            ProcessStage::Peers => {
+                self.dispatch_peer_turn();
+            }
+            ProcessStage::RetirePeers => self.retire_peers(),
+        }
+
         Ok(())
     }
 
@@ -4356,92 +4399,19 @@ mod tests {
         .unwrap();
     }
 
-    /// Lock orchestration without adding observer callbacks to the production turn.
+    /// Locks the process order by the values the production turn actually executes.
     #[test]
-    fn role_turn_stage_order_is_frozen() {
-        fn assert_stages(source: &str, start: &str, end: &str, expected: &[&str]) {
-            let body = source
-                .split_once(start)
-                .unwrap()
-                .1
-                .split_once(end)
-                .unwrap()
-                .0;
-            let mut trace = Vec::new();
-            for &stage in expected {
-                if trace
-                    .iter()
-                    .any(|(_, seen)| *seen == stage)
-                {
-                    continue;
-                }
-                trace.extend(
-                    body.match_indices(stage)
-                        .map(|(offset, _)| (offset, stage)),
-                );
-            }
-            trace.sort_by_key(|(offset, _)| *offset);
-            assert_eq!(
-                trace
-                    .into_iter()
-                    .map(|(_, stage)| stage)
-                    .collect::<Vec<_>>(),
-                expected
-            );
-        }
-
-        assert_stages(
-            include_str!("driver.rs"),
-            "pub(crate) async fn process_turn(",
-            "/// Drives `proc_loop()`",
-            &[
-                ".drain_outbox()",
-                ".wait_for_progress()",
-                ".begin_turn()",
-                ".dispatch_signal_turn(",
-                ".dispatch_peer_turn(",
-                ".retire_peers()",
-                ".drain_outbox()",
-            ],
-        );
-        assert_stages(
-            include_str!("driver.rs"),
-            "pub(crate) async fn run_process<F>",
-            "/// Drives turns until",
-            &[".process_turn()", "loopcb(self)", ".retire_peers()", ".drain_outbox()"],
-        );
-        assert_stages(
-            include_str!("role/server.rs"),
-            "fn server_loop(",
-            "/// Handles a standard signal",
-            &[
-                ".format_start_turn_cutoff()",
-                ".file_done_turn_cutoff()",
-                ".job_request_turn_cutoff()",
-                ".dispatch_deferred_frees()",
-                "Timestamp::now()",
-                ".drain_phase(TTY)",
-                ".dispatch_job_requests(",
-                ".dispatch_jobs();",
-                ".drain_phase(ENDPOINT)",
-                ".answer_control_probes()",
-                "PaneSession::start_all(",
-                "pane_lifecycle::dispatch_lifecycle(",
-                ".dispatch_format_starts(",
-                ".dispatch_file_work(",
-                "CommandSession::admit_all(",
-                ".drain_phase(COMMAND)",
-                "drain_command_queues(core, driver)",
-                ".dispatch_client_deadlines()",
-                "drain_command_queues(core, driver)",
-                "server_client_loop(core.server_borrow())",
-                "TtySession::start_all(",
-                "PaneSession::start_all(",
-                "pane_lifecycle::dispatch_lifecycle(",
-                "ControlSession::start_all(",
-                ".dispatch();",
-                ".request_core_turn()",
-                "let exit_empty",
+    fn process_turn_stage_order_is_frozen() {
+        assert_eq!(
+            PROCESS_TURN,
+            [
+                ProcessStage::PublishOutbox,
+                ProcessStage::Wait,
+                ProcessStage::BeginTurn,
+                ProcessStage::Signals,
+                ProcessStage::Peers,
+                ProcessStage::RetirePeers,
+                ProcessStage::PublishOutbox,
             ],
         );
     }

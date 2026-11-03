@@ -984,6 +984,9 @@ flowchart TB
 
 依据：`soma-app/src/driver.rs:1616-1649`（信号 → peer → IO 与 task join）与 `soma-app/src/role/server.rs:587-634`。
 
+回合是两张常量表，逐项执行：每个角色共用的进程回合（对应上游 `event_loop`），和 server 回合（对应 `server_loop()`，次序即图 5-3）。
+跨阶段的事实（回合开始时冻结的计数、能否退出）放在一个回合对象上，不在阶段之间用局部变量传。
+
 **家阶段规则**（图 5-5、图 5-6）：
 
 - 每个任务 spawn 时就定了家阶段：读写循环与它的流同阶段；pane 和 pipe 会话在 endpoint 阶段；peer 会话在 peer 阶段；会等待的命令在命令队列阶段。

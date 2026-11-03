@@ -13,7 +13,6 @@ use soma_child::exec_signal_state::proc_clear_signals;
 use soma_child::wait_status::{WaitStatus, reap_child};
 use soma_client::client_flags::ClientFlags;
 use soma_client::lifecycle::create_client_from_fd;
-use soma_command::queue::queues::cmdq_next;
 use soma_config::options::option_owner::OptionOwner;
 use soma_config::widths::update_widths;
 use soma_control::control_clients::ControlClients;
@@ -22,10 +21,8 @@ use soma_error::error;
 use soma_error::error::{Error, Message, ServerError};
 use soma_events::events::Events;
 use soma_handlers::key::bind::key_bindings_init;
-use soma_handlers::pane_lifecycle;
 use soma_id::model_key::ClientKey;
 use soma_interaction::spawn;
-use soma_job::job_registry::job_still_running;
 use soma_log::logger::log_get_level;
 use soma_mux::window::pane_stream_facts::PaneStreamFacts;
 use soma_platform::stdio::write_stderr;
@@ -35,12 +32,11 @@ use soma_runtime::bootstrap_signals::BootstrapSignals;
 #[cfg(feature = "usdt-probes")]
 use soma_runtime::trace;
 use soma_server::acl::server_acl::ServerAcl;
-use soma_server::client_loop::server_client_loop;
 use soma_server::server_actions::ServerActions;
 use soma_server::server_borrow::ServerBorrow;
 use soma_server::server_children::ServerChildren;
 use soma_server::server_socket::ServerSocket;
-use soma_server::{client_lifecycle, pane_editor, pane_wait, server_io, wait_release};
+use soma_server::{client_lifecycle, pane_editor, pane_wait, server_io};
 use soma_tmux_ipc::message_type;
 use soma_tmux_transport::listener::{SocketAccess, create_listener};
 use soma_tmux_transport::listener_session::ListenerSession;
@@ -49,18 +45,15 @@ use soma_ui::prompt::history_view::PromptHistoryView;
 use tokio::net::UnixListener;
 use tokio::{task, time};
 
-use crate::command_session::CommandSession;
-use crate::control_session::ControlSession;
 use crate::core::CoreState;
 use crate::core_owner::CoreOwner;
 use crate::driver::{IoState, RoleDriver, run_role};
-use crate::pane_session::PaneSession;
-use crate::phases::{COMMAND, ENDPOINT, PEER, TTY};
+use crate::phases::PEER;
 use crate::resource_census;
 #[cfg(feature = "usdt-probes")]
 use crate::role;
 use crate::role::client::server_lock::ServerLock;
-use crate::tty_session::TtySession;
+use crate::role::server_turn::ServerTurn;
 
 /// The server's listening socket while it accepts; replacing or cancelling the session closes the old socket.
 struct ServerListenerState {
@@ -305,7 +298,8 @@ async fn server_role_main(
     if let Err(error) = driver
         .run_process(|driver| {
             listener.drive(core_state, driver);
-            server_loop(core_state, driver)
+
+            i32::from(ServerTurn::run(core_state, driver))
         })
         .await
     {
@@ -471,194 +465,6 @@ async fn shutdown_server(core_state: &CoreState, driver: &mut RoleDriver) {
     });
     driver.shutdown();
 }
-/// Runs the global queue, then each identified or dead client's queue, until a pass makes no progress.
-/// Port of `server_loop()`'s `cmdq_next()` loop; unidentified clients keep their items for a later turn.
-fn drain_command_queues(core: &CoreState, driver: &mut RoleDriver) {
-    loop {
-        let mut items = cmdq_next(core.command_borrow(), None, &mut driver.io_context());
-        let clients = command_clients(core);
-        for key in clients {
-            let can_run = core
-                .client_borrow()
-                .with_clients(|clients| {
-                    let Some(client) = clients.client(key) else {
-                        return false;
-                    };
-                    client
-                        .flags()
-                        .contains(ClientFlags::DEAD)
-                        || client
-                            .flags()
-                            .contains(ClientFlags::IDENTIFIED)
-                });
-            if can_run {
-                items += cmdq_next(core.command_borrow(), Some(key), &mut driver.io_context());
-            }
-        }
-        if items == 0 {
-            break;
-        }
-    }
-}
-
-/// Runs synchronous server work and decides whether the process role may leave its loop.
-/// Port of `server_loop()`: freezes pending-work counts, reclaims deferred owners, samples the clock,
-/// dispatches I/O owners, drains the endpoint phase and runnable command queues, then performs client/control maintenance.
-/// Returns zero while exit policy, sessions, attached/active clients, jobs or pending cleanup require
-/// another turn; otherwise flushes wait channels and returns one. No async wait occurs here.
-fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
-    // Step 1: freeze all pending-work counts before reentrant reclamation and owner dispatch.
-    let mut format_remaining = driver.format_start_turn_cutoff();
-    let mut file_remaining = driver.file_done_turn_cutoff();
-    let mut job_remaining = driver.job_request_turn_cutoff();
-    driver.dispatch_deferred_frees();
-    let now = Timestamp::now().as_second();
-    core.turn_clock()
-        .sample(now);
-    // The TTY pass (upstream: the tty read and write callbacks): terminal reads reach the key decoder, writes
-    // acknowledge redraws, and restorations run.
-    driver.drain_phase(TTY);
-    driver.dispatch_job_requests(&mut job_remaining);
-    driver.dispatch_jobs();
-    driver.drain_phase(ENDPOINT);
-    driver.answer_control_probes();
-    PaneSession::start_all(&driver.root());
-    pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
-    driver.dispatch_format_starts(&mut format_remaining);
-    driver.dispatch_file_work(&mut file_remaining);
-    // Step 2: resume admitted commands before draining global then eligible client queues.
-    CommandSession::admit_all(&driver.root());
-    driver.drain_phase(COMMAND);
-    drain_command_queues(core, driver);
-    // Step 3: deadline, client and control effects retain their established turn order. Upstream runs timer
-    // callbacks before `server_loop()` drains the queues; deadlines dispatch after the drain here, so the commands
-    // they queue or continue drain again before client maintenance instead of waiting for an unrelated wakeup.
-    // Timer-woken command tasks stay in COMMAND until the next turn, never in this second queue drain.
-    if driver.dispatch_client_deadlines() != 0 {
-        drain_command_queues(core, driver);
-    }
-    server_client_loop(core.server_borrow());
-    // Terminals the client loop started or stopped get their tasks now; spawning them wakes the next turn.
-    TtySession::start_all(&driver.root());
-    PaneSession::start_all(&driver.root());
-    pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
-    ControlSession::start_all(&driver.root());
-    let control_exit_requested = ControlClients::new(core.control_borrow()).dispatch();
-    // An exit requested by that dispatch (stdin EOF) completes only in the client loop's exit check, which upstream
-    // reaches through the next `server_loop()`; nothing else may wake this server, so ask for that turn.
-    if control_exit_requested
-        || driver.has_pending_file_done()
-        || driver.has_pending_format_start()
-        || driver.has_pending_job_request()
-    {
-        driver
-            .io_context()
-            .request_core_turn();
-    }
-    // Step 4: exit policy is evaluated only after all maintenance and pending-work wakeups.
-    i32::from(server_should_exit(core, driver))
-}
-
-/// Snapshots active clients followed by retained dead clients whose queues still need draining.
-/// # Panics
-/// Storage iteration must yield valid client keys until its read borrow ends.
-fn command_clients(core: &CoreState) -> Vec<ClientKey> {
-    core.client_borrow()
-        .with_clients(|clients| {
-            let mut keys = clients.client_keys();
-            keys.extend(
-                clients
-                    .client_storage_keys()
-                    .filter(|key| {
-                        clients
-                            .client(*key)
-                            .expect("stored client exists")
-                            .flags()
-                            .contains(ClientFlags::DEAD)
-                            && clients
-                                .active_client(*key)
-                                .is_none()
-                    }),
-            );
-            keys
-        })
-}
-
-/// Port of `server_loop()`'s exit policy; wait-channel flush occurs only after sessions/attachments permit exit.
-/// True permits role exit; false requires another turn, including pending cleanup and live jobs.
-/// # Panics
-/// Active traversal keys must name retained clients during the attachment snapshot.
-fn server_should_exit(core: &CoreState, driver: &mut RoleDriver) -> bool {
-    let state = core;
-    let owner = OptionOwner::Global;
-    let exit_empty = state
-        .options(owner)
-        .number(b"exit-empty")
-        != 0;
-    let exit_unattached = state
-        .options(owner)
-        .number(b"exit-unattached")
-        != 0;
-    let server_state = state
-        .server_borrow()
-        .state();
-    let exit_requested = server_state
-        .exit_requested()
-        .get();
-    if !exit_empty && !exit_requested {
-        return false;
-    }
-    if !exit_unattached
-        && core
-            .mux_borrow()
-            .with_registry(|registry| {
-                registry
-                    .first_session_key()
-                    .is_some()
-            })
-    {
-        return false;
-    }
-    let attached = core
-        .client_borrow()
-        .with_clients(|clients| {
-            clients
-                .client_keys()
-                .into_iter()
-                .any(|key| {
-                    clients
-                        .client(key)
-                        .expect("active client disappeared")
-                        .session_key()
-                        .is_some()
-                })
-        });
-    if attached {
-        return false;
-    }
-    wait_release::flush(state.server_borrow());
-    if core
-        .client_borrow()
-        .with_clients(|clients| clients.has_active_clients())
-    {
-        return false;
-    }
-    if driver
-        .io_context()
-        .with_jobs(|jobs| job_still_running(jobs))
-        != 0
-    {
-        return false;
-    }
-    if driver.has_pending_file_done() || driver.has_pending_format_start() || driver.has_pending_job_request() {
-        return false;
-    }
-    if driver.has_deferred_frees() {
-        return false;
-    }
-    true
-}
-
 /// Handles a standard signal delivered by the driver, not from an OS signal-handler context.
 /// Port of `server_signal()`: TERM/INT request shutdown, CHLD drains child statuses, USR1 requests
 /// listener rebuild on a later turn, and each USR2 delivery toggles process logging.
@@ -795,7 +601,7 @@ pub(crate) mod tests {
 
         use crate::core::test_support;
         use crate::driver::{RoleDriver, run_role};
-        use crate::role::server::server_loop;
+        use crate::role::server_turn::ServerTurn;
         use crate::test_fixtures;
 
         #[test]
@@ -842,7 +648,7 @@ pub(crate) mod tests {
                     .unwrap()
                     .unwrap();
                 assert_eq!(steps.get(), 0, "the process turn must not poll command work");
-                assert_eq!(server_loop(&root, &mut driver), 0);
+                assert!(!ServerTurn::run(&root, &mut driver));
                 assert_eq!(root.next_timer_due(), None, "the command timer was not dispatched");
                 assert_eq!(steps.get(), 1, "the second queue drain resumed a timer-woken command");
 
@@ -851,7 +657,7 @@ pub(crate) mod tests {
                     .unwrap()
                     .unwrap();
                 assert_eq!(steps.get(), 1, "the command ran before the server's COMMAND phase");
-                assert_eq!(server_loop(&root, &mut driver), 0);
+                assert!(!ServerTurn::run(&root, &mut driver));
                 assert_eq!(steps.get(), 2);
                 driver.shutdown();
             })

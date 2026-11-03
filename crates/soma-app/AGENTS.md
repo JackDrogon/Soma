@@ -10,7 +10,7 @@
 | `entry.rs` | 进程入口与角色选择 |
 | `core.rs` | `CoreState`：按上下文分段持有状态（含 job registry 与回合请求），并是各借用包（`mux_borrow`、`server_borrow`、`server_io`、`command_borrow` 等）的唯一装配点 |
 | `core_owner.rs` | `CoreOwner`：持有根，在 `Drop` 中按序关闭 |
-| `driver.rs`、`driver_turns.rs` | `RoleDriver` 与 `run_role`：一个 turn 内依次服务 outbox、等待、信号、peer 与延迟释放，其余阶段由角色按序排空，把事件路由给各上下文 |
+| `driver.rs`、`driver_turns.rs` | `RoleDriver` 与 `run_role`：每个角色共用的进程回合表 `PROCESS_TURN`（outbox、等待、开回合、信号、peer、退役 peer），其余阶段由角色按自己的表排空，把事件路由给各上下文 |
 | `role_timers.rs` | 各领域的定时器表合成一个视图：driver 等最早的到期时刻，按 `(到期时刻, 次序)` 派发 |
 | `phases.rs` | app 定义的任务家阶段与阶段数（`ENDPOINT`、`PEER`、`FILE`、`JOB`、`TTY`、`COMMAND`） |
 | `command_session.rs` | `CommandSession`：接纳异步命令到 `COMMAND` 阶段，每次 poll 临时升级弱根并借入命令状态与 IO，完成后交回命令仓库 |
@@ -23,6 +23,7 @@
 | `connection/` | server 侧入站协议分发：一帧一个 `match`，解码后调一个底层操作；identify 的收尾顺序 |
 | `role/client/` | client 角色（上游 `client.c`）与 fork 继承的启动锁 |
 | `role/server.rs` | server 角色：监听、主循环与关闭 |
+| `role/server_turn.rs` | server 的回合表 `SERVER_TURN` 与回合对象 `ServerTurn`（上游 `server_loop()`）：冻结的计数、命令队列排空、退出判断 |
 | `pane_ui.rs` | 只在测试构建存在：pane UI 伴随表与根的集成测试 |
 
 ## 设计约束
@@ -35,6 +36,7 @@
   `dispatch_peer_turn` 排空后同步派发会话的上报；client 进程的本地文件流在 `FILE` 阶段，job 流在 `JOB` 阶段，attached
   终端流在 `TTY` 阶段。所有流都在这一张资源表里，所有任务都在调度器里，没有另外的受监管 task 或 channel。
 - `RoleDriver` 独占调度器，在回合等待后推进 turn；读写循环每回合最多服务一轮，其余任务在阶段配额内继续运行。
+- 回合的次序只写在两张表里（`PROCESS_TURN`、`SERVER_TURN`），改次序就是改表并改钉住它的测试，不在表外插入步骤。
 - server 回合先应用命令 guard 的释放事实、再回收延迟销毁；TTY、job、endpoint、format、file pass 后接纳并排空 `COMMAND`，
   然后排空普通命令队列。定时器派发后的第二次队列排空不运行 `COMMAND`：定时器唤醒的命令留到下一回合。
 - 命令会话只在一次 `poll` 内升级弱根和装配借用包，等待时不持强根；命令仓库持有其任务作用域，detached 作用域随根释放。
