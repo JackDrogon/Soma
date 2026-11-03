@@ -1,5 +1,7 @@
 //! Byte-preserving UTF-8 character storage and decoding.
 
+use std::array;
+
 use super::MAX_CODEPOINT;
 use super::text_pieces::{TextPiece, TextPieces};
 
@@ -478,9 +480,14 @@ impl Utf8Char {
     /// ```
     #[inline]
     pub fn copy_from(&mut self, source: &Self) {
-        let mut copy = *source;
-        copy.bytes[copy.len as usize..].fill(0);
-        *self = copy;
+        // Select each byte instead of copying and then clearing the tail: a variable-length clear calls memset, and
+        // the whole-value read that follows cannot be forwarded from its stores. This runs for every printed character.
+        let len = usize::from(source.len);
+        let bytes = array::from_fn(|index| if index < len { source.bytes[index] } else { 0 });
+        *self = Self {
+            bytes,
+            ..*source
+        };
     }
 
     /// Starts a 2–4 byte sequence; other lead bytes leave the character empty.
@@ -748,6 +755,31 @@ pub fn single_codepoint(name: &[u8]) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::{DecodeOverflow, Utf8Char, Utf8DecodeStatus};
+
+    #[test]
+    fn copy_from_keeps_every_counted_byte_and_clears_only_the_tail() {
+        let full = Utf8Char::from_parts(&[b'f'; Utf8Char::CAPACITY], 2);
+        let mut shortened = Utf8Char::from_parts(b"abc", 1);
+        shortened.set_bytes(b"x");
+        let mut target = Utf8Char::from_parts(&[b'z'; Utf8Char::CAPACITY], 1);
+
+        target.copy_from(&full);
+        assert_eq!(target.bytes, full.bytes);
+        assert_eq!((target.decoded, target.len, target.width), (full.decoded, full.len, full.width));
+
+        target.copy_from(&shortened);
+        assert_eq!(target.as_bytes(), b"x");
+        assert_eq!(&target.bytes[1..], &[0; Utf8Char::CAPACITY - 1]);
+        assert_eq!(
+            (target.decoded, target.len, target.width),
+            (shortened.decoded, shortened.len, shortened.width)
+        );
+        assert_eq!(&shortened.bytes[..3], b"xbc", "the source keeps its stale tail");
+
+        target.copy_from(&Utf8Char::EMPTY);
+        assert_eq!(target.bytes, [0; Utf8Char::CAPACITY]);
+        assert!(target.is_empty());
+    }
 
     #[test]
     fn empty_is_the_zero_length_terminator() {

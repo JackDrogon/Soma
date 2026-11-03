@@ -41,11 +41,12 @@ impl TextAssembler {
         let cell = &mut input_cell.cell;
         cell.attributes
             .set(CellAttributes::CHARSET, line_drawing);
-        cell.character = Utf8Char::from_byte(byte);
+        // `from_byte` already clears the tail, so assigning the same value equals `copy_from`. Reusing it instead of
+        // reading `cell.character` back avoids a read that its narrower stores cannot forward, on every printed byte.
+        let character = Utf8Char::from_byte(byte);
+        cell.character = character;
         writer.collect_add(cell);
-        let character = cell.character;
-        self.last
-            .copy_from(&character);
+        self.last = character;
         cell.attributes
             .remove(CellAttributes::CHARSET);
     }
