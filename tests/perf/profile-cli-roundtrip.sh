@@ -12,7 +12,7 @@ source "$ROOT/tests/lib/sandbox.sh"
 # The pane emitter the --load scenes share with workload.py.
 emitter="$SCRIPT_DIR/pane_workload.py"
 
-usage='usage: profile-cli-roundtrip.sh --binary PATH --mode stat|split|sys|record|insn|faults|wake|bt --count N --output NEW_DIR
+usage='usage: profile-cli-roundtrip.sh --binary PATH --mode stat|split|sys|record|insn|cycles|faults|wake|bt --count N --output NEW_DIR
        [--command display|show] [--load none|control|throughput] [--delay SECONDS]
        [--ld-library-path PATHS]   (for the fixed C tmux, which links ncurses/libevent)
 --load control reproduces the slow-control scene: the pane emits 8 MiB in 64 KiB
@@ -31,7 +31,7 @@ while (( $# )); do
     esac
     shift 2
 done
-[[ -n $binary && $mode =~ ^(stat|split|sys|record|insn|faults|wake|bt)$ && $count =~ ^[1-9][0-9]*$ && $output == /* ]] \
+[[ -n $binary && $mode =~ ^(stat|split|sys|record|insn|cycles|faults|wake|bt)$ && $count =~ ^[1-9][0-9]*$ && $output == /* ]] \
     || { printf '%s\n' "$usage" >&2; exit 2; }
 [[ $command =~ ^(display|show)$ && $load =~ ^(none|control|throughput)$ && $delay =~ ^[0-9]+(\.[0-9]+)?$ ]] \
     || { printf '%s\n' "$usage" >&2; exit 2; }
@@ -210,6 +210,11 @@ start_perf() {  # role pid
         # period keeps a ~8 G instructions/s server under a 31000/s kernel.perf_event_max_sample_rate; a shorter one
         # is throttled and silently loses samples (`perf report --stats` shows THROTTLE events).
         sudo -n "$PERF" record -D -1 --control "fifo:$ctl,$ack" -e instructions:u -c 400009 -g --call-graph fp \
+            -p "$pid" -o "$output/$role.perf.data" 2>"$output/$role.record.stderr" &
+    elif [[ $mode == cycles ]]; then
+        # Every 100003rd user cycle, same call graph as insn: equal instruction counts can still cost different cycles
+        # (atomics, cache and branch misses), and this shows where. ~1.2 G cycles/s stays under the sample-rate limit.
+        sudo -n "$PERF" record -D -1 --control "fifo:$ctl,$ack" -e cycles:u -c 100003 -g --call-graph fp \
             -p "$pid" -o "$output/$role.perf.data" 2>"$output/$role.record.stderr" &
     elif [[ $mode == faults ]]; then
         # Every user page fault with its data address, to attribute faults to mappings.

@@ -22,7 +22,7 @@
 
 - Linux x86_64；`/usr/bin/bwrap`、`/usr/bin/prlimit`、`/usr/bin/timeout`、`/usr/bin/python3`，
   locale `C.UTF-8` 可用。
-- `profile-cli-roundtrip.sh` 另需 `perf`（`stat|split|sys|record|insn|faults|wake` 模式）或 `bpftrace`
+- `profile-cli-roundtrip.sh` 另需 `perf`（`stat|split|sys|record|insn|cycles|faults|wake` 模式）或 `bpftrace`
   （`bt` 模式），并能 `sudo -n` 无交互执行它们。
 - 固定 C tmux 参照链接 ncurses/libevent，必须显式传库路径（见下文），runner 不会从宿主隐式继承 `LD_LIBRARY_PATH`。
 
@@ -115,6 +115,9 @@ timeout 200 bash tests/perf/profile-cli-roundtrip.sh --binary "$BIN" --mode spli
 # binary 在 sandbox 里映射为 /tmp/work/bin/tmux，report 时用 --symfs 指向一个放了同一 binary 的目录。
 timeout 200 bash tests/perf/profile-cli-roundtrip.sh --binary "$PROFILING_BIN" --mode insn --count 1 \
   --load throughput --output "$PWD/_ref/tmp/tput-insn-1"
+# 同样的调用图按用户态周期采样（周期 100003）：指令数相同而周期不同（原子操作、cache 与分支未命中）时看代价落在哪。
+timeout 200 bash tests/perf/profile-cli-roundtrip.sh --binary "$PROFILING_BIN" --mode cycles --count 1 \
+  --load throughput --output "$PWD/_ref/tmp/tput-cycles-1"
 # 固定 C tmux 追加 --ld-library-path（值同上）；bpftrace 程序经 BT_PROG 传入。
 BT_PROG="$(cat tests/perf/bpf/cli-segments.bt)" timeout 200 bash tests/perf/profile-cli-roundtrip.sh \
   --binary "$BIN" --mode bt --count 50 --output "$PWD/_ref/tmp/cli-bt-1"
