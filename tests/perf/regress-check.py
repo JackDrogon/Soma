@@ -4,6 +4,7 @@ import argparse
 import math
 import subprocess
 import sys
+from itertools import combinations
 from pathlib import Path
 from typing import NamedTuple
 
@@ -35,10 +36,31 @@ def delta_percent(a, b, *, higher_is_better):
     return -change if higher_is_better else change
 
 
+def noise_percent(comparison, control):
+    """Largest |Δ%| among the three record sets of the A binary: the A/A part's two sides and the A/B part's A side.
+
+    One A/A pair alone underestimates endpoints whose records vary widely (latency tails, slow-consumer round
+    trips). The A/B part's A side is a third capture of the same binary at no extra measurement cost; comparing
+    across parts also includes drift between them, which keeps the estimate conservative.
+    """
+    baselines = (comparison.a, control.a, control.b)
+
+    return max(
+        abs(delta_percent(x, y, higher_is_better=comparison.higher_is_better))
+        for x, y in combinations(baselines, 2)
+    )
+
+
 def verdict(delta, noise, a_wins, b_wins, pairs):
-    if delta > noise and a_wins >= pairs - 1:
+    """A change counts only beyond noise and when the other side wins no pair (ties allowed, at most one).
+
+    Allowing the other side one win is what an unchanged binary achieves by chance about one time in five per
+    endpoint, so across the sixteen rows nearly every report would flag something; requiring zero wins is a
+    sign test at p <= 1/32.
+    """
+    if delta > noise and a_wins >= pairs - 1 and b_wins == 0:
         return "回退"
-    if -delta > noise and b_wins >= pairs - 1:
+    if -delta > noise and b_wins >= pairs - 1 and a_wins == 0:
         return "改进"
 
     return "噪声内"
@@ -106,15 +128,10 @@ def report(output):
         comparisons = captures[f"ab-{configuration_set}"][1]
         self_comparisons = captures[f"aa-{configuration_set}"][1]
         for endpoint, comparison in comparisons.items():
-            control = self_comparisons[endpoint]
             delta = delta_percent(
                 comparison.a, comparison.b, higher_is_better=comparison.higher_is_better
             )
-            noise = abs(
-                delta_percent(
-                    control.a, control.b, higher_is_better=control.higher_is_better
-                )
-            )
+            noise = noise_percent(comparison, self_comparisons[endpoint])
             result = verdict(
                 delta, noise, comparison.a_wins, comparison.b_wins, comparison.pairs
             )

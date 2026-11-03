@@ -141,10 +141,15 @@ class RegressCheckTests(unittest.TestCase):
 
         return subprocess.CompletedProcess(argv, 0)
 
-    def test_verdict_requires_strictly_exceeding_noise_and_n_minus_one_wins(self):
+    def test_verdict_requires_strictly_exceeding_noise_and_no_win_for_the_other_side(self):
         cases = (
-            (20, 10, 4, 1, "回退"),
-            (-20, 10, 1, 4, "改进"),
+            (20, 10, 5, 0, "回退"),
+            (20, 10, 4, 0, "回退"),
+            (-20, 10, 0, 5, "改进"),
+            (-20, 10, 0, 4, "改进"),
+            (20, 10, 4, 1, "噪声内"),
+            (-20, 10, 1, 4, "噪声内"),
+            (20, 10, 3, 0, "噪声内"),
             (20, 10, 3, 2, "噪声内"),
             (-20, 10, 2, 3, "噪声内"),
             (10, 10, 5, 0, "噪声内"),
@@ -237,6 +242,22 @@ class RegressCheckTests(unittest.TestCase):
         self.assertEqual(
             rows[1][1:], ["10.000", "30.000", "+200.00", "5/5", "100.00", "回退"]
         )
+
+    def test_noise_includes_the_ab_part_baseline_against_both_aa_sides(self):
+        self.fixture.complete()
+        baseline = records_with("input_latency_ms", [[12] * 20] * 5)
+        changed = records_with("input_latency_ms", [[13] * 20] * 5)
+        self.fixture.capture("ab-latency", {INPUT: (baseline, changed)})
+        status, lines, _ = self.invoke(["report", str(self.root)])
+        rows = [line.split() for line in lines if "/input_latency_ms/" in line]
+
+        # The A/A sides agree (10 ms each), but the A/B part's baseline ran at 12 ms: the +8.33% change is
+        # smaller than the 16.67% the same binary moved between parts.
+        self.assertEqual(status, 0)
+        for row in rows:
+            self.assertEqual(
+                row[1:], ["12.000", "13.000", "+8.33", "5/5", "16.67", "噪声内"]
+            )
 
     def test_negative_aa_change_still_counts_as_positive_noise(self):
         self.fixture.complete()
