@@ -32,8 +32,6 @@ soma-timer.workspace = true
 soma-slots.workspace = true
 soma-text.workspace = true
 
-tokio.workspace = true
-
 bstr.workspace = true
 
 bitflags.workspace = true
@@ -53,6 +51,8 @@ soma-runtime.workspace = true
 soma-resource.workspace = true
 soma-tmux-transport.workspace = true
 soma-time.workspace = true
+
+soma-test-harness.workspace = true
 
 jiff.workspace = true
 

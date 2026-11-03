@@ -366,14 +366,11 @@ mod tests {
         /// Given a saved main-screen cursor, when the alternate screen is entered, then saved and live positions differ.
         #[test]
         fn alternate_callbacks_keep_the_saved_main_cursor() {
-            use tokio::runtime;
+            use soma_test_harness::local_runtime::LocalRuntime;
 
             use crate::test_fixtures;
             // Given
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(0);
             fixture.parse(b"\x1b[3;5H\x1b[?1049h\x1b[2;3H");

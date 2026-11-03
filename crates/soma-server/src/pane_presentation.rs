@@ -408,16 +408,13 @@ mod tests {
         use soma_emulator::screen::default_cursor::CursorStyle;
         use soma_emulator::screen::screen::Screen;
         use soma_emulator::screen_output::ScreenAppearance;
+        use soma_test_harness::local_runtime::LocalRuntime;
         use soma_ui::mode::clock::clock_mode::{ClockMode, WINDOW_CLOCK_MODE};
         use soma_ui::mode::descriptor::ModeInitArgs;
-        use tokio::runtime;
 
         use crate::pane_mode;
         // Given
-        let runtime = runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
+        let runtime = LocalRuntime::try_new().unwrap();
         let _entered = runtime.enter();
         let fixture = PaneFixture::new(0);
         let server = fixture

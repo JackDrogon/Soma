@@ -27,3 +27,4 @@ pub mod child_test;
 /// Ownership and reaping of forked children with signal-mask guards.
 pub mod fork;
 pub mod local_runtime;
+pub mod local_task;

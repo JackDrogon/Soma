@@ -9,6 +9,7 @@
 | `src/child_test.rs` | 单测试子进程与私有 bwrap 沙箱重跑、仓库根查找 |
 | `src/child_run.rs` | 子进程运行目录、locale 与日志 |
 | `src/local_runtime.rs` | 测试用 current-thread 运行时 |
+| `src/local_task.rs` | 测试用本地任务的完成句柄 |
 | `src/fork.rs` | fork 子进程所有权、回收与信号屏蔽 |
 | `src/allocator.rs` | 分配计数与 fork 后分配陷阱 |
 

@@ -284,12 +284,9 @@ mod tests {
         /// Given a help template and a mode noun, when drawn, then substitution and clipping preserve bytes.
         #[test]
         fn help_lines_substitute_the_mode_noun_before_clipping() {
-            use tokio::runtime;
+            use soma_test_harness::local_runtime::LocalRuntime;
             // Given
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             let _entered = runtime.enter();
             let options = ScreenOptions::install();
             let fixture = options.ui();

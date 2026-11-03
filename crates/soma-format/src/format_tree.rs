@@ -1437,14 +1437,11 @@ mod tests {
         /// Given related targets, when defaults fill missing targets, then only the explicit target selects format kind.
         #[test]
         fn explicit_targets_select_one_builtin_kind_before_defaults() {
-            use tokio::runtime;
+            use soma_test_harness::local_runtime::LocalRuntime;
 
             use crate::test_fixtures::install_non_command_defaults;
             // Given
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             let _entered = runtime.enter();
             let fixture = FormatFixture::new();
             install_non_command_defaults(

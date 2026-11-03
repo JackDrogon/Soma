@@ -81,7 +81,7 @@ mod tests {
         /// Read data at the wire limit keeps the stream and every raw byte across two frames.
         #[test]
         fn read_data_frames_split_at_the_data_limit() {
-            use tokio::time;
+            use soma_test_harness::local_runtime as time;
             run_local(|| async {
                 // Given
                 let mut fixture = ClientFixture::new();

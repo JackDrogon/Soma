@@ -457,8 +457,8 @@ mod tests {
 
     use bstr::BString;
     use rustix::process::{self, Pid, WaitOptions};
+    use soma_test_harness::local_runtime as time;
     use soma_test_harness::local_runtime::run_local;
-    use tokio::time;
 
     use super::*;
     use crate::job::JobNotifications;

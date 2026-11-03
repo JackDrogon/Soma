@@ -931,7 +931,6 @@ dependencies = [
  "soma-tmux-transport",
  "soma-tty",
  "soma-turn",
- "tokio",
 ]
 
 [[package]]
@@ -1036,13 +1035,13 @@ dependencies = [
  "soma-resource-probe",
  "soma-runtime",
  "soma-slots",
+ "soma-test-harness",
  "soma-text",
  "soma-time",
  "soma-timer",
  "soma-tmux-transport",
  "soma-tty",
  "soma-turn",
- "tokio",
  "tokio-util",
 ]
 
@@ -1116,13 +1115,13 @@ dependencies = [
  "soma-resource",
  "soma-runtime",
  "soma-slots",
+ "soma-test-harness",
  "soma-text",
  "soma-time",
  "soma-timer",
  "soma-tmux-transport",
  "soma-tty",
  "soma-turn",
- "tokio",
 ]
 
 [[package]]
@@ -1164,7 +1163,6 @@ dependencies = [
  "soma-tty",
  "soma-turn",
  "soma-version",
- "tokio",
 ]
 
 [[package]]
@@ -1305,7 +1303,6 @@ dependencies = [
  "soma-runtime",
  "soma-test-harness",
  "soma-turn",
- "tokio",
 ]
 
 [[package]]
@@ -1404,9 +1401,9 @@ dependencies = [
  "soma-log",
  "soma-resource",
  "soma-resource-probe",
+ "soma-runtime",
  "soma-slots",
  "soma-turn",
- "tokio",
 ]
 
 [[package]]
@@ -1713,7 +1710,6 @@ dependencies = [
  "soma-tmux-transport",
  "soma-tty",
  "soma-turn",
- "tokio",
 ]
 
 [[package]]

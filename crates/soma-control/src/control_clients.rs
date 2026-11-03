@@ -1604,12 +1604,9 @@ mod tests {
             /// Given a subscribed client, when its final named subscription is removed, then its periodic scan is canceled.
             #[test]
             fn removing_the_last_subscription_cancels_the_scan() {
-                use tokio::runtime;
+                use soma_test_harness::local_runtime::LocalRuntime;
                 // Given
-                let runtime = runtime::Builder::new_current_thread()
-                    .enable_time()
-                    .build()
-                    .expect("monitor runtime");
+                let runtime = LocalRuntime::try_new().expect("monitor runtime");
                 let _entered = runtime.enter();
                 let fixture = ControlFixture::new();
                 let client = subscribing_client(&fixture);
@@ -1651,11 +1648,9 @@ mod tests {
 
         #[test]
         fn control_stop_destroys_the_subscription_set_and_releases_the_state() {
-            use tokio::runtime;
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .expect("control subscription runtime");
+            use soma_test_harness::local_runtime::LocalRuntime;
+
+            let runtime = LocalRuntime::try_new().expect("control subscription runtime");
             let fixture = ControlFixture::new();
             let client = subscribing_client(&fixture);
             let controls = fixture.borrow();

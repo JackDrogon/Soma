@@ -40,8 +40,6 @@ soma-slots.workspace = true
 soma-text.workspace = true
 soma-time.workspace = true
 
-tokio.workspace = true
-
 rustix.workspace = true
 
 bstr.workspace = true

@@ -58,7 +58,7 @@ use soma_resource::kind::Tty as TtyResource;
 use soma_resource_probe::witness::descriptor::Descriptor;
 use soma_runtime::fd::ReactorOpener;
 use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
-use soma_test_harness::local_runtime;
+use soma_test_harness::{local_runtime, local_runtime as time};
 use soma_text::width::width_table::WidthTable;
 use soma_timer::deadlines::DispatchOrders;
 use soma_timer::turn_time::TurnTime;
@@ -75,8 +75,6 @@ use soma_turn::deferred_frees::DeferredFrees;
 use soma_turn::pending_work::PendingWork;
 use soma_turn::scheduler::{Phase, Scheduler};
 use soma_turn::turn_clock::TurnClock;
-use tokio::runtime::Handle;
-use tokio::time;
 
 use super::client::Client;
 use super::client_borrow::{ClientBorrow, ClientBorrowInit};
@@ -642,7 +640,7 @@ pub(crate) fn received_message(
     };
     // Descriptor witnesses count on the thread that builds them, so receive here unless a test runtime is
     // already driving this thread; nesting its driver is impossible, so only then use a helper thread.
-    if Handle::try_current().is_err() {
+    if !local_runtime::is_entered() {
         return receive();
     }
     thread::scope(|scope| {
@@ -736,7 +734,7 @@ impl ClientIoFixture {
     /// Writes this peer's accepted output, with a two-second total deadline. Missing or ended peers fail.
     /// Only the peer phase runs: no inbound dispatch, file completion delivery, task or process-exit shortcut.
     pub(crate) async fn flush_outbound(&mut self, id: PeerId) -> io::Result<()> {
-        let deadline = time::Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             self.peers
                 .drain_outbox();

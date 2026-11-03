@@ -483,12 +483,9 @@ mod tests {
         /// Given repeated enabled alerts, when queued and dispatched, then the window is pinned only once.
         #[test]
         fn repeated_queueing_releases_its_single_pin_after_dispatch() {
-            use tokio::runtime;
+            use soma_test_harness::local_runtime::LocalRuntime;
             // Given
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             let _entered = runtime.enter();
             let fixture = ServerFixture::new();
             let mux = fixture
@@ -785,7 +782,7 @@ mod tests {
 
     #[test]
     fn queued_alerts_pin_once_keep_the_silence_timer_and_clear_only_after_dispatch() {
-        use tokio::runtime;
+        use soma_test_harness::local_runtime::LocalRuntime;
         fn observe(server: ServerBorrow<'_>, notification: &Notification) {
             let mux = server.mux();
             let window = notification
@@ -828,10 +825,7 @@ mod tests {
             event_dispatch::hook_monitor,
             event_dispatch::wait_for,
         );
-        let runtime = runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
+        let runtime = LocalRuntime::try_new().unwrap();
         let _entered = runtime.enter();
         let fixture = ServerFixture::with_sinks(&SINKS);
         let mux = fixture

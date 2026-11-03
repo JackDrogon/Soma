@@ -108,21 +108,21 @@ impl<'a> TtyLifecycle<'a> {
 #[cfg(test)]
 mod tests {
     use std::os::fd::{AsFd, OwnedFd, RawFd};
+    use std::time::Duration;
 
     use bstr::BString;
     use rustix::io::{Errno, read};
     use soma_client::client_flags::ClientFlags;
     use soma_platform::pty::open_pty;
     use soma_runtime::terminal;
-    use soma_test_harness::local_runtime::run_local;
+    use soma_test_harness::local_runtime as task;
+    use soma_test_harness::local_runtime::{run_local, timeout};
     use soma_tty::client_tty::tty::TtyFlags;
     use soma_tty::client_tty::tty_native::{TtyNativeLifecycle, TtyTaskRequest};
     use soma_tty::driver::tty_restore::TtyRestore;
     use soma_tty::term_id::TermId;
     use soma_turn::scheduler::{Phase, Scheduler};
     use soma_turn::scope::Scope;
-    use tokio::task;
-    use tokio::time::{Duration, timeout};
 
     use super::*;
     use crate::client_terminal::create_term;

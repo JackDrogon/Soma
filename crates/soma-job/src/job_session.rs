@@ -141,9 +141,8 @@ mod tests {
     use soma_resource::handle::Handle;
     use soma_resource::io::Io;
     use soma_runtime::stream::fd_stream::FdStream;
-    use soma_test_harness::local_runtime;
-    use tokio::task::{self, JoinHandle};
-    use tokio::time;
+    use soma_test_harness::local_task::LocalTask;
+    use soma_test_harness::{local_runtime, local_runtime as task, local_runtime as time};
 
     use super::*;
 
@@ -154,7 +153,7 @@ mod tests {
         handle: Handle<Fd>,
         port: Port<Fd>,
         reports: Rc<JobReports>,
-        io_loop: JoinHandle<()>,
+        io_loop: LocalTask<()>,
         end: UnixStream,
     }
 

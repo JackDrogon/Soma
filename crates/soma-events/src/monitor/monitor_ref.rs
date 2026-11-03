@@ -895,7 +895,7 @@ mod tests {
         use bstr::BString;
         use soma_id::model_key::MonitorKey;
         use soma_mux::session::sessions::Sessions;
-        use tokio::runtime::{Builder, Runtime};
+        use soma_test_harness::local_runtime::LocalRuntime;
 
         use super::super::{
             MonitorChange, MonitorNotifyFlags, MonitorObservation, MonitorRef, MonitorSet, MonitorTargetKind,
@@ -934,15 +934,12 @@ mod tests {
             reports: RefCell<Vec<Report>>,
             key: MonitorKey,
             destroyed: bool,
-            runtime: Runtime,
+            runtime: LocalRuntime,
         }
 
         impl MonitorFixture {
             fn new() -> Self {
-                let runtime = Builder::new_current_thread()
-                    .enable_time()
-                    .build()
-                    .expect("monitor fixture runtime");
+                let runtime = LocalRuntime::try_new().expect("monitor fixture runtime");
                 let events = EventsFixture::new();
                 let reports = RefCell::new(Vec::new());
                 let key = MonitorSet::for_session(

@@ -13,7 +13,7 @@ pane 的字节流（上游 `struct window_pane` 里 `fd`、`event`、`offset`、
 | `pane_buffer_offset.rs` | `PaneBufferOffset`：一个消费者在入口缓冲里的取模绝对位置，以及作用于 `&[u8]` 的未读计算 |
 | `pane_resizes.rs` | `PaneResize`：一次待发给终端的尺寸变化 |
 | `pane_streams.rs` | 按 `PaneKey` 的伴随表 `PaneStreams`、借用单元 `PaneStreamState` 及共享的资源表与条件表 |
-| `test_fixtures.rs` | 私有的内存双向流与手动 poll 夹具 |
+| `test_fixtures.rs` | 私有的描述符对与手动 poll 夹具 |
 
 ## 设计约束
 

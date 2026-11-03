@@ -3,6 +3,7 @@ use std::num::NonZeroU64;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
+use std::time::Instant;
 use std::{array, fs, io, str};
 
 use bstr::BString;
@@ -83,6 +84,7 @@ use soma_server::server_state::ServerState;
 use soma_server::{
     client_lifecycle, event_dispatch, pane_create, pane_selection, session_links, window_lifecycle,
 };
+use soma_test_harness::local_runtime as time;
 use soma_text::width::width_table::WidthTable;
 use soma_time::time_locale::TimeLocale;
 use soma_timer::deadlines::DispatchOrders;
@@ -100,7 +102,6 @@ use soma_ui::status::message_log::MessageLog;
 use soma_ui::ui_borrow;
 use soma_ui::ui_timer::UiTimerTable;
 use soma_ui::window_ui_state::WindowUiState;
-use tokio::time;
 
 /// Owns the production stores in the role root's destruction order, without lower-layer fixtures.
 pub(crate) struct CommandFixture {
@@ -200,7 +201,7 @@ impl CommandFixture {
             ui_timers: UiTimerTable::default(),
             server: ServerState::new(),
             turn_clock: turn_clock::TurnClock::default(),
-            turn_time: TurnTime::new(time::Instant::now().into_std()),
+            turn_time: TurnTime::new(Instant::now()),
             config_globals: ConfigGlobals::new(),
             start_time: Cell::new(Timestamp::UNIX_EPOCH),
             socket_path: RefCell::default(),
@@ -621,12 +622,11 @@ pub(crate) mod root {
     use soma_emulator::input::parser::input_parser_handle::InputParserHandle;
     use soma_emulator::pane_screens::ScreenFlags;
     use soma_id::model_key::{ClientKey, PaneKey, WindowKey};
-    use soma_runtime::runtime_startup;
     use soma_server::{client_lifecycle, layout_fix, pane_input, session_links, terminal_viewport};
+    use soma_test_harness::local_runtime::LocalRuntime;
     use soma_tty::client_terminal::ClientTerminal;
     use soma_tty::term::{TermDiscoveryInput, tty_term_create};
     use soma_ui::mode::copy::copy_mode_state::{CopyBacking, CopyModeState};
-    use tokio::runtime::Runtime;
 
     use super::{CommandFixture, CommandOwner, IoFixture, pane_create, window_lifecycle};
 
@@ -728,7 +728,7 @@ pub(crate) mod root {
         /// Keeps the pane stream's peer open so pane writes do not fail on a closed socket.
         _reply_peer: UnixStream,
         /// Keeps the fixture stream's reactor alive even in synchronous tests without a role runtime.
-        reply_runtime: Option<Runtime>,
+        reply_runtime: Option<LocalRuntime>,
     }
 
     impl PaneFixture {
@@ -852,7 +852,7 @@ pub(crate) mod root {
                 .screens()
                 .remove_flags(pane, ScreenFlags::REDRAW);
             let (socket, peer) = UnixStream::pair().unwrap();
-            let runtime = runtime_startup::build_current_thread().unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             {
                 let _entered = runtime.enter();
                 super::install_pty(&core, pane, socket.into());
@@ -1466,13 +1466,12 @@ fn register_client(
 ) -> ClientKey {
     use soma_client::client_flags::ClientFlags;
     use soma_client::client_messages::ClientIdentify;
-    use soma_runtime::runtime_startup;
-    use tokio::runtime::Handle;
+    use soma_test_harness::local_runtime::{self, LocalRuntime};
 
-    let runtime = if Handle::try_current().is_ok() {
+    let runtime = if local_runtime::is_entered() {
         None
     } else {
-        Some(runtime_startup::build_current_thread().unwrap())
+        Some(LocalRuntime::try_new().unwrap())
     };
     let entered = runtime
         .as_ref()

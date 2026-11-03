@@ -7,6 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context, Waker};
+use std::time::Instant;
 use std::{fs, io, str};
 
 use bstr::BString;
@@ -92,6 +93,7 @@ use soma_server::server_state::ServerState;
 use soma_server::{
     client_lifecycle, event_dispatch, pane_create, pane_selection, session_links, window_lifecycle,
 };
+use soma_test_harness::local_runtime as time;
 use soma_text::width::width_table::WidthTable;
 use soma_time::time_locale::TimeLocale;
 use soma_timer::deadlines::DispatchOrders;
@@ -109,7 +111,6 @@ use soma_ui::status::message_log::MessageLog;
 use soma_ui::ui_borrow;
 use soma_ui::ui_timer::UiTimerTable;
 use soma_ui::window_ui_state::WindowUiState;
-use tokio::time;
 
 /// Owns one control client's capture socket, the output stream that writes into it, and the complete lines already
 /// drained from it.
@@ -242,7 +243,7 @@ impl CommandFixture {
             ui_timers: UiTimerTable::default(),
             server: ServerState::new(),
             turn_clock: turn_clock::TurnClock::default(),
-            turn_time: TurnTime::new(time::Instant::now().into_std()),
+            turn_time: TurnTime::new(Instant::now()),
             config_globals: ConfigGlobals::new(),
             start_time: Cell::new(Timestamp::UNIX_EPOCH),
             socket_path: RefCell::default(),
@@ -1760,13 +1761,12 @@ fn register_client(
 ) -> ClientKey {
     use soma_client::client_flags::ClientFlags;
     use soma_client::client_messages::ClientIdentify;
-    use soma_runtime::runtime_startup;
-    use tokio::runtime::Handle;
+    use soma_test_harness::local_runtime::{self, LocalRuntime};
 
-    let runtime = if Handle::try_current().is_ok() {
+    let runtime = if local_runtime::is_entered() {
         None
     } else {
-        Some(runtime_startup::build_current_thread().unwrap())
+        Some(LocalRuntime::try_new().unwrap())
     };
     let entered = runtime
         .as_ref()

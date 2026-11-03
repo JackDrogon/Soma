@@ -23,7 +23,7 @@ soma-resource-probe.workspace = true
 bytes.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util"] }
+soma-runtime.workspace = true
 
 [lints]
 workspace = true

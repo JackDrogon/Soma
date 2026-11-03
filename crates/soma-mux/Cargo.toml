@@ -38,8 +38,6 @@ soma-slots.workspace = true
 soma-text.workspace = true
 soma-resource-probe.workspace = true
 
-tokio.workspace = true
-
 bytes.workspace = true
 
 rustix.workspace = true
@@ -56,6 +54,8 @@ soma-buffer.workspace = true
 soma-runtime.workspace = true
 
 soma-test-harness.workspace = true
+
+tokio.workspace = true
 
 [lints]
 workspace = true

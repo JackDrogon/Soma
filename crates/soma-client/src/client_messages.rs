@@ -462,12 +462,9 @@ mod tests {
             /// Given executable, non-executable and missing paths, when cwd is identified, then access decides fallback.
             #[test]
             fn cwd_requires_execute_access_without_requiring_a_directory() {
-                use tokio::runtime;
+                use soma_test_harness::local_runtime::LocalRuntime;
                 // Given
-                let runtime = runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap();
+                let runtime = LocalRuntime::try_new().unwrap();
                 let _entered = runtime.enter();
                 let fixture = ClientFixture::new();
                 let key = fixture.client(b"control-ordering");
@@ -502,12 +499,9 @@ mod tests {
             /// Given a fresh client, when term identification contains non-UTF-8 bytes, then they survive exactly.
             #[test]
             fn terminal_bytes_survive() {
-                use tokio::runtime;
+                use soma_test_harness::local_runtime::LocalRuntime;
                 // Given
-                let runtime = runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap();
+                let runtime = LocalRuntime::try_new().unwrap();
                 let _entered = runtime.enter();
                 let fixture = ClientFixture::new();
                 let key = fixture.client(b"control-ordering");

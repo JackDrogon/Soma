@@ -114,8 +114,7 @@ mod tests {
         fn flags_frame_contains_the_committed_bits() {
             use std::os::unix::net::UnixStream;
 
-            use soma_test_harness::local_runtime;
-            use tokio::time;
+            use soma_test_harness::{local_runtime, local_runtime as time};
 
             use crate::client_flags;
 

@@ -718,7 +718,7 @@ mod tests {
         use soma_config::options::option_entry::OptionEntry;
         use soma_config::options::option_owner::OptionOwner;
         use soma_mux::session::sessions::Sessions;
-        use tokio::runtime::Builder;
+        use soma_test_harness::local_runtime::LocalRuntime;
 
         use super::{
             BString, EventsBorrow, EventsFixture, HookMonitor, HookMonitorSpec, Hooks, MonitorKey,
@@ -874,10 +874,7 @@ mod tests {
         #[test]
         fn global_request_preserves_monitor_metadata_bytes() {
             // Given
-            let runtime = Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .expect("hook monitor runtime");
+            let runtime = LocalRuntime::try_new().expect("hook monitor runtime");
             let _entered = runtime.enter();
             let fixture = EventsFixture::new();
             let events = fixture.borrow();
@@ -957,10 +954,7 @@ mod tests {
 
         #[test]
         fn replacing_and_removing_a_hook_monitor_releases_exactly_one_set_each_time() {
-            let runtime = Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .expect("hook monitor runtime");
+            let runtime = LocalRuntime::try_new().expect("hook monitor runtime");
             let _entered = runtime.enter();
             let fixture = EventsFixture::new();
 
@@ -1004,10 +998,7 @@ mod tests {
         /// as long as that hook is the option's, and nothing once it is not.
         #[test]
         fn a_hook_reports_its_own_format_until_it_is_replaced_or_removed() {
-            let runtime = Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .expect("hook monitor format runtime");
+            let runtime = LocalRuntime::try_new().expect("hook monitor format runtime");
             let _entered = runtime.enter();
             let fixture = EventsFixture::new();
 

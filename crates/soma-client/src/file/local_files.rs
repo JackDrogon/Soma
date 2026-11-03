@@ -574,9 +574,9 @@ mod tests {
         use std::time::Duration;
 
         use soma_test_harness::local_runtime::run_local;
+        use soma_test_harness::{local_runtime as task, local_runtime as time};
         use soma_tmux_ipc::frame::{FrameHeader, WIRE_HEADER_LEN};
         use soma_tmux_ipc::message_type::MessageType;
-        use tokio::{task, time};
 
         use super::super::*;
         use crate::client::Client;

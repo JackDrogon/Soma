@@ -462,13 +462,9 @@ mod tests {
     /// Successive leaf writes release the screen lease and preserve text through finish.
     #[test]
     fn writes_release_the_screen_between_frames() {
-        use tokio::runtime;
+        use soma_test_harness::local_runtime::LocalRuntime;
         // Given
-        let mut builder = runtime::Builder::new_current_thread();
-        builder.enable_time();
-        let runtime = builder
-            .build()
-            .unwrap();
+        let runtime = LocalRuntime::try_new().unwrap();
         let _entered = runtime.enter();
         let options = ScreenOptions::install();
         let fixture = options.ui();
@@ -878,12 +874,9 @@ mod tests {
         #[test]
         fn tagged_rows_keep_their_marker_and_detail() {
             use soma_config::options;
-            use tokio::runtime;
+            use soma_test_harness::local_runtime::LocalRuntime;
             // Given
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             let _entered = runtime.enter();
             let options = ScreenOptions::install();
             let fixture = options.ui();

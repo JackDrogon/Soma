@@ -38,8 +38,6 @@ soma-slots.workspace = true
 soma-text.workspace = true
 soma-resource-probe.workspace = true
 
-tokio.workspace = true
-
 rustix.workspace = true
 nix.workspace = true
 

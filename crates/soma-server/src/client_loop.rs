@@ -814,7 +814,7 @@ mod tests {
             use std::os::unix::net::UnixStream;
 
             use soma_platform::pty::open_pty;
-            use tokio::time;
+            use soma_test_harness::local_runtime as time;
 
             use crate::client_loop::server_client_loop;
 
@@ -888,7 +888,7 @@ mod tests {
             use std::os::unix::net::UnixStream;
 
             use soma_platform::pty::open_pty;
-            use tokio::time;
+            use soma_test_harness::local_runtime as time;
 
             use crate::client_loop::server_client_loop;
             use crate::client_terminal;
@@ -960,7 +960,7 @@ mod tests {
         fn detach_frame_preserves_the_raw_session_name() {
             use std::os::unix::net::UnixStream;
 
-            use tokio::time;
+            use soma_test_harness::local_runtime as time;
 
             use crate::client_loop;
 
@@ -1385,14 +1385,11 @@ mod tests {
         #[test]
         fn returning_to_the_start_waits_for_the_follow_up_timer() {
             use soma_mux::window::windows::Windows;
-            use tokio::runtime;
+            use soma_test_harness::local_runtime::LocalRuntime;
 
             use crate::layout_fix;
             // Given
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             let _entered = runtime.enter();
             let fixture = S::ServerFixture::new();
             let (window, pane, _) = S::split_window(fixture.borrow(), 81, 24);

@@ -41,8 +41,6 @@ soma-slots.workspace = true
 soma-text.workspace = true
 soma-time.workspace = true
 
-tokio.workspace = true
-
 bstr.workspace = true
 jiff.workspace = true
 

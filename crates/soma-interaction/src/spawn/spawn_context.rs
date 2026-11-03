@@ -2950,12 +2950,9 @@ mod tests {
         #[test]
         fn empty_window_creation_and_respawn_preserve_inputs_identity_and_event_order() {
             use soma_mux::window;
-            use tokio::runtime;
+            use soma_test_harness::local_runtime::LocalRuntime;
             // Given
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             let _entered = runtime.enter();
             let (owner, mut context) = observed_context(&WINDOW_SINKS);
             let core = &owner;
@@ -4104,15 +4101,12 @@ mod tests {
         /// never a cleared entry.)
         #[test]
         fn unattached_client_path_overrides_request_environment() {
-            use tokio::runtime;
+            use soma_test_harness::local_runtime::LocalRuntime;
 
             use crate::test_fixtures;
             use crate::test_fixtures::root::control;
             // Given
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             let _entered = runtime.enter();
             let owner = test_fixtures::test_core();
             let root = owner.shared_state();

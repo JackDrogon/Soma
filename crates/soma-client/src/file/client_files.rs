@@ -1113,7 +1113,7 @@ mod tests {
         /// Buffered output splits at the wire limit and closes only after both data frames.
         #[test]
         fn push_frames_split_at_the_data_limit_before_close() {
-            use tokio::time;
+            use soma_test_harness::local_runtime as time;
             run_local(|| async {
                 // Given
                 let mut fixture = ClientFixture::new();
@@ -1179,7 +1179,7 @@ mod tests {
         /// Remote read requests retain their descriptor/path bytes and cancellation retains their stream.
         #[test]
         fn read_open_and_cancel_frames_preserve_the_request() {
-            use tokio::time;
+            use soma_test_harness::local_runtime as time;
             run_local(|| async {
                 // Given
                 let mut fixture = ClientFixture::new();

@@ -314,7 +314,7 @@ pub(super) mod tests {
 
         use soma_emulator::screen::screen::ScreenMode;
         use soma_runtime::runtime_startup;
-        use tokio::time;
+        use soma_test_harness::local_runtime as time;
 
         let runtime = runtime_startup::build_current_thread().unwrap();
         let _entered = runtime.enter();

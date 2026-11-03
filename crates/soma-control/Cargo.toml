@@ -53,7 +53,7 @@ soma-timer.workspace = true
 soma-tmux-transport.workspace = true
 soma-time.workspace = true
 
-tokio.workspace = true
+soma-test-harness.workspace = true
 
 jiff.workspace = true
 

@@ -12,7 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context, Waker};
-use std::time::Instant as StdInstant;
+use std::time::{Duration, Instant as StdInstant};
 use std::{fs, io, str, thread};
 
 use bstr::BString;
@@ -87,8 +87,9 @@ use soma_resource_probe::witness::descriptor::Descriptor;
 use soma_runtime::fd::ReactorOpener;
 use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
 use soma_runtime::stream::pty_stream::PtyStream;
-use soma_runtime::{runtime_startup, terminal};
+use soma_runtime::terminal;
 use soma_test_harness::child_run;
+use soma_test_harness::local_runtime::{self as time, LocalRuntime};
 use soma_text::width::width_table::WidthTable;
 use soma_time::time_locale::TimeLocale;
 use soma_timer::deadlines::DispatchOrders;
@@ -108,9 +109,6 @@ use soma_ui::status::message_log::MessageLog;
 use soma_ui::ui_borrow::{UiBorrow, UiBorrowInit};
 use soma_ui::ui_timer::UiTimerTable;
 use soma_ui::window_ui_state::WindowUiState;
-use tokio::runtime::Runtime;
-use tokio::sync::oneshot;
-use tokio::time::{self, Duration};
 
 use crate::event_dispatch::SinkExecutor;
 use crate::server_borrow::ServerBorrow;
@@ -569,7 +567,7 @@ impl ServerIoFixture {
 
     /// Writes only this peer's accepted output, as the role driver's `flush_peer` does for one peer.
     pub(crate) async fn flush_peer(&mut self, id: PeerId) -> io::Result<()> {
-        let deadline = time::Instant::now() + Duration::from_secs(2);
+        let deadline = StdInstant::now() + Duration::from_secs(2);
         loop {
             self.peers
                 .drain_outbox();
@@ -798,7 +796,7 @@ pub(crate) struct PaneFixture {
     clients: Vec<ClientKey>,
     transcripts: RefCell<Vec<Vec<u8>>>,
     reply_peer: RefCell<File>,
-    reply_runtime: Runtime,
+    reply_runtime: LocalRuntime,
 }
 
 impl PaneFixture {
@@ -822,7 +820,7 @@ impl PaneFixture {
         let (master, slave) = pty::open_pty(None, None)
             .unwrap()
             .into_parts();
-        let reply_runtime = runtime_startup::build_current_thread().unwrap();
+        let reply_runtime = LocalRuntime::try_new().unwrap();
         let fixture = Self {
             options,
             pane,
@@ -1605,13 +1603,12 @@ pub(crate) fn register_client(
     session: Option<SessionKey>,
 ) -> ClientKey {
     use soma_client::client_messages::ClientIdentify;
-    use soma_runtime::runtime_startup;
-    use tokio::runtime::Handle;
+    use soma_test_harness::local_runtime;
 
-    let runtime = if Handle::try_current().is_ok() {
+    let runtime = if local_runtime::is_entered() {
         None
     } else {
-        Some(runtime_startup::build_current_thread().unwrap())
+        Some(LocalRuntime::try_new().unwrap())
     };
     let entered = runtime
         .as_ref()
@@ -1720,9 +1717,10 @@ pub(crate) async fn flush_pty(streams: &PaneStreamState, pty: Ref<Pty>) {
 }
 
 /// Drives the reply reactor separately so synchronous parser tests can flush their non-Send I/O loop in place.
-fn drain_pty(runtime: &Runtime, streams: &PaneStreamState, pty: Ref<Pty>, peer: &mut File) -> Vec<u8> {
+fn drain_pty(runtime: &LocalRuntime, streams: &PaneStreamState, pty: Ref<Pty>, peer: &mut File) -> Vec<u8> {
     use std::future::Future;
     use std::pin::pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Waker};
 
     let length = streams
@@ -1733,11 +1731,17 @@ fn drain_pty(runtime: &Runtime, streams: &PaneStreamState, pty: Ref<Pty>, peer: 
         return Vec::new();
     }
     terminal::set_nonblocking(peer.as_fd(), /* enabled */ true).unwrap();
+    // The reactor runs on another thread; its stop flag is not a role-local command completion.
+    let stop = AtomicBool::new(false);
     thread::scope(|scope| {
-        let (stop, stopped) = oneshot::channel();
-        let driver = scope.spawn(move || {
+        let driver = scope.spawn(|| {
             runtime.block_on(async {
-                let _ = time::timeout(Duration::from_secs(2), stopped).await;
+                let _ = time::timeout(Duration::from_secs(2), async {
+                    while !stop.load(Ordering::Acquire) {
+                        time::sleep(Duration::from_millis(1)).await;
+                    }
+                })
+                .await;
             });
         });
         let deadline = StdInstant::now() + Duration::from_secs(2);
@@ -1761,7 +1765,7 @@ fn drain_pty(runtime: &Runtime, streams: &PaneStreamState, pty: Ref<Pty>, peer: 
                 Err(error) => panic!("pane reply read failed: {error}"),
             }
         }
-        let _ = stop.send(());
+        stop.store(true, Ordering::Release);
         driver
             .join()
             .unwrap();

@@ -1627,12 +1627,9 @@ mod tests {
         /// Given open and closed parents, when rendered, then numeric expansion formats keep the +/- glyphs.
         #[test]
         fn expansion_formats_keep_their_branch_glyphs_and_visible_children() {
-            use tokio::runtime;
+            use soma_test_harness::local_runtime::LocalRuntime;
             // Given
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(0);
             let ui = fixture
@@ -1671,12 +1668,9 @@ mod tests {
         /// Given unequal window names, when aligned or left unaligned, then their ending columns match only when aligned.
         #[test]
         fn aligned_names_share_the_same_ending_column() {
-            use tokio::runtime;
+            use soma_test_harness::local_runtime::LocalRuntime;
             // Given
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(0);
             let ui = fixture
@@ -1719,12 +1713,9 @@ mod tests {
         /// Given a child preview row, when marked to draw as its parent, then the preview title uses the parent's name.
         #[test]
         fn child_preview_uses_its_parent_title() {
-            use tokio::runtime;
+            use soma_test_harness::local_runtime::LocalRuntime;
             // Given
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(0);
             let ui = fixture

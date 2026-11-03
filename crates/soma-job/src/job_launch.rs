@@ -105,8 +105,8 @@ mod tests {
         use soma_id::identity::JobId;
         use soma_test_harness::allocator::ForkAllocatorTrapGuard;
         use soma_test_harness::fork::CHILD_DEADLINE;
+        use soma_test_harness::local_runtime as time;
         use soma_test_harness::local_runtime::run_local;
-        use tokio::time;
 
         use crate::job::{JobDelivery, JobFlags, JobNotifications, JobStep};
         use crate::job_launch::{JobLaunch, admit_launch};
@@ -305,7 +305,7 @@ mod tests {
         use std::cell::RefCell;
         use std::rc::Rc;
         use std::str;
-        use std::time::Duration;
+        use std::time::{Duration, Instant};
 
         use bstr::BString;
         use rustix::process::{Pid, WaitOptions, waitpid};
@@ -314,8 +314,8 @@ mod tests {
         use soma_child::wait_status::WaitStatus;
         use soma_environ::environment::Environment;
         use soma_id::identity::JobId;
+        use soma_test_harness::local_runtime as time;
         use soma_test_harness::local_runtime::run_local;
-        use tokio::time;
 
         use crate::job::{JobDelivery, JobFlags, JobNotifications, JobStep};
         use crate::job_launch::{JobLaunch, admit_launch};
@@ -445,7 +445,7 @@ mod tests {
                     // Only this job's child: other tests in this process have children of their own.
                     let child = Pid::from_raw(pid.cast_signed());
                     let mut reaped = false;
-                    let deadline = time::Instant::now() + Duration::from_secs(5);
+                    let deadline = Instant::now() + Duration::from_secs(5);
                     loop {
                         fixture.dispatch_signal_turn();
                         if !reaped

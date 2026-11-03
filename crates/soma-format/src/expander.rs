@@ -3357,12 +3357,9 @@ mod tests {
             #[test]
             fn multiple_frames_arm_one_timer_and_keep_raw_bytes() {
                 use soma_config::options;
-                use tokio::runtime;
+                use soma_test_harness::local_runtime::LocalRuntime;
                 // Given
-                let runtime = runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap();
+                let runtime = LocalRuntime::try_new().unwrap();
                 let _entered = runtime.enter();
                 let fixture = FormatFixture::new();
                 let mux = fixture.mux();
@@ -3566,14 +3563,11 @@ mod tests {
             /// Given a pane with multiple lines, when C modifiers search, then the first matching line is one-based.
             #[test]
             fn glob_and_regex_search_preserve_line_numbers_and_case_flags() {
-                use tokio::runtime;
+                use soma_test_harness::local_runtime::LocalRuntime;
 
                 use crate::test_fixtures::install_non_command_defaults;
                 // Given
-                let runtime = runtime::Builder::new_current_thread()
-                    .enable_time()
-                    .build()
-                    .unwrap();
+                let runtime = LocalRuntime::try_new().unwrap();
                 let _entered = runtime.enter();
                 let fixture = FormatFixture::new();
                 install_non_command_defaults(

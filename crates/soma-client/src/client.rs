@@ -3507,7 +3507,7 @@ mod tests {
         fn exec_frame_preserves_command_and_default_shell() {
             use std::os::unix::net::UnixStream;
 
-            use tokio::time;
+            use soma_test_harness::local_runtime as time;
 
             use crate::test_fixtures::install_non_command_defaults;
 
@@ -3554,7 +3554,7 @@ mod tests {
         fn ready_frame_has_no_payload() {
             use std::os::unix::net::UnixStream;
 
-            use tokio::time;
+            use soma_test_harness::local_runtime as time;
 
             local_runtime::run_local(|| async {
                 // Given
@@ -3588,7 +3588,7 @@ mod tests {
         fn write_stdout_open_frame_includes_the_literal_path() {
             use std::os::unix::net::UnixStream;
 
-            use tokio::time;
+            use soma_test_harness::local_runtime as time;
 
             use crate::file::client_files::FileWriteMode;
 
@@ -3632,7 +3632,7 @@ mod tests {
         fn print_stdout_open_frame_has_no_path_tail() {
             use std::os::unix::net::UnixStream;
 
-            use tokio::time;
+            use soma_test_harness::local_runtime as time;
 
             use crate::file::client_files::FileOutput;
 
