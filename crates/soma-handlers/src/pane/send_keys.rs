@@ -446,6 +446,7 @@ mod tests {
         use soma_key::mouse::MouseEvent;
         use soma_queue::{queue_item_batch, queue_state};
         use soma_server::{pane_create, session_links};
+        use soma_test_harness::local_runtime;
 
         use super::*;
         use crate::test_fixtures;
@@ -528,236 +529,259 @@ mod tests {
         }
 
         /// Given repeats and an implicit key, when sent, then argument order and no-argument suppression survive.
-        #[tokio::test(flavor = "current_thread")]
-        async fn command_repeats_strings_and_only_injects_unsuppressed_implicit_events() {
-            // Given
-            let (core, mut driver, _, pane) = input_command_fixture();
-            let mut socket = application_socket(&core, pane);
-            let event = KeyEvent {
-                key: Key::from_char('q'),
-                ..Default::default()
-            };
-            // When
-            for line in [
-                b"send-keys -t keys:0.0 -l -N 2 ab cd".as_slice(),
-                b"send-keys -t keys:0.0 -N 3",
-                b"send-keys -t keys:0.0",
-            ] {
-                run_input_command(&core, &mut driver, line, event.clone());
-            }
-            // Then
-            assert_eq!(application_bytes(&core, pane, &mut socket).await, b"abcdabcdq");
-            driver
-                .shutdown()
-                .await
-                .unwrap();
+        #[test]
+        fn command_repeats_strings_and_only_injects_unsuppressed_implicit_events() {
+            local_runtime::run_local(|| async {
+                // Given
+                let (core, mut driver, _, pane) = input_command_fixture();
+                let mut socket = application_socket(&core, pane);
+                let event = KeyEvent {
+                    key: Key::from_char('q'),
+                    ..Default::default()
+                };
+                // When
+                for line in [
+                    b"send-keys -t keys:0.0 -l -N 2 ab cd".as_slice(),
+                    b"send-keys -t keys:0.0 -N 3",
+                    b"send-keys -t keys:0.0",
+                ] {
+                    run_input_command(&core, &mut driver, line, event.clone());
+                }
+                // Then
+                assert_eq!(application_bytes(&core, pane, &mut socket).await, b"abcdabcdq");
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
         }
 
         /// Given a read-only destination and bad repeats, when sent, then refusal precedes reset and injection.
-        #[tokio::test(flavor = "current_thread")]
-        async fn command_validation_refuses_before_reset_or_input() {
-            // Given
-            let (core, mut driver, session, pane) = input_command_fixture();
-            input_command_client(&core, b"readonly", ClientFlags::READ_ONLY, session);
-            let mut socket = application_socket(&core, pane);
-            core.mux_borrow()
-                .screens()
-                .with_pane_mut(pane, |screens| {
-                    screens
-                        .colour_palette_mut()
-                        .set_foreground(Colour::Palette(42));
-                });
-            // When / Then
-            for (line, diagnostic) in [
-                (
-                    b"send-keys -t keys:0.0 -c readonly -RN 0 x".as_slice(),
-                    b"readonly message: Client is read-only".as_slice(),
-                ),
-                (b"send-keys -t keys:0.0 -c absent -RN 0 x", b"readonly message: Repeat count too small"),
-            ] {
-                run_input_command(&core, &mut driver, line, KeyEvent::default());
-                assert_eq!(
-                    core.ui_borrow()
-                        .message_log()
-                        .newest_first()[0]
-                        .text
-                        .as_slice(),
-                    diagnostic
-                );
-            }
-            assert_eq!(
+        #[test]
+        fn command_validation_refuses_before_reset_or_input() {
+            local_runtime::run_local(|| async {
+                // Given
+                let (core, mut driver, session, pane) = input_command_fixture();
+                input_command_client(&core, b"readonly", ClientFlags::READ_ONLY, session);
+                let mut socket = application_socket(&core, pane);
                 core.mux_borrow()
                     .screens()
-                    .with_pane(pane, |screens| screens
-                        .colour_palette()
-                        .foreground()),
-                Some(Colour::Palette(42))
-            );
-            assert_eq!(application_bytes(&core, pane, &mut socket).await, b"");
-            driver
-                .shutdown()
-                .await
-                .unwrap();
+                    .with_pane_mut(pane, |screens| {
+                        screens
+                            .colour_palette_mut()
+                            .set_foreground(Colour::Palette(42));
+                    });
+                // When / Then
+                for (line, diagnostic) in [
+                    (
+                        b"send-keys -t keys:0.0 -c readonly -RN 0 x".as_slice(),
+                        b"readonly message: Client is read-only".as_slice(),
+                    ),
+                    (b"send-keys -t keys:0.0 -c absent -RN 0 x", b"readonly message: Repeat count too small"),
+                ] {
+                    run_input_command(&core, &mut driver, line, KeyEvent::default());
+                    assert_eq!(
+                        core.ui_borrow()
+                            .message_log()
+                            .newest_first()[0]
+                            .text
+                            .as_slice(),
+                        diagnostic
+                    );
+                }
+                assert_eq!(
+                    core.mux_borrow()
+                        .screens()
+                        .with_pane(pane, |screens| screens
+                            .colour_palette()
+                            .foreground()),
+                    Some(Colour::Palette(42))
+                );
+                assert_eq!(application_bytes(&core, pane, &mut socket).await, b"");
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
         }
 
         /// Given copy mode and a read-only client, when repeated mode input is sent, then prefix precedes dispatch.
-        #[tokio::test(flavor = "current_thread")]
-        async fn command_mode_prefix_and_dispatch_bypass_mouse_reset_and_client_refusal() {
-            // Given
-            let (core, mut driver, session, pane) = input_command_fixture();
-            input_command_client(&core, b"readonly", ClientFlags::READ_ONLY, session);
-            run_input_command(&core, &mut driver, b"copy-mode -t keys:0.0", KeyEvent::default());
-            // When / Then
-            run_input_command(&core, &mut driver, b"send-keys -t keys:0.0 -c absent -N 3", KeyEvent::default());
-            assert_eq!(Modes::new(core.ui_borrow()).with_current(pane, |mode| mode.prefix()), Some(3));
-            run_input_command(
-                &core,
-                &mut driver,
-                b"send-keys -t keys:0.0 -c readonly -XMR cancel",
-                KeyEvent::default(),
-            );
-            assert!(
-                !core
-                    .ui_borrow()
-                    .pane_mode_active(pane)
-            );
-            driver
-                .shutdown()
-                .await
-                .unwrap();
+        #[test]
+        fn command_mode_prefix_and_dispatch_bypass_mouse_reset_and_client_refusal() {
+            local_runtime::run_local(|| async {
+                // Given
+                let (core, mut driver, session, pane) = input_command_fixture();
+                input_command_client(&core, b"readonly", ClientFlags::READ_ONLY, session);
+                run_input_command(&core, &mut driver, b"copy-mode -t keys:0.0", KeyEvent::default());
+                // When / Then
+                run_input_command(
+                    &core,
+                    &mut driver,
+                    b"send-keys -t keys:0.0 -c absent -N 3",
+                    KeyEvent::default(),
+                );
+                assert_eq!(Modes::new(core.ui_borrow()).with_current(pane, |mode| mode.prefix()), Some(3));
+                run_input_command(
+                    &core,
+                    &mut driver,
+                    b"send-keys -t keys:0.0 -c readonly -XMR cancel",
+                    KeyEvent::default(),
+                );
+                assert!(
+                    !core
+                        .ui_borrow()
+                        .pane_mode_active(pane)
+                );
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
         }
 
         /// Given a valid mouse report and a mode, when -M is sent, then only the mouse routes and writes back.
-        #[tokio::test(flavor = "current_thread")]
-        async fn command_mouse_dispatch_preserves_priority_and_shared_event_writeback() {
-            // Given
-            let (core, mut driver, session, pane) = input_command_fixture();
-            let client = input_command_client(&core, b"mouse", ClientFlags::empty(), session);
-            install_mode(&core, pane);
-            let (session_id, window_id, pane_id) = core
-                .mux_borrow()
-                .with_registry(|models| {
-                    let pane = models
-                        .pane(pane)
-                        .unwrap();
-                    (
-                        models
-                            .session(session)
-                            .unwrap()
-                            .id(),
-                        models
-                            .window(
-                                pane.window_key()
-                                    .unwrap(),
-                            )
-                            .unwrap()
-                            .id(),
-                        pane.id(),
-                    )
-                });
-            let event = KeyEvent {
-                key: Key::from_char('q'),
-                m: MouseEvent {
-                    valid: true,
-                    session_id: Some(session_id),
-                    window_id: Some(window_id),
-                    pane_id: Some(pane_id),
-                    key: Key::MOUSEDOWN1_PANE,
-                    x: 7,
+        #[test]
+        fn command_mouse_dispatch_preserves_priority_and_shared_event_writeback() {
+            local_runtime::run_local(|| async {
+                // Given
+                let (core, mut driver, session, pane) = input_command_fixture();
+                let client = input_command_client(&core, b"mouse", ClientFlags::empty(), session);
+                install_mode(&core, pane);
+                let (session_id, window_id, pane_id) = core
+                    .mux_borrow()
+                    .with_registry(|models| {
+                        let pane = models
+                            .pane(pane)
+                            .unwrap();
+                        (
+                            models
+                                .session(session)
+                                .unwrap()
+                                .id(),
+                            models
+                                .window(
+                                    pane.window_key()
+                                        .unwrap(),
+                                )
+                                .unwrap()
+                                .id(),
+                            pane.id(),
+                        )
+                    });
+                let event = KeyEvent {
+                    key: Key::from_char('q'),
+                    m: MouseEvent {
+                        valid: true,
+                        session_id: Some(session_id),
+                        window_id: Some(window_id),
+                        pane_id: Some(pane_id),
+                        key: Key::MOUSEDOWN1_PANE,
+                        x: 7,
+                        ..Default::default()
+                    },
                     ..Default::default()
-                },
-                ..Default::default()
-            };
-            // When
-            let _state =
-                run_input_command(&core, &mut driver, b"send-keys -t keys:0.0 -c mouse -MR ignored", event);
-            // Then
-            assert!(!Modes::new(core.ui_borrow()).is_current(pane, &WINDOW_CLOCK_MODE));
-            assert!(
-                core.client_borrow()
-                    .with_clients(|clients| clients
-                        .client(client)
-                        .is_some())
-            );
-            driver
-                .shutdown()
-                .await
-                .unwrap();
+                };
+                // When
+                let _state =
+                    run_input_command(&core, &mut driver, b"send-keys -t keys:0.0 -c mouse -MR ignored", event);
+                // Then
+                assert!(!Modes::new(core.ui_borrow()).is_current(pane, &WINDOW_CLOCK_MODE));
+                assert!(
+                    core.client_borrow()
+                        .with_clients(|clients| clients
+                            .client(client)
+                            .is_some())
+                );
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
         }
 
         /// Given session prefixes, when either prefix is requested, then the selected key is injected once.
-        #[tokio::test(flavor = "current_thread")]
-        async fn command_prefix_selects_primary_and_secondary_session_options() {
-            // Given
-            let (core, mut driver, session, pane) = input_command_fixture();
-            core.mux_borrow()
-                .with_registry_mut(|models| {
-                    let options = models
-                        .session_mut(session)
-                        .unwrap()
-                        .options_mut();
-                    options.set_number(b"prefix", i64::from(b'p'));
-                    options.set_number(b"prefix2", i64::from(b'q'));
-                });
-            let mut socket = application_socket(&core, pane);
-            // When
-            for line in [b"send-prefix -t keys:0.0".as_slice(), b"send-prefix -2 -t keys:0.0"] {
-                run_input_command(&core, &mut driver, line, KeyEvent::default());
-            }
-            // Then
-            assert_eq!(application_bytes(&core, pane, &mut socket).await, b"pq");
-            driver
-                .shutdown()
-                .await
-                .unwrap();
+        #[test]
+        fn command_prefix_selects_primary_and_secondary_session_options() {
+            local_runtime::run_local(|| async {
+                // Given
+                let (core, mut driver, session, pane) = input_command_fixture();
+                core.mux_borrow()
+                    .with_registry_mut(|models| {
+                        let options = models
+                            .session_mut(session)
+                            .unwrap()
+                            .options_mut();
+                        options.set_number(b"prefix", i64::from(b'p'));
+                        options.set_number(b"prefix2", i64::from(b'q'));
+                    });
+                let mut socket = application_socket(&core, pane);
+                // When
+                for line in [b"send-prefix -t keys:0.0".as_slice(), b"send-prefix -2 -t keys:0.0"] {
+                    run_input_command(&core, &mut driver, line, KeyEvent::default());
+                }
+                // Then
+                assert_eq!(application_bytes(&core, pane, &mut socket).await, b"pq");
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
         }
 
         /// Given application cursor mode and palette overrides, when reset with input, then encoding sees the reset.
-        #[tokio::test(flavor = "current_thread")]
-        async fn command_reset_precedes_key_encoding_and_suppresses_implicit_event() {
-            // Given
-            let (core, mut driver, _, pane) = input_command_fixture();
-            root::refresh_settings(&core);
-            input_key_build(
-                core.format_borrow()
-                    .characters(),
-            );
-            let mut socket = application_socket(&core, pane);
-            core.mux_borrow()
-                .screens()
-                .with_pane_mut(pane, |screens| {
-                    screens
-                        .base_mut()
-                        .insert_mode(ScreenMode::CURSOR_KEYS);
-                    screens
-                        .colour_palette_mut()
-                        .set_foreground(Colour::Palette(42));
-                });
-            // When
-            run_input_command(&core, &mut driver, b"send-keys -t keys:0.0 -R Up", KeyEvent::default());
-            run_input_command(
-                &core,
-                &mut driver,
-                b"send-keys -t keys:0.0 -R",
-                KeyEvent {
-                    key: Key::from_char('q'),
-                    ..Default::default()
-                },
-            );
-            // Then
-            assert_eq!(application_bytes(&core, pane, &mut socket).await, b"\x1b[A");
-            assert_eq!(
+        #[test]
+        fn command_reset_precedes_key_encoding_and_suppresses_implicit_event() {
+            local_runtime::run_local(|| async {
+                // Given
+                let (core, mut driver, _, pane) = input_command_fixture();
+                root::refresh_settings(&core);
+                input_key_build(
+                    core.format_borrow()
+                        .characters(),
+                );
+                let mut socket = application_socket(&core, pane);
                 core.mux_borrow()
                     .screens()
-                    .with_pane(pane, |screens| screens
-                        .colour_palette()
-                        .foreground()),
-                Some(Colour::Default)
-            );
-            driver
-                .shutdown()
-                .await
-                .unwrap();
+                    .with_pane_mut(pane, |screens| {
+                        screens
+                            .base_mut()
+                            .insert_mode(ScreenMode::CURSOR_KEYS);
+                        screens
+                            .colour_palette_mut()
+                            .set_foreground(Colour::Palette(42));
+                    });
+                // When
+                run_input_command(&core, &mut driver, b"send-keys -t keys:0.0 -R Up", KeyEvent::default());
+                run_input_command(
+                    &core,
+                    &mut driver,
+                    b"send-keys -t keys:0.0 -R",
+                    KeyEvent {
+                        key: Key::from_char('q'),
+                        ..Default::default()
+                    },
+                );
+                // Then
+                assert_eq!(application_bytes(&core, pane, &mut socket).await, b"\x1b[A");
+                assert_eq!(
+                    core.mux_borrow()
+                        .screens()
+                        .with_pane(pane, |screens| screens
+                            .colour_palette()
+                            .foreground()),
+                    Some(Colour::Default)
+                );
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
         }
 
         use soma_ui::mode::clock::clock_mode::WINDOW_CLOCK_MODE;
@@ -776,61 +800,68 @@ mod tests {
         }
 
         /// C window.c:2134–2149: modes precede fd/INPUTOFF checks, require a client, drop MouseMove and strip flags.
-        #[tokio::test(flavor = "current_thread")]
-        async fn mode_input_precedes_application_gates_and_filters_client_motion_and_flags() {
-            use crate::test_fixtures;
-            use crate::test_fixtures::root;
-            use crate::test_fixtures::root::clients;
-            let core = test_fixtures::test_core();
-            let pane = root::pane(
-                &core,
-                Size {
-                    width: 20,
-                    height: 5,
-                },
-            );
-            core.mux_borrow()
-                .with_registry_mut(|models| {
-                    models
-                        .pane_mut(pane)
-                        .unwrap()
-                        .insert_flags(PaneFlags::INPUTOFF)
-                });
-            install_mode(&core, pane);
-            let client = clients::register_test_client(&core, b"mode");
-            let mut mouse = MouseEvent {
-                x: 7,
-                ..Default::default()
-            };
-            let key = Key::from_char('q') | KeyModifiers::CTRL | KeyModifiers::SENT | KeyModifiers::LITERAL;
-            assert_eq!(
-                send_key(core.command_borrow(), pane, PaneKeyInput::new(None, key, Some(&mut mouse))),
-                Ok(())
-            );
-            assert_eq!(
-                send_key(
-                    core.command_borrow(),
-                    pane,
-                    PaneKeyInput::new(Some(client), Key::MOUSEMOVE_PANE, Some(&mut mouse))
-                ),
-                Ok(())
-            );
-            assert!(Modes::new(core.ui_borrow()).is_current(pane, &WINDOW_CLOCK_MODE));
-            assert_eq!(mouse.x, 7);
-
-            assert_eq!(
-                send_key(core.command_borrow(), pane, PaneKeyInput::new(Some(client), key, Some(&mut mouse))),
-                Ok(())
-            );
-
-            assert!(!Modes::new(core.ui_borrow()).is_current(pane, &WINDOW_CLOCK_MODE));
-            assert!(
+        #[test]
+        fn mode_input_precedes_application_gates_and_filters_client_motion_and_flags() {
+            local_runtime::run_local(|| async {
+                use crate::test_fixtures;
+                use crate::test_fixtures::root;
+                use crate::test_fixtures::root::clients;
+                let core = test_fixtures::test_core();
+                let pane = root::pane(
+                    &core,
+                    Size {
+                        width: 20,
+                        height: 5,
+                    },
+                );
                 core.mux_borrow()
-                    .with_pane_process(pane, |record| !record
-                        .io()
-                        .has_live_pty())
-                    .unwrap()
-            );
+                    .with_registry_mut(|models| {
+                        models
+                            .pane_mut(pane)
+                            .unwrap()
+                            .insert_flags(PaneFlags::INPUTOFF)
+                    });
+                install_mode(&core, pane);
+                let client = clients::register_test_client(&core, b"mode");
+                let mut mouse = MouseEvent {
+                    x: 7,
+                    ..Default::default()
+                };
+                let key = Key::from_char('q') | KeyModifiers::CTRL | KeyModifiers::SENT | KeyModifiers::LITERAL;
+                assert_eq!(
+                    send_key(core.command_borrow(), pane, PaneKeyInput::new(None, key, Some(&mut mouse))),
+                    Ok(())
+                );
+                assert_eq!(
+                    send_key(
+                        core.command_borrow(),
+                        pane,
+                        PaneKeyInput::new(Some(client), Key::MOUSEMOVE_PANE, Some(&mut mouse))
+                    ),
+                    Ok(())
+                );
+                assert!(Modes::new(core.ui_borrow()).is_current(pane, &WINDOW_CLOCK_MODE));
+                assert_eq!(mouse.x, 7);
+
+                assert_eq!(
+                    send_key(
+                        core.command_borrow(),
+                        pane,
+                        PaneKeyInput::new(Some(client), key, Some(&mut mouse))
+                    ),
+                    Ok(())
+                );
+
+                assert!(!Modes::new(core.ui_borrow()).is_current(pane, &WINDOW_CLOCK_MODE));
+                assert!(
+                    core.mux_borrow()
+                        .with_pane_process(pane, |record| !record
+                            .io()
+                            .has_live_pty())
+                        .unwrap()
+                );
+            })
+            .unwrap();
         }
 
         /// Installs a small real application socket; queued encoder output is flushed by the ordinary I/O loop.
@@ -872,219 +903,229 @@ mod tests {
         }
 
         /// C window.c:2149–2153: INPUTOFF suppresses real application writes, not merely input without a PTY.
-        #[tokio::test(flavor = "current_thread")]
-        async fn inputoff_with_a_stream_suppresses_bytes_until_reenabled() {
-            let owner = test_fixtures::test_core();
-            let core = owner.shared_state();
-            let pane = root::pane(
-                &core,
-                Size {
-                    width: 20,
-                    height: 5,
-                },
-            );
-            let mut socket = application_socket(&core, pane);
-            core.mux_borrow()
-                .with_registry_mut(|models| {
-                    let pane = models
-                        .pane_mut(pane)
-                        .unwrap();
-                    pane.insert_flags(PaneFlags::INPUTOFF);
-                    pane.options_mut()
-                        .set_number(b"synchronize-panes", 0);
-                });
-            let input = || PaneKeyInput::new(None, Key::from_char('x'), None);
-            assert_eq!(send_key(core.command_borrow(), pane, input()), Ok(()));
-            assert_eq!(application_bytes(&core, pane, &mut socket).await, b"");
+        #[test]
+        fn inputoff_with_a_stream_suppresses_bytes_until_reenabled() {
+            local_runtime::run_local(|| async {
+                let owner = test_fixtures::test_core();
+                let core = owner.shared_state();
+                let pane = root::pane(
+                    &core,
+                    Size {
+                        width: 20,
+                        height: 5,
+                    },
+                );
+                let mut socket = application_socket(&core, pane);
+                core.mux_borrow()
+                    .with_registry_mut(|models| {
+                        let pane = models
+                            .pane_mut(pane)
+                            .unwrap();
+                        pane.insert_flags(PaneFlags::INPUTOFF);
+                        pane.options_mut()
+                            .set_number(b"synchronize-panes", 0);
+                    });
+                let input = || PaneKeyInput::new(None, Key::from_char('x'), None);
+                assert_eq!(send_key(core.command_borrow(), pane, input()), Ok(()));
+                assert_eq!(application_bytes(&core, pane, &mut socket).await, b"");
 
-            core.mux_borrow()
-                .with_registry_mut(|models| {
-                    models
-                        .pane_mut(pane)
-                        .unwrap()
-                        .remove_flags(PaneFlags::INPUTOFF)
-                });
-            assert_eq!(send_key(core.command_borrow(), pane, input()), Ok(()));
-            assert_eq!(application_bytes(&core, pane, &mut socket).await, b"x");
+                core.mux_borrow()
+                    .with_registry_mut(|models| {
+                        models
+                            .pane_mut(pane)
+                            .unwrap()
+                            .remove_flags(PaneFlags::INPUTOFF)
+                    });
+                assert_eq!(send_key(core.command_borrow(), pane, input()), Ok(()));
+                assert_eq!(application_bytes(&core, pane, &mut socket).await, b"x");
+            })
+            .unwrap();
         }
 
         /// C window.c:2095–2102,2152–2158: synchronization re-encodes each eligible peer and never fans out mouse.
-        #[tokio::test(flavor = "current_thread")]
-        async fn synchronization_preserves_per_pane_bytes_and_the_eligible_target_set() {
-            use std::result::Result as NumberResult;
+        #[test]
+        fn synchronization_preserves_per_pane_bytes_and_the_eligible_target_set() {
+            local_runtime::run_local(|| async {
+                use std::result::Result as NumberResult;
 
-            use soma_error::error::NumberRefusal;
-            use soma_mux::layout::layout_arguments::LayoutArguments;
-            use soma_mux::layout::layout_tree::{allocate_tiled_split, parse_tiled_split};
-            use soma_mux::spawn::flags::SpawnFlags;
-            use soma_mux::window::windows::Windows;
-            use soma_server::layout_fix;
+                use soma_error::error::NumberRefusal;
+                use soma_mux::layout::layout_arguments::LayoutArguments;
+                use soma_mux::layout::layout_tree::{allocate_tiled_split, parse_tiled_split};
+                use soma_mux::spawn::flags::SpawnFlags;
+                use soma_mux::window::windows::Windows;
+                use soma_server::layout_fix;
 
-            /// This scene only splits in half, so no numeric argument may be requested.
-            struct HalfSplit;
-            impl LayoutArguments for HalfSplit {
-                fn has_flag(&self, _: u8) -> bool {
-                    false
+                /// This scene only splits in half, so no numeric argument may be requested.
+                struct HalfSplit;
+                impl LayoutArguments for HalfSplit {
+                    fn has_flag(&self, _: u8) -> bool {
+                        false
+                    }
+                    fn percentage(&self, _: u8, _: i64, _: i64, _: i64) -> NumberResult<i64, NumberRefusal> {
+                        unreachable!("half split has no percentage")
+                    }
+                    fn number(&self, _: u8, _: i64, _: i64) -> NumberResult<i64, NumberRefusal> {
+                        unreachable!("half split has no number")
+                    }
                 }
-                fn percentage(&self, _: u8, _: i64, _: i64, _: i64) -> NumberResult<i64, NumberRefusal> {
-                    unreachable!("half split has no percentage")
-                }
-                fn number(&self, _: u8, _: i64, _: i64) -> NumberResult<i64, NumberRefusal> {
-                    unreachable!("half split has no number")
-                }
-            }
-            let owner = test_fixtures::test_core();
-            let core = owner.shared_state();
-            let mux = core.mux_borrow();
-            root::refresh_settings(&core);
-            input_key_build(
-                core.format_borrow()
-                    .characters(),
-            );
-            // Wide enough for the peer to be halved once for each of the four extra tiled panes.
-            let (window, source, peer) = root::split_window(&core, 161, 5);
-            let [disabled, opted_out, mode, hidden, endpointless] = [(); 5]
-                .map(|_| pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default()));
-            let other_window = root::pane(
-                &core,
-                Size {
-                    width: 20,
-                    height: 5,
-                },
-            );
-            let targets = [source, peer, disabled, opted_out, mode, hidden, other_window];
-            let mut sockets = targets.map(|pane| application_socket(&core, pane));
-            mux.with_registry_mut(|models| {
-                for pane in targets
-                    .into_iter()
-                    .chain([endpointless])
-                {
-                    models
-                        .pane_mut(pane)
-                        .unwrap()
-                        .options_mut()
-                        .set_number(b"synchronize-panes", i64::from(pane != opted_out));
-                }
-                models
-                    .pane_mut(disabled)
-                    .unwrap()
-                    .insert_flags(PaneFlags::INPUTOFF);
-            });
-            for pane in [disabled, opted_out, mode, endpointless] {
-                let split = parse_tiled_split(mux, &HalfSplit, window, peer, SpawnFlags::HORIZONTAL).unwrap();
-                let cell = allocate_tiled_split(mux, window, peer, split).unwrap();
-                layout_fix::assign_pane(core.server_borrow(), window, cell, pane, false);
-            }
-            Windows::new(mux).set_zoomed(window, true);
-            install_mode(&core, mode);
-            mux.screens()
-                .with_pane_mut(source, |screens| {
-                    screens
-                        .base_mut()
-                        .insert_mode(ScreenMode::CURSOR_KEYS)
-                })
-                .unwrap();
-
-            assert_eq!(
-                send_key(
-                    core.command_borrow(),
-                    source,
-                    PaneKeyInput::new(None, Key::UP | KeyModifiers::CURSOR, None)
-                ),
-                Ok(())
-            );
-
-            for ((pane, socket), expected) in targets
-                .into_iter()
-                .zip(&mut sockets)
-                .zip([b"\x1bOA".as_slice(), b"\x1b[A", b"", b"", b"", b"", b""])
-            {
-                assert_eq!(application_bytes(&core, pane, socket).await, expected, "target {pane:?}");
-            }
-            assert!(Modes::new(core.ui_borrow()).is_current(mode, &WINDOW_CLOCK_MODE));
-            let pane_id = mux.with_registry(|models| {
-                models
-                    .pane(source)
-                    .unwrap()
-                    .id()
-            });
-            mux.screens()
-                .with_pane_mut(source, |screens| {
-                    screens
-                        .base_mut()
-                        .insert_mode(ScreenMode::MOUSE_STANDARD | ScreenMode::MOUSE_SGR)
-                })
-                .unwrap();
-            let mut mouse = MouseEvent {
-                pane_id: Some(pane_id),
-                button: 0,
-                sgr_type: Some(b'M'),
-                x: 2,
-                y: 1,
-                ..Default::default()
-            };
-            assert_eq!(
-                send_key(
-                    core.command_borrow(),
-                    source,
-                    PaneKeyInput::new(None, Key::MOUSEDOWN1_PANE, Some(&mut mouse))
-                ),
-                Ok(())
-            );
-            assert_eq!(application_bytes(&core, source, &mut sockets[0]).await, b"\x1b[<0;3;2M");
-            assert_eq!(application_bytes(&core, peer, &mut sockets[1]).await, b"");
-        }
-
-        /// C window.c:2152–2158: source encoding errors stop synchronization, but peer encoding errors are ignored.
-        #[tokio::test(flavor = "current_thread")]
-        async fn source_encoding_failure_stops_fanout_but_peer_failure_does_not_escape() {
-            let owner = test_fixtures::test_core();
-            let core = owner.shared_state();
-            root::refresh_settings(&core);
-            let (_, source, peer) = root::split_window(&core, 41, 5);
-            let mut source_socket = application_socket(&core, source);
-            let mut peer_socket = application_socket(&core, peer);
-            core.mux_borrow()
-                .with_registry_mut(|models| {
-                    for pane in [source, peer] {
+                let owner = test_fixtures::test_core();
+                let core = owner.shared_state();
+                let mux = core.mux_borrow();
+                root::refresh_settings(&core);
+                input_key_build(
+                    core.format_borrow()
+                        .characters(),
+                );
+                // Wide enough for the peer to be halved once for each of the four extra tiled panes.
+                let (window, source, peer) = root::split_window(&core, 161, 5);
+                let [disabled, opted_out, mode, hidden, endpointless] = [(); 5]
+                    .map(|_| pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default()));
+                let other_window = root::pane(
+                    &core,
+                    Size {
+                        width: 20,
+                        height: 5,
+                    },
+                );
+                let targets = [source, peer, disabled, opted_out, mode, hidden, other_window];
+                let mut sockets = targets.map(|pane| application_socket(&core, pane));
+                mux.with_registry_mut(|models| {
+                    for pane in targets
+                        .into_iter()
+                        .chain([endpointless])
+                    {
                         models
                             .pane_mut(pane)
                             .unwrap()
                             .options_mut()
-                            .set_number(b"synchronize-panes", 1);
+                            .set_number(b"synchronize-panes", i64::from(pane != opted_out));
                     }
+                    models
+                        .pane_mut(disabled)
+                        .unwrap()
+                        .insert_flags(PaneFlags::INPUTOFF);
                 });
-            let key = Key::from(0x7fu64) | KeyModifiers::CTRL;
-            let input = || PaneKeyInput::new(None, key, None);
-            let mux = core.mux_borrow();
-            mux.screens()
-                .with_pane_mut(peer, |screens| {
-                    screens
-                        .base_mut()
-                        .insert_mode(ScreenMode::EXTENDED_KEYS_2)
-                })
-                .unwrap();
-            assert_eq!(send_key(core.command_borrow(), source, input()), Err(UnencodableKey));
-            assert_eq!(application_bytes(&core, source, &mut source_socket).await, b"");
-            assert_eq!(application_bytes(&core, peer, &mut peer_socket).await, b"");
+                for pane in [disabled, opted_out, mode, endpointless] {
+                    let split =
+                        parse_tiled_split(mux, &HalfSplit, window, peer, SpawnFlags::HORIZONTAL).unwrap();
+                    let cell = allocate_tiled_split(mux, window, peer, split).unwrap();
+                    layout_fix::assign_pane(core.server_borrow(), window, cell, pane, false);
+                }
+                Windows::new(mux).set_zoomed(window, true);
+                install_mode(&core, mode);
+                mux.screens()
+                    .with_pane_mut(source, |screens| {
+                        screens
+                            .base_mut()
+                            .insert_mode(ScreenMode::CURSOR_KEYS)
+                    })
+                    .unwrap();
 
-            mux.screens()
-                .with_pane_mut(source, |screens| {
-                    screens
-                        .base_mut()
-                        .insert_mode(ScreenMode::EXTENDED_KEYS_2)
-                })
-                .unwrap();
-            mux.screens()
-                .with_pane_mut(peer, |screens| {
-                    screens
-                        .base_mut()
-                        .remove_mode(ScreenMode::EXTENDED_KEYS_2)
-                })
-                .unwrap();
-            assert_eq!(send_key(core.command_borrow(), source, input()), Ok(()));
-            assert_eq!(application_bytes(&core, source, &mut source_socket).await, b"\x1b[27;5;127~");
-            assert_eq!(application_bytes(&core, peer, &mut peer_socket).await, b"");
+                assert_eq!(
+                    send_key(
+                        core.command_borrow(),
+                        source,
+                        PaneKeyInput::new(None, Key::UP | KeyModifiers::CURSOR, None)
+                    ),
+                    Ok(())
+                );
+
+                for ((pane, socket), expected) in targets
+                    .into_iter()
+                    .zip(&mut sockets)
+                    .zip([b"\x1bOA".as_slice(), b"\x1b[A", b"", b"", b"", b"", b""])
+                {
+                    assert_eq!(application_bytes(&core, pane, socket).await, expected, "target {pane:?}");
+                }
+                assert!(Modes::new(core.ui_borrow()).is_current(mode, &WINDOW_CLOCK_MODE));
+                let pane_id = mux.with_registry(|models| {
+                    models
+                        .pane(source)
+                        .unwrap()
+                        .id()
+                });
+                mux.screens()
+                    .with_pane_mut(source, |screens| {
+                        screens
+                            .base_mut()
+                            .insert_mode(ScreenMode::MOUSE_STANDARD | ScreenMode::MOUSE_SGR)
+                    })
+                    .unwrap();
+                let mut mouse = MouseEvent {
+                    pane_id: Some(pane_id),
+                    button: 0,
+                    sgr_type: Some(b'M'),
+                    x: 2,
+                    y: 1,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    send_key(
+                        core.command_borrow(),
+                        source,
+                        PaneKeyInput::new(None, Key::MOUSEDOWN1_PANE, Some(&mut mouse))
+                    ),
+                    Ok(())
+                );
+                assert_eq!(application_bytes(&core, source, &mut sockets[0]).await, b"\x1b[<0;3;2M");
+                assert_eq!(application_bytes(&core, peer, &mut sockets[1]).await, b"");
+            })
+            .unwrap();
+        }
+
+        /// C window.c:2152–2158: source encoding errors stop synchronization, but peer encoding errors are ignored.
+        #[test]
+        fn source_encoding_failure_stops_fanout_but_peer_failure_does_not_escape() {
+            local_runtime::run_local(|| async {
+                let owner = test_fixtures::test_core();
+                let core = owner.shared_state();
+                root::refresh_settings(&core);
+                let (_, source, peer) = root::split_window(&core, 41, 5);
+                let mut source_socket = application_socket(&core, source);
+                let mut peer_socket = application_socket(&core, peer);
+                core.mux_borrow()
+                    .with_registry_mut(|models| {
+                        for pane in [source, peer] {
+                            models
+                                .pane_mut(pane)
+                                .unwrap()
+                                .options_mut()
+                                .set_number(b"synchronize-panes", 1);
+                        }
+                    });
+                let key = Key::from(0x7fu64) | KeyModifiers::CTRL;
+                let input = || PaneKeyInput::new(None, key, None);
+                let mux = core.mux_borrow();
+                mux.screens()
+                    .with_pane_mut(peer, |screens| {
+                        screens
+                            .base_mut()
+                            .insert_mode(ScreenMode::EXTENDED_KEYS_2)
+                    })
+                    .unwrap();
+                assert_eq!(send_key(core.command_borrow(), source, input()), Err(UnencodableKey));
+                assert_eq!(application_bytes(&core, source, &mut source_socket).await, b"");
+                assert_eq!(application_bytes(&core, peer, &mut peer_socket).await, b"");
+
+                mux.screens()
+                    .with_pane_mut(source, |screens| {
+                        screens
+                            .base_mut()
+                            .insert_mode(ScreenMode::EXTENDED_KEYS_2)
+                    })
+                    .unwrap();
+                mux.screens()
+                    .with_pane_mut(peer, |screens| {
+                        screens
+                            .base_mut()
+                            .remove_mode(ScreenMode::EXTENDED_KEYS_2)
+                    })
+                    .unwrap();
+                assert_eq!(send_key(core.command_borrow(), source, input()), Ok(()));
+                assert_eq!(application_bytes(&core, source, &mut source_socket).await, b"\x1b[27;5;127~");
+                assert_eq!(application_bytes(&core, peer, &mut peer_socket).await, b"");
+            })
+            .unwrap();
         }
     }
 

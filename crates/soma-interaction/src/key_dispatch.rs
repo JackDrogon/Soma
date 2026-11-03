@@ -5693,15 +5693,12 @@ pub(crate) mod tests {
         /// Given read-only clients, when keys append or insert after another client's item, then queue ownership stays intact.
         #[test]
         fn read_only_keys_preserve_messages_and_the_insertion_queue() {
+            use soma_test_harness::local_runtime::LocalRuntime;
             use soma_ui::status::status_line;
-            use tokio::runtime;
 
             use crate::test_fixtures as command_test_support;
             // Given
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             let _entered = runtime.enter();
             let owner = command_test_support::test_core();
             let core = owner.shared_state();

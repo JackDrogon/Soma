@@ -589,12 +589,9 @@ mod tests {
         /// Given a live switch prompt, when its callback receives key results, then only HANDLED replaces the filter.
         #[test]
         fn only_handled_edits_replace_the_filter_and_all_results_continue() {
-            use tokio::runtime;
+            use soma_test_harness::local_runtime::LocalRuntime;
             // Given
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(0);
             let core = fixture.core();

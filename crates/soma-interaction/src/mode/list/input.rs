@@ -845,12 +845,9 @@ pub(crate) mod tests {
         #[test]
         fn swap_keys_skip_children_and_stop_at_session_boundaries() {
             use soma_server::{layout_fix, pane_create, session_links, window_lifecycle};
-            use tokio::runtime;
+            use soma_test_harness::local_runtime::LocalRuntime;
             // Given
-            let runtime = runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap();
+            let runtime = LocalRuntime::try_new().unwrap();
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(0);
             let core = fixture.core();

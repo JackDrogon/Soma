@@ -182,9 +182,9 @@ mod tests {
         use soma_server::job_launch::JobSpec;
         use soma_server::server_io::ServerIo;
         use soma_test_harness::child_test::run_isolated_child;
+        use soma_test_harness::local_runtime as time;
         use soma_test_harness::local_runtime::run_local;
         use soma_turn::scheduler::{Phase, Scheduler};
-        use tokio::time;
 
         use crate::format_jobs::FormatJobs;
         use crate::test_fixtures;

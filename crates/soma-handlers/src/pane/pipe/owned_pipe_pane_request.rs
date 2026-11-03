@@ -1083,14 +1083,16 @@ pub(crate) mod tests {
     }
 
     mod pipe_input {
+        use std::future::{self, Future};
         use std::io::Write;
         use std::os::unix::net;
+        use std::pin::pin;
         use std::time::Duration;
 
         use soma_cell::geometry::Size;
         use soma_resource::port::Read;
         use soma_server::pane_create;
-        use tokio::time;
+        use soma_test_harness::local_runtime as time;
 
         use super::*;
         use crate::test_fixtures as command_test_support;
@@ -1131,14 +1133,31 @@ pub(crate) mod tests {
                     .streams()
                     .io();
                 // The fixture and its I/O loop share the table while the ordinary reader retains the input.
-                time::timeout(Duration::from_secs(2), async {
-                    tokio::select! {
-                        () = io.port(pipe).io_loop() => panic!("pipe closed before fixture input"),
-                        result = io.port(pipe).read() => assert_eq!(result.unwrap(), Read::Data(input.len())),
-                    }
-                })
+                let port = io.port(pipe);
+                let mut io_loop = pin!(
+                    port.clone()
+                        .io_loop()
+                );
+                let mut reading = pin!(port.read());
+                let received = time::timeout(
+                    Duration::from_secs(2),
+                    future::poll_fn(|cx| {
+                        assert!(
+                            io_loop
+                                .as_mut()
+                                .poll(cx)
+                                .is_pending(),
+                            "pipe closed before fixture input"
+                        );
+                        reading
+                            .as_mut()
+                            .poll(cx)
+                    }),
+                )
                 .await
                 .expect("fixture pipe input timed out");
+
+                assert_eq!(received.unwrap(), Read::Data(input.len()));
             }
             (key, [pane_peer, pipe_peer])
         }
