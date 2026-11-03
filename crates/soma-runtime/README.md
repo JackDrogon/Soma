@@ -1,23 +1,19 @@
 # soma-runtime
 
-Soma 唯一的事件与资源运行时，建在 current-thread Tokio 之上。一个角色（client 或 server）在一个线程上跑一个回合循环，
-本 crate 只提供这个循环要用的原语：资源表、原生 endpoint、流控、信号唤醒和字节缓冲。定时器记录表是纯数据，在 `soma-timer`。
+Soma 在 Tokio 与操作系统之上的适配层。一个角色（client 或 server）在一个线程上跑一个回合循环；资源表与通用读写循环在
+`soma-resource`，按阶段的任务调度在 `soma-turn`，本 crate 提供它们下面碰 Tokio 与 OS 的部分：描述符流、信号唤醒、
+current-thread runtime 和字节缓冲。定时器记录表是纯数据，在 `soma-timer`。
 
 ## 公开接口
 
 | 项 | 作用 |
 |---|---|
-| `IoResources`、`ResourceLifecycle`、`TaskMetadata`、`IoTaskKind`、`FdLease`、`QuiescingLease` | 资源表、生命周期、任务准入与描述符租借 |
-| `IoContext`、`IoContext::try_spawn_io_task` | 同步操作的 I/O 借用与任务准入 |
-| `identity::{ResourceId, IoEpoch, PhysicalOffset}` | 资源身份 |
-| `NativeEndpoint`、`EndpointReadyQueue` | 原生双向 endpoint、就绪队列与关闭屏障 |
-| `stream::{PtyStream, FdStream}` | Tokio 流适配器，供 soma-resource 的泵驱动 |
-| `flow` | 写确认、终止 fence 与传输载荷计量 |
-| `channel::{Sender, bounded}` | 有界 owner channel |
+| `stream::{PtyStream, FdStream, TtyStream, PeerSocket, BlockingFdStream}` | 实现 soma-resource 的流 trait，由它的读写循环驱动；`PeerSocket` 收发 `SCM_RIGHTS`；`BlockingFdStream` 服务反应堆不能等待的普通文件，读写阻塞调用线程 |
+| `fd::{FdClass, open_stream}` | 描述符分类（`Pollable`/`Blocking`）与按类打开流 |
 | `SignalReceivers`、`BootstrapSignals` | 信号唤醒与 daemon fork 的信号掩码交接 |
+| `runtime_startup` | 角色的 current-thread runtime |
 | `buffer::{Buffer, BufferLineEnding}` | 字节缓冲与按 EOL 取行 |
-| `fd::FdClass` | 描述符分类 |
-| `witness`、`census` | 资源生命周期诊断 |
+| `witness`、`census` | 资源生命周期诊断（描述符、反应堆注册、payload） |
 | `trace` | USDT probe |
 
 ## 测试
@@ -26,4 +22,4 @@ Soma 唯一的事件与资源运行时，建在 current-thread Tokio 之上。�
 just test-lib          # 含 -p soma-runtime
 ```
 
-接口契约与示例见 [rustdoc](src/lib.rs)；拆分理由见[设计](../../docs/runtime-extraction-design.md)，文件布局与维护约束见 [AGENTS.md](AGENTS.md)。
+接口契约与示例见 [rustdoc](src/lib.rs)；资源层的分工见[资源层设计](../../docs/resource-layer-design.md)，文件布局与维护约束见 [AGENTS.md](AGENTS.md)。

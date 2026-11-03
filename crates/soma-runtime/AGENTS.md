@@ -1,34 +1,30 @@
 # soma-runtime
 
-Soma 唯一的事件与资源运行时，建在 current-thread Tokio 之上；它是什么、提供什么见 [README](README.md)。本文件讲内部布局与约束。
+Soma 在 Tokio 与操作系统之上的适配层；它是什么、提供什么见 [README](README.md)。本文件讲内部布局与约束。
 
 ## 文件布局
 
 | 位置 | 内容 |
 | ---- | ---- |
 | `runtime_startup.rs`、`bootstrap_signals.rs` | current-thread runtime 构建；daemon fork 前后的信号掩码交接 |
-| `io_context.rs` | 最底层的 I/O 借用块与 task 准入的唯一实现 |
-| `io_resources/`、`fd.rs`、`identity.rs` | 资源表、描述符租约、资源生命周期；描述符分类；资源身份 |
-| `native_endpoint/` | 融合进角色回合的双向 endpoint 与就绪队列 |
-| `stream/` | PTY 与普通描述符的 Tokio 流适配器，共用非阻塞读写实现 |
-| `channel/` | 有界 owner channel 与计数账本 |
-| `flow/` | 写确认、终止 fence 与传输载荷计量 |
+| `fd.rs` | 描述符分类（反应堆能否等待）与按类选流 |
+| `stream/` | PTY、终端、普通描述符与 peer socket 的 Tokio 流适配器；共用 `AsyncDescriptor` 的注册与「就绪后调用一次」原语，socket 的 `recvmsg`/`sendmsg` 规则在 `PeerSocket` 自己。普通文件与内存设备用 `BlockingFdStream`：不注册反应堆，读写阻塞调用线程 |
 | `signal.rs` | 信号计数与唤醒（定时器记录表在 `soma-timer`） |
 | `buffer.rs` | 原始字节缓冲与按 EOL 取行 |
-| `io_terminal.rs` | 流传输与融合 endpoint 共用的读配额与终止原因 |
-| `witness/`、`census/` | 资源生命周期 witness 与 census，只在诊断 cfg 下计数 |
+| `witness/`、`census/` | 描述符、反应堆注册与 payload 的 witness，以及 census 累加器，只在诊断 cfg 下计数 |
 | `trace.rs` | USDT probe，只在 `usdt-probes` feature 下编译 |
-| `test_fixtures.rs` | 私有测试夹具，包括 `EndpointHarness` 与 PTY 场景 |
+| `test_fixtures.rs` | 私有测试夹具：PTY 与 census 的 family 表 |
 
 ## 设计约束
 
-- runtime 不出现领域词；领域概念与 owner 身份放在它上面的 crate。
+- runtime 不出现领域词；领域概念与 owner 身份放在它上面的 crate。资源表、读写循环与任务调度不在这里（`soma-resource`、`soma-turn`）。
 - Tokio 是唯一的产品后端，不加后端选择、遗留实现或运行时 fallback。
-- 区分描述符所有权、就绪注册、租约、排队工作与 task join 债务：表项消失不能证明底层资源已释放。
+- 区分描述符所有权与就绪注册：表项消失不能证明底层资源已释放，witness 跟着值走。
 - 计数状态与 probe 记录只在 `cfg(soma_internal_resource_probe)` 下存在，普通构建是签名相同的空孪生，调用点不带 cfg；
   生产代码不为计数检测 `cfg(test)`。断言计数的测试用该 cfg 门控，经 `just resource-probe` 运行。
-- endpoint 读入的是原始字节，原样追加给 owner；描述符以拥有型类型持有，owner 保留句柄直到关闭完成。
-- `usdt-probes` feature 编译 `trace` 的 USDT provider，普通构建没有 probe；probe 名与参数是外部 collector 的契约，不随内部重组改动。
+- 流读入的是原始字节，原样交给资源表；描述符以拥有型类型持有。
+- `usdt-probes` feature 编译 `trace` 的 USDT provider，普通构建没有 probe；probe 名与参数是外部 collector 的契约，
+  调用点随重组消失时整项删除并记入 `docs/perf-observability.md`，不留永不触发的 location。
 - 生命周期改动用 [tests/README.md](../../tests/README.md) 列出的隔离入口与 [资源探针报告](../../docs/resource-witness-report.md) 验证。
 
 ## 测试归属

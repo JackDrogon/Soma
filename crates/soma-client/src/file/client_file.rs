@@ -30,7 +30,6 @@ pub(super) struct ClientFileState {
     completion: FileCompletionState,
     error: Option<io::Error>,
     closed: bool,
-    transport_done_pending: bool,
     push_pending: bool,
     shutdown_requested: bool,
 }
@@ -120,16 +119,6 @@ impl ClientFileState {
         self.closed = closed;
     }
 
-    /// Reports a transport completion awaiting task retirement.
-    pub(crate) fn transport_done_pending(&self) -> bool {
-        self.transport_done_pending
-    }
-
-    /// Records whether transport completion still awaits service.
-    pub(crate) fn set_transport_done_pending(&mut self, pending: bool) {
-        self.transport_done_pending = pending;
-    }
-
     /// Reports whether unsent peer bytes need another push.
     pub(crate) fn push_pending(&self) -> bool {
         self.push_pending
@@ -164,7 +153,6 @@ impl ClientFileState {
             completion: FileCompletionState::Open,
             error: None,
             closed: false,
-            transport_done_pending: false,
             push_pending: false,
             shutdown_requested: false,
         }

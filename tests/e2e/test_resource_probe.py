@@ -30,7 +30,7 @@ def census_record(kind, identity, /, **overrides):
     """
     record = {
         "kind": kind,
-        "schema": "4",
+        "schema": "5",
         CONTRACT.RECORD_IDENTITY_KEYS[kind]: identity,
         "coverage": CONTRACT.COMPLETE_COVERAGE,
         "faults": "0",
@@ -42,28 +42,17 @@ def census_record(kind, identity, /, **overrides):
 
 
 def shutdown_sequence(**after_overrides):
-    """A passing teardown boundary, modelled on a real recorded run: the role
-    still owns its peer and listener roots at `joined`, and only `after` is
-    empty."""
+    """A passing teardown boundary: the role still owns its peer stream and
+    tasks at `before`, and only `after` is empty."""
     before = census_record(
         "shutdown",
         "before",
-        tasks_live="2", join_debt="2", roots="2", owned_fds="2",
-        registrations="2", leases="2",
-        msg_capacity="481", msg_available="481",
-        byte_capacity="1048576", byte_available="1048576",
-    )
-    joined = census_record(
-        "shutdown",
-        "joined",
-        roots="2", owned_fds="2", registrations="2",
-        msg_capacity="449", msg_available="449",
-        byte_capacity="1048576", byte_available="1048576",
+        tasks_live="2", streams="1", owned_fds="2", registrations="2",
     )
     after = census_record(
         "shutdown", "after", **{"coverage": CONTRACT.AFTER_COVERAGE, **after_overrides}
     )
-    return [before, joined, after]
+    return [before, after]
 
 
 class FakeProcess:
@@ -128,12 +117,8 @@ class ResourceProbeDriverTests(ProbeTestCase):
     def setUp(self):
         super().setUp()
         self.baseline = {
-            "tasks_live": 3, "join_debt": 3, "roots": 4, "owned_fds": 4,
-            "registrations": 4, "leases": 3,
-            "msg_reserved": 0, "msg_queued": 0, "byte_held": 0,
+            "tasks_live": 3, "streams": 2, "owned_fds": 4, "registrations": 4,
             "payload_bytes": 0, "payload_storage": 0,
-            "msg_capacity": 64, "msg_available": 64,
-            "byte_capacity": 1048576, "byte_available": 1048576,
         }
 
     def test_pre_shutdown_retained_payload_is_rejected(self):
@@ -146,7 +131,7 @@ class ResourceProbeDriverTests(ProbeTestCase):
 
     def test_quiescence_requires_three_consecutive_complete_baselines(self):
         self.check.lifecycle_baseline = self.baseline
-        transient = dict(self.baseline, tasks_live=4, roots=5, owned_fds=5)
+        transient = dict(self.baseline, tasks_live=4, streams=3, owned_fds=5)
         samples = [transient, self.baseline, self.baseline, transient]
         samples += [self.baseline] * 4
         with (
@@ -164,7 +149,7 @@ class ResourceProbeDriverTests(ProbeTestCase):
             key: dict(self.baseline, **{key: self.baseline[key] + 1})
             for key in CONTRACT.COUNT_KEYS
         }
-        leaks["first-failure"] = dict(self.baseline, tasks_live=4, roots=5, owned_fds=5)
+        leaks["first-failure"] = dict(self.baseline, tasks_live=4, streams=3, owned_fds=5)
         for label, leaked in leaks.items():
             with (
                 self.subTest(category=label),
@@ -365,17 +350,17 @@ class ResourceContractTests(ProbeTestCase):
         self.reject(
             "duplicate count",
             "parse_fields",
-            b"soma-resource-probe-v1 kind=resource roots=0 roots=1\n",
+            b"soma-resource-probe-v1 kind=resource streams=0 streams=1\n",
         )
         self.reject("empty field name", "parse_fields", b"kind=resource =7\n")
         self.reject("non-ascii line", "parse_fields", b"kind=resource label=\xff\n")
 
     def test_parsing_keeps_the_record_marker_out_of_the_fields(self):
         fields = self.check.parse_fields(
-            b"SOMA_RESOURCE_REPORT schema=4 kind=shutdown phase=after\n"
+            b"SOMA_RESOURCE_REPORT schema=5 kind=shutdown phase=after\n"
         )
         self.assertEqual(
-            fields, {"schema": "4", "kind": "shutdown", "phase": "after"}
+            fields, {"schema": "5", "kind": "shutdown", "phase": "after"}
         )
 
     # -- record shape -------------------------------------------------------
@@ -383,7 +368,7 @@ class ResourceContractTests(ProbeTestCase):
     def test_a_record_states_its_own_kind_schema_and_identity(self):
         for case, overrides in {
             "kind": {"kind": "summary"},
-            "schema": {"schema": "5"},
+            "schema": {"schema": "4"},
             "label": {"label": "another-observation"},
         }.items():
             self.reject(
@@ -428,7 +413,7 @@ class ResourceContractTests(ProbeTestCase):
                 f"{case} count",
                 "read_resource_record",
                 "lifecycle-baseline",
-                census_record("resource", "lifecycle-baseline", roots=value),
+                census_record("resource", "lifecycle-baseline", streams=value),
                 reason="lifecycle-baseline-counts-are-non-negative-integers",
             )
 
@@ -439,12 +424,10 @@ class ResourceContractTests(ProbeTestCase):
             "lifecycle-baseline",
             census_record(
                 "resource", "lifecycle-baseline",
-                roots="5", owned_fds="5",
-                msg_capacity="577", msg_available="577",
-                byte_capacity="1048576", byte_available="1048576",
+                tasks_live="9", streams="5", owned_fds="5", registrations="5",
             ),
         )
-        self.assertEqual(counts["roots"], 5)
+        self.assertEqual(counts["streams"], 5)
         self.assertEqual(set(counts), set(CONTRACT.COUNT_KEYS))
 
     def test_an_incomplete_census_never_passes_as_a_clean_zero(self):
@@ -468,7 +451,7 @@ class ResourceContractTests(ProbeTestCase):
             "out of order": {"coverage": "peer,job"},
             "fault count": {"faults": "1"},
             "unreadable fault count": {"faults": "some"},
-            "named fault": {"first_fault": "a root lease outlived every tracked task"},
+            "named fault": {"first_fault": "payload exceeds the storage holding it"},
             "empty fault": {"first_fault": ""},
         }.items():
             self.reject(
@@ -478,42 +461,21 @@ class ResourceContractTests(ProbeTestCase):
                 census_record("resource", "lifecycle-baseline", **overrides),
             )
 
-    def test_a_pool_that_does_not_account_for_its_capacity_is_rejected(self):
-        for case, overrides, reason in (
-            (
-                "message slots",
-                {"msg_capacity": "8", "msg_available": "4"},
-                "lifecycle-baseline-message-slots-account-for-their-capacity",
-            ),
-            (
-                "byte credits",
-                {"byte_capacity": "8", "byte_available": "4"},
-                "lifecycle-baseline-byte-credits-account-for-their-capacity",
-            ),
-        ):
-            self.reject(
-                case,
-                "read_resource_record",
-                "lifecycle-baseline",
-                census_record("resource", "lifecycle-baseline", **overrides),
-                reason=reason,
-            )
-
     # -- the teardown boundary ---------------------------------------------
 
-    def test_the_recorded_boundary_is_exactly_before_joined_after(self):
+    def test_the_recorded_boundary_is_exactly_before_then_after(self):
         phases = self.check.read_shutdown_sequence("shutdown", shutdown_sequence())
-        self.assertEqual(list(phases), ["before", "joined", "after"])
-        self.assertEqual(phases["before"]["roots"], 2)
-        self.assertEqual(phases["after"]["roots"], 0)
+        self.assertEqual(list(phases), ["before", "after"])
+        self.assertEqual(phases["before"]["tasks_live"], 2)
+        self.assertEqual(phases["after"]["tasks_live"], 0)
 
     def test_a_boundary_that_is_not_the_full_ordered_sequence_is_rejected(self):
-        before, joined, after = shutdown_sequence()
+        before, after = shutdown_sequence()
         for case, records in {
-            "missing joined": [before, after],
-            "missing after": [before, joined],
-            "repeated joined": [before, joined, joined, after],
-            "reordered": [joined, before, after],
+            "missing before": [after],
+            "missing after": [before],
+            "repeated before": [before, before, after],
+            "reordered": [after, before],
             "empty": [],
         }.items():
             self.reject(
@@ -521,24 +483,8 @@ class ResourceContractTests(ProbeTestCase):
                 reason="shutdown-phase-sequence",
             )
 
-    def test_joined_must_settle_its_tasks_and_return_every_slot_and_credit(self):
-        for key in CONTRACT.SETTLED_BY_JOIN_KEYS:
-            before, joined, after = shutdown_sequence()
-            joined[key] = "1"
-            self.reject(f"retained {key}", "read_shutdown_sequence", "shutdown",
-                        [before, joined, after])
-        for case, overrides in {
-            "message slots still out": {"msg_queued": "4"},
-            "byte credits still out": {"byte_held": "4096"},
-            "capacity that does not add up": {"msg_available": "400"},
-        }.items():
-            before, joined, after = shutdown_sequence()
-            joined.update(overrides)
-            self.reject(case, "read_shutdown_sequence", "shutdown",
-                        [before, joined, after])
-
-    def test_after_must_release_every_witnessed_lifetime(self):
-        for key in CONTRACT.WITNESSED_KEYS:
+    def test_after_must_drop_every_task_and_release_every_witnessed_lifetime(self):
+        for key in CONTRACT.AFTER_ZERO_KEYS:
             self.reject(
                 f"residual {key}",
                 "read_shutdown_sequence",
@@ -547,21 +493,11 @@ class ResourceContractTests(ProbeTestCase):
                 reason=f"shutdown-after-{key}",
             )
 
-    def test_after_must_leave_no_owner_channel_behind(self):
-        for key in CONTRACT.AFTER_CHANNEL_KEYS:
-            self.reject(
-                f"residual {key}",
-                "read_shutdown_sequence",
-                "shutdown",
-                shutdown_sequence(**{key: "1"}),
-                reason=f"shutdown-after-{key}",
-            )
-
-    def test_after_is_pinned_to_the_coverage_collect_after_owners_can_report(self):
+    def test_after_is_pinned_to_the_coverage_after_owners_can_report(self):
         surviving = CONTRACT.AFTER_COVERAGE.split(",")
         for case, coverage in {
             "claimed full census": CONTRACT.COMPLETE_COVERAGE,
-            "another family lost": ",".join(surviving + ["owner-channels"]),
+            "the task family lost too": ",".join(CONTRACT.OWNER_FAMILIES),
             "a family quietly reporting": ",".join(surviving[1:]),
         }.items():
             self.reject(
@@ -574,7 +510,7 @@ class ResourceContractTests(ProbeTestCase):
 
     def test_after_still_states_every_count_and_diagnostic(self):
         record = shutdown_sequence()
-        del record[2]["payload_storage"]
+        del record[1]["payload_storage"]
         self.reject("missing count", "read_shutdown_sequence", "shutdown", record,
                     reason="shutdown-after-states-every-count")
         self.reject(

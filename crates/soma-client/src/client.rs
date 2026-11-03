@@ -1325,8 +1325,9 @@ impl Client {
         self.redraw = bytes;
     }
 
-    /// An acknowledgement that starts with no redraw charge may check terminal blocking.
-    pub(crate) fn acknowledge_redraw(&mut self, bytes: usize) -> bool {
+    /// Credits `bytes` the terminal took against the last redraw's charge (tmux `tty_write_callback()`); true when
+    /// no redraw was charged, so the caller checks whether the terminal can no longer keep up.
+    pub fn acknowledge_redraw(&mut self, bytes: usize) -> bool {
         if self.redraw == 0 {
             return true;
         }
@@ -2823,14 +2824,11 @@ mod tests {
             assert!(client.acknowledge_redraw(0));
         }
 
+        /// A redraw charges the output it queued; acknowledgements beyond it leave no charge behind.
         #[test]
-        fn redraw_ack_saturates_and_cancellation_does_not_restart_teardown() {
-            use soma_tty::client_tty::tty::TtyFlags;
+        fn a_redraw_charges_its_output_and_an_oversized_ack_clears_it() {
             use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
-            use soma_tty::driver::tty_transport::{TtyDriverEvent, TtyTerminalCause};
 
-            use crate::client_flags::ClientFlags;
-            use crate::client_tty_events::ClientTtyEvents;
             use crate::test_fixtures::ClientFixture;
 
             let fixture = ClientFixture::new();
@@ -2839,65 +2837,14 @@ mod tests {
             clients
                 .output()
                 .send(key, TtyOutputCommand::Bytes(b"draw"));
-            let source = clients.with_clients_mut(|clients| {
-                let client = clients
-                    .client_mut(key)
-                    .unwrap();
-                assert_eq!(client.finish_redraw(), 4, "redraw did not charge its output");
-                client
-                    .tty_mut()
-                    .insert_flags(TtyFlags::NO_BLOCK);
-                client
-                    .tty()
-                    .native()
-                    .source()
-                    .unwrap()
-            });
-
-            for event in [
-                TtyDriverEvent::Ack {
-                    source,
-                    bytes: 12,
-                },
-                TtyDriverEvent::Terminal {
-                    source,
-                    cause: TtyTerminalCause::Cancelled,
-                },
-            ] {
-                ClientTtyEvents::dispatch_event(
-                    clients.clients(),
-                    event,
-                    |_| panic!("acknowledgement decoded input"),
-                    |_| panic!("redraw ack attempted output blocking"),
-                    |_| panic!("cancelled event started teardown"),
-                );
-            }
-
             clients.with_clients_mut(|clients| {
                 let client = clients
                     .client_mut(key)
                     .unwrap();
+                assert_eq!(client.finish_redraw(), 4, "redraw did not charge its output");
+                assert!(!client.acknowledge_redraw(12), "a charged ack asked for a block check");
                 assert!(client.acknowledge_redraw(0), "oversized ack retained a redraw charge");
-                assert!(
-                    client
-                        .tty()
-                        .flags()
-                        .contains(TtyFlags::NO_BLOCK),
-                    "redraw ack attempted output blocking"
-                );
-                assert!(
-                    !client
-                        .flags()
-                        .contains(ClientFlags::DEAD),
-                    "cancelled event started teardown"
-                );
             });
-            assert!(
-                clients.with_clients(|clients| clients
-                    .client_keys()
-                    .contains(&key)),
-                "cancelled event detached the client"
-            );
         }
     }
 

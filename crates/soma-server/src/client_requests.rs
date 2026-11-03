@@ -6,7 +6,6 @@ use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
 use soma_id::model_key::ClientKey;
 use soma_mux::session::sessions::Sessions;
-use soma_runtime::io_resources::io_resources::IoResources;
 
 use crate::client_session::{set_client_session, update_latest_client};
 use crate::server_borrow::ServerBorrow;
@@ -27,7 +26,7 @@ pub fn client_notification(server: ServerBorrow<'_>, key: ClientKey) -> Box<Noti
 
 /// Samples old geometry before latest-client effects, TTY resize, recalculation and synchronous notice.
 /// The connection dispatch has validated an empty payload; control clients intentionally do nothing.
-pub fn resized(server: ServerBorrow<'_>, key: ClientKey, resources: &IoResources) {
+pub fn resized(server: ServerBorrow<'_>, key: ClientKey) {
     let client = ClientView::new(server.clients(), key);
     let (flags, old_width, old_height) = client.read(|client| {
         let size = client
@@ -39,7 +38,7 @@ pub fn resized(server: ServerBorrow<'_>, key: ClientKey, resources: &IoResources
         return;
     }
     update_latest_client(server, key);
-    client_terminal::resize(server, key, resources);
+    client_terminal::resize(server, key);
     client_terminal::repeat_requests(server, key, false);
     WindowResizes::new(server).recalculate_all(false);
     if redraw_resized_client(&client) {

@@ -3,6 +3,7 @@
 //! keep their existing queue-owned lifetimes here.
 
 use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
 
 use bstr::{BStr, BString};
 use soma_client::client_flags::ClientFlags;
@@ -31,6 +32,8 @@ use super::cmd_ctx::{CmdCtx, CommandSnapshot};
 use super::executor::CmdResult;
 use super::queues::CommandQueues;
 use crate::command_borrow::CommandBorrow;
+use crate::queue::cmd_cx::CmdCx;
+use crate::queue::command_task::CommandTask;
 use crate::target::find_state::{FindState, find_client, find_target_bytes};
 
 /// A queue item identity paired with its command inputs. Each method borrows the
@@ -532,6 +535,24 @@ impl<'root> QueueItemHandle<'root> {
                 queue_item.set_target_flags(target.flags());
                 CommandSnapshot::from_item(queue_item)
             });
+        if let Some(build) = command_pack
+            .executor()
+            .async_command(entry.id)
+        {
+            let mut task = CommandTask::new(|task| build(CmdCx::new(task, item, snapshot.clone())));
+            let mut context = Context::from_waker(Waker::noop());
+            return match task.poll_in(command_pack, io, &mut context) {
+                Poll::Ready(Ok(())) => Ok(QueueFlow::Normal),
+                Poll::Ready(Err(failure)) => Err(failure.report_if_needed(self)),
+                Poll::Pending => {
+                    command_pack
+                        .command_state()
+                        .tasks()
+                        .admit(Some(item), task);
+                    Ok(QueueFlow::Wait)
+                }
+            };
+        }
         let mut context = CmdCtx::new(command_pack, item, snapshot, io);
         command_pack
             .executor()
@@ -577,6 +598,158 @@ fn cmdq_find_flag(
 }
 #[cfg(test)]
 pub(crate) mod tests {
+    mod async_commands {
+        use std::rc::Rc;
+
+        use soma_client::client_flags::ClientFlags;
+        use soma_queue::queue_item::ItemLifecycle;
+        use soma_queue::queue_item_batch::cmdq_get_command;
+        use soma_queue::queue_owner::QueueOwner;
+        use soma_queue::queue_state::{QueueState, QueueStateFlags};
+        use soma_test_harness::local_runtime;
+
+        use crate::parser::entry;
+        use crate::queue::queues::cmdq_next;
+        use crate::test_fixtures::root::control;
+        use crate::test_fixtures::{self, IoFixture};
+
+        #[test]
+        fn first_poll_ready_ok_ready_error_and_pending_keep_queue_framing() {
+            local_runtime::run_local(|| async {
+                for (mode, completed, tails, errors, ends) in [
+                    ("ready", 2, 1, 0, 2),
+                    ("error", 1, 0, 1, 0),
+                    ("reported", 1, 0, 1, 0),
+                    ("pending", 0, 0, 0, 1),
+                ] {
+                    let owner = test_fixtures::test_core();
+                    let core = owner.shared_state();
+                    test_fixtures::initialize_options(core.mux_borrow());
+                    let client = control::queued_client(&core);
+                    // Only a control client's replies are framed with %begin/%end.
+                    core.client_borrow()
+                        .with_clients_mut(|clients| {
+                            clients
+                                .client_mut(client)
+                                .unwrap()
+                                .apply_flags(ClientFlags::CONTROL, ClientFlags::empty());
+                        });
+                    let mut driver = IoFixture::start(owner).unwrap();
+                    let command = core.command_borrow();
+                    let state = Rc::new(QueueState::new(
+                        None,
+                        None,
+                        QueueStateFlags::CONTROL | QueueStateFlags::NO_HOOKS,
+                    ));
+                    let text = format!("display-message {mode}; wait-for -L tail");
+                    let list = entry::parse(command, text.as_bytes(), None).unwrap();
+                    assert_eq!(list.commands()[0].group(), list.commands()[1].group());
+                    command
+                        .clients()
+                        .admission()
+                        .append(Some(client), cmdq_get_command(list, Some(Rc::clone(&state))));
+                    // `append` returns the batch's last item; the async command is the first.
+                    let item = command
+                        .clients()
+                        .queue()
+                        .with_queue(QueueOwner::Client(client), |queue| {
+                            queue
+                                .items()
+                                .front()
+                                .copied()
+                        })
+                        .unwrap();
+
+                    assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), completed, "{mode}");
+                    assert_eq!(test_fixtures::queue_trace(&state), ["step"], "{mode}");
+                    assert_eq!(test_fixtures::recorded_runs(&state, b"tail"), tails, "{mode}");
+                    let replies = control::replies(&core, client);
+                    assert_eq!(
+                        replies
+                            .iter()
+                            .filter(|line| line.starts_with(b"%error "))
+                            .count(),
+                        errors,
+                        "{mode}"
+                    );
+                    assert_eq!(
+                        replies
+                            .iter()
+                            .filter(|line| line.starts_with(b"%end "))
+                            .count(),
+                        ends,
+                        "{mode}"
+                    );
+                    assert_eq!(
+                        replies
+                            .iter()
+                            .filter(|line| line.as_slice() == b"no current target")
+                            .count(),
+                        errors,
+                        "async failures must be reported exactly once: {mode}"
+                    );
+                    if mode == "pending" {
+                        assert_eq!(
+                            command
+                                .clients()
+                                .queue()
+                                .with_item(item, |item| item.lifecycle()),
+                            ItemLifecycle::Waiting
+                        );
+                        let admitted = command
+                            .command_state()
+                            .tasks()
+                            .take_admitted()
+                            .unwrap();
+                        assert!(
+                            command
+                                .command_state()
+                                .tasks()
+                                .take_admitted()
+                                .is_none()
+                        );
+                        assert_eq!(
+                            command
+                                .clients()
+                                .queue()
+                                .with_queue(QueueOwner::Client(client), |q| q
+                                    .items()
+                                    .len()),
+                            2
+                        );
+                        command
+                            .command_state()
+                            .tasks()
+                            .cancel_item(item);
+                        drop(admitted);
+                        command
+                            .clients()
+                            .queue()
+                            .continue_item(item);
+                        assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
+                    } else {
+                        assert!(
+                            command
+                                .command_state()
+                                .tasks()
+                                .take_admitted()
+                                .is_none()
+                        );
+                        assert!(
+                            command
+                                .clients()
+                                .queue()
+                                .with_queue(QueueOwner::Client(client), |q| q
+                                    .items()
+                                    .is_empty())
+                        );
+                    }
+                }
+            })
+            .unwrap();
+        }
+    }
+
     mod waiter_names {
         use super::super::CommandQueues;
         use crate::queue::queues::cmdq_next;
@@ -1092,8 +1265,7 @@ pub(crate) mod tests {
         use crate::test_fixtures::root::clients::register_test_client;
         use crate::test_fixtures::{CommandFixture, IoFixture, finish_loading, mock};
 
-        static EXECUTOR: Executor =
-            Executor::new(execute_command, mock::continuation, mock::file_event, mock::prompt_input);
+        static EXECUTOR: Executor = Executor::new(execute_command, mock::continuation, mock::prompt_input);
 
         /// Gives each test its own dispatch bindings and trace storage.
         fn test_core() -> Rc<CommandFixture> {
@@ -1656,7 +1828,6 @@ pub(crate) mod tests {
                         Ok(QueueFlow::Normal)
                     },
                     mock::continuation,
-                    mock::file_event,
                     mock::prompt_input,
                 );
                 let owner = Rc::new(CommandFixture::with_executor(&OBSERVING));

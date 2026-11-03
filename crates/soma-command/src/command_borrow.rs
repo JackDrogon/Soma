@@ -4,16 +4,11 @@ use soma_client::client_borrow::ClientBorrow;
 use soma_format::format_borrow::FormatBorrow;
 use soma_mux::mux_borrow::MuxBorrow;
 use soma_server::server_borrow::ServerBorrow;
-use soma_timer::timer_table::Timers;
-use soma_ui::mode::list::tree_continuations::TreeContinuations;
 use soma_ui::ui_borrow::UiBorrow;
 
-use crate::pending::copy_job::CopyJobs;
 use crate::pending::file_operation::FileOperations;
-use crate::pending::run_shell::RunShellStore;
-use crate::pending::run_shell_timer::RunShellTimers;
-use crate::pending::source_file::SourceFiles;
 use crate::queue::command_state::CommandState;
+use crate::queue::command_timers::CommandTimerView;
 use crate::queue::executor::Executor;
 
 /// Live server inputs plus the command-owned stores and the queue's handler bindings, without cell borrows,
@@ -23,12 +18,8 @@ use crate::queue::executor::Executor;
 pub struct CommandBorrow<'a> {
     server: ServerBorrow<'a>,
     executor: &'a Executor,
-    run_shells: &'a RunShellStore,
     file_operations: &'a FileOperations,
     command_state: &'a CommandState,
-    source_files: &'a SourceFiles,
-    copy_jobs: &'a CopyJobs,
-    tree_continuations: &'a TreeContinuations,
 }
 
 /// What the composition root lends to build a `CommandBorrow`, named so the assembly point lists each input once.
@@ -37,18 +28,10 @@ pub struct CommandBorrowInit<'a> {
     pub server: ServerBorrow<'a>,
     /// Bindings used to dispatch commands, continuations and file events.
     pub executor: &'a Executor,
-    /// Pending shell commands retained across job and timer events.
-    pub run_shells: &'a RunShellStore,
     /// Business continuations indexed by client file-transfer identity.
     pub file_operations: &'a FileOperations,
     /// Role-local source-file depth and pending if-shell completions.
     pub command_state: &'a CommandState,
-    /// Source-file operations retained until completion or cancellation.
-    pub source_files: &'a SourceFiles,
-    /// Copy-pipe jobs waiting for queued startup or cancellation.
-    pub copy_jobs: &'a CopyJobs,
-    /// Deferred tree-mode work retained across command-queue turns.
-    pub tree_continuations: &'a TreeContinuations,
 }
 
 impl<'a> CommandBorrow<'a> {
@@ -57,22 +40,14 @@ impl<'a> CommandBorrow<'a> {
         let CommandBorrowInit {
             server,
             executor,
-            run_shells,
             file_operations,
             command_state,
-            source_files,
-            copy_jobs,
-            tree_continuations,
         } = init;
         Self {
             server,
             executor,
-            run_shells,
             file_operations,
             command_state,
-            source_files,
-            copy_jobs,
-            tree_continuations,
         }
     }
 
@@ -86,21 +61,16 @@ impl<'a> CommandBorrow<'a> {
         self.server
     }
 
-    /// Returns the run-shell owner store.
-    pub fn run_shells(self) -> &'a RunShellStore {
-        self.run_shells
-    }
-
-    /// The run-shell start timers with the role's shared rank issuer and the turn's time.
-    pub fn run_shell_timers(self) -> RunShellTimers<'a> {
+    /// Async command delays paired with the shared dispatch order and sampled turn time.
+    pub fn command_timers(self) -> CommandTimerView<'a> {
         let mux = self.mux();
-        Timers::new(
-            self.run_shells
-                .timers(),
-            mux.ranks(),
-            mux.turn_time()
-                .now(),
-        )
+        self.command_state
+            .timers()
+            .view(
+                mux.ranks(),
+                mux.turn_time()
+                    .now(),
+            )
     }
 
     /// Returns the command file-operation owners.
@@ -111,21 +81,6 @@ impl<'a> CommandBorrow<'a> {
     /// Returns the command execution state.
     pub fn command_state(self) -> &'a CommandState {
         self.command_state
-    }
-
-    /// Returns the pending source-file owners.
-    pub fn source_files(self) -> &'a SourceFiles {
-        self.source_files
-    }
-
-    /// Returns the pending copy-job owners.
-    pub fn copy_jobs(self) -> &'a CopyJobs {
-        self.copy_jobs
-    }
-
-    /// Returns the pending tree continuation owners.
-    pub fn tree_continuations(self) -> &'a TreeContinuations {
-        self.tree_continuations
     }
 
     /// Projects the presentation pack held by the server bundle.

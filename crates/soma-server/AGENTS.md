@@ -9,7 +9,7 @@ server 级应用服务：把 mux、client、ui、events、control 的数据步�
 
 | 位置 | 内容 |
 | ---- | ---- |
-| `server_borrow.rs`、`server_io.rs` | server 生产代码的唯一借用包 `ServerBorrow`；最上层 I/O 借用块 `ServerIo` |
+| `server_borrow.rs`、`server_io.rs` | server 生产代码的唯一借用包 `ServerBorrow`；`ServerIo` 借入根上的 job registry 与回合请求，以 `with_jobs` 限定 registry 借用范围 |
 | `server_state.rs`、`server_actions.rs` | server 状态（含定时器表与等 pane 退出的两张表）；刷新、锁定、teardown、shutdown 与维护动作 |
 | `server_timer.rs` | server 的定时器（整点 tidy、重画、每个 pane 的 resize），在 server 自己的表里 |
 | `server_sessions.rs`、`server_children.rs`、`server_socket.rs`、`acl/` | registry 查询视图；socket 附着与权限；ACL |

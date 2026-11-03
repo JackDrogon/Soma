@@ -749,13 +749,8 @@ pub mod test_hooks {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
-    use std::rc::Rc;
-
     use soma_cell::cell::GRID_DEFAULT_CELL;
     use soma_mux::layout;
-    use soma_runtime::flow::transport_progress::TransportProgress;
-    use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
     use soma_tty::client_tty::tty::Tty;
 
     use super::*;
@@ -779,18 +774,9 @@ mod tests {
                     .globals(),
             );
             let key = self.client_with(name, ClientFlags::TERMINAL, None);
-            let mut resources = IoResources::default();
-            let descriptor = File::open("/dev/null").unwrap();
-            let resource = resources
-                .try_register(UnregisteredResource::fd(descriptor.into()))
-                .unwrap();
-            let source = resources
-                .source(resource)
-                .unwrap();
+            self.register_terminal(key);
             self.clients()
                 .with_tty(key, |tty| {
-                    tty.native_mut()
-                        .register(source, Rc::new(TransportProgress::default()));
                     tty.set_size(
                         Size {
                             width: 80,

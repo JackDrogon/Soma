@@ -43,7 +43,7 @@ pub struct PaneIo {
 
 /// Unstarted streams whose pane has passed its lifecycle open gate.
 pub struct StreamsToStart<'a> {
-    /// PTY port, read condition and cancellation scope for its pump and session.
+    /// PTY port, read condition and cancellation scope for its I/O loop and session.
     pub pty: Option<(Port<Pty>, CondRef, &'a mut Scope)>,
     /// Pipe port, read-direction flag and cancellation scope for its tasks.
     pub pipe: Option<(Port<Fd>, bool, &'a mut Scope)>,
@@ -412,7 +412,7 @@ impl PaneIo {
     }
 
     /// Queue bytes for the pane PTY.
-    /// Does nothing without a stream; writes enqueue and wake the pump, not synchronous PTY I/O.
+    /// Does nothing without a stream; writes enqueue and wake the I/O loop, not synchronous PTY I/O.
     pub fn write(&mut self, bytes: &[u8]) {
         if let Some(pty) = self.pty_port() {
             pty.write(bytes);
@@ -863,12 +863,12 @@ mod tests {
         pane.start_pipe(pipe, true, false);
         pane.restore_unread(BytesMut::from(&b"queued"[..]));
         pane.forward_output_to_pipe(0);
-        // The test retains the table while the independently polled pump borrows its entries.
-        let mut pumping = pin!(
+        // The test retains the table while the independently polled I/O loop borrows its entries.
+        let mut io_loop = pin!(
             io.port(r)
-                .pump()
+                .io_loop()
         );
-        assert!(test_fixtures::poll_once(pumping.as_mut()).is_pending());
+        assert!(test_fixtures::poll_once(io_loop.as_mut()).is_pending());
         assert_eq!(pane.pipe_queue(), 6);
         io.port(r)
             .set_writable(true);

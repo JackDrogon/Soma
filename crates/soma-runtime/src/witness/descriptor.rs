@@ -2,10 +2,8 @@
 //!
 //! Walking the owner tables answers "what is still reachable". The resource
 //! gate asks a different question -- "what is still alive" -- and the two
-//! answers differ exactly where the leaks hide: a descriptor whose resource
-//! entry is gone while a task still holds a lease, a descriptor moved into a
-//! handoff endpoint, a future that finished but has not been reaped, a payload
-//! that left its producer. A table walk reports all of those as zero.
+//! answers differ exactly where the leaks hide: a descriptor moved into a
+//! handoff carrier or payload that left its producer. A table walk cannot see either.
 //!
 //! So the counts follow the values instead of the tables. Every tracked
 //! resource carries a witness taken where the role acquires ownership and
@@ -13,11 +11,6 @@
 //! when the resource genuinely goes away. A witness is a counter entry and
 //! nothing else: it never holds a descriptor, a sender or a payload, so
 //! observing can never extend a lifetime.
-//!
-//! The crate-private join-debt witness is the one exception, and for the same reason: an exit is owed
-//! to whoever observes it, not to whoever happened to be holding the
-//! bookkeeping, so its destructor releases nothing and only an observation
-//! settles it.
 //!
 //! Each role runs on one thread and every tracked value is created and
 //! destroyed on that thread, so a per-thread ledger is exact rather than
@@ -27,7 +20,7 @@
 //!
 //! The ledger is diagnostic-only. The internal resource probe compiles it in;
 //! every other build compiles it out entirely, which leaves every witness
-//! zero-sized, every `begin`, `hold` and `settle` an empty body, and every
+//! zero-sized, every `hold` an empty body, and every
 //! live count zero. Nothing the census needs is therefore carried by the build
 //! that ships: no thread-local, no counter update, no field inside a shipped
 //! value.
@@ -121,12 +114,6 @@ impl<T> Descriptor<T> {
         }
     }
 
-    /// The carried value, for the call sites where deref coercion does not
-    /// apply -- most often behind an `Rc`.
-    pub(crate) const fn get(&self) -> &T {
-        &self.value
-    }
-
     /// Give the bare value back to a caller that becomes its owner.
     ///
     /// This drops the witnesses while the descriptor is still open, so it is
@@ -210,10 +197,9 @@ mod tests {
 
     /// Counts relative to whatever this thread already holds, so a test never
     /// depends on being the first thing to run on it.
-    fn delta(baseline: LiveCounts) -> (usize, usize, usize, usize) {
+    fn delta(baseline: LiveCounts) -> (usize, usize, usize) {
         let now = live_counts();
         (
-            now.tasks - baseline.tasks,
             now.descriptors - baseline.descriptors,
             now.registrations - baseline.registrations,
             now.payload_bytes - baseline.payload_bytes,
@@ -226,16 +212,16 @@ mod tests {
         let baseline = live_counts();
         let root = Rc::new(Descriptor::owned(OwnedFd::from(socket)));
         let lease = Rc::clone(&root);
-        assert_eq!(delta(baseline).1, 1);
+        assert_eq!(delta(baseline).0, 1);
 
         // The owner is gone but the descriptor is not: the lease still holds
         // the allocation, so the real descriptor is still open.
         drop(root);
-        assert_eq!(delta(baseline).1, 1, "a leased descriptor is still owned");
+        assert_eq!(delta(baseline).0, 1, "a leased descriptor is still owned");
         assert_descriptor_open(&mut peer);
 
         drop(lease);
-        assert_eq!(delta(baseline).1, 0);
+        assert_eq!(delta(baseline).0, 0);
         assert_descriptor_closed(&mut peer);
     }
 
@@ -247,11 +233,11 @@ mod tests {
         let (socket, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
         let baseline = live_counts();
         let carrier = Descriptor::registered(OwnedFd::from(socket));
-        let (_, descriptors, registrations, _) = delta(baseline);
+        let (descriptors, registrations, _) = delta(baseline);
         assert_eq!((descriptors, registrations), (1, 1));
 
         let released = carrier.release_ownership();
-        assert_eq!(delta(baseline), (0, 0, 0, 0));
+        assert_eq!(delta(baseline), (0, 0, 0));
 
         let mut socket = StdUnixStream::from(released);
         socket

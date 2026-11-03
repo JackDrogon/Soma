@@ -12,10 +12,12 @@
 | `PendingWork` | 待处理工作的关闭 fence 与唤醒注册 |
 | `TurnQueue<T>` | 按固定截止数量消费的 FIFO；消费期间入队的工作留到下一回合 |
 | `DeferredFrees<T>` | 入队后唤醒角色，在安全回合边界消费回收请求 |
+| `release_queue::ReleaseQueue<T>` / `ReleaseSender<T>` | guard 析构经弱发送端提交释放事实并唤醒；角色在回合边界 FIFO 应用，析构不重入角色状态 |
 | `Phase` | 调用方命名的阶段索引，不含领域阶段常量 |
 | `Spawner` | 可克隆且 `Send + Sync` 的任务入口；任务创建仍在 driver 线程 |
-| `Scheduler` | driver 独占的家阶段 FIFO；每阶段配额，泵每回合至多运行一次 |
-| `Scope` | 任务的取消所有权；关闭或丢弃即取消，future 在后续调度时析构 |
+| `Scheduler` | driver 独占的家阶段 FIFO；每阶段配额；`spawn_io_loop` 启动的读写循环每回合至多运行一次 |
+| `Scope` | 任务的取消所有权；关闭或丢弃即取消，future 在后续调度时析构；调度器已析构时立即释放 |
+| `task_census::live_tasks` | 仅供诊断，在 `soma_internal_resource_probe` cfg 下统计本线程仍存在的任务 future，包含已取消但尚未析构的 future，不含已完成的任务 |
 | `Conditions` / `CondRef` | 状态记录之外的条件表与非持有引用；先检查状态再等待 |
 
 ```rust
@@ -50,7 +52,7 @@ let mut scope = Scope::default();
 let order = Rc::new(RefCell::new(Vec::new()));
 for (phase, name) in [(Phase::new(1), "later"), (Phase::new(0), "first")] {
     let task_order = Rc::clone(&order);
-    spawner.spawn(&mut scope, name, phase, false, async move {
+    spawner.spawn(&mut scope, name, phase, async move {
         task_order.borrow_mut().push(name);
     });
 }

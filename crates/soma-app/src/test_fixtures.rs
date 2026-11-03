@@ -1,8 +1,9 @@
 use std::os::fd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
-use std::{future, pin, sync};
+use std::{future, pin};
 
 use soma_cell::geometry::Size;
 use soma_client::client_messages::ClientIdentify;
@@ -46,7 +47,9 @@ use tokio::time;
 use crate::core::CoreState;
 #[cfg(soma_internal_resource_probe)]
 use crate::core_owner::CoreOwner;
-use crate::driver::{IoState, RoleDriver};
+#[cfg(soma_internal_resource_probe)]
+use crate::driver::IoState;
+use crate::driver::RoleDriver;
 
 /// Receives a frame through the real transport, also when the caller is already in a role runtime.
 pub(crate) fn received_message(
@@ -61,10 +64,10 @@ pub(crate) fn received_message(
     use std::thread;
 
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
-    use soma_runtime::io_resources::io_resources::IoResources;
-    use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
+    use soma_resource::io::Io;
     use soma_test_harness::local_runtime;
     use soma_tmux_transport::peers::Peers;
+    use soma_turn::scheduler::{Phase, Scheduler};
 
     thread::scope(|scope| {
         scope
@@ -73,11 +76,10 @@ pub(crate) fn received_message(
                     let (socket, peer) = UnixStream::pair().unwrap();
                     peer.set_write_timeout(Some(Duration::from_secs(2)))
                         .unwrap();
-                    let ready = sync::Arc::new(EndpointReadyQueue::default());
-                    let mut resources = IoResources::default();
-                    let mut peers = Peers::new(sync::Arc::clone(&ready));
+                    let mut scheduler = Scheduler::new(1);
+                    let mut peers = Peers::new(Rc::new(Io::default()), scheduler.spawner(), Phase::new(0));
                     let receiver = peers
-                        .add_peer_fd(socket.into(), &mut resources)
+                        .add_peer_fd(socket.into())
                         .unwrap();
                     let encoded = header.encode(payload.len(), descriptor.is_some());
                     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -100,16 +102,21 @@ pub(crate) fn received_message(
                     );
                     time::timeout(Duration::from_secs(2), async {
                         loop {
-                            poll_fn(|context| ready.poll_ready(context)).await;
-                            let _ = ready.pop();
-                            peers
-                                .read_peer(receiver.id())
-                                .unwrap();
-                            if let Some(message) = peers
-                                .next_frame(receiver.id())
-                                .unwrap()
+                            // One turn of the peer phase, then whatever the session reported.
+                            poll_fn(|context| scheduler.poll_runnable(context)).await;
+                            scheduler.begin_turn();
+                            scheduler.drain(Phase::new(0), 64);
+                            while peers
+                                .pop_ready()
+                                .is_some()
                             {
-                                break message;
+                                if let Some(message) = peers
+                                    .next_frame(receiver.id())
+                                    .unwrap()
+                                {
+                                    return message;
+                                }
+                                peers.dispatched(receiver.id());
                             }
                         }
                     })
@@ -144,16 +151,16 @@ pub(crate) async fn read_stream<K: ByteStream>(core: &CoreState, reference: Ref<
     let port = streams
         .io()
         .port(reference);
-    // The fixture pump and role root share the table while the read waits for reactor readiness.
-    let mut pumping = pin::pin!(
+    // The fixture I/O loop and role root share the table while the read waits for reactor readiness.
+    let mut io_loop = pin::pin!(
         port.clone()
-            .pump()
+            .io_loop()
     );
     let mut reading = pin::pin!(port.read());
     time::timeout(
         Duration::from_secs(2),
         future::poll_fn(|context| {
-            let _ = pumping
+            let _ = io_loop
                 .as_mut()
                 .poll(context);
             reading
@@ -172,10 +179,14 @@ pub(crate) fn connect_client(core: &CoreState, driver: &mut RoleDriver, fd: fd::
     super::role::server::adopt_client_socket(core, driver, fd)
 }
 
-/// A driver I/O owner constructed around an isolated production role root.
+/// A driver I/O owner constructed around an isolated production role root; its peers are never serviced.
 #[cfg(soma_internal_resource_probe)]
 pub(crate) fn io_state(owner: CoreOwner) -> IoState {
-    IoState::new(owner)
+    use soma_turn::scheduler::Scheduler;
+
+    use crate::phases::PHASE_COUNT;
+
+    IoState::new(owner, Scheduler::new(PHASE_COUNT).spawner())
 }
 
 /// A pane with production identity, model and deadline ownership in a one-pane window, with its UI companion.
@@ -403,7 +414,7 @@ pub(crate) mod parser {
     }
 }
 
-/// A registered client's decoder backed by a real resource registration, without a second terminal owner.
+/// A registered client's decoder backed by a real terminal stream, without a second terminal owner.
 pub(crate) mod client_tty {
     use std::os::unix::net::UnixStream;
 
@@ -411,21 +422,20 @@ pub(crate) mod client_tty {
     use soma_cell::geometry::Size;
     use soma_handlers::table;
     use soma_id::model_key::ClientKey;
-    use soma_runtime::io_resources::io_resources::UnregisteredResource;
+    use soma_resource::kind::Fd;
+    use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
     use soma_server::event_dispatch;
     use soma_server::event_dispatch::SinkExecutor;
     use soma_tty::client_tty::tty::Tty;
     use soma_tty::keys::key_trie::KeyTrie;
 
-    use crate::core::test_support::{tables_core, test_core};
+    use crate::core::test_support::tables_core;
     use crate::core_owner::CoreOwner;
-    use crate::driver::IoState;
     use crate::test_fixtures;
     use crate::test_fixtures::clients::register_test_client;
 
-    /// Owns the client root and its transport resources for synchronous decoder tests.
+    /// Owns the client root and the other ends of its terminal streams for synchronous decoder tests.
     pub(crate) struct Fixture {
-        io: IoState,
         peers: Vec<UnixStream>,
         core: CoreOwner,
         client: ClientKey,
@@ -472,7 +482,6 @@ pub(crate) mod client_tty {
                     );
                 });
             let mut fixture = Self {
-                io: IoState::new(test_core()),
                 peers: Vec::new(),
                 core,
                 client: key,
@@ -491,29 +500,22 @@ pub(crate) mod client_tty {
             self.client
         }
 
-        /// Installs a fresh terminal epoch while retaining the old descriptor until fixture teardown.
+        /// Gives the terminal a fresh stream in the role's table, written inline; the other end stays open until
+        /// fixture teardown.
         pub(crate) fn replace_terminal(&mut self) {
             let (terminal, peer) = UnixStream::pair().unwrap();
             self.peers
                 .push(peer);
-            let mut io = self
-                .io
-                .context();
-            let resources = io
+            let stream = self
+                .core
+                .shared_state()
+                .mux_borrow()
+                .streams()
                 .io()
-                .resources_mut();
-            let resource = resources
-                .try_register(UnregisteredResource::fd(terminal.into()))
-                .unwrap();
-            let source = resources
-                .source(resource)
-                .unwrap();
-            let progress = resources
-                .transport_progress(resource)
-                .unwrap();
+                .open::<Fd>(Box::new(BlockingFdStream::new(terminal.into())));
             self.with_registered_tty(|tty| {
                 tty.native_mut()
-                    .register(source, progress)
+                    .register(stream)
             });
         }
 
@@ -555,14 +557,19 @@ pub(crate) mod control {
 /// Root-bound client fixtures: registering a client with its ui view, a registered session, and the client view's
 /// appearance and status deadlines.
 pub(crate) mod clients {
+    use std::rc::Rc;
+
     use soma_client::client_flags::ClientFlags;
     use soma_id::model_key::{ClientKey, SessionKey};
+    use soma_resource::io::Io;
+    use soma_tmux_transport::peers::Peers;
+    use soma_turn::scheduler::{Phase, Scheduler};
 
     use super::{
-        ClientIdentify, Handle, IoState, OptionScope, OptionStore, Runtime, SessionInit, UnixStream,
-        client_lifecycle, lifecycle, runtime_startup, session_lifecycle,
+        ClientIdentify, Handle, OptionScope, OptionStore, Runtime, SessionInit, UnixStream, client_lifecycle,
+        lifecycle, runtime_startup, session_lifecycle,
     };
-    use crate::core::{CoreState, test_support};
+    use crate::core::CoreState;
 
     /// Registers a named client whose terminal and owner share the same stable identity.
     pub(crate) fn register_test_client(core: &CoreState, name: &[u8]) -> ClientKey {
@@ -591,12 +598,12 @@ pub(crate) mod clients {
         let _entered = runtime
             .as_ref()
             .map(Runtime::enter);
-        // Only the I/O facilities are borrowed: the client is registered in the caller's real root.
-        let mut io = IoState::new(test_support::test_core());
+        // Only a peer table is borrowed: the client is registered in the caller's real root, and its peer is never
+        // serviced.
+        let scheduler = Scheduler::new(1);
+        let mut peers = Peers::new(Rc::new(Io::default()), scheduler.spawner(), Phase::new(0));
         let (socket, peer) = UnixStream::pair().expect("fixture client socket");
-        let (mut context, peers) = io.context_and_peers();
-        let key =
-            lifecycle::create_client_from_fd(core.client_borrow(), socket.into(), peers, context.process_io());
+        let key = lifecycle::create_client_from_fd(core.client_borrow(), socket.into(), &mut peers);
         client_lifecycle::initialize_view(core.server_borrow(), key);
         let identity = ClientIdentify::new(core.client_borrow(), key);
         identity.ttyname(name);

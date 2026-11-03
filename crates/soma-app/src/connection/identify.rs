@@ -1,9 +1,5 @@
 //! Port of C `server_client_dispatch_identify()`: commit fields, then finish the selected transport.
 
-use std::fs::File;
-use std::io::{self, Write};
-use std::os::fd::AsFd;
-
 use soma_client::client_flags::ClientFlags;
 use soma_client::client_messages::{
     ClientIdentify, IdentifiedClient, InstalledTerminal, finish_identified_client, install_identified_terminal,
@@ -12,16 +8,12 @@ use soma_client::client_view::ClientView;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::configuration;
 use soma_control::control_clients::ControlClients;
-use soma_control::transport::control_stdio::{ControlInput, ControlOutput, ImmediateOutput};
+use soma_control::transport::control_stdio::{ControlInput, ControlOutput};
 use soma_error::error::{ClientError, Error, Result};
 use soma_events::payload::notification::Notification;
 use soma_id::model_key::ClientKey;
-use soma_job::job_io::JobIo;
 use soma_resource::kind::Fd;
-use soma_runtime::fd::FdClass;
-use soma_runtime::io_context::IoContext;
-use soma_runtime::stream::fd_stream::FdStream;
-use soma_runtime::witness::descriptor::Descriptor;
+use soma_runtime::fd;
 use soma_server::client_requests::client_notification;
 use soma_server::server_borrow::ServerBorrow;
 use soma_server::{client_terminal, event_dispatch};
@@ -35,7 +27,6 @@ pub(super) fn message(
     key: ClientKey,
     kind: MessageType,
     message: &mut PeerMessage,
-    io: &mut JobIo<'_>,
 ) -> Result<()> {
     let identify = ClientIdentify::new(command.clients(), key);
     if identify.is_identified() {
@@ -92,7 +83,7 @@ pub(super) fn message(
         }
         MessageType::MSG_IDENTIFY_DONE => {
             // C never examines the DONE payload.
-            done(command, key, io.io())?;
+            done(command, key)?;
         }
         _ => {}
     }
@@ -101,16 +92,16 @@ pub(super) fn message(
 
 /// Finishes `IDENTIFY_DONE` in C order: commit identity → control start or terminal install → resize →
 /// TERMINAL and identify-stdout close → client-created → paste expiry → first-client configuration.
-fn done(command: CommandBorrow<'_>, key: ClientKey, io: &mut IoContext<'_>) -> Result<()> {
+fn done(command: CommandBorrow<'_>, key: ClientKey) -> Result<()> {
     let server = command.server();
     let clients = command.clients();
     let view = ClientView::new(clients, key);
     let identified = ClientIdentify::new(clients, key).finish();
-    let terminal = transport(server, key, &view, identified, io)?;
+    let terminal = transport(server, key, &view, identified)?;
 
     // Resize before marking TERMINAL and closing identify stdout.
     if let Some(terminal) = terminal {
-        client_terminal::resize(server, key, io.resources());
+        client_terminal::resize(server, key);
         terminal.finish(&view);
     }
     // Observers see the identified client before paste expiry and configuration selection.
@@ -133,7 +124,6 @@ fn transport(
     key: ClientKey,
     client: &ClientView<'_>,
     identified: IdentifiedClient,
-    io: &mut IoContext<'_>,
 ) -> Result<Option<InstalledTerminal>> {
     match identified {
         IdentifiedClient::Control => {
@@ -143,7 +133,7 @@ fn transport(
                 .start(input, output);
             Ok(None)
         }
-        IdentifiedClient::Terminal(stdin) => install_identified_terminal(client, stdin, io),
+        IdentifiedClient::Terminal(stdin) => install_identified_terminal(client, stdin),
     }
 }
 
@@ -162,9 +152,9 @@ fn open_control_stdio(server: ServerBorrow<'_>, client: &ClientView<'_>) -> (Con
         .mux()
         .streams()
         .io();
-    let input = match stdin.map(|stdin| FdStream::new(stdin.release_ownership())) {
+    let input = match stdin.map(|stdin| fd::open_stream(stdin.release_ownership())) {
         None => ControlInput::Missing,
-        Some(Ok(stream)) => ControlInput::Stream(io.open::<Fd>(Box::new(stream))),
+        Some(Ok(stream)) => ControlInput::Stream(io.open::<Fd>(stream)),
         Some(Err(_)) => ControlInput::Failed,
     };
     if control_control {
@@ -179,32 +169,11 @@ fn open_control_stdio(server: ServerBorrow<'_>, client: &ClientView<'_>) -> (Con
     let Some(stdout) = stdout else {
         return (input, ControlOutput::Unavailable);
     };
-    let stdout = stdout.release_ownership();
-    // A regular file or similar cannot be polled; upstream's bufferevent writes it as soon as it is queued.
-    if matches!(FdClass::of(stdout.as_fd()), Ok(FdClass::Immediate(_))) {
-        let file = WitnessedFile(Descriptor::owned(File::from(stdout)));
-        return (input, ControlOutput::Immediate(ImmediateOutput::new(Box::new(file))));
-    }
-    let output = match FdStream::new(stdout) {
-        Ok(stream) => ControlOutput::Stream(io.open::<Fd>(Box::new(stream))),
+    let output = match fd::open_stream(stdout.release_ownership()) {
+        Ok(stream) => ControlOutput::Stream(io.open::<Fd>(stream)),
         Err(_) => ControlOutput::Failed,
     };
     (input, output)
-}
-
-/// A synchronously written control stdout that keeps its descriptor witness until dropped.
-struct WitnessedFile(Descriptor<File>);
-
-impl Write for WitnessedFile {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let mut file: &File = &self.0;
-        file.write(bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        let mut file: &File = &self.0;
-        file.flush()
-    }
 }
 
 #[cfg(test)]
@@ -259,12 +228,10 @@ mod tests {
             None,
         );
 
-        let (mut io, peers) = driver.io_context_and_peers();
-        connection::dispatch::dispatch(core.command_borrow(), key, Some(&mut invalid), peers, io.process_io());
+        let peers = driver.peers_mut();
+        connection::dispatch::dispatch(core.command_borrow(), key, Some(&mut invalid), peers);
 
-        let peers = driver
-            .io_context_and_peers()
-            .1;
+        let peers = driver.peers_mut();
         assert!(
             peers
                 .peer(peer_id)
@@ -308,14 +275,8 @@ mod tests {
                 &[],
                 descriptor,
             );
-            let (mut io, peers) = driver.io_context_and_peers();
-            connection::dispatch::dispatch(
-                core.command_borrow(),
-                key,
-                Some(&mut message),
-                peers,
-                io.process_io(),
-            );
+            let peers = driver.peers_mut();
+            connection::dispatch::dispatch(core.command_borrow(), key, Some(&mut message), peers);
         }
     }
 
@@ -325,7 +286,8 @@ mod tests {
         let _entered = runtime.enter();
         let owner = core::test_support::test_core();
         let core = owner.shared_state();
-        let mut driver = RoleDriver::start(owner).unwrap();
+        // The driver owns the role root for the whole test.
+        let _driver = RoleDriver::start(owner).unwrap();
         let key = test_support::register_test_client(&core, b"terminal-handoff");
         let client = ClientView::new(core.client_borrow(), key);
         let (_master, slave) = pty::open_pty(None, None)
@@ -352,16 +314,7 @@ mod tests {
                 );
         });
         let identified = ClientIdentify::new(core.client_borrow(), key).finish();
-        let installed = transport(
-            core.server_borrow(),
-            key,
-            &client,
-            identified,
-            driver
-                .io_context()
-                .io(),
-        )
-        .unwrap();
+        let installed = transport(core.server_borrow(), key, &client, identified).unwrap();
         assert_eq!(installed.is_some(), terminal);
         assert_eq!(
             client.read(|client| client
@@ -424,7 +377,8 @@ mod tests {
         let _entered = runtime.enter();
         let owner = core::test_support::test_core();
         let core = owner.shared_state();
-        let mut driver = RoleDriver::start(owner).unwrap();
+        // The driver owns the role root for the whole test.
+        let _driver = RoleDriver::start(owner).unwrap();
         let flags = if control_control {
             ClientFlags::CONTROL | ClientFlags::CONTROL_CONTROL
         } else {
@@ -437,16 +391,7 @@ mod tests {
             .unwrap();
         ClientIdentify::new(core.client_borrow(), key).stdout(Some(Descriptor::owned(stdout.into())));
         let identified = ClientIdentify::new(core.client_borrow(), key).finish();
-        let installed = transport(
-            core.server_borrow(),
-            key,
-            &client,
-            identified,
-            driver
-                .io_context()
-                .io(),
-        )
-        .unwrap();
+        let installed = transport(core.server_borrow(), key, &client, identified).unwrap();
         assert!(installed.is_none());
         assert!(
             !client
@@ -516,9 +461,9 @@ mod tests {
                         client
                             .tty()
                             .native()
-                            .resource()
+                            .port()
                             .is_some(),
-                        "identify left no TTY resource"
+                        "identify left no terminal stream"
                     );
                     client.apply_flags(ClientFlags::empty(), ClientFlags::TERMINAL);
                 });
@@ -547,10 +492,7 @@ mod tests {
                         "open failure did not set exit status"
                     );
                 });
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
+                driver.shutdown();
             })
             .unwrap();
         }

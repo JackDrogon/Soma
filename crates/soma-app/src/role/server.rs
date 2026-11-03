@@ -25,18 +25,13 @@ use soma_handlers::key::bind::key_bindings_init;
 use soma_handlers::pane_lifecycle;
 use soma_id::model_key::ClientKey;
 use soma_interaction::spawn;
-use soma_job::job_registry::{job_check_died, job_still_running};
+use soma_job::job_registry::job_still_running;
 use soma_log::logger::log_get_level;
 use soma_mux::window::pane_stream_facts::PaneStreamFacts;
 use soma_platform::stdio::write_stderr;
 use soma_proc::process::{DaemonFork, Process, proc_fork_and_daemon};
 use soma_resource_probe::recorder::imp;
 use soma_runtime::bootstrap_signals::BootstrapSignals;
-use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
-use soma_runtime::flow::write_protocol::ResourceEpoch;
-use soma_runtime::identity::ResourceId;
-use soma_runtime::io_resources::io_resources::{IoTaskKind, TaskMetadata, UnregisteredResource};
-use soma_runtime::io_resources::lifecycle::{QuiesceIntent, QuiesceOutcome, ResourceLifecycle};
 #[cfg(feature = "usdt-probes")]
 use soma_runtime::trace;
 use soma_server::acl::server_acl::ServerAcl;
@@ -47,45 +42,42 @@ use soma_server::server_children::ServerChildren;
 use soma_server::server_socket::ServerSocket;
 use soma_server::{client_lifecycle, pane_editor, pane_wait, server_io, wait_release};
 use soma_tmux_ipc::message_type;
-use soma_tmux_transport::accepted_input::run_listener;
 use soma_tmux_transport::listener::{SocketAccess, create_listener};
+use soma_tmux_transport::listener_session::ListenerSession;
 use soma_tty::client_tty::tty_client::tty_create_log;
 use soma_ui::prompt::history_view::PromptHistoryView;
 use tokio::net::UnixListener;
-use tokio::sync::watch;
 use tokio::{task, time};
 
+use crate::command_session::CommandSession;
 use crate::control_session::ControlSession;
 use crate::core::CoreState;
 use crate::core_owner::CoreOwner;
 use crate::driver::{IoState, RoleDriver, run_role};
 use crate::pane_session::PaneSession;
-use crate::phases::ENDPOINT;
+use crate::phases::{COMMAND, ENDPOINT, PEER, TTY};
+use crate::resource_census;
 #[cfg(feature = "usdt-probes")]
 use crate::role;
 use crate::role::client::server_lock::ServerLock;
-use crate::{driver, resource_census};
+use crate::tty_session::TtySession;
 
-/// Server-side listener supervision: the active epoch and cancellation handle plus roots awaiting retirement.
-/// Sockets and join obligations belong to the driver; replaced listeners remain tracked until quiescence.
+/// The server's listening socket while it accepts; replacing or cancelling the session closes the old socket.
 struct ServerListenerState {
-    active: Option<(ResourceId, ResourceEpoch, watch::Sender<bool>)>,
-    retired: Vec<ResourceId>,
+    active: Option<ListenerSession>,
 }
 
 impl ServerListenerState {
-    /// Starts without an active listener or retired resource roots.
+    /// Starts without a listening socket.
     fn empty() -> Self {
         Self {
             active: None,
-            retired: Vec::new(),
         }
     }
 
-    /// Transfers the owned socket into the listener task's resource root.
-    /// Requires the role runtime and local task set. Registration or task-admission failure is fatal.
-    /// Installs the replacement before cancelling and quiescing the old listener, whose root is retired later.
-    fn install(&mut self, listener: StdUnixListener, driver: &mut RoleDriver) {
+    /// Starts accepting on `listener` in the peer phase, replacing (and closing) any earlier socket.
+    /// Registering the socket with the reactor cannot fail upstream, so failure here is fatal.
+    fn install(&mut self, listener: StdUnixListener, driver: &RoleDriver) {
         if let Err(error) = listener.set_nonblocking(true) {
             soma_log::fatal!(fatal_io_error(error), "set listener nonblocking");
         }
@@ -93,110 +85,57 @@ impl ServerListenerState {
             Ok(listener) => listener,
             Err(error) => soma_log::fatal!(fatal_io_error(error), "register server listener"),
         };
-        let (resource, source, lease, data) = {
-            let state = driver.io_state();
-            let mut context = state.context();
-            let io = context.io();
-            let resource = io
-                .resources_mut()
-                .try_register(UnregisteredResource::listener(listener))
-                .unwrap_or_else(|_| soma_log::fatal!(io::Error::last_os_error(), "register listener root"));
-            let source = io
-                .resources()
-                .source(resource)
-                .expect("listener has no epoch");
-            let lease = io
-                .resources()
-                .try_lease_transport(resource)
-                .unwrap_or_else(|_| soma_log::fatal!(io::Error::last_os_error(), "lease listener root"));
-            (resource, source, lease, io.data_entry())
-        };
-        let accepted = driver
-            .io_state()
-            .accepted_input()
-            .clone();
-        let (cancel, cancel_receiver) = watch::channel(false);
-        driver
-            .try_spawn_io_task(
-                TaskMetadata::new(source, IoTaskKind::ListenerAccept),
-                run_listener(source, lease, accepted, cancel_receiver, ResourceFlowProducer::new(source, data)),
-            )
-            .unwrap_or_else(|_| soma_log::fatal!(io::Error::last_os_error(), "spawn listener task"));
-        if let Some((old_resource, _, old_cancel)) = self
-            .active
-            .replace((resource, source, cancel))
-        {
-            old_cancel.send_replace(true);
-            let mut io = driver.io_context();
-            let _ = io
-                .io()
-                .resources_mut()
-                .begin_quiesce(old_resource, QuiesceIntent::Close);
-            self.retired
-                .push(old_resource);
-        }
+        self.active = Some(ListenerSession::start(
+            listener,
+            driver
+                .root()
+                .spawner(),
+            PEER,
+        ));
     }
 
-    /// Applies a requested socket rebuild, admits a bounded batch of connections, then retires old roots.
-    /// Implements the core-side part of upstream `server_accept()`: stale-epoch or shutdown handoffs
-    /// are dropped, and denied clients receive an exit message. Rebuild failure leaves the old listener
-    /// active; a faulted active listener is fatal. No registry borrow crosses client creation.
+    /// Applies a requested socket rebuild, then creates a client for the connection the session accepted this turn.
+    /// Implements the core-side part of upstream `server_accept()`: a connection arriving during exit is closed,
+    /// and a denied client receives an exit message. Rebuild failure leaves the old listener active; an accept
+    /// error outside upstream's retry classes is fatal. No registry borrow crosses client creation.
     fn drive(&mut self, core: &CoreState, driver: &mut RoleDriver) {
-        let mut io = driver.io_context();
-        let resources = io
-            .io()
-            .resources();
-        if let Some((resource, _, _)) = self
-            .active
-            .as_ref()
-            && matches!(resources.lifecycle(*resource), Ok(ResourceLifecycle::Faulted(_)))
-        {
-            soma_log::fatal!(io::Error::last_os_error(), "server listener task failed");
-        }
         let server = core.server_borrow();
         self.rebuild_if_requested(server, driver);
-        let active_source = self
+        let Some(session) = self
             .active
             .as_ref()
-            .map(|(_, source, _)| *source);
-        let mut accepted_count = 0;
-        while accepted_count < driver::PEER_DISPATCH_QUANTUM {
-            let Some(accepted) = driver.take_accepted() else {
-                break;
-            };
-            let exit_requested = server
-                .state()
-                .exit_requested()
-                .get();
-            if Some(accepted.source) != active_source || exit_requested {
-                accepted_count += 1;
-                continue;
-            }
-            let (mut io, peers) = driver.io_context_and_peers();
-            let client_key = client_lifecycle::create(server, accepted.connection, peers, io.process_io());
-            let client_pack = core.client_borrow();
-            client_pack.with_clients_mut(|clients| {
-                let client = clients
-                    .client_mut(client_key)
-                    .expect("new client disappeared");
-                if !ServerAcl::new(server.state(), client_pack.clients()).join(client) {
-                    client.set_exit_status(1);
-                    let error = Error::from(ServerError::AclAccessDenied);
-                    client.exit_with_message(
-                        error
-                            .message()
-                            .into(),
-                    );
-                }
-            });
-            accepted_count += 1;
+        else {
+            return;
+        };
+        if let Some(error) = session.failure() {
+            soma_log::fatal!(fatal_io_error(error), "server listener accept failed");
         }
-        let mut io = driver.io_context();
-        let resources = io
-            .io()
-            .resources_mut();
-        self.retired
-            .retain(|resource| !matches!(resources.finish_quiesce(*resource), Ok(QuiesceOutcome::Closed)));
+        let Some(connection) = session.take() else {
+            return;
+        };
+        if server
+            .state()
+            .exit_requested()
+            .get()
+        {
+            return;
+        }
+        let client_key = client_lifecycle::create(server, connection, driver.peers_mut());
+        let client_pack = core.client_borrow();
+        client_pack.with_clients_mut(|clients| {
+            let client = clients
+                .client_mut(client_key)
+                .expect("new client disappeared");
+            if !ServerAcl::new(server.state(), client_pack.clients()).join(client) {
+                client.set_exit_status(1);
+                let error = Error::from(ServerError::AclAccessDenied);
+                client.exit_with_message(
+                    error
+                        .message()
+                        .into(),
+                );
+            }
+        });
     }
 
     /// Consumes a pending socket rebuild request; on failure the old listener stays active.
@@ -232,22 +171,9 @@ impl ServerListenerState {
         }
     }
 
-    /// Stops active admission and begins listener quiescence, retaining the root ID for later retirement.
-    /// Does not wait for the listener task to join; no active listener is a no-op.
-    fn cancel(&mut self, driver: &mut RoleDriver) {
-        if let Some((resource, _, cancel)) = self
-            .active
-            .take()
-        {
-            cancel.send_replace(true);
-            let mut io = driver.io_context();
-            let _ = io
-                .io()
-                .resources_mut()
-                .begin_quiesce(resource, QuiesceIntent::Close);
-            self.retired
-                .push(resource);
-        }
+    /// Stops admission: the listening socket and any connection not yet taken close here.
+    fn cancel(&mut self) {
+        self.active = None;
     }
 }
 
@@ -280,8 +206,7 @@ pub(crate) fn server_start(
 /// Makes a client of a connected socket the way the server adopts its starting client's (`server_start()` handing
 /// the fork's socket to `server_client_create()`), with the server's presentation setup; tests connect clients the same way.
 pub(crate) fn adopt_client_socket(core: &CoreState, driver: &mut RoleDriver, fd: OwnedFd) -> ClientKey {
-    let (mut io, peers) = driver.io_context_and_peers();
-    let key = create_client_from_fd(core.client_borrow(), fd, peers, io.process_io());
+    let key = create_client_from_fd(core.client_borrow(), fd, driver.peers_mut());
     client_lifecycle::initialize_view(core.server_borrow(), key);
     key
 }
@@ -387,7 +312,7 @@ async fn server_role_main(
         soma_log::fatal!(fatal_io_error(error), "Tokio server role loop failed");
     }
     // Step 4: stop admission, close owners, flush peers and join tasks before dropping either root hold.
-    listener.cancel(&mut driver);
+    listener.cancel();
     shutdown_server(core_state, &mut driver).await;
     drop(driver);
     drop(root);
@@ -544,12 +469,7 @@ async fn shutdown_server(core_state: &CoreState, driver: &mut RoleDriver) {
             .home();
         home.get()
     });
-    if let Err(error) = driver
-        .shutdown()
-        .await
-    {
-        soma_log::fatal!(fatal_io_error(error), "joining Tokio server tasks failed");
-    }
+    driver.shutdown();
 }
 /// Runs the global queue, then each identified or dead client's queue, until a pass makes no progress.
 /// Port of `server_loop()`'s `cmdq_next()` loop; unidentified clients keep their items for a later turn.
@@ -595,7 +515,9 @@ fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
     let now = Timestamp::now().as_second();
     core.turn_clock()
         .sample(now);
-    driver.dispatch_tty_events();
+    // The TTY pass (upstream: the tty read and write callbacks): terminal reads reach the key decoder, writes
+    // acknowledge redraws, and restorations run.
+    driver.drain_phase(TTY);
     driver.dispatch_job_requests(&mut job_remaining);
     driver.dispatch_jobs();
     driver.drain_phase(ENDPOINT);
@@ -604,15 +526,20 @@ fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
     pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
     driver.dispatch_format_starts(&mut format_remaining);
     driver.dispatch_file_work(&mut file_remaining);
-    // Step 2: drain global then eligible client queues until neither makes progress.
+    // Step 2: resume admitted commands before draining global then eligible client queues.
+    CommandSession::admit_all(&driver.root());
+    driver.drain_phase(COMMAND);
     drain_command_queues(core, driver);
     // Step 3: deadline, client and control effects retain their established turn order. Upstream runs timer
     // callbacks before `server_loop()` drains the queues; deadlines dispatch after the drain here, so the commands
     // they queue or continue drain again before client maintenance instead of waiting for an unrelated wakeup.
+    // Timer-woken command tasks stay in COMMAND until the next turn, never in this second queue drain.
     if driver.dispatch_client_deadlines() != 0 {
         drain_command_queues(core, driver);
     }
-    server_client_loop(core.server_borrow(), &mut driver.io_context());
+    server_client_loop(core.server_borrow());
+    // Terminals the client loop started or stopped get their tasks now; spawning them wakes the next turn.
+    TtySession::start_all(&driver.root());
     PaneSession::start_all(&driver.root());
     pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
     ControlSession::start_all(&driver.root());
@@ -626,7 +553,6 @@ fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
     {
         driver
             .io_context()
-            .io()
             .request_core_turn();
     }
     // Step 4: exit policy is evaluated only after all maintenance and pending-work wakeups.
@@ -717,12 +643,10 @@ fn server_should_exit(core: &CoreState, driver: &mut RoleDriver) -> bool {
     {
         return false;
     }
-    if job_still_running(
-        driver
-            .io_context()
-            .process_io()
-            .jobs(),
-    ) != 0
+    if driver
+        .io_context()
+        .with_jobs(|jobs| job_still_running(jobs))
+        != 0
     {
         return false;
     }
@@ -786,14 +710,14 @@ fn server_child_signal(core: &CoreState, io: &mut server_io::ServerIo<'_>) {
         {
             server_child_stopped(core, pid, status, io);
         } else if status.has_ended() {
-            server_child_exited(core, pid, status, io);
+            server_child_exited(core, pid, status);
         }
     }
 }
-/// Applies a reaped PID's raw wait status to matching panes before reporting it to the job registry.
+/// Applies a reaped PID's raw wait status to matching panes before completing the child's resource-table wait.
 /// Port of `server_child_exited()`: records exit flags, finishes pane wait/editor work, then destroys
 /// panes only when their lifecycle is ready. PID matching does not transfer descriptor ownership.
-fn server_child_exited(core: &CoreState, pid: u32, status: WaitStatus, io: &mut server_io::ServerIo<'_>) {
+fn server_child_exited(core: &CoreState, pid: u32, status: WaitStatus) {
     let mux = core.mux_borrow();
     let panes = mux.with_registry_and_pane_process(|registry, processes| {
         ServerChildren::new(registry, processes).panes(pid, true)
@@ -836,16 +760,13 @@ fn server_child_exited(core: &CoreState, pid: u32, status: WaitStatus, io: &mut 
             ServerActions::new(core.server_borrow()).destroy_pane(key, true);
         }
     }
-    job_check_died(
-        io.process_io()
-            .jobs_mut(),
-        pid,
-        status,
-    );
+    mux.streams()
+        .io()
+        .complete_wait(pid, status.raw());
 }
 /// Handles a stopped child's wait status without marking it exited or reaped.
 /// Port of `server_child_stopped()`: TTIN/TTOU stops are ignored; other matching pane groups receive
-/// CONT with a PID fallback on failure, then the job registry receives the same stop status.
+/// CONT with a PID fallback on failure, then the job registry handles the same stop without completing a wait.
 fn server_child_stopped(core: &CoreState, pid: u32, status: WaitStatus, io: &mut server_io::ServerIo<'_>) {
     if status.is_terminal_stop() {
         return;
@@ -860,16 +781,84 @@ fn server_child_stopped(core: &CoreState, pid: u32, status: WaitStatus, io: &mut
             let _ = child_signal::signal_child(pid, ChildSignal::Continue);
         }
     }
-    job_check_died(
-        io.process_io()
-            .jobs_mut(),
-        pid,
-        status,
-    );
+    io.with_jobs(|jobs| jobs.child_stopped(pid, status));
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod command_phase {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        use tokio::time;
+
+        use crate::core::test_support;
+        use crate::driver::{RoleDriver, run_role};
+        use crate::role::server::server_loop;
+        use crate::test_fixtures;
+
+        #[test]
+        fn a_timer_woken_command_resumes_in_the_next_turn_not_the_second_queue_drain() {
+            run_role(|| async {
+                let owner = test_support::test_core();
+                let root = owner.shared_state();
+                test_fixtures::initialize_options(root.mux_borrow());
+                let globals = root
+                    .mux_borrow()
+                    .globals();
+                globals
+                    .global_options()
+                    .borrow_mut()
+                    .set_number(b"exit-empty", 0);
+                let mut driver = RoleDriver::start(owner).unwrap();
+                // The task shares only its progress counter with the test.
+                let steps = Rc::new(Cell::new(0));
+                let observed = Rc::clone(&steps);
+                let tasks = root
+                    .command_borrow()
+                    .command_state()
+                    .tasks();
+                tasks.spawn_detached(|cx| {
+                    Box::pin(async move {
+                        let (timer, observed) = cx
+                            .step(move |command, _| {
+                                observed.set(1);
+                                let timers = command.command_timers();
+                                (timers.sleep(timers.new_order(), timers.now()), observed)
+                            })
+                            .await;
+                        timer.await;
+                        cx.step(move |_, _| observed.set(2))
+                            .await;
+                        Ok(())
+                    })
+                });
+
+                root.server_io()
+                    .request_core_turn();
+                time::timeout(Duration::from_secs(2), driver.process_turn())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(steps.get(), 0, "the process turn must not poll command work");
+                assert_eq!(server_loop(&root, &mut driver), 0);
+                assert_eq!(root.next_timer_due(), None, "the command timer was not dispatched");
+                assert_eq!(steps.get(), 1, "the second queue drain resumed a timer-woken command");
+
+                time::timeout(Duration::from_secs(2), driver.process_turn())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(steps.get(), 1, "the command ran before the server's COMMAND phase");
+                assert_eq!(server_loop(&root, &mut driver), 0);
+                assert_eq!(steps.get(), 2);
+                driver.shutdown();
+            })
+            .unwrap();
+        }
+    }
+
     mod creation {
         use crate::test_fixtures::connect_client;
 
@@ -954,7 +943,6 @@ pub(crate) mod tests {
                 _ => panic!("the teardown test table binds no handler for {id:?}"),
             },
             continuations::dispatch,
-            |_, _, _| panic!("the teardown test table binds no file callback"),
             dispatch::deliver,
         );
 
@@ -1152,7 +1140,7 @@ pub(crate) mod tests {
                 );
                 assert!(trace(&core).is_empty());
                 record(core.server_borrow(), "EOF without status leaves waiter and stream retained");
-                server_child_exited(&core, 4242, WaitStatus::from_raw(31 << 8), &mut driver.io_context());
+                server_child_exited(&core, 4242, WaitStatus::from_raw(31 << 8));
 
                 // Then
                 assert_eq!(
@@ -1188,10 +1176,7 @@ pub(crate) mod tests {
                 // The continued waiter stays queued until the queue runs; drop requires an empty queue.
                 wait_release::flush(core.server_borrow());
                 assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
+                driver.shutdown();
             })
             .unwrap();
         }
@@ -1363,7 +1348,7 @@ pub(crate) mod tests {
                 );
 
                 // When
-                server_child_exited(&core, 4242, WaitStatus::from_raw(23 << 8), &mut driver.io_context());
+                server_child_exited(&core, 4242, WaitStatus::from_raw(23 << 8));
 
                 // Then: the return boundary exposes these facts, not an independent callback for each write.
                 assert!(trace(&core).is_empty(), "reap only queues policy, it does not notify synchronously");
@@ -1481,10 +1466,7 @@ pub(crate) mod tests {
                 for &(_, client, _) in &waiters {
                     assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
                 }
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
+                driver.shutdown();
             })
             .unwrap();
         }
@@ -1606,8 +1588,7 @@ pub(crate) mod tests {
                         .contains(ClientFlags::EXIT)
                 }));
                 // The ordinary client acknowledges shutdown by disconnecting; the suspended one is already lost.
-                let (mut io, peers) = driver.io_context_and_peers();
-                connection::dispatch::dispatch(core.command_borrow(), keys[0], None, peers, io.process_io());
+                connection::dispatch::dispatch(core.command_borrow(), keys[0], None, driver.peers_mut());
                 assert!(!clients.with_clients(|clients| clients.has_active_clients()));
                 assert_eq!(
                     clients
@@ -1677,10 +1658,9 @@ pub(crate) mod tests {
                         .set_string(b"remain-on-exit-format", b"", false);
                 });
             let root = core.shared_state();
-            let mut driver = RoleDriver::start(core).unwrap();
 
             // When
-            server_child_exited(&root, 12345, WaitStatus::from_raw(23 << 8), &mut driver.io_context());
+            server_child_exited(&root, 12345, WaitStatus::from_raw(23 << 8));
 
             // Then
             root.mux_borrow()

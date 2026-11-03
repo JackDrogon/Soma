@@ -6,14 +6,13 @@ use soma_client::client_borrow::ClientBorrow;
 use soma_client::client_flags::ClientFlags;
 use soma_client::client_view::ClientView;
 use soma_client::file::client_file_registry::FileScope;
-use soma_client::file::file_operations::{file_read_data, file_read_done, file_write_done, file_write_ready};
+use soma_client::file::client_files::ClientFiles;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::pending::file_operation;
 use soma_command::queue::queues::CommandQueues;
 use soma_error::error::{ClientError, Error, Result};
 use soma_id::log_key::LogKey;
 use soma_id::model_key::ClientKey;
-use soma_job::job_io::JobIo;
 use soma_log::logger::log_argv_bytes;
 use soma_server::{client_loss, client_requests};
 use soma_tmux_ipc::message;
@@ -28,7 +27,6 @@ pub(crate) fn dispatch(
     key: ClientKey,
     frame: Option<&mut PeerMessage>,
     peers: &mut Peers,
-    io: &mut JobIo<'_>,
 ) {
     let server = command.server();
     let client = ClientView::new(command.clients(), key);
@@ -47,7 +45,7 @@ pub(crate) fn dispatch(
     let Ok(kind) = MessageType::try_from(header.message_type) else {
         return;
     };
-    if dispatch_message(command, key, kind, message, peers, io).is_err() {
+    if dispatch_message(command, key, kind, message, peers).is_err() {
         reject(&client, kind, peers);
     }
 }
@@ -71,7 +69,6 @@ fn dispatch_message(
     kind: MessageType,
     message: &mut PeerMessage,
     peers: &mut Peers,
-    io: &mut JobIo<'_>,
 ) -> Result<()> {
     let clients = command.clients();
     let server = command.server();
@@ -91,7 +88,7 @@ fn dispatch_message(
         | MessageType::MSG_IDENTIFY_TERMINFO
         | MessageType::MSG_IDENTIFY_TTYNAME
         | MessageType::MSG_IDENTIFY_DONE => {
-            super::identify::message(command, key, kind, message, io)?;
+            super::identify::message(command, key, kind, message)?;
         }
 
         // Client calls.
@@ -112,12 +109,7 @@ fn dispatch_message(
         // Client notification: no reply.
         MessageType::MSG_RESIZE => {
             message::lifecycle::Resize::decode(payload).map_err(invalid)?;
-            client_requests::resized(
-                server,
-                key,
-                io.io()
-                    .resources(),
-            );
+            client_requests::resized(server, key);
         }
 
         // Replies to server calls.
@@ -159,31 +151,31 @@ fn shell(clients: ClientBorrow<'_>, key: ClientKey, peers: &mut Peers) {
 /// Replies to the server's file calls, correlated by stream id (design §2.6); read data is delivered to its
 /// command continuation before another frame is read.
 fn file_reply(command: CommandBorrow<'_>, key: ClientKey, kind: MessageType, payload: &[u8]) -> Result<()> {
-    let clients = command.clients();
+    let clients = ClientFiles::new(command.clients());
     let scope = FileScope::Client(key);
     let invalid = |_| Error::from(ClientError::ConnectionMessageInvalid);
     match kind {
         MessageType::MSG_WRITE_READY => {
             // Reply to MSG_WRITE_OPEN.
             let reply = message::file::WriteReady::decode(payload).map_err(invalid)?;
-            file_write_ready(clients, scope, reply.stream, reply.result());
+            clients.write_ready(scope, reply.stream, reply.result());
         }
         MessageType::MSG_WRITE_DONE => {
             // Reply to MSG_WRITE_CLOSE.
             let reply = message::file::WriteDone::decode(payload).map_err(invalid)?;
-            file_write_done(clients, scope, reply.stream, reply.result());
+            clients.write_done(scope, reply.stream, reply.result());
         }
         MessageType::MSG_READ => {
             // Data reply to MSG_READ_OPEN.
             let read = message::file::ReadData::decode(payload).map_err(invalid)?;
-            if let Some(file) = file_read_data(clients, scope, read.stream, read.data) {
+            if let Some(file) = clients.read_data(scope, read.stream, read.data) {
                 file_operation::deliver_data(command, file);
             }
         }
         MessageType::MSG_READ_DONE => {
             // Completion of MSG_READ_OPEN or MSG_READ_CANCEL.
             let reply = message::file::ReadDone::decode(payload).map_err(invalid)?;
-            file_read_done(clients, scope, reply.stream, reply.result());
+            clients.read_done(scope, reply.stream, reply.result());
         }
         _ => unreachable!("only file replies reach file_reply"),
     }
@@ -278,8 +270,8 @@ mod tests {
         let client = ClientView::new(core.client_borrow(), key);
         let mut message = wire_message(u32::from(MessageType::MSG_COMMAND), &[0xff, 0xff]);
 
-        let (mut io, peers) = driver.io_context_and_peers();
-        connection::dispatch::dispatch(core.command_borrow(), key, Some(&mut message), peers, io.process_io());
+        let peers = driver.peers_mut();
+        connection::dispatch::dispatch(core.command_borrow(), key, Some(&mut message), peers);
 
         assert_eq!(client.read(Client::flags), ClientFlags::EXIT);
         assert_eq!(cmdq_next(core.command_borrow(), Some(key), &mut driver.io_context()), 0);
@@ -310,8 +302,8 @@ mod tests {
             .unwrap();
         let mut message = wire_message(u32::from(MessageType::MSG_IDENTIFY_DONE), b"abc");
 
-        let (mut io, peers) = driver.io_context_and_peers();
-        connection::dispatch::dispatch(core.command_borrow(), key, Some(&mut message), peers, io.process_io());
+        let peers = driver.peers_mut();
+        connection::dispatch::dispatch(core.command_borrow(), key, Some(&mut message), peers);
 
         assert!(
             client
@@ -324,9 +316,7 @@ mod tests {
                 .map(BStr::to_owned)),
             Some(BString::from(b"unknown"))
         );
-        let peers = driver
-            .io_context_and_peers()
-            .1;
+        let peers = driver.peers_mut();
         assert!(
             !peers
                 .peer(peer_id)
@@ -374,26 +364,19 @@ mod tests {
                     .unwrap()
                     .into_parts();
                 if has_fd {
-                    let _installed = install_identified_terminal(
-                        &client,
-                        Some(Descriptor::owned(slave)),
-                        driver
-                            .io_context()
-                            .io(),
-                    )
-                    .unwrap()
-                    .unwrap();
+                    let _installed = install_identified_terminal(&client, Some(Descriptor::owned(slave)))
+                        .unwrap()
+                        .unwrap();
                 } else {
                     client.update(Client::forget_fd);
                 }
                 let before = client.read(Client::activity_time);
-                let (mut io, peers) = driver.io_context_and_peers();
+                let peers = driver.peers_mut();
                 connection::dispatch::dispatch(
                     core.command_borrow(),
                     key,
                     Some(&mut wire_message(u32::from(message_type), &[])),
                     peers,
-                    io.process_io(),
                 );
                 assert!(
                     !client
@@ -464,13 +447,12 @@ mod tests {
                 .borrow_mut()
                 .set_command(b"default-client-command", original);
             let mut driver = driver::RoleDriver::start(owner).unwrap();
-            let (mut io, peers) = driver.io_context_and_peers();
+            let peers = driver.peers_mut();
             connection::dispatch::dispatch(
                 core.command_borrow(),
                 client,
                 Some(&mut wire_message(200, &0_i32.to_ne_bytes())),
                 peers,
-                io.process_io(),
             );
             assert_eq!(old.strong_count(), 1, "the callback must not snapshot the default on insertion");
             let replacement =
@@ -491,10 +473,7 @@ mod tests {
                     .string(b"@client-default"),
                 b"replacement"
             );
-            driver
-                .shutdown()
-                .await
-                .unwrap();
+            driver.shutdown();
         })
         .unwrap();
     }
@@ -528,22 +507,20 @@ mod tests {
             let later = test_support::register_test_client(&core, b"later");
             let mut driver = driver::RoleDriver::start(owner).unwrap();
 
-            let (mut io, peers) = driver.io_context_and_peers();
+            let peers = driver.peers_mut();
             connection::dispatch::dispatch(
                 core.command_borrow(),
                 later,
                 Some(&mut wire_message(u32::from(MessageType::MSG_IDENTIFY_DONE), &[])),
                 peers,
-                io.process_io(),
             );
             assert_eq!(globals.cfg_client(), None);
-            let (mut io, peers) = driver.io_context_and_peers();
+            let peers = driver.peers_mut();
             connection::dispatch::dispatch(
                 core.command_borrow(),
                 first,
                 Some(&mut wire_message(u32::from(MessageType::MSG_IDENTIFY_DONE), &[])),
                 peers,
-                io.process_io(),
             );
             assert_eq!(globals.cfg_client(), Some(first));
             assert!(
@@ -561,13 +538,12 @@ mod tests {
 
             let command =
                 message::command::Command::encode(&[b"set-option", b"-g", b"@handoff-client", b"ran"]).unwrap();
-            let (mut io, peers) = driver.io_context_and_peers();
+            let peers = driver.peers_mut();
             connection::dispatch::dispatch(
                 core.command_borrow(),
                 first,
                 Some(&mut wire_message(u32::from(MessageType::MSG_COMMAND), command.payload())),
                 peers,
-                io.process_io(),
             );
             assert_eq!(cmdq_next(core.command_borrow(), Some(first), &mut driver.io_context()), 0);
             {
@@ -590,10 +566,7 @@ mod tests {
                 );
             }
             fs::remove_dir_all(directory).unwrap();
-            driver
-                .shutdown()
-                .await
-                .unwrap();
+            driver.shutdown();
         })
         .unwrap();
     }
@@ -615,13 +588,12 @@ mod tests {
 
         // When
         for wire in [0, 12, 103, 113, 199, 203, 219, 299, 309, u32::MAX] {
-            let (mut io, peers) = driver.io_context_and_peers();
+            let peers = driver.peers_mut();
             connection::dispatch::dispatch(
                 core.command_borrow(),
                 key,
                 Some(&mut wire_message(wire, b"ignored-\xff")),
                 peers,
-                io.process_io(),
             );
         }
 
@@ -654,13 +626,12 @@ mod tests {
         let key = test_support::register_test_client(&core, b"wire-client");
 
         // When
-        let (mut io, peers) = driver.io_context_and_peers();
+        let peers = driver.peers_mut();
         connection::dispatch::dispatch(
             core.command_borrow(),
             key,
             Some(&mut wire_message(101, b"term-\xff\0")),
             peers,
-            io.process_io(),
         );
 
         // Then
@@ -704,13 +675,12 @@ mod tests {
         payload.extend_from_slice(b"only-one\0");
 
         // When
-        let (mut io, peers) = driver.io_context_and_peers();
+        let peers = driver.peers_mut();
         connection::dispatch::dispatch(
             core.command_borrow(),
             key,
             Some(&mut wire_message(200, &payload)),
             peers,
-            io.process_io(),
         );
 
         // Then
@@ -752,14 +722,8 @@ mod tests {
         );
 
         // When
-        let (mut io, peers) = driver.io_context_and_peers();
-        connection::dispatch::dispatch(
-            core.command_borrow(),
-            key,
-            Some(&mut wire_message(205, &[])),
-            peers,
-            io.process_io(),
-        );
+        let peers = driver.peers_mut();
+        connection::dispatch::dispatch(core.command_borrow(), key, Some(&mut wire_message(205, &[])), peers);
 
         // Then
         assert_eq!(ClientView::new(core.client_borrow(), key).read(Client::session_key), None);
@@ -798,18 +762,15 @@ mod tests {
                 let peer_id = client
                     .read(Client::peer_id)
                     .unwrap();
-                let (mut io, peers) = driver.io_context_and_peers();
+                let peers = driver.peers_mut();
                 connection::dispatch::dispatch(
                     core.command_borrow(),
                     key,
                     Some(&mut wire_message(u32::from(message_type), payload)),
                     peers,
-                    io.process_io(),
                 );
                 let rejected = !payload.is_empty();
-                let peers = driver
-                    .io_context_and_peers()
-                    .1;
+                let peers = driver.peers_mut();
                 assert_eq!(
                     peers
                         .peer(peer_id)
@@ -875,13 +836,12 @@ mod tests {
                     .tty_mut()
                     .set_size(size, Size::default())
             });
-            let (mut io, peers) = driver.io_context_and_peers();
+            let peers = driver.peers_mut();
             connection::dispatch::dispatch(
                 core.command_borrow(),
                 key,
                 Some(&mut wire_message(u32::from(MessageType::MSG_RESIZE), &[])),
                 peers,
-                io.process_io(),
             );
             assert_eq!(
                 client.read(|client| client
@@ -972,13 +932,12 @@ mod tests {
         )
         .add_sink(b"client-created", SinkKind::HookEvent);
 
-        let (mut io, peers) = driver.io_context_and_peers();
+        let peers = driver.peers_mut();
         connection::dispatch::dispatch(
             core.command_borrow(),
             key,
             Some(&mut wire_message(u32::from(MessageType::MSG_IDENTIFY_DONE), &[])),
             peers,
-            io.process_io(),
         );
 
         assert_eq!(
@@ -1128,13 +1087,12 @@ mod tests {
         )
         .add_sink(b"client-created", SinkKind::HookEvent);
 
-        let (mut io, peers) = driver.io_context_and_peers();
+        let peers = driver.peers_mut();
         connection::dispatch::dispatch(
             core.command_borrow(),
             key,
             Some(&mut wire_message(u32::from(MessageType::MSG_IDENTIFY_DONE), &[])),
             peers,
-            io.process_io(),
         );
 
         assert_eq!(
@@ -1226,13 +1184,12 @@ mod tests {
                 .unwrap();
 
             // When
-            let (mut io, peers) = driver.io_context_and_peers();
+            let peers = driver.peers_mut();
             connection::dispatch::dispatch(
                 core.command_borrow(),
                 key,
                 Some(&mut wire_message(u32::from(MessageType::MSG_SHELL), &[])),
                 peers,
-                io.process_io(),
             );
             let flushed = time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
                 .await
@@ -1247,10 +1204,7 @@ mod tests {
                 ErrorKind::BrokenPipe
             );
             assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_SHELL), b"/bin/sh\0".to_vec()));
-            driver
-                .shutdown()
-                .await
-                .unwrap();
+            driver.shutdown();
         })
         .unwrap();
     }
@@ -1292,14 +1246,8 @@ mod tests {
             );
 
             // When
-            let (mut io, peers) = driver.io_context_and_peers();
-            connection::dispatch::dispatch(
-                core.command_borrow(),
-                key,
-                Some(&mut request),
-                peers,
-                io.process_io(),
-            );
+            let peers = driver.peers_mut();
+            connection::dispatch::dispatch(core.command_borrow(), key, Some(&mut request), peers);
             time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
                 .await
                 .unwrap()
@@ -1307,10 +1255,7 @@ mod tests {
 
             // Then
             assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_EXITED), Vec::new()));
-            driver
-                .shutdown()
-                .await
-                .unwrap();
+            driver.shutdown();
         })
         .unwrap();
     }
@@ -1345,8 +1290,8 @@ mod tests {
         });
 
         // When
-        let (mut io, peers) = driver.io_context_and_peers();
-        connection::dispatch::dispatch(core.command_borrow(), key, None, peers, io.process_io());
+        let peers = driver.peers_mut();
+        connection::dispatch::dispatch(core.command_borrow(), key, None, peers);
 
         // Then
         assert_eq!(

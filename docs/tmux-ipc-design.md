@@ -428,8 +428,8 @@ pub struct CommandTooLong;
 - **监听
   socket**：`ServerSocket::create_listener`（`server_socket.rs:40-80`，umask、bind、listen）搬到
   soma-tmux-transport 的 `listener.rs`，成为自由函数 `create_listener(path: &[u8], flags)`（路径上限
-  `SOCKET_PATH_CAPACITY` 随之搬过去，client 角色的连接检查也用它），与监听任务 `run_listener`
-  放在一起；app 的两处调用 （`app/role/server.rs:207,404`）改调它；soma-server 的 `ServerSocket`
+  `SOCKET_PATH_CAPACITY` 随之搬过去，client 角色的连接检查也用它），与监听任务 `run_listener`（资源层迁移后改为 `listener_session.rs` 的
+  `ListenerSession`）放在一起；app 的两处调用 （`app/role/server.rs:207,404`）改调它；soma-server 的 `ServerSocket`
   只保留 socket 路径、权限与 `update`。
 - **启动日志**：`Process::start` 增加参数 `protocol_version: u32`，由
   `app/role/server.rs:308`、`app/role/client/client_role.rs:329` 传入

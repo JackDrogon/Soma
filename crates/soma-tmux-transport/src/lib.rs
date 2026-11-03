@@ -6,17 +6,16 @@
 
 /// Accepted socket ownership and peer credentials before registration in the peer table.
 pub mod accepted_connection;
-/// Bounded listener-to-role connection handoff and the cancellable accept task.
-pub mod accepted_input;
-pub(crate) mod codec;
-pub(crate) mod encoded_peer_frame;
+pub(crate) mod imsg_codec;
 pub mod listener;
-/// Nonblocking socket reads and writes with imsg framing and descriptor transfer.
-pub mod peer_link;
+/// The accept loop and its one-connection handoff to the role.
+pub mod listener_session;
 /// Owned received frames with raw payloads and optional passed descriptors.
 pub mod peer_message;
-/// Cloneable send capabilities that enqueue frames without borrowing the peer table.
+/// Cloneable send capabilities that stage frames without borrowing the peer table.
 pub mod peer_sender;
-/// Role-local peer identities, I/O steps, version checks, and deferred retirement.
+/// Each peer's read loop and the reports it leaves for the role's peer phase.
+pub mod peer_session;
+pub(crate) mod peer_stage;
+/// Role-local peer identities, frame and lifecycle steps, version checks, and deferred retirement.
 pub mod peers;
-pub(crate) mod received_descriptors;

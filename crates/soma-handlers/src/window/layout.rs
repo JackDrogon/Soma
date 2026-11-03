@@ -224,7 +224,6 @@ mod tests {
             _ => mock::handler(id, command, context),
         },
         mock::continuation,
-        mock::file_event,
         mock::prompt_input,
     );
     static SINKS: SinkExecutor = SinkExecutor::new(

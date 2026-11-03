@@ -1,20 +1,23 @@
-use std::mem;
+use std::rc::Rc;
 
 use bitflags::bitflags;
 use bstr::BString;
 use soma_id::identity::JobId;
 use soma_log::log_bytes::LogBytes;
-use soma_runtime::flow;
-use soma_runtime::identity::ResourceId;
-use soma_runtime::io_terminal::StreamTerminalCause;
-use tokio::sync::watch;
+use soma_resource::handle::Handle;
+use soma_resource::kind::Fd;
+use soma_resource::port::Port;
+use soma_turn::scope::Scope;
 
-use super::job_transport::{JobControl, JobOutputSender};
+use crate::job_completion::{CompletionSlot, JobCompletion};
 
 /// Registry-owned background process, mirroring tmux's `struct job`.
-/// Owns notification subscriptions and unread output; the resource table owns its descriptor and task.
-/// Normal completion waits for both child reaping and terminal I/O, then releases the job once.
-pub struct Job {
+///
+/// The job owns its end of the child's stream: the child's output stays in the stream's input until its owner takes
+/// it, and input for the child is queued on the same stream. Its I/O loop and session live in `tasks`. Normal
+/// completion comes from the session's `Finished` report after child reaping and the stream's end, then releases
+/// the job once.
+pub(crate) struct Job {
     id: JobId,
 
     state: JobState,
@@ -23,59 +26,38 @@ pub struct Job {
     pid: Option<u32>,
     status: i32,
     notifications: JobNotifications,
-    resource: ResourceId,
-    source: flow::write_protocol::ResourceEpoch,
-    output: JobOutputSender,
-    control: watch::Sender<JobControl>,
-    input: Vec<u8>,
-    terminal: Option<StreamTerminalCause>,
-    child_reaped: bool,
+    // Shared only with the command's completion future, which must not retain the registry or the job's scope.
+    completion: Option<Rc<CompletionSlot>>,
+    /// `None` once a cancelled job has closed its stream, as `job_free()` does.
+    stream: Option<Handle<Fd>>,
+    // Held only for cancellation: dropping it ends the stream's I/O loop and session.
+    _tasks: Option<Scope>,
     release: Option<JobRelease>,
 }
 
-/// Caller-supplied identity, subscriptions and transport for a newly running job.
-pub struct JobInit {
-    /// Unique role-local identity reserved by the job registry before insertion.
-    pub id: JobId,
-    /// Context state to receive notifications and the eventual explicit release.
-
-    /// Launch and shutdown policies retained by the registered job.
-    pub flags: JobFlags,
-    /// Original command bytes retained for logging and job summaries.
-    pub command: BString,
-    /// Spawned child's PID, absent when no unreaped child is tracked.
-    pub pid: Option<u32>,
-    /// Output-update and completion subscriptions consumed during synchronous delivery.
-    pub notifications: JobNotifications,
-    /// Resource-table identity of the admitted stream or PTY endpoint.
-    pub resource: ResourceId,
-    /// Endpoint epoch used to associate transport events with this job.
-    pub source: flow::write_protocol::ResourceEpoch,
-    /// Bounded outbound route for bytes to write to the child's input.
-    pub output: JobOutputSender,
-    /// Watch sender used to request cancellation of the transport task.
-    pub control: watch::Sender<JobControl>,
-}
-
 impl Job {
-    /// Starts a running job with no buffered output, terminal cause or release request.
-    pub(crate) fn new(init: JobInit) -> Self {
+    /// Starts a running job around its open stream and the tasks serving it.
+    pub(crate) fn new(
+        id: JobId,
+        flags: JobFlags,
+        command: BString,
+        pid: u32,
+        notifications: JobNotifications,
+        stream: Handle<Fd>,
+        tasks: Scope,
+    ) -> Self {
         Self {
-            id: init.id,
+            id,
 
             state: JobState::Running,
-            flags: init.flags,
-            command: init.command,
-            pid: init.pid,
+            flags,
+            command,
+            pid: Some(pid),
             status: 0,
-            notifications: init.notifications,
-            resource: init.resource,
-            source: init.source,
-            output: init.output,
-            control: init.control,
-            input: Vec::new(),
-            terminal: None,
-            child_reaped: false,
+            notifications,
+            completion: None,
+            stream: Some(stream),
+            _tasks: Some(tasks),
             release: None,
         }
     }
@@ -130,65 +112,86 @@ impl Job {
         &mut self.notifications
     }
 
-    /// Returns the transport resource identity.
-    pub(crate) fn resource(&self) -> ResourceId {
-        self.resource
+    /// Replaces the complete notification with a sole waiter; a dropped waiter may be replaced.
+    pub(crate) fn await_completion(&mut self) -> Option<JobCompletion> {
+        if self
+            .completion
+            .as_ref()
+            .is_some_and(|slot| slot.subscribed())
+        {
+            return None;
+        }
+        let slot = Rc::default();
+        self.completion = Some(Rc::clone(&slot));
+        self.notifications
+            .complete = None;
+        Some(JobCompletion::new(slot))
     }
 
-    /// Returns the epoch used to match transport events to this job.
-    pub(crate) fn source(&self) -> flow::write_protocol::ResourceEpoch {
-        self.source
+    /// Takes the completion subscription only while its future is still alive.
+    pub(crate) fn take_completion(&mut self) -> Option<Rc<CompletionSlot>> {
+        self.completion
+            .take()
+            .filter(|slot| slot.subscribed())
     }
 
-    /// Borrows the transport's outbound byte queue.
-    pub(crate) fn output(&self) -> &JobOutputSender {
-        &self.output
+    /// The stream's operations while it is open.
+    pub(crate) fn port(&self) -> Option<Port<Fd>> {
+        self.stream
+            .as_ref()?
+            .port()
     }
 
-    /// Borrows the transport control sender for cancellation.
-    pub(crate) fn control(&self) -> &watch::Sender<JobControl> {
-        &self.control
+    /// Queues bytes for the child's input (upstream `bufferevent_write(job_get_event(job), ...)`).
+    pub(crate) fn write(&self, bytes: &[u8]) {
+        if let Some(port) = self.port() {
+            port.write(bytes);
+        }
     }
 
-    /// Unread output still held by this job, as (bytes, backing capacity) for the resource census.
-    #[cfg(soma_internal_resource_probe)]
-    pub(crate) fn input_payload(&self) -> (usize, usize) {
-        (
-            self.input
-                .len(),
-            self.input
-                .capacity(),
-        )
+    /// Takes all the child's output read so far, leaving none.
+    pub(crate) fn take_output(&self) -> Vec<u8> {
+        let Some(port) = self.port() else {
+            return Vec::new();
+        };
+        let output = port.with_unread(port.start(), <[u8]>::to_vec);
+        port.consume(port.end());
+        output
     }
 
-    /// Borrows unread output for appending and line draining.
-    pub(crate) fn input_mut(&mut self) -> &mut Vec<u8> {
-        &mut self.input
+    /// Takes the complete LF-terminated lines of output, each without its LF and a CR right before it; an incomplete
+    /// last line stays for the next call.
+    pub(crate) fn take_lines(&self) -> Vec<Vec<u8>> {
+        let Some(port) = self.port() else {
+            return Vec::new();
+        };
+        let start = port.start();
+        let (lines, consumed) = port.with_unread(start, |output| {
+            let Some(last) = output
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+            else {
+                return (Vec::new(), 0);
+            };
+            let lines = output[..last]
+                .split(|byte| *byte == b'\n')
+                .map(|line| {
+                    line.strip_suffix(b"\r")
+                        .unwrap_or(line)
+                        .to_vec()
+                })
+                .collect();
+            (lines, last + 1)
+        });
+        port.consume(start.advanced(consumed));
+        lines
     }
 
-    /// Transfers unread output while leaving an empty buffer.
-    pub(crate) fn take_input(&mut self) -> Vec<u8> {
-        mem::take(&mut self.input)
-    }
-
-    /// Returns the transport's terminal cause when one has arrived.
-    pub(crate) fn terminal(&self) -> Option<StreamTerminalCause> {
-        self.terminal
-    }
-
-    /// Records the transport's terminal cause.
-    pub(crate) fn set_terminal(&mut self, terminal: Option<StreamTerminalCause>) {
-        self.terminal = terminal;
-    }
-
-    /// Reports whether the child has been reaped.
-    pub(crate) fn child_reaped(&self) -> bool {
-        self.child_reaped
-    }
-
-    /// Records whether the child has been reaped.
-    pub(crate) fn set_child_reaped(&mut self, child_reaped: bool) {
-        self.child_reaped = child_reaped;
+    /// Closes the stream at once and cancels its tasks, as `job_free()` frees the bufferevent and closes the fd.
+    pub(crate) fn close_stream(&mut self) {
+        self._tasks = None;
+        // Dropping the owning handle releases the descriptor in this call.
+        self.stream = None;
     }
 
     /// Borrows the deferred cancellation intent.
@@ -229,11 +232,11 @@ pub struct JobNotifications {
     pub complete: Option<()>,
 }
 
-/// A ready completion must be dispatched and finished before resource quiescence can release the job.
-#[must_use = "dispatch completion or release before driving the next job"]
-pub enum JobDrive {
-    /// Requires synchronous notification and completion finishing before further driving.
-    Complete(JobDelivery),
+/// What the role's job pass does with one report: dispatch a notification or release the job's owner.
+#[must_use = "dispatch the notification or release before applying the next report"]
+pub enum JobStep {
+    /// Requires synchronous notification and its corresponding finish operation.
+    Deliver(JobDelivery),
     /// The job has been destroyed; whoever started it releases the state it keyed by this ID.
     Released(JobId),
 }

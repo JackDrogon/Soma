@@ -17,8 +17,6 @@ pub(crate) mod display;
 pub(crate) mod environment;
 /// Conditional execution, shell jobs, source files and wait channels.
 pub mod flow;
-/// Routes process-job progress and completion to the owning command or formatter.
-pub mod jobs;
 /// Handlers for installing, listing and removing key bindings.
 pub mod key;
 pub(crate) mod mode;

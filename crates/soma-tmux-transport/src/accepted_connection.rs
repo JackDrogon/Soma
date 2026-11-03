@@ -17,15 +17,17 @@ use tokio::net::UnixStream;
 /// # let (stream, _other) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # stream.set_nonblocking(true).unwrap();
 /// # let stream = tokio::net::UnixStream::from_std(stream).unwrap();
-/// # let mut resources = soma_runtime::io_resources::io_resources::IoResources::default();
-/// # let mut peers = Peers::new(std::sync::Arc::default());
+/// # let scheduler = soma_turn::scheduler::Scheduler::new(1);
+/// # let io = std::rc::Rc::new(soma_resource::io::Io::default());
+/// # let mut peers = Peers::new(io, scheduler.spawner(), soma_turn::scheduler::Phase::new(0));
 /// let connection = AcceptedConnection::new(stream);
-/// let sender = peers.add_peer(connection, &mut resources);
+/// let sender = peers.add_peer(connection)?;
 /// assert!(
 ///     peers
 ///         .peer(sender.id())
 ///         .is_some()
 /// );
+/// # Ok::<(), soma_tmux_transport::peers::AddPeerError>(())
 /// ```
 #[derive(Debug)]
 pub struct AcceptedConnection {

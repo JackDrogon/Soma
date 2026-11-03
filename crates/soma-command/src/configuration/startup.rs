@@ -174,7 +174,6 @@ pub(crate) mod tests {
             Ok(QueueFlow::Normal)
         },
         mock::continuation,
-        mock::file_event,
         mock::prompt_input,
     );
 

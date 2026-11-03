@@ -60,7 +60,6 @@ static EXECUTOR: Executor = Executor::new(
         Ok(QueueFlow::Normal)
     },
     mock::continuation,
-    mock::file_event,
     mock::prompt_input,
 );
 
@@ -823,7 +822,6 @@ mod queue_witnesses {
                 Ok(QueueFlow::Normal)
             },
             mock::continuation,
-            mock::file_event,
             mock::prompt_input,
         );
         static SINKS: SinkExecutor = SinkExecutor::new(

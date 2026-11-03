@@ -1,40 +1,76 @@
 use std::cell::Cell;
+use std::task::{Context, Poll};
 
-use crate::pending::if_shell::IfShellCompletions;
-use crate::pending::job_owner::JobOwners;
+use soma_client::client_view::ClientView;
+use soma_mux::session::sessions::Sessions;
+use soma_turn::release_queue::{ReleaseQueue, ReleaseSender};
+
+use crate::command_borrow::CommandBorrow;
+use crate::queue::command_pins::CommandRelease;
+use crate::queue::command_tasks::CommandTasks;
+use crate::queue::command_timers::CommandTimers;
 
 /// Command-domain execution state owned by one role root.
-/// Owns active clientless source-file depth, if-shell completions and the owners of running jobs.
+/// Owns async task scopes, timer completions and deferred pin releases alongside legacy command owners.
 pub struct CommandState {
+    // Drop task futures/scopes before the release mailbox and timer signals; no role state re-entry.
+    tasks: CommandTasks,
+    // Outlives task destructors; queued facts drop without applying domain effects at shutdown.
+    releases: ReleaseQueue<CommandRelease>,
+    // Drops after tasks; weak timer records have no owner-release effects.
+    timers: CommandTimers,
     source_file_depth: Cell<usize>,
-    if_shell_completions: IfShellCompletions,
-    // Owner keys carry no pins, so their drop position releases nothing.
-    job_owners: JobOwners,
 }
 
 impl CommandState {
-    /// Borrows the role's owner store for pending if-shell completions.
-    pub fn if_shell_completions(&self) -> &IfShellCompletions {
-        &self.if_shell_completions
+    /// Borrows pending command admission and admitted task cancellation ownership.
+    pub fn tasks(&self) -> &CommandTasks {
+        &self.tasks
     }
 
-    /// Borrows the owner of each running job this role's commands started.
-    pub fn job_owners(&self) -> &JobOwners {
-        &self.job_owners
+    /// Borrows async command timer records before pairing them with the role's clock.
+    pub(crate) fn timers(&self) -> &CommandTimers {
+        &self.timers
+    }
+
+    /// Gives async guards a weak release destination, never a role reference.
+    pub(super) fn release_sender(&self) -> ReleaseSender<CommandRelease> {
+        self.releases
+            .sender()
+    }
+
+    /// Applies guard releases only at the role's safe boundary, outside mailbox borrows.
+    pub fn apply_releases(&self, command: CommandBorrow<'_>) {
+        while let Some(release) = self
+            .releases
+            .pop()
+        {
+            match release {
+                CommandRelease::Client(pin) => ClientView::new(command.clients(), pin.client()).release_pin(pin),
+                CommandRelease::Session(session, reason) => Sessions::new(command.mux()).unpin(session, reason),
+            }
+        }
+    }
+
+    /// Wakes the role when destructors have submitted releases for the next safe boundary.
+    pub fn poll_releases(&self, context: &mut Context<'_>) -> Poll<()> {
+        self.releases
+            .poll_ready(context)
     }
 
     /// Creates idle role-local execution state with no pending completions or jobs.
     pub fn new() -> Self {
         Self {
+            tasks: CommandTasks::default(),
+            releases: ReleaseQueue::default(),
+            timers: CommandTimers::default(),
             source_file_depth: Cell::new(0),
-            if_shell_completions: IfShellCompletions::default(),
-            job_owners: JobOwners::default(),
         }
     }
 
     /// Starts one clientless source-file chain and returns its active depth.
     /// At `limit`, returns `None` without changing the active depth.
-    pub(crate) fn begin_source_file(&self, limit: usize) -> Option<usize> {
+    pub fn begin_source_file(&self, limit: usize) -> Option<usize> {
         let depth = Cell::get(&self.source_file_depth);
         if depth >= limit {
             return None;
@@ -46,7 +82,7 @@ impl CommandState {
 
     /// Finishes the clientless source-file chain begun before asynchronous I/O.
     /// A successful `begin_source_file()` must precede this call; returns the remaining depth.
-    pub(crate) fn finish_source_file(&self) -> usize {
+    pub fn finish_source_file(&self) -> usize {
         let depth = Cell::get(&self.source_file_depth) - 1;
         Cell::set(&self.source_file_depth, depth);
         depth

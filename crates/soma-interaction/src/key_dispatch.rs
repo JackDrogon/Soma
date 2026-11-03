@@ -4376,8 +4376,7 @@ pub(crate) mod tests {
                     .set_string(b"@input", b"seen", false);
                 mock::prompt_input(command, client, fire)
             }
-            static EXECUTOR: Executor =
-                Executor::new(mock::command, mock::continuation, mock::file_event, observe);
+            static EXECUTOR: Executor = Executor::new(mock::command, mock::continuation, observe);
             // Given
             let runtime = runtime_startup::build_current_thread().unwrap();
             let _entered = runtime.enter();
@@ -4643,7 +4642,7 @@ pub(crate) mod tests {
                     Vec::new(),
                 ))
             }
-            static EXECUTOR: Executor = Executor::new(tail, mock::continuation, mock::file_event, switch);
+            static EXECUTOR: Executor = Executor::new(tail, mock::continuation, switch);
 
             let runtime = runtime_startup::build_current_thread().unwrap();
             let _entered = runtime.enter();

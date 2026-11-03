@@ -1,5 +1,5 @@
 use std::future::{self, Future};
-use std::os::fd::BorrowedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::rc::Rc;
 use std::task::Poll;
 use std::{fmt, io, mem};
@@ -10,7 +10,7 @@ use tokio_util::codec::Decoder;
 use crate::entry::{Entry, ReadState};
 use crate::handle::Ref;
 use crate::io::Io;
-use crate::kind::{ByteStream, PtyControl};
+use crate::kind::{ByteStream, FdControl, Socket};
 
 /// One stream as its tasks and owner act on it: the shared table together with the stream's name.
 ///
@@ -109,7 +109,7 @@ impl<K> Port<K> {
         self.r
     }
 
-    /// The shared table, which a pump task keeps alive while it serves this stream.
+    /// The shared table, which an I/O loop task keeps alive while it serves this stream.
     pub(crate) fn io(&self) -> &Io {
         &self.io
     }
@@ -166,12 +166,24 @@ impl<K: ByteStream> Port<K> {
                         .clone(),
                 );
                 if !already_wanted {
-                    entry.wake_pump();
+                    entry.wake_io_loop();
                 }
                 Poll::Pending
             })
             .unwrap_or_else(|| Poll::Ready(Err(io::ErrorKind::NotConnected.into())))
         })
+    }
+
+    /// Withdraws an outstanding read wish, as disabling `EV_READ` does: the I/O loop reads nothing more, and bytes not yet
+    /// read stay in the descriptor for whoever reads it next. A completed read stays retained for the next [`Port::read`].
+    ///
+    /// A dropped [`Port::read`] future keeps its wish on purpose; a reader that stops for good withdraws it here.
+    pub fn withdraw_read(&self) {
+        self.with_entry_mut(|entry| {
+            if matches!(entry.read, ReadState::Wanted(_)) {
+                entry.read = ReadState::Idle;
+            }
+        });
     }
 
     /// Appends output without waiting; stale streams and requested closes ignore it.
@@ -194,15 +206,15 @@ impl<K: ByteStream> Port<K> {
                     .outbox
                     .is_empty()
             {
-                entry.wake_pump();
+                entry.wake_io_loop();
             }
         });
     }
 
-    /// Enables or disables pump writes, retaining queued bytes while disabled; stale streams do nothing.
+    /// Enables or disables I/O loop writes, retaining queued bytes while disabled; stale streams do nothing.
     ///
     /// This is the stream's write gate, equivalent to disabling upstream `EV_WRITE`. Opening
-    /// starts writable; re-enabling a nonempty queue wakes the pump. The owner must re-enable
+    /// starts writable; re-enabling a nonempty queue wakes the I/O loop. The owner must re-enable
     /// writes before `Drain` or `ShutdownWrite` close, or queued output cannot finish draining.
     pub fn set_writable(&self, writable: bool) {
         self.with_entry_mut(|entry| {
@@ -213,9 +225,27 @@ impl<K: ByteStream> Port<K> {
                     .outbox
                     .is_empty()
             {
-                entry.wake_pump();
+                entry.wake_io_loop();
             }
         });
+    }
+
+    /// Drops all queued output without writing it, as draining a libevent output buffer does, and returns how many
+    /// bytes were dropped; zero for a stale stream. Descriptors queued with those bytes close. Bytes already written
+    /// stay written, and later writes queue as usual.
+    pub fn discard_pending(&self) -> usize {
+        self.with_entry_mut(|entry| {
+            let dropped = entry
+                .outbox
+                .len();
+            entry.outbox = BytesMut::new();
+            entry
+                .fds_out
+                .clear();
+            entry.wake_drained();
+            dropped
+        })
+        .unwrap_or(0)
     }
 
     /// Reports queued output, or zero for a stale stream.
@@ -482,7 +512,113 @@ impl<K: ByteStream> Port<K> {
     }
 }
 
-impl<K: PtyControl> Port<K> {
+/// A decoded frame that may claim a descriptor passed beside the bytes.
+///
+/// Passed descriptors carry no position of their own: a frame claims the one that arrived with the read containing its
+/// claim point, as an imsg header binds the descriptor received in the same `recvmsg`.
+pub trait DescriptorFrame {
+    /// Bytes from the frame's start to its claim point, if the frame expects a descriptor.
+    fn descriptor_claim(&self) -> Option<usize>;
+
+    /// Hands the frame the descriptor it claimed.
+    fn attach(&mut self, fd: OwnedFd);
+}
+
+impl Port<Socket> {
+    /// Takes the next complete frame from retained input, with the descriptor it claims attached.
+    ///
+    /// A descriptor whose read every decoded frame has passed without claiming it is closed, and so is one a frame
+    /// expected but whose read brought none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the decoder's error for malformed input.
+    pub fn next_frame<D>(&self, decoder: &mut D) -> Result<Option<D::Item>, D::Error>
+    where
+        D: Decoder,
+        D::Item: DescriptorFrame,
+    {
+        self.with_entry_mut(|entry| {
+            let start = entry.base;
+            let before = entry
+                .log
+                .len();
+            let decoded = decoder.decode(&mut entry.log);
+            entry.base += (before
+                - entry
+                    .log
+                    .len()) as u64;
+            let mut frame = decoded?;
+            if let Some(claim) = frame
+                .as_ref()
+                .and_then(DescriptorFrame::descriptor_claim)
+            {
+                let at = start + claim as u64;
+                entry
+                    .fds_in
+                    .retain(|received| received.end >= at);
+                let claimed = entry
+                    .fds_in
+                    .front()
+                    .is_some_and(|received| received.start < at);
+                if claimed
+                    && let (Some(frame), Some(received)) = (
+                        frame.as_mut(),
+                        entry
+                            .fds_in
+                            .pop_front(),
+                    )
+                {
+                    frame.attach(received.fd);
+                }
+            }
+            // Every frame ending in a fully decoded read has been offered its descriptor.
+            let decoded_to = entry.base;
+            entry
+                .fds_in
+                .retain(|received| received.end > decoded_to);
+            Ok(frame)
+        })
+        .unwrap_or(Ok(None))
+    }
+
+    /// Queues `bytes` like [`Port::write`], each descriptor travelling with the byte at its offset into `bytes`.
+    ///
+    /// A descriptor is sent once, with the first write that accepts its byte, and closed after; output rejected by a
+    /// requested close drops its descriptors.
+    pub fn write_with_fds(&self, bytes: &[u8], fds: Vec<(usize, OwnedFd)>) {
+        self.with_entry_mut(|entry| {
+            if entry
+                .close
+                .is_some()
+                || bytes.is_empty()
+            {
+                return;
+            }
+            let at = entry.written_total
+                + entry
+                    .outbox
+                    .len() as u64;
+            entry
+                .fds_out
+                .extend(
+                    fds.into_iter()
+                        .map(|(offset, fd)| (at + offset as u64, fd)),
+                );
+            let was_empty = entry
+                .outbox
+                .is_empty();
+            entry
+                .outbox
+                .extend_from_slice(bytes);
+            if was_empty {
+                entry.wake_io_loop();
+            }
+        });
+    }
+}
+
+impl<K: FdControl> Port<K> {
     /// Borrows a terminal descriptor for synchronous controls, if it is still present.
     ///
     /// The descriptor remains available after an IO failure until close or handle drop.

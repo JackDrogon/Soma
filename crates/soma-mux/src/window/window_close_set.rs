@@ -181,7 +181,7 @@ mod tests {
             // When
             Windows::new(mux).finish_window_close_set(close);
 
-            // Then: descriptors close synchronously in the captured order, without a pump poll.
+            // Then: descriptors close synchronously in the captured order, without an I/O loop poll.
             assert_eq!(*log.borrow(), ["second PTY", "first PTY", "first pipe"]);
             for index in [0, 2, 3] {
                 assert_eq!(

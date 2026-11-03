@@ -256,7 +256,7 @@ mod handler_contracts {
             .add_format(OUTCOME, |value| value.bytes(outcome));
         result
     }
-    static EXECUTOR: Executor = Executor::new(command, mock::continuation, mock::file_event, mock::prompt_input);
+    static EXECUTOR: Executor = Executor::new(command, mock::continuation, mock::prompt_input);
 
     /// A root whose queue runs the production handlers and records each outcome.
     pub(super) fn handler_core() -> Rc<CommandFixture> {
@@ -510,7 +510,6 @@ mod handler_contracts {
                 (b"show-prompt-history -T invalid", b"invalid type: invalid"),
                 (b"attach-session", b"no sessions"),
                 (b"display-message -F '#{pane_id}' ignored", b"only one of -F or argument must be given"),
-                (b"save-buffer -b missing-\xfe -", b"no buffer missing-\xfe"),
                 (b"set-hook", b"missing argument"),
                 (b"set-hook -B invalid", b"invalid subscription: invalid"),
                 (b"server-access", b"missing user or group argument"),

@@ -25,14 +25,6 @@ use super::lifetime::Tracked;
 /// ```
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LiveCounts {
-    /// Task lifetime witnesses still held on this role thread, excluding completed futures already dropped.
-    pub tasks: usize,
-    /// Witnessed task exits still owed observation, including debt whose tracking table was abandoned.
-    pub join_debt: usize,
-    /// Live root-allocation witnesses, including roots kept alive solely by borrowers after table removal.
-    pub roots: usize,
-    /// Borrower-held lease witnesses, independent of whether their resource entries remain reachable.
-    pub leases: usize,
     /// Descriptor ownership witnesses still held by carriers, counted once per witnessed descriptor.
     pub descriptors: usize,
     /// Live reactor-registration witnesses, separate from descriptor ownership and task lifetime.
@@ -52,10 +44,6 @@ thread_local! {
 /// Current role-thread lifetime counters and payload totals, independent of table reachability.
 /// Counter overflow or unmatched release latches an imbalance for the resource gate.
 pub(super) struct Ledger {
-    tasks: Cell<usize>,
-    join_debt: Cell<usize>,
-    roots: Cell<usize>,
-    leases: Cell<usize>,
     descriptors: Cell<usize>,
     registrations: Cell<usize>,
     payload_bytes: Cell<usize>,
@@ -67,10 +55,6 @@ impl Ledger {
     /// A ledger with every count at zero, for the thread-local initializer.
     const fn empty() -> Self {
         Self {
-            tasks: Cell::new(0),
-            join_debt: Cell::new(0),
-            roots: Cell::new(0),
-            leases: Cell::new(0),
             descriptors: Cell::new(0),
             registrations: Cell::new(0),
             payload_bytes: Cell::new(0),
@@ -82,17 +66,9 @@ impl Ledger {
     /// Select the single diagnostic count corresponding to a lifetime witness category.
     pub(super) const fn counter(&self, tracked: Tracked) -> &Cell<usize> {
         match tracked {
-            Tracked::Task => &self.tasks,
             Tracked::Descriptor => &self.descriptors,
             Tracked::Registration => &self.registrations,
-            Tracked::Root => &self.roots,
-            Tracked::Lease => &self.leases,
         }
-    }
-
-    /// The count of spawned tasks whose join result is still owed.
-    pub(super) const fn join_debt(&self) -> &Cell<usize> {
-        &self.join_debt
     }
 
     /// The count of payload bytes still waiting at some owner.
@@ -170,18 +146,6 @@ impl Ledger {
 /// ```
 pub fn live_counts() -> LiveCounts {
     LEDGER.with(|ledger| LiveCounts {
-        tasks: ledger
-            .tasks
-            .get(),
-        join_debt: ledger
-            .join_debt
-            .get(),
-        roots: ledger
-            .roots
-            .get(),
-        leases: ledger
-            .leases
-            .get(),
         descriptors: ledger
             .descriptors
             .get(),

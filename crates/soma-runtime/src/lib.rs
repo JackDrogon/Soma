@@ -1,24 +1,17 @@
-//! Soma's event and resource runtime, built on a current-thread Tokio runtime.
+//! Soma's Tokio adapters: descriptor streams, signals and the role's current-thread runtime.
 //!
-//! One role (client or server) runs one turn loop on one thread. This crate gives that loop its primitives and
-//! nothing else: it names no Soma domain concept (no pane, client, job or terminal) and depends on no Soma crate
-//! except the std-only `soma-slots`. Domain owners sit above it and keep their own identities.
+//! One role (client or server) runs one turn loop on one thread. The resource table and the generic read/write loop
+//! live in `soma-resource`, the phase scheduler in `soma-turn`; this crate supplies what touches Tokio and the OS
+//! under them. It names no Soma domain concept (no pane, client, job or terminal).
 //!
 //! # What is here
 //!
-//! - **Resource table** — [`IoResources`] owns descriptors as rooted resources with a [`ResourceLifecycle`]; tasks
-//!   are admitted with [`TaskMetadata`] and joined through the role's `JoinSet`; [`FdLease`] and [`QuiescingLease`]
-//!   lend a descriptor without moving its ownership. [`IoContext`] borrows the table, the join set and the routes for
-//!   one synchronous operation, and [`IoContext::try_spawn_io_task`] is the single admission path.
-//! - **Native endpoints** — [`NativeEndpoint`] is a bidirectional descriptor (a PTY, a socketpair) fused into the
-//!   role's turn: readiness only queues its identity on an [`EndpointReadyQueue`], and the owner services it in its
-//!   turn; [`NativeEndpoint::begin_close_set`] / [`NativeEndpoint::poll_close_set`] close several endpoints behind
-//!   one barrier.
-//! - **Flow control** ([`flow`]) — bounded write acknowledgements, terminal fences and payload accounting between
-//!   transport tasks and their owner; bounded owner channels ([`channel`]).
+//! - **Streams** ([`stream`]) — [`PtyStream`], [`FdStream`], [`TtyStream`] and [`PeerSocket`] adapt a descriptor to
+//!   the `soma-resource` stream trait over the reactor; [`BlockingFdStream`] serves regular files and memory devices
+//!   that the reactor cannot wait on. [`fd::open_stream`] picks one by descriptor class.
 //! - **Signals** — [`SignalReceivers`] counts signals in handlers and wakes the loop through one socket;
-//!   [`BootstrapSignals`] carries the signal mask across daemon fork. Timer records are plain data in `soma-timer`.
-//! - **Bytes** — the byte [`buffer`].
+//!   [`BootstrapSignals`] carries the signal mask across daemon fork.
+//! - **Bytes** — the byte [`buffer`] with end-of-line splitting.
 //!
 //! # Features and cfgs
 //!
@@ -26,49 +19,28 @@
 //! - `--cfg soma_internal_resource_probe` — compiles the lifetime witness ledger and the resource `census`
 //!   (diagnostics only); ordinary builds get zero-sized twins with the same signatures.
 //!
-//! [`IoResources`]: io_resources::io_resources::IoResources
-//! [`ResourceLifecycle`]: io_resources::lifecycle::ResourceLifecycle
-//! [`TaskMetadata`]: io_resources::io_resources::TaskMetadata
-//! [`FdLease`]: io_resources::fd_lease::FdLease
-//! [`QuiescingLease`]: io_resources::io_resources::QuiescingLease
-//! [`IoContext`]: io_context::IoContext
-//! [`IoContext::try_spawn_io_task`]: io_context::IoContext::try_spawn_io_task
-//! [`NativeEndpoint`]: native_endpoint::native_endpoint::NativeEndpoint
-//! [`NativeEndpoint::begin_close_set`]: native_endpoint::native_endpoint::NativeEndpoint::begin_close_set
-//! [`NativeEndpoint::poll_close_set`]: native_endpoint::native_endpoint::NativeEndpoint::poll_close_set
-//! [`EndpointReadyQueue`]: native_endpoint::endpoint_ready_queue::EndpointReadyQueue
+//! [`PtyStream`]: stream::pty_stream::PtyStream
+//! [`FdStream`]: stream::fd_stream::FdStream
+//! [`TtyStream`]: stream::tty_stream::TtyStream
+//! [`PeerSocket`]: stream::peer_socket::PeerSocket
+//! [`BlockingFdStream`]: stream::blocking_fd_stream::BlockingFdStream
 //! [`SignalReceivers`]: signal::SignalReceivers
 //! [`BootstrapSignals`]: bootstrap_signals::BootstrapSignals
 
 #![warn(missing_docs)]
-
-/// Native bidirectional endpoints fused into the role's turn, and their ready queue.
-pub mod native_endpoint;
 
 pub mod bootstrap_signals;
 pub mod buffer;
 /// Native resource accounting for the internal diagnostic probe.
 #[cfg(soma_internal_resource_probe)]
 pub mod census;
-/// Bounded owner channels that report their own slots and queued payload.
-pub mod channel;
 /// Descriptor classification: pollable descriptors go through the reactor, immediate ones (regular files, memory
 /// devices) through synchronous I/O.
 pub mod fd;
-pub mod flow;
-/// Resource identities: [`identity::ResourceId`] (slot and generation in the resource table), [`identity::IoEpoch`]
-/// (one I/O incarnation of a resource) and physical write offsets.
-pub mod identity;
-/// The runtime facilities one synchronous operation borrows, and task admission.
-pub mod io_context;
-/// The resource table and its descriptor leases and lifecycle.
-pub mod io_resources;
-/// The read bound and terminal causes shared by stream transports and fused endpoints.
-pub mod io_terminal;
 /// The role's current-thread runtime builder.
 pub mod runtime_startup;
 pub mod signal;
-/// Tokio descriptor stream adapters for the generic resource pump.
+/// Tokio descriptor stream adapters for the generic resource I/O loop.
 pub mod stream;
 #[cfg(feature = "usdt-probes")]
 pub mod trace;

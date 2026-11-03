@@ -1,6 +1,5 @@
 use soma_client::lifecycle;
 use soma_id::model_key::ClientKey;
-use soma_job::job_io::JobIo;
 use soma_tmux_transport::accepted_connection::AcceptedConnection;
 use soma_tmux_transport::peers::Peers;
 
@@ -8,13 +7,8 @@ use super::server_borrow::ServerBorrow;
 
 /// Creates client storage and its presentation companion before the accepted peer can be dispatched.
 /// Port of `server_client_create()`; registration does not perform terminal I/O.
-pub fn create(
-    server: ServerBorrow<'_>,
-    connection: AcceptedConnection,
-    peers: &mut Peers,
-    io: &mut JobIo<'_>,
-) -> ClientKey {
-    let key = lifecycle::create_client(server.clients(), connection, peers, io);
+pub fn create(server: ServerBorrow<'_>, connection: AcceptedConnection, peers: &mut Peers) -> ClientKey {
+    let key = lifecycle::create_client(server.clients(), connection, peers);
     initialize_view(server, key);
     key
 }
@@ -417,8 +411,8 @@ mod tests {
         );
         let mut io = S::ServerIoFixture::new();
         let (socket, _peer) = net::UnixStream::pair().unwrap();
-        let (mut io, peers) = io.io_context_and_peers();
-        let key = create(fixture.borrow(), AcceptedConnection::new(socket), peers, io.process_io());
+        let (_, peers) = io.io_context_and_peers();
+        let key = create(fixture.borrow(), AcceptedConnection::new(socket), peers);
         let ui = fixture
             .borrow()
             .ui();

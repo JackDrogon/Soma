@@ -19,9 +19,8 @@ soma-log.workspace = true
 soma-child.workspace = true
 
 soma-runtime.workspace = true
+soma-resource.workspace = true
 soma-turn.workspace = true
-
-tokio.workspace = true
 
 rustix.workspace = true
 
@@ -31,9 +30,10 @@ bitflags.workspace = true
 
 [dev-dependencies]
 soma-environ.workspace = true
-soma-platform.workspace = true
 
 soma-test-harness.workspace = true
+
+tokio.workspace = true
 
 [lints]
 workspace = true

@@ -172,8 +172,8 @@ impl<'a> ControlTransport<'a> {
     }
 
     /// Commits pending work for outputs without a stream before reporting EOF.
-    /// Missing client/state is ignored. Immediate write failure requests exit before encoding;
-    /// pending EOF requests exit afterwards, matching the deferred `control_error_callback()` path.
+    /// Missing client/state is ignored. Pending EOF requests exit after encoding, matching the deferred
+    /// `control_error_callback()` path.
     /// Returns whether this dispatch requested the client's exit, which only a later client loop can complete.
     pub(crate) fn dispatch(&self) -> bool {
         let (was_exiting, encode_requested, read_eof_pending) = {
@@ -198,9 +198,6 @@ impl<'a> ControlTransport<'a> {
                 .flags()
                 .contains(ClientFlags::EXIT);
             let stdio = state.stdio_mut();
-            if stdio.immediate_failed() {
-                client.request_exit();
-            }
             (was_exiting, stdio.take_dispatch_encode(), stdio.take_read_eof_pending())
         };
         if encode_requested {
@@ -421,54 +418,10 @@ pub fn write_control_parse_error(
 
 #[cfg(test)]
 mod tests {
-    mod immediate_output {
-        use std::fs::OpenOptions;
-
-        use super::super::{ClientFlags, ControlInput, ControlOutput};
+    mod dispatch {
+        use super::super::ClientFlags;
         use crate::control_clients::ControlClients;
-        use crate::control_state::ControlState;
         use crate::test_fixtures::ControlFixture;
-        use crate::transport::control_stdio::ImmediateOutput;
-
-        /// Given an immediate sink that rejects writes, when dispatch runs, then the client exits.
-        #[test]
-        fn failed_immediate_writes_request_exit_on_dispatch() {
-            // Given
-            let fixture = ControlFixture::new();
-            let client = fixture.queued_client();
-            let sink = OpenOptions::new()
-                .write(true)
-                .open("/dev/full")
-                .expect("full sink");
-            let mut state = ControlState::new();
-            state.install_stdio(
-                ControlInput::Missing,
-                ControlOutput::Immediate(ImmediateOutput::new(Box::new(sink))),
-            );
-            state.queue_bytes(b"rejected\xff\n");
-            assert_eq!(state.write_queue_bytes(), 0, "immediate output keeps no queue");
-            fixture
-                .borrow()
-                .store()
-                .install(client, state);
-
-            // When
-            ControlClients::new(fixture.borrow()).dispatch();
-
-            // Then
-            fixture
-                .borrow()
-                .clients()
-                .with_clients(|clients| {
-                    assert!(
-                        clients
-                            .client(client)
-                            .unwrap()
-                            .flags()
-                            .contains(ClientFlags::EXIT)
-                    );
-                });
-        }
 
         /// Given pending encoding and EOF beside a client without control state, when dispatched, then requests are
         /// consumed and only the EOF client exits.

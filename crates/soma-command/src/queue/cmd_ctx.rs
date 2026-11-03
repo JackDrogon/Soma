@@ -25,6 +25,7 @@ use crate::target::find_state::FindState;
 /// Owned shares and copied identities needed after an item's storage borrow ends.
 /// The index belongs to `list`; constructing [`CmdCtx`] consumes these shares
 /// without another clone. The source and target are the item's resolved values.
+#[derive(Clone)]
 pub(super) struct CommandSnapshot {
     pub list: Rc<CmdList>,
     pub command_index: usize,

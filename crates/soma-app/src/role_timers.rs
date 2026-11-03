@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use soma_client::client_timer::ClientTimer;
-use soma_command::pending::run_shell_timer::RunShellTimer;
+use soma_command::queue::command_timers::CommandTimer;
 use soma_emulator::emulator_timer::EmulatorTimer;
 use soma_events::monitor::monitor_timer::MonitorTimer;
 use soma_mux::mux_timer::MuxTimer;
@@ -31,10 +31,10 @@ pub(crate) enum RoleDue {
     Monitor(DueDeadline<MonitorTimer>),
     /// A window's viewport-offset timer or a pane mode's timer.
     Ui(DueDeadline<UiTimer>),
-    /// A delayed run-shell request's start.
-    RunShell(DueDeadline<RunShellTimer>),
     /// A client terminal's timer.
     Tty(DueDeadline<TtyTimer>),
+    /// A command's asynchronous delay completion.
+    Command(DueDeadline<CommandTimer>),
 }
 
 /// A timer kind whose due records the role knows how to route.
@@ -79,15 +79,15 @@ impl RoleTimerKind for UiTimer {
     }
 }
 
-impl RoleTimerKind for RunShellTimer {
-    fn into_role(due: DueDeadline<Self>) -> RoleDue {
-        RoleDue::RunShell(due)
-    }
-}
-
 impl RoleTimerKind for TtyTimer {
     fn into_role(due: DueDeadline<Self>) -> RoleDue {
         RoleDue::Tty(due)
+    }
+}
+
+impl RoleTimerKind for CommandTimer {
+    fn into_role(due: DueDeadline<Self>) -> RoleDue {
+        RoleDue::Command(due)
     }
 }
 

@@ -21,12 +21,9 @@ use soma_child::prepared_argv::PreparedArgv;
 use soma_child::process_environment::ProcessEnvironment;
 use soma_child::wait_status;
 use soma_client::client_flags::ClientFlags;
-use soma_client::file;
 use soma_client::file::client_file_registry::FileScope;
 use soma_client::file::client_files::ClientFiles;
-use soma_client::file::file_operations::{
-    file_read_cancel, file_read_open, file_write_close, file_write_data, file_write_open,
-};
+use soma_client::file::local_files::LocalFiles;
 use soma_command::parser;
 use soma_control::transport::control_wait_exit;
 use soma_error::error::sink_bytes::built_bytes;
@@ -49,7 +46,6 @@ use soma_resource_probe::recorder::imp::record_shutdown_completed;
 use soma_runtime::bootstrap_signals::BootstrapSignals;
 #[cfg(feature = "usdt-probes")]
 use soma_runtime::trace;
-use soma_server::server_io::ServerIo;
 use soma_tmux_ipc::message;
 use soma_tmux_ipc::message_type::{MessageType, PROTOCOL_VERSION};
 use soma_tmux_ipc::outgoing::Outgoing;
@@ -452,12 +448,9 @@ async fn client_role_main(
         }
     };
     driver.install_process(process, client_signal);
-    let (mut io, peers) = driver.io_context_and_peers();
-    let resources = io
-        .io()
-        .resources_mut();
-    let peer = peers
-        .add_peer_fd(fd, resources)
+    let peer = driver
+        .peers_mut()
+        .add_peer_fd(fd)
         .unwrap_or_else(|error| {
             let step = error.step();
             fatal!(error.into_io_error(), "{}", step)
@@ -704,12 +697,7 @@ async fn finish_client_role(
     let shutdown_result = driver
         .shutdown_peers()
         .await;
-    if let Err(error) = driver
-        .shutdown()
-        .await
-    {
-        fatal!(client_fatal_error(error), "joining Tokio client tasks failed");
-    }
+    driver.shutdown();
 
     let original_signal_mask = driver
         .process_mut()
@@ -805,9 +793,9 @@ fn client_signal(state: &CoreState, signal: i32, io_state: &mut IoState) {
 /// Port of `client_dispatch()`: route a peer message according to attachment state, or request exit
 /// on EOF. EOF records unexpected server loss only when no file-draining exit is already pending.
 pub(crate) fn client_dispatch(state: &CoreState, message: Option<&mut PeerMessage>, driver: &mut RoleDriver) {
-    let (mut io, process) = driver
+    let process = driver
         .io_state()
-        .context_and_process();
+        .process();
     let Some(message) = message else {
         state.with_client_role(|role| {
             if !role.exit_pending() {
@@ -821,7 +809,7 @@ pub(crate) fn client_dispatch(state: &CoreState, message: Option<&mut PeerMessag
     if state.with_client_role(|role| role.is_attached()) {
         state.with_client_role(|role| role.dispatch_attached(message, process));
     } else {
-        state.with_client_role(|role| role.dispatch_wait(state, message, &mut io, process));
+        state.with_client_role(|role| role.dispatch_wait(state, message, process));
     };
 }
 impl ClientRole {
@@ -1128,13 +1116,7 @@ impl ClientRole {
     /// Port of `client_dispatch_wait()`: commit the first-message pledge marker, then handle startup,
     /// role-scoped files and exit messages before `MSG_READY`. Pending exit waits for file writes;
     /// `MSG_SHELL` executes immediately with the saved mask. Malformed recognized payloads are fatal.
-    fn dispatch_wait(
-        &self,
-        state: &CoreState,
-        message: &mut PeerMessage,
-        io: &mut ServerIo<'_>,
-        process: &mut Process,
-    ) {
+    fn dispatch_wait(&self, state: &CoreState, message: &mut PeerMessage, process: &mut Process) {
         // Step 1: commit the first-message marker before dispatch, even for unknown frames.
         if !self.pledge_applied() {
             self.set_pledge_applied();
@@ -1187,7 +1169,7 @@ impl ClientRole {
                 | MessageType::MSG_WRITE
                 | MessageType::MSG_WRITE_CLOSE),
             ) => {
-                self.dispatch_file(state, kind, message, io);
+                self.dispatch_file(state, kind, message);
             }
             Some(MessageType::MSG_OLDSTDERR | MessageType::MSG_OLDSTDIN | MessageType::MSG_OLDSTDOUT) => {
                 let error = Error::from(ClientError::ConnectionServerTooOld);
@@ -1308,44 +1290,18 @@ impl ClientRole {
     /// Routes one waiting-state file frame; opens preserve inherited standard-stream ownership policy.
     /// # Panics
     /// The waiting dispatcher must pass one of its five file message types.
-    fn dispatch_file(&self, core: &CoreState, kind: MessageType, message: &PeerMessage, io: &mut ServerIo<'_>) {
-        let core = core.client_borrow();
-        let events = io.file_events();
-        let io = io.io();
+    fn dispatch_file(&self, core: &CoreState, kind: MessageType, message: &PeerMessage) {
+        let files = LocalFiles::new(core.client_borrow());
+        // A control client keeps using its own stdio for the protocol, so it does not close the stream it hands out.
+        let close_received = !self
+            .flags()
+            .intersects(ClientFlags::CONTROL);
         match kind {
-            MessageType::MSG_READ_OPEN => {
-                let peer = &self.peer;
-                let flags = self.flags();
-                file_read_open(
-                    core,
-                    io,
-                    events,
-                    peer,
-                    message,
-                    true,
-                    !flags.intersects(ClientFlags::CONTROL),
-                    false,
-                    file::file_operations::spawn_file_task,
-                );
-            }
-            MessageType::MSG_READ_CANCEL => file_read_cancel(core, io, message),
-            MessageType::MSG_WRITE_OPEN => {
-                let peer = &self.peer;
-                let flags = self.flags();
-                file_write_open(
-                    core,
-                    io,
-                    events,
-                    peer,
-                    message,
-                    true,
-                    !flags.intersects(ClientFlags::CONTROL),
-                    false,
-                    file::file_operations::spawn_file_task,
-                );
-            }
-            MessageType::MSG_WRITE => file_write_data(core, io, message),
-            MessageType::MSG_WRITE_CLOSE => file_write_close(core, io, message),
+            MessageType::MSG_READ_OPEN => files.read_open(&self.peer, message, true, close_received),
+            MessageType::MSG_READ_CANCEL => files.read_cancel(message),
+            MessageType::MSG_WRITE_OPEN => files.write_open(&self.peer, message, true, close_received),
+            MessageType::MSG_WRITE => files.write_data(message),
+            MessageType::MSG_WRITE_CLOSE => files.write_close(message),
             _ => unreachable!("waiting file dispatch received a non-file message"),
         }
     }
@@ -1379,12 +1335,9 @@ mod tests {
         let (socket, peer) = net::UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(time::Duration::from_secs(2)))
             .unwrap();
-        let (mut io, peers) = driver.io_context_and_peers();
-        let resources = io
-            .io()
-            .resources_mut();
-        let sender = peers
-            .add_peer_fd(socket.into(), resources)
+        let sender = driver
+            .peers_mut()
+            .add_peer_fd(socket.into())
             .unwrap();
         (ClientRole::new(sender, flags, None), peer)
     }
@@ -1448,10 +1401,7 @@ mod tests {
 
                 // Then
                 assert_eq!(read_frame(&mut peer), (209, Vec::new()));
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
+                driver.shutdown();
             })
             .unwrap();
         }
@@ -1516,15 +1466,10 @@ mod tests {
                 let (socket, mut peer) = UnixStream::pair().unwrap();
                 peer.set_nonblocking(true)
                     .unwrap();
-                let sender = {
-                    let (mut io, peers) = driver.io_context_and_peers();
-                    let resources = io
-                        .io()
-                        .resources_mut();
-                    peers
-                        .add_peer_fd(socket.into(), resources)
-                        .unwrap()
-                };
+                let sender = driver
+                    .peers_mut()
+                    .add_peer_fd(socket.into())
+                    .unwrap();
                 let peer_id = sender.id();
                 core.install_client_role(ClientRole::new(sender, ClientFlags::empty(), None));
                 let word = vec![b'x'; size - 4 - 1];
@@ -1566,10 +1511,7 @@ mod tests {
                         .kind(),
                     io::ErrorKind::WouldBlock
                 );
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
+                driver.shutdown();
             })
             .unwrap();
         }
@@ -1945,10 +1887,7 @@ mod tests {
                     // Then
                     assert_eq!(read_frame(&mut peer), (reply, Vec::new()), "signal {signal:?}");
                 }
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
+                driver.shutdown();
             })
             .unwrap();
         }
@@ -2144,10 +2083,7 @@ mod tests {
                     ]
                 );
                 assert_eq!(read_frame(&mut peer), (106, Vec::new()));
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
+                driver.shutdown();
             })
             .unwrap();
         }
@@ -2594,10 +2530,7 @@ mod tests {
                         .unwrap();
                     assert_eq!(read_frame(&mut peer), (reply, Vec::new()), "attached request {kind}");
                 }
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
+                driver.shutdown();
             })
             .unwrap();
         }
@@ -2850,10 +2783,10 @@ mod tests {
             );
 
             // When
-            let (mut io, process) = driver
+            let process = driver
                 .io_state()
-                .context_and_process();
-            root.with_client_role(|role| role.dispatch_wait(&root, &mut message, &mut io, process));
+                .process();
+            root.with_client_role(|role| role.dispatch_wait(&root, &mut message, process));
 
             // Then
             root.with_client_role(|role| {
@@ -2871,14 +2804,10 @@ mod tests {
     fn client_role(driver: &mut RoleDriver) -> ClientRole {
         use std::os::unix::net::UnixStream;
 
-        let (mut io, peers) = driver.io_context_and_peers();
         let (socket, peer) = UnixStream::pair().unwrap();
-        let sender = peers
-            .add_peer_fd(
-                socket.into(),
-                io.io()
-                    .resources_mut(),
-            )
+        let sender = driver
+            .peers_mut()
+            .add_peer_fd(socket.into())
             .unwrap();
         drop(peer);
         ClientRole::new(sender, ClientFlags::LOGIN, Some(BString::from(b"printf \xff".as_slice())))
@@ -2956,5 +2885,252 @@ mod tests {
         drop(role);
         assert_eq!(exec.command, BString::from(b"echo \xff".as_slice()));
         assert_eq!(exec.shell, BString::from(b"/bin/sh".as_slice()));
+    }
+
+    /// The server end of a client process's connection, collecting whole frames without blocking the role's thread.
+    struct FileServer {
+        socket: net::UnixStream,
+        bytes: Vec<u8>,
+    }
+
+    impl FileServer {
+        /// Takes what has arrived and returns the complete frames, as `(type, payload)`.
+        fn frames(&mut self) -> Vec<(u32, Vec<u8>)> {
+            use std::io::{ErrorKind, Read};
+
+            let mut chunk = [0; 4096];
+            loop {
+                match self
+                    .socket
+                    .read(&mut chunk)
+                {
+                    Ok(0) => break,
+                    Ok(read) => self
+                        .bytes
+                        .extend_from_slice(&chunk[..read]),
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                    Err(error) => panic!("server socket failed: {error}"),
+                }
+            }
+            let mut frames = Vec::new();
+            while self
+                .bytes
+                .len()
+                >= WIRE_HEADER_LEN
+            {
+                let kind = u32::from_ne_bytes(
+                    self.bytes[..4]
+                        .try_into()
+                        .unwrap(),
+                );
+                let length = u32::from_ne_bytes(
+                    self.bytes[4..8]
+                        .try_into()
+                        .unwrap(),
+                ) as usize;
+                if self
+                    .bytes
+                    .len()
+                    < length
+                {
+                    break;
+                }
+                let frame: Vec<u8> = self
+                    .bytes
+                    .drain(..length)
+                    .collect();
+                frames.push((kind, frame[WIRE_HEADER_LEN..].to_vec()));
+            }
+            frames
+        }
+    }
+
+    /// Connects a client process to its server with the role installed before any turn, as `client_main` does, so
+    /// the role holds the peer and its turns keep it.
+    fn file_client(state: &CoreState, driver: &mut RoleDriver) -> (PeerSender, FileServer) {
+        let (socket, remote) = net::UnixStream::pair().unwrap();
+        remote
+            .set_nonblocking(true)
+            .unwrap();
+        let peer = driver
+            .peers_mut()
+            .add_peer_fd(socket.into())
+            .unwrap();
+        state.install_client_role(ClientRole::new(peer.clone(), ClientFlags::empty(), None));
+        let server = FileServer {
+            socket: remote,
+            bytes: Vec::new(),
+        };
+        (peer, server)
+    }
+
+    /// A file frame as peer dispatch delivers it; the file operations read only its payload.
+    fn file_message(payload: &[u8]) -> PeerMessage {
+        use soma_tmux_ipc::frame::FrameHeader;
+
+        use crate::test_fixtures::received_message;
+
+        received_message(
+            FrameHeader {
+                message_type: 0,
+                encoded_len: 0,
+                peer_id: 8,
+                process_id: 0,
+            },
+            payload,
+            None,
+        )
+    }
+
+    /// Runs the role loop's file pass and process turns until `done` sees the frames it waits for. The streams opened
+    /// before the first turn, as a dispatch in the previous turn opens them, so the file pass comes first.
+    async fn run_file_passes(
+        state: &CoreState,
+        driver: &mut RoleDriver,
+        server: &mut FileServer,
+        mut done: impl FnMut(&[(u32, Vec<u8>)]) -> bool,
+    ) -> Vec<(u32, Vec<u8>)> {
+        use tokio::time::timeout;
+
+        let mut frames = Vec::new();
+        let finished = timeout(time::Duration::from_secs(2), async {
+            while !done(&frames) {
+                dispatch_client_files(state, driver);
+                driver
+                    .process_turn()
+                    .await
+                    .unwrap();
+                frames.extend(server.frames());
+            }
+        })
+        .await;
+        assert!(finished.is_ok(), "the file pass did not finish the stream; frames so far: {frames:?}");
+        frames
+    }
+
+    /// A read stream started by the file pass sends the file's bytes, then MSG_READ_DONE, and its record is released.
+    #[test]
+    fn the_file_pass_reads_a_stream_to_the_server_and_releases_it() {
+        use std::fs;
+
+        use soma_test_harness::child_run;
+        use soma_tmux_ipc::message::file::ReadOpen;
+
+        use crate::core::test_support;
+        use crate::driver::run_role;
+
+        let root_dir = child_run::new_run_root("client-file-read");
+        let path = root_dir.join("payload");
+        fs::write(&path, b"raw\0\xff").unwrap();
+        run_role(|| async {
+            // Given
+            let owner = test_support::test_core();
+            let root = owner.shared_state();
+            let mut driver = RoleDriver::start(owner).unwrap();
+            let (peer, mut server) = file_client(&root, &mut driver);
+            let open = ReadOpen {
+                stream: 5,
+                fd: -1,
+                path: Some(
+                    path.as_os_str()
+                        .as_encoded_bytes(),
+                ),
+            }
+            .encode();
+            LocalFiles::new(root.client_borrow()).read_open(&peer, &file_message(open.payload()), false, false);
+
+            // When
+            let done = u32::from(MessageType::MSG_READ_DONE);
+            let frames = run_file_passes(&root, &mut driver, &mut server, |frames| {
+                frames
+                    .iter()
+                    .any(|(kind, _)| *kind == done)
+            })
+            .await;
+            run_file_passes(&root, &mut driver, &mut server, |_| {
+                root.client_borrow()
+                    .files()
+                    .with_registry(|registry| {
+                        registry
+                            .client_file_keys_all()
+                            .count()
+                    })
+                    == 0
+            })
+            .await;
+
+            // Then
+            let stream = 5_i32.to_ne_bytes();
+            assert_eq!(
+                frames,
+                [
+                    (u32::from(MessageType::MSG_READ), [stream.as_slice(), b"raw\0\xff"].concat()),
+                    (done, [stream, 0_i32.to_ne_bytes()].concat()),
+                ]
+            );
+        })
+        .unwrap();
+        fs::remove_dir_all(root_dir).unwrap();
+    }
+
+    /// A write stream the server closes before its bytes reach the file finishes once the file pass writes them.
+    #[test]
+    fn the_file_pass_finishes_a_closed_write_after_writing_its_bytes() {
+        use std::fs;
+
+        use soma_test_harness::child_run;
+        use soma_tmux_ipc::message::file::{WriteData, WriteOpen};
+
+        use crate::core::test_support;
+        use crate::driver::run_role;
+
+        let root_dir = child_run::new_run_root("client-file-write");
+        let path = root_dir.join("payload");
+        run_role(|| async {
+            // Given
+            let owner = test_support::test_core();
+            let root = owner.shared_state();
+            let mut driver = RoleDriver::start(owner).unwrap();
+            let (peer, mut server) = file_client(&root, &mut driver);
+            let files = LocalFiles::new(root.client_borrow());
+            let open = WriteOpen {
+                stream: 5,
+                fd: -1,
+                flags: 0,
+                path: Some(
+                    path.as_os_str()
+                        .as_encoded_bytes(),
+                ),
+            }
+            .encode();
+            files.write_open(&peer, &file_message(open.payload()), false, false);
+            let data = WriteData {
+                stream: 5,
+                data: b"raw\0\xff",
+            }
+            .encode();
+            files.write_data(&file_message(data.payload()));
+            files.write_close(&file_message(&5_i32.to_ne_bytes()));
+            assert!(
+                ClientFiles::new(root.client_borrow()).write_left(FileScope::Role),
+                "close waits for the queued bytes"
+            );
+
+            // When
+            let done = u32::from(MessageType::MSG_WRITE_DONE);
+            let frames = run_file_passes(&root, &mut driver, &mut server, |frames| {
+                frames
+                    .iter()
+                    .any(|(kind, _)| *kind == done)
+            })
+            .await;
+
+            // Then
+            assert_eq!(fs::read(&path).unwrap(), b"raw\0\xff");
+            let ok = [5_i32.to_ne_bytes(), 0_i32.to_ne_bytes()].concat();
+            assert_eq!(frames, [(u32::from(MessageType::MSG_WRITE_READY), ok.clone()), (done, ok)]);
+        })
+        .unwrap();
+        fs::remove_dir_all(root_dir).unwrap();
     }
 }

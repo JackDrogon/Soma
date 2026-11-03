@@ -13,7 +13,6 @@ use super::executor::CmdResult;
 use super::queues::CommandQueues;
 use crate::command_borrow::CommandBorrow;
 use crate::configuration::startup::startup_done;
-use crate::pending::source_file::complete_continuation;
 
 /// Takes once-only work out of storage before any effect or owner release can reenter it.
 /// Wait retains the item, not the work: continuation dispatch is never replayed.
@@ -41,6 +40,14 @@ pub(super) fn dispatch(
 ) -> CmdResult {
     let queues = CommandQueues::new(command);
     match work {
+        Continuation::Task {
+            task,
+        } => {
+            return command
+                .command_state()
+                .tasks()
+                .start_queued(command, io, task);
+        }
         Continuation::DefaultClientCommand => return CommandQueues::default_client_command(id, command),
         Continuation::RejectReadOnly => return CommandQueues::read_only(id, command),
         Continuation::ClientCommandDone => {
@@ -66,22 +73,6 @@ pub(super) fn dispatch(
         } => queues
             .item(id)
             .report(&error),
-        Continuation::TreeRefresh {
-            token,
-        } => {
-            let tree = command
-                .tree_continuations()
-                .take(token);
-            tree.refresh_if_live(command.ui());
-        }
-        Continuation::SourceFileDone {
-            token,
-        } => complete_continuation(command, id, token),
-        Continuation::StartCopyJob {
-            token,
-        } => command
-            .copy_jobs()
-            .start(command, token, io),
         owner_work => {
             return command
                 .executor()
@@ -89,36 +80,6 @@ pub(super) fn dispatch(
         }
     }
     Ok(QueueFlow::Normal)
-}
-
-/// Releases unexecuted work at the same boundary as its former closure capture. Every owner of releasable work is a
-/// command-side repository, so release never leaves the queue.
-pub(super) fn cancel(command: CommandBorrow<'_>, work: Continuation) {
-    match work {
-        Continuation::TreePromptAccept {
-            token,
-        }
-        | Continuation::TreeRefresh {
-            token,
-        } => {
-            drop(
-                command
-                    .tree_continuations()
-                    .take(token),
-            );
-        }
-        Continuation::SourceFileDone {
-            token,
-        } => command
-            .source_files()
-            .cancel(command, token),
-        Continuation::StartCopyJob {
-            token,
-        } => command
-            .copy_jobs()
-            .cancel(token, command),
-        _ => {}
-    }
 }
 
 /// Dead clients drain rather than waiting for configuration they can no longer use.

@@ -5,7 +5,6 @@ use soma_tmux_transport::peer_sender::PeerSender;
 use soma_turn::pending_work::PendingWork;
 use soma_turn::turn_queue::TurnQueue;
 
-use super::client_file_io::ClientFileIo;
 use crate::file::client_file::ClientFile;
 use crate::file::client_file_registry::ClientFileRegistry;
 
@@ -80,26 +79,6 @@ impl ClientFileOwners {
         });
         drop(operation);
         result
-    }
-
-    /// Takes native I/O state out of storage before servicing it, then restores
-    /// it after possible re-entry. Returns `None` for stale keys or missing I/O;
-    /// callbacks may wake work but no registry borrow survives the operation.
-    pub(super) fn with_client_file_io<R>(
-        &self,
-        key: ClientFileKey,
-        operation: impl FnOnce(&mut ClientFileIo) -> R,
-    ) -> Option<R> {
-        let mut native = self.with_client_file(key, |file| {
-            file.state_mut()
-                .take_io()
-        })??;
-        let result = operation(&mut native);
-        self.with_client_file(key, |file| {
-            file.state_mut()
-                .set_io(Some(native))
-        });
-        Some(result)
     }
 
     /// Sends only after releasing the file registry borrow.

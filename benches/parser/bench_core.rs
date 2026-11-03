@@ -12,10 +12,7 @@ use soma_client::client_borrow::{ClientBorrow, ClientBorrowInit};
 use soma_client::client_state::ClientState;
 use soma_client::file::client_file_owners::ClientFileOwners;
 use soma_command::command_borrow::{CommandBorrow, CommandBorrowInit};
-use soma_command::pending::copy_job::CopyJobs;
 use soma_command::pending::file_operation::FileOperations;
-use soma_command::pending::run_shell::RunShellStore;
-use soma_command::pending::source_file::SourceFiles;
 use soma_command::queue::command_state::CommandState;
 use soma_config::config_globals::ConfigGlobals;
 use soma_config::config_state::ConfigState;
@@ -59,7 +56,6 @@ use soma_turn::deferred_frees::DeferredFrees;
 use soma_turn::pending_work::PendingWork;
 use soma_turn::turn_clock::TurnClock;
 use soma_ui::client_view_store::ClientViewStore;
-use soma_ui::mode::list::tree_continuations::TreeContinuations;
 use soma_ui::pane_ui_state::PaneUiState;
 use soma_ui::prompt::history::PromptHistory;
 use soma_ui::status::message_log::MessageLog;
@@ -80,7 +76,6 @@ pub(crate) struct BenchCore {
     clients: ClientState,
     client_views: ClientViewStore,
     monitors: EventMonitorState,
-    run_shells: RunShellStore,
     file_operations: FileOperations,
     files: ClientFileOwners,
     format_jobs: FormatJobStore,
@@ -111,9 +106,6 @@ pub(crate) struct BenchCore {
     hyperlink_store: Rc<RefCell<HyperlinkStore>>,
     queue_store: QueueStore,
     command_state: CommandState,
-    source_files: SourceFiles,
-    copy_jobs: CopyJobs,
-    tree_continuations: TreeContinuations,
     message_log: MessageLog,
     prompt_history: PromptHistory,
 }
@@ -144,7 +136,6 @@ impl BenchCore {
             clients: ClientState::new(),
             client_views: ClientViewStore::new(),
             monitors: EventMonitorState::new(),
-            run_shells: RunShellStore::new(),
             file_operations: FileOperations::default(),
             files: ClientFileOwners::new(),
             format_jobs: FormatJobStore::new(),
@@ -175,9 +166,6 @@ impl BenchCore {
             characters: Rc::new(LoggedCharacterTable::default()),
             queue_store: QueueStore::new(),
             command_state: CommandState::new(),
-            source_files: SourceFiles::default(),
-            copy_jobs: CopyJobs::default(),
-            tree_continuations: TreeContinuations::default(),
             message_log: MessageLog::new(),
             prompt_history: PromptHistory::new(),
         }
@@ -188,12 +176,8 @@ impl BenchCore {
         CommandBorrow::new(CommandBorrowInit {
             server: self.server_borrow(),
             executor: &table::EXECUTOR,
-            run_shells: &self.run_shells,
             file_operations: &self.file_operations,
             command_state: &self.command_state,
-            source_files: &self.source_files,
-            copy_jobs: &self.copy_jobs,
-            tree_continuations: &self.tree_continuations,
         })
     }
 

@@ -5,7 +5,6 @@ use std::cmp::Ordering;
 use std::num::NonZeroU64;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Instant;
 
 use bstr::{BStr, BString};
@@ -40,10 +39,7 @@ use soma_format::pane_presentation_access::{
 use soma_grid::hyperlinks::HyperlinkStore;
 use soma_id::model_key::{ClientKey, HookMonitorKey, MonitorKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
 use soma_id::root_id::RootId;
-use soma_job::job_io::JobIo;
-use soma_job::job_registry::JobRegistry;
 use soma_job::job_requests::JobRequests;
-use soma_job::job_transport::job_event_channel;
 use soma_language::arg_value::ArgValue;
 use soma_language::catalogue::registration;
 use soma_language::cmd_list::CmdList;
@@ -65,9 +61,6 @@ use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
 use soma_queue::queue_store::QueueStore;
 use soma_resource::io::Io;
-use soma_runtime::flow::data_entry_receiver::data_entry;
-use soma_runtime::io_context::IoContext;
-use soma_runtime::io_resources::io_resources::IoResources;
 use soma_runtime::runtime_startup;
 use soma_slots::companion_slots::CompanionSlots;
 use soma_slots::slot_map::SlotMap;
@@ -79,8 +72,8 @@ use soma_tmux_transport::peers::Peers;
 use soma_tty::tty_state::TtyState;
 use soma_turn::deferred_frees::DeferredFrees;
 use soma_turn::pending_work::PendingWork;
+use soma_turn::scheduler::{Phase, Scheduler};
 use soma_turn::turn_clock::TurnClock;
-use tokio::task::JoinSet;
 
 use crate::event_dispatch_state::EventDispatchState;
 use crate::event_monitor_state::EventMonitorState;
@@ -229,22 +222,13 @@ impl EventsFixture {
     pub(crate) fn client(&self, name: &[u8]) -> ClientKey {
         let runtime = runtime_startup::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let mut resources = IoResources::default();
-        let mut tasks = JoinSet::new();
-        let (data, _data_receiver) = data_entry();
-        let ready = Arc::default();
-        let mut turn_requested = false;
-        let runtime_io = IoContext::new(&mut resources, &mut tasks, &data, &ready, &mut turn_requested);
-
-        let mut jobs = JobRegistry::default();
-        let (job_events, _job_receiver) = job_event_channel();
-        let mut io = JobIo::new(runtime_io, &mut jobs, &job_events);
-        let mut peers = Peers::new(Arc::clone(&ready));
+        let scheduler = Scheduler::new(1);
+        let mut peers = Peers::new(Rc::new(Io::default()), scheduler.spawner(), Phase::new(0));
         let (socket, _peer) = UnixStream::pair().unwrap();
         let clients = self
             .borrow()
             .clients();
-        let key = lifecycle::create_client_from_fd(clients, socket.into(), &mut peers, &mut io);
+        let key = lifecycle::create_client_from_fd(clients, socket.into(), &mut peers);
         let identify = ClientIdentify::new(clients, key);
         identify.ttyname(name);
         let _ = identify.finish();

@@ -3,7 +3,6 @@
 use std::io::{self, IsTerminal};
 use std::mem;
 use std::os::fd::BorrowedFd;
-use std::rc::Rc;
 use std::time::Duration;
 
 use rustix::io as rustix_io;
@@ -26,19 +25,18 @@ use soma_id::root_id::RootId;
 use soma_key::mouse::mouse_button;
 use soma_log::log_bytes::LogBytes;
 use soma_log::{fatalx, log_debug};
+use soma_resource::handle::{Handle, Ref};
+use soma_resource::kind::Fd;
+use soma_resource::port::Port;
 #[cfg(soma_internal_resource_probe)]
 use soma_runtime::census::resource_census::OwnerFamily;
 #[cfg(soma_internal_resource_probe)]
 use soma_runtime::census::resource_census::ResourceCensus;
-use soma_runtime::flow::transport_progress::TransportProgress;
-use soma_runtime::flow::write_protocol::ResourceEpoch;
-use soma_runtime::identity::ResourceId;
-use soma_runtime::io_resources::lifecycle::QuiesceIntent;
 use soma_terminfo::tparm::{Param, Variables};
 use soma_text::base64;
 use soma_text::utf8::utf8_char::Utf8Char;
 use soma_timer::deadlines::DeadlineDispatchOrder;
-use tokio::sync::watch;
+use soma_turn::scope::Scope;
 
 use super::colour_writer::ColourWriter;
 use super::colours::{
@@ -48,13 +46,13 @@ use super::tty_client::{COLOUR_QUERIES, TTY_REQUEST_LIMIT, tty_restore_plan};
 use super::tty_command::TtyCommandExecutor;
 use super::tty_command_context::TtyOutputCommand;
 use super::tty_cursor::{UNKNOWN_ROW, clipped_pane_margins, try_relative_motion};
-use super::tty_native::TtyNativeLifecycle;
+use super::tty_native::{TtyNativeLifecycle, TtyStart, TtyStop, TtyTaskRequest};
 use super::tty_output::{TtyOutput, is_printable};
 use super::tty_output_context::{TTY_BLOCK_INTERVAL, TtyEffects, TtyOutputContext};
 use super::tty_viewport::TtyViewport;
 use crate::acs::{AcsDrawing, tty_acs_get, tty_acs_reverse_get};
+use crate::driver::terminal_modes::set_nonblocking;
 use crate::driver::tty_restore::RestorePlan;
-use crate::driver::tty_transport::TtyOutputSender;
 use crate::keys::key_trie::KeyTrie;
 use crate::term::{TermCaps, TermFlags, TtyCode};
 use crate::tty_timer::{TtyTimer, TtyTimerOwner, TtyTimers};
@@ -394,18 +392,17 @@ impl TtyCursor {
     }
 }
 
-/// One client's native resource identity, transport channels/progress and pending lifecycle requests.
-/// Owns no terminal fd directly; epochs reject stale events and restoration completes before final close.
+/// One client's terminal stream and its lifecycle (tmux's `tty` fd, `event_in`/`event_out` and their callbacks).
+///
+/// The stream lives in the role's resource table from identification until close. While started, its read/write
+/// loop and sessions live in `tasks`; while restoring, the restore task does. Dropping `tasks` cancels them at once.
 #[derive(Default)]
 pub struct TtyNative {
-    resource: Option<ResourceId>,
-    source: Option<ResourceEpoch>,
+    stream: Option<Handle<Fd>>,
+    tasks: Option<Scope>,
     lifecycle: TtyNativeLifecycle,
-    output: Option<TtyOutputSender>,
-    cancel: Option<watch::Sender<bool>>,
-    progress: Option<Rc<TransportProgress>>,
     requested_start: bool,
-    requested_stop: Option<QuiesceIntent>,
+    requested_stop: Option<TtyStop>,
     key_expired: bool,
     restore_plan: Option<RestorePlan>,
     notify_closed: bool,
@@ -413,74 +410,114 @@ pub struct TtyNative {
 }
 
 impl TtyNative {
-    /// Returns the native transport's current lifecycle state.
-    pub(crate) fn lifecycle(&self) -> TtyNativeLifecycle {
+    /// Returns the terminal's current lifecycle state.
+    pub fn lifecycle(&self) -> TtyNativeLifecycle {
         self.lifecycle
     }
 
-    /// Records a lifecycle transition without performing transport work.
-    pub(crate) fn set_lifecycle(&mut self, lifecycle: TtyNativeLifecycle) {
-        self.lifecycle = lifecycle;
+    /// The stream's operations while it is open.
+    pub fn port(&self) -> Option<Port<Fd>> {
+        self.stream
+            .as_ref()?
+            .port()
     }
 
-    /// Replaces the event epoch after native task admission.
-    pub(crate) fn set_source(&mut self, source: Option<ResourceEpoch>) {
-        self.source = source;
+    /// The tasks the current lifecycle state needs and does not have yet, handing over the restore plan once.
+    /// The role's TTY pass starts them and gives them back through [`TtyNative::adopt_tasks`].
+    pub fn take_task_request(&mut self) -> Option<TtyTaskRequest> {
+        if self
+            .tasks
+            .is_some()
+        {
+            return None;
+        }
+        match self.lifecycle {
+            TtyNativeLifecycle::Active => Some(TtyTaskRequest::Serve(self.port()?)),
+            TtyNativeLifecycle::Restoring {
+                ..
+            } => {
+                let port = self.port()?;
+                Some(TtyTaskRequest::Restore(
+                    port,
+                    self.restore_plan
+                        .take()?,
+                ))
+            }
+            _ => None,
+        }
     }
 
-    /// Reports whether startup is pending for the next driver turn.
-    pub(crate) fn requested_start(&self) -> bool {
-        self.requested_start
+    /// Keeps the tasks serving the current lifecycle state; dropping them, at a stop or close, cancels them.
+    pub fn adopt_tasks(&mut self, tasks: Scope) {
+        self.tasks = Some(tasks);
     }
 
-    /// Records whether the driver still needs to start the transport.
-    pub(crate) fn set_requested_start(&mut self, requested_start: bool) {
-        self.requested_start = requested_start;
+    /// Starts a requested terminal (tmux `tty_start_tty()`'s `setblocking(c->fd, 0)`): the stream becomes
+    /// nonblocking and the terminal Active. A descriptor that refuses requests close instead.
+    fn start(&mut self) -> TtyStart {
+        if !self.requested_start
+            || !matches!(self.lifecycle, TtyNativeLifecycle::Idle | TtyNativeLifecycle::Suspended)
+        {
+            return TtyStart::NotRequested;
+        }
+        let configured = self
+            .port()
+            .and_then(|port| port.with_fd(|fd| set_nonblocking(fd, true)));
+        if !matches!(configured, Some(Ok(()))) {
+            self.requested_stop = Some(TtyStop::Close);
+            return TtyStart::Failed;
+        }
+        self.requested_start = false;
+        self.lifecycle = TtyNativeLifecycle::Active;
+        TtyStart::Started
     }
 
-    /// Replaces the pending stop intent without executing it.
-    pub(crate) fn set_requested_stop(&mut self, requested_stop: Option<QuiesceIntent>) {
-        self.requested_stop = requested_stop;
+    /// Advances a requested stop and returns its intent once it completes. A started terminal loses its serving
+    /// tasks at once and is restored by a task the role's TTY pass starts; a terminal that never started has
+    /// nothing to restore. A completed close keeps the stream for the final cleanup, which closes it.
+    fn advance_stop(&mut self) -> Option<TtyStop> {
+        let intent = self.requested_stop?;
+        match self.lifecycle {
+            TtyNativeLifecycle::Active => self.tasks = None,
+            TtyNativeLifecycle::Idle => self.restore_plan = None,
+            TtyNativeLifecycle::Suspended if intent == TtyStop::Close => self.restore_plan = None,
+            TtyNativeLifecycle::Restoring {
+                ..
+            } => {}
+            _ => return None,
+        }
+        // A close requested while a suspend restores upgrades it.
+        self.lifecycle = TtyNativeLifecycle::Restoring {
+            intent,
+        };
+        let restoring = self
+            .restore_plan
+            .is_some()
+            || self
+                .tasks
+                .as_ref()
+                .is_some_and(|tasks| !tasks.is_empty());
+        if restoring {
+            return None;
+        }
+        self.tasks = None;
+        self.requested_stop = None;
+        self.lifecycle = match intent {
+            TtyStop::Suspend => TtyNativeLifecycle::Suspended,
+            TtyStop::Close => TtyNativeLifecycle::Closed,
+        };
+        Some(intent)
     }
 
-    /// Installs or clears the active transport's cancellation sender.
-    pub(crate) fn set_cancel(&mut self, cancel: Option<watch::Sender<bool>>) {
-        self.cancel = cancel;
-    }
-
-    /// Transfers the cancellation sender, leaving no sender installed.
-    pub(crate) fn take_cancel(&mut self) -> Option<watch::Sender<bool>> {
-        self.cancel
-            .take()
-    }
-
-    /// Transfers the active output sender, leaving output disconnected.
-    pub(crate) fn take_output(&mut self) -> Option<TtyOutputSender> {
-        self.output
-            .take()
-    }
-
-    /// Transfers pending restoration work to the driver once.
-    pub(crate) fn take_restore_plan(&mut self) -> Option<RestorePlan> {
-        self.restore_plan
-            .take()
+    /// Drops the stream and any tasks still holding it, closing the descriptor; queued output is discarded.
+    fn close_stream(&mut self) {
+        self.tasks = None;
+        self.stream = None;
     }
 
     /// Transfers the close-notification obligation and clears it.
-    pub(crate) fn take_notify_closed(&mut self) -> bool {
+    fn take_notify_closed(&mut self) -> bool {
         mem::take(&mut self.notify_closed)
-    }
-
-    /// Borrows the active transport sender, or `None` before startup or after retirement.
-    pub(super) fn output(&self) -> Option<&TtyOutputSender> {
-        self.output
-            .as_ref()
-    }
-
-    /// Installs the driver's sender and matching shared progress owner without starting a task.
-    pub(crate) fn connect_output(&mut self, output: TtyOutputSender, progress: Rc<TransportProgress>) {
-        self.output = Some(output);
-        self.progress = Some(progress);
     }
 
     /// Defers terminal startup until the next driver turn; repeated requests coalesce.
@@ -501,31 +538,18 @@ impl TtyNative {
 
     /// Requests final close, retaining any earlier request to notify the peer when it completes.
     pub(super) fn request_close(&mut self, notify_peer: bool) {
-        self.requested_stop = Some(QuiesceIntent::Close);
+        self.requested_stop = Some(TtyStop::Close);
         self.notify_closed |= notify_peer;
     }
 
-    /// Records a newly registered resource epoch and shared write accounting in the idle state.
-    /// Transport startup remains deferred to the role driver; no task or output channel is created here.
-    pub fn register(&mut self, source: ResourceEpoch, progress: Rc<TransportProgress>) {
-        self.resource = Some(source.resource());
-        self.source = Some(source);
-        self.progress = Some(progress);
+    /// Takes the identified terminal's stream; the terminal waits idle until the driver starts it.
+    pub fn register(&mut self, stream: Handle<Fd>) {
+        self.stream = Some(stream);
         self.lifecycle = TtyNativeLifecycle::Idle;
     }
 
-    /// Current native event identity, or `None` before registration; epochs reject stale events.
-    pub fn source(&self) -> Option<ResourceEpoch> {
-        self.source
-    }
-
-    /// Registered terminal resource identity, independent of whether its current transport is active.
-    pub fn resource(&self) -> Option<ResourceId> {
-        self.resource
-    }
-
     /// Pending suspend/close request for the next driver turn, or `None` when none is requested.
-    pub fn stop_intent(&self) -> Option<QuiesceIntent> {
+    pub fn stop_intent(&self) -> Option<TtyStop> {
         self.requested_stop
     }
 
@@ -534,14 +558,20 @@ impl TtyNative {
         self.lifecycle == TtyNativeLifecycle::Closed
     }
 
-    /// Captures the current TTY resource/epoch for timer ownership, or `None` before registration.
+    /// Names the terminal's stream, stable from identification to close; work tagged with it never applies to a
+    /// later terminal.
+    pub fn stream(&self) -> Option<Ref<Fd>> {
+        Some(
+            self.stream
+                .as_ref()?
+                .reference(),
+        )
+    }
+
+    /// The terminal's timer owner: its stream, or `None` before identification and after close.
     pub fn deadline_owner(&self) -> Option<TtyTimerOwner> {
-        Some(TtyTimerOwner {
-            resource: self.resource?,
-            epoch: self
-                .source?
-                .epoch(),
-        })
+        self.stream()
+            .map(TtyTimerOwner)
     }
 
     /// Records escape-timer expiry for the next synchronous key-decoding pass.
@@ -568,32 +598,19 @@ impl TtyNative {
     /// Captures restoration work before requesting suspension so the driver restores before handoff.
     pub(super) fn request_suspend(&mut self, plan: Option<RestorePlan>) {
         self.prepare_restore(plan);
-        self.requested_stop = Some(QuiesceIntent::Suspend);
+        self.requested_stop = Some(TtyStop::Suspend);
     }
 
-    /// Borrows transport write accounting, absent until native resource registration supplies it.
-    pub(super) fn progress(&self) -> Option<&TransportProgress> {
-        self.progress
-            .as_deref()
+    /// Drops output written to the stream but not yet to the terminal, returning how much was dropped.
+    pub(super) fn discard_pending(&self) -> usize {
+        self.port()
+            .map_or(0, |port| port.discard_pending())
     }
 
-    /// Retires submitted unwritten bytes in shared accounting and returns their discard count.
-    /// Without transport progress there is nothing to retire; terminal-owned backlog is separate.
-    pub(super) fn discard_submitted(&self) -> usize {
-        self.progress()
-            .map_or(0, |progress| {
-                progress
-                    .discard_submitted()
-                    .bytes
-            })
-    }
-
-    /// Reports submitted outstanding payload and deferred lock-command storage for resource probes.
+    /// Reports the deferred lock command's storage for resource probes; the stream's queued output is the
+    /// resource table's to report.
     #[cfg(soma_internal_resource_probe)]
     pub(super) fn census(&self, census: &mut ResourceCensus) {
-        if let Some(progress) = &self.progress {
-            census.add_unbacked_payload(progress.outstanding());
-        }
         if let Some(pending) = &self.pending_lock {
             census.add_payload(pending.len(), pending.capacity());
         }
@@ -2156,7 +2173,7 @@ impl Tty {
         soma_log::log_debug!("{}: can't keep up, {size} discarded", LogBytes::new(out.name()));
         let submitted = self
             .native
-            .discard_submitted();
+            .discard_pending();
         let owner = self
             .output
             .clear();
@@ -2607,11 +2624,14 @@ impl Tty {
             .census(census);
     }
 
-    /// Counts queued and submitted-but-unwritten bytes, including native transport progress.
+    /// Output not yet on the terminal: the backlog plus what the stream still has queued.
     pub fn output_len(&self) -> usize {
-        let native = &self.native;
         self.output
-            .len(native.progress())
+            .len(
+                self.native
+                    .port()
+                    .as_ref(),
+            )
     }
 
     /// Current-frame bytes can be redrawn together with damage without waiting for transport drain.
@@ -2627,12 +2647,38 @@ impl Tty {
         }
     }
 
-    /// Hands queued chunks to the native sender, retaining bytes the channel cannot accept.
-    /// Submission accounts outstanding progress but does not synchronously write a descriptor.
+    /// Starts the terminal if a start is pending; a failed start also drops the queries waiting for it.
+    pub fn start_stream(&mut self) -> TtyStart {
+        let started = self
+            .native
+            .start();
+        if started == TtyStart::Failed {
+            self.pending_requests = false;
+        }
+        started
+    }
+
+    /// Hands over pending output, then advances a requested stop; returns its intent once the stop completed.
+    pub fn advance_stop(&mut self) -> Option<TtyStop> {
+        self.submit_output();
+        self.native
+            .advance_stop()
+    }
+
+    /// Transfers the obligation to tell the client its terminal closed; true at most once per close request.
+    pub fn take_close_notification(&mut self) -> bool {
+        self.native
+            .take_notify_closed()
+    }
+
+    /// Hands the backlog to the terminal's stream; its read/write loop writes it while the terminal is started.
     pub fn submit_output(&mut self) {
-        let native = &self.native;
         self.output
-            .submit(native.output(), native.progress());
+            .submit(
+                self.native
+                    .port()
+                    .as_ref(),
+            );
     }
 
     /// Borrows capabilities when installed, including during optional restoration planning.
@@ -3106,14 +3152,9 @@ impl Tty {
         self.pending_requests
     }
 
-    /// Records whether terminal queries remain pending after startup.
-    pub(crate) fn set_pending_requests(&mut self, pending_requests: bool) {
-        self.pending_requests = pending_requests;
-    }
-
-    /// Takes the pending-query flag before fallible native startup preparation.
-    pub(crate) fn take_pending_requests(&mut self) -> bool {
-        mem::take(&mut self.pending_requests)
+    /// Drops the queries waiting for startup output; a terminal without saved settings never sends it.
+    pub fn cancel_pending_requests(&mut self) {
+        self.pending_requests = false;
     }
 
     /// Wall-clock seconds recorded by the last accepted device or colour query batch.
@@ -3138,7 +3179,7 @@ impl Tty {
                 && self
                     .native
                     .requested_stop
-                    != Some(QuiesceIntent::Close)
+                    != Some(TtyStop::Close)
                 && !self
                     .native
                     .is_closed()
@@ -3363,25 +3404,6 @@ impl Tty {
         true
     }
 
-    /// Moves the timers still armed under the previous transport epoch to the current one, unchanged.
-    /// Deadline owners carry the epoch, but a C terminal's timers belong to the terminal and survive stop/start;
-    /// after `stop` only the escape timer can still be armed.
-    pub(crate) fn carry_deadlines(&self, deadlines: TtyTimers<'_>, previous: Option<TtyTimerOwner>) {
-        let (Some(previous), Some(current)) = (
-            previous,
-            self.native
-                .deadline_owner(),
-        ) else {
-            return;
-        };
-        if previous == current {
-            return;
-        }
-        for kind in [TtyTimer::Key, TtyTimer::Start, TtyTimer::Clipboard, TtyTimer::Block] {
-            deadlines.transfer(previous, current, kind);
-        }
-    }
-
     /// Disarms one deadline without retiring the other deadlines of this terminal epoch.
     pub fn cancel_deadline(&self, deadlines: TtyTimers<'_>, kind: TtyTimer) {
         let owner = self
@@ -3417,9 +3439,12 @@ impl Tty {
         None
     }
 
-    /// Clears keys, open state and buffers after the caller has explicitly released closing capabilities.
-    /// Ports final cleanup from `tty_close()`/`tty_free()`; unopened terminals still clear their buffers.
+    /// Closes the stream, then clears keys, open state and buffers after the caller has explicitly released closing
+    /// capabilities. Ports final cleanup from `tty_close()`/`tty_free()`; unopened terminals still clear their
+    /// buffers.
     pub fn finish_close(&mut self) {
+        self.native
+            .close_stream();
         if self
             .flags
             .contains(TtyFlags::OPENED)
@@ -3642,14 +3667,10 @@ fn clearable_cells(cell: &Cell, last: &Cell, available: u32) -> u32 {
 /// Each forwards to one private field or module-private step of the terminal owner.
 #[cfg(test)]
 pub mod test_hooks {
-    use std::rc::Rc;
-
     use soma_cell::cell::Cell;
-    use soma_runtime::flow::transport_progress::TransportProgress;
     use soma_timer::deadlines::DeadlineDispatchOrder;
 
     use super::{Tty, TtyNative, TtyNativeLifecycle};
-    use crate::driver::tty_transport::TtyOutputSender;
 
     /// The outer-terminal row-unknown sentinel the cursor motion rules use.
     pub const UNKNOWN_ROW: u32 = super::UNKNOWN_ROW;
@@ -3756,7 +3777,7 @@ pub mod test_hooks {
 
     /// `Tty::set_pending_requests`: whether terminal queries remain pending.
     pub fn set_pending_requests(tty: &mut Tty, pending_requests: bool) {
-        tty.set_pending_requests(pending_requests);
+        tty.pending_requests = pending_requests;
     }
 
     /// `Tty::last_requests`: when the last query batch was accepted.
@@ -3773,32 +3794,24 @@ pub mod test_hooks {
     pub fn key_expired(native: &TtyNative) -> bool {
         native.key_expired()
     }
-
-    /// `TtyNative::connect_output`: installs the driver's sender and progress owner without starting a task.
-    pub fn connect_output(native: &mut TtyNative, output: TtyOutputSender, progress: Rc<TransportProgress>) {
-        native.connect_output(output, progress);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     mod requests_and_deadlines {
-        use std::rc::Rc;
         use std::time::Duration;
 
         use bstr::BString;
         use soma_colour::colour::{Colour, ThemeColour};
         use soma_colour::theme::ClientTheme;
-        use soma_runtime::flow::transport_progress::TransportProgress;
         use soma_timer::deadlines::DeadlineDispatchOrder;
 
-        use crate::client_tty::tty::TtyFlags;
+        use crate::client_tty::tty::{Tty, TtyFlags};
         use crate::client_tty::tty_client::COLOUR_QUERIES;
         use crate::client_tty::tty_command_context::TtyOutputCommand;
-        use crate::client_tty::tty_driver::TtyDriver;
+        use crate::client_tty::tty_native::TtyStart;
         use crate::client_tty::tty_output_context::TtyOutputContext;
         use crate::client_tty::tty_output_options::TtyOutputOptions;
-        use crate::driver::tty_transport::tty_output_channel;
         use crate::test_fixtures::TtyFixture;
         use crate::tty_timer::TtyTimer;
 
@@ -3837,20 +3850,6 @@ mod tests {
             });
         }
 
-        fn output_bytes(fixture: &TtyFixture) -> Vec<u8> {
-            let (sender, mut receiver) = tty_output_channel();
-            fixture.with_tty(|tty| {
-                tty.native_mut()
-                    .connect_output(sender, Rc::new(TransportProgress::default()));
-                tty.submit_output();
-            });
-            let mut bytes = Vec::new();
-            while let Ok(chunk) = receiver.try_recv() {
-                bytes.extend_from_slice(chunk.bytes());
-            }
-            bytes
-        }
-
         #[test]
         fn completion_before_start_sends_one_query_batch_after_start() {
             let fixture = terminal();
@@ -3873,13 +3872,16 @@ mod tests {
                 0
             );
 
-            let pending = fixture.with_tty(TtyDriver::take_start_requests);
+            assert_eq!(fixture.with_tty(Tty::start_stream), TtyStart::Started);
+            let pending = fixture
+                .tty()
+                .pending_requests();
             send(&fixture, TtyOutputCommand::Start(true));
             if pending {
                 send(&fixture, TtyOutputCommand::SendRequests(123));
             }
             let queries = [b"\x1b[c\x1b[>c\x1b[>q\x1b[?2026$p".as_slice(), COLOUR_QUERIES].concat();
-            let bytes = output_bytes(&fixture);
+            let bytes = fixture.output_bytes();
             assert!(bytes.ends_with(&queries), "startup output: {bytes:?}");
             assert_eq!(
                 bytes
@@ -3901,7 +3903,7 @@ mod tests {
             let fixture = terminal();
             fixture.with_tty(|tty| tty.insert_flags(TtyFlags::HAVE_DA2 | TtyFlags::HAVE_SYNC));
             send(&fixture, TtyOutputCommand::SendRequests(123));
-            let bytes = output_bytes(&fixture);
+            let bytes = fixture.output_bytes();
             assert_eq!(bytes, [b"\x1b[c\x1b[>q".as_slice(), COLOUR_QUERIES].concat(), "request bytes");
             assert!(
                 fixture
@@ -4052,49 +4054,297 @@ mod tests {
     mod tty_native {
 
         use super::super::{
-            QuiesceIntent, Rc, TransportProgress, Tty, TtyNative, TtyNativeLifecycle, TtyTimerOwner,
+            Tty, TtyNative, TtyNativeLifecycle, TtyStart, TtyStop, TtyTaskRequest, TtyTimerOwner,
         };
 
         mod registration {
             use super::*;
-            use crate::test_fixtures::TtyFixture;
+            use crate::test_fixtures::TerminalStream;
 
-            /// Given an unopened transport, when registered, then its resource and deadline share one epoch.
+            /// Given an unidentified terminal, when its stream is registered, then it idles and the stream owns its
+            /// timers.
             #[test]
-            fn registration_sets_the_resource_and_deadline_owner() {
+            fn registration_idles_the_terminal_and_names_its_timer_owner() {
                 // Given
-                let fixture = TtyFixture::new();
-                let source = fixture
-                    .tty()
-                    .native()
-                    .source()
-                    .unwrap();
-                let resource = source.resource();
+                let mut terminal = TerminalStream::open();
                 let mut native = TtyNative::default();
                 assert_eq!(
                     native.lifecycle,
                     TtyNativeLifecycle::Unregistered,
-                    "unopened transport is registered"
+                    "unidentified terminal registered"
                 );
-                assert_eq!(native.source(), None, "unopened transport has a source");
-                assert_eq!(native.resource(), None, "unopened transport has a resource");
-                assert_eq!(native.deadline_owner(), None, "unopened transport has a deadline owner");
+                assert!(
+                    native
+                        .port()
+                        .is_none(),
+                    "unidentified terminal has a stream"
+                );
+                assert_eq!(native.deadline_owner(), None, "unidentified terminal owns timers");
 
                 // When
-                native.register(source, Rc::new(TransportProgress::default()));
+                native.register(terminal.take_handle());
 
                 // Then
-                assert_eq!(native.source(), Some(source), "registration changed the source");
-                assert_eq!(native.resource(), Some(resource), "registration changed the resource");
-                assert_eq!(native.lifecycle, TtyNativeLifecycle::Idle, "registration did not become idle");
+                assert_eq!(native.lifecycle, TtyNativeLifecycle::Idle, "registration did not idle");
                 assert_eq!(
                     native.deadline_owner(),
-                    Some(TtyTimerOwner {
-                        resource,
-                        epoch: source.epoch(),
-                    }),
-                    "deadline owner differs from transport"
+                    Some(TtyTimerOwner(
+                        terminal
+                            .port()
+                            .reference()
+                    )),
+                    "the stream does not own the timers"
                 );
+            }
+        }
+
+        /// The start and stop steps the server drives, and the tasks each state asks the role's TTY pass for.
+        mod lifecycle {
+            use std::future;
+            use std::os::fd::AsFd;
+
+            use rustix::fs::{OFlags, fcntl_getfl};
+            use rustix::termios::tcgetattr;
+            use soma_platform::pty::open_pty;
+            use soma_turn::scheduler::{Phase, Scheduler};
+            use soma_turn::scope::Scope;
+
+            use super::*;
+            use crate::driver::tty_restore::RestorePlan;
+            use crate::test_fixtures::TerminalStream;
+
+            /// A registered terminal with its stream's other end, so tests can see where its descriptor stands.
+            fn registered() -> (Tty, TerminalStream) {
+                let mut terminal = TerminalStream::open();
+                let mut tty = Tty::new();
+                tty.native_mut()
+                    .register(terminal.take_handle());
+                (tty, terminal)
+            }
+
+            /// A scope owning one task that never finishes, as a running read/write loop or restore does.
+            fn pending_tasks(scheduler: &Scheduler) -> Scope {
+                let mut tasks = Scope::default();
+                scheduler
+                    .spawner()
+                    .spawn(&mut tasks, "pending", Phase::new(0), future::pending());
+                tasks
+            }
+
+            /// A restore plan over any terminal's saved settings; only its presence matters here.
+            fn plan() -> RestorePlan {
+                let (_master, slave) = open_pty(None, None)
+                    .unwrap()
+                    .into_parts();
+                RestorePlan::new(tcgetattr(slave.as_fd()).unwrap(), None, Vec::new())
+            }
+
+            fn is_nonblocking(tty: &Tty) -> bool {
+                tty.native()
+                    .port()
+                    .and_then(|port| port.with_fd(|fd| fcntl_getfl(fd)))
+                    .unwrap()
+                    .unwrap()
+                    .contains(OFlags::NONBLOCK)
+            }
+
+            /// tmux `tty_start_tty()` makes the descriptor nonblocking; only a requested start does anything, and a
+            /// started terminal asks once for its serving tasks.
+            #[test]
+            fn a_requested_start_makes_the_stream_nonblocking_and_asks_for_serving_tasks() {
+                // Given
+                let scheduler = Scheduler::new(1);
+                let (mut tty, _terminal) = registered();
+                assert_eq!(tty.start_stream(), TtyStart::NotRequested, "an unrequested start ran");
+                assert!(!is_nonblocking(&tty), "registration changed the blocking mode");
+
+                // When
+                tty.request_start();
+                let started = tty.start_stream();
+
+                // Then
+                assert_eq!(started, TtyStart::Started);
+                assert_eq!(
+                    tty.native()
+                        .lifecycle,
+                    TtyNativeLifecycle::Active
+                );
+                assert!(is_nonblocking(&tty), "the started stream still blocks");
+                assert!(matches!(
+                    tty.native_mut()
+                        .take_task_request(),
+                    Some(TtyTaskRequest::Serve(_))
+                ));
+                tty.native_mut()
+                    .adopt_tasks(pending_tasks(&scheduler));
+                assert!(
+                    tty.native_mut()
+                        .take_task_request()
+                        .is_none(),
+                    "serving tasks were asked for twice"
+                );
+                assert_eq!(tty.start_stream(), TtyStart::NotRequested, "an active terminal started again");
+            }
+
+            /// A started terminal stops by losing its serving tasks at once, then restoring; the stop completes only
+            /// once the restore task has finished, and a suspend keeps the stream for a later start.
+            #[test]
+            fn a_suspend_waits_for_its_restore_and_keeps_the_stream() {
+                // Given
+                let scheduler = Scheduler::new(1);
+                let (mut tty, _terminal) = registered();
+                tty.request_start();
+                assert_eq!(tty.start_stream(), TtyStart::Started);
+                tty.native_mut()
+                    .adopt_tasks(pending_tasks(&scheduler));
+                tty.native_mut()
+                    .request_suspend(Some(plan()));
+
+                // When: the stop is driven before the restore task starts.
+                let advanced = tty.advance_stop();
+
+                // Then
+                assert_eq!(advanced, None, "a suspend completed before restoring");
+                assert_eq!(
+                    tty.native()
+                        .lifecycle,
+                    TtyNativeLifecycle::Restoring {
+                        intent: TtyStop::Suspend
+                    }
+                );
+                let Some(TtyTaskRequest::Restore(..)) = tty
+                    .native_mut()
+                    .take_task_request()
+                else {
+                    panic!("a restoring terminal asked for no restore task");
+                };
+                tty.native_mut()
+                    .adopt_tasks(pending_tasks(&scheduler));
+                assert_eq!(tty.advance_stop(), None, "a suspend completed while restoring");
+
+                // When: the restore task finishes.
+                tty.native_mut()
+                    .adopt_tasks(Scope::default());
+
+                // Then
+                assert_eq!(tty.advance_stop(), Some(TtyStop::Suspend));
+                assert_eq!(
+                    tty.native()
+                        .lifecycle,
+                    TtyNativeLifecycle::Suspended
+                );
+                assert!(
+                    tty.native()
+                        .port()
+                        .is_some(),
+                    "a suspend closed the stream"
+                );
+                assert_eq!(
+                    tty.native()
+                        .stop_intent(),
+                    None,
+                    "the completed stop is still requested"
+                );
+                tty.request_start();
+                assert_eq!(tty.start_stream(), TtyStart::Started, "a suspended terminal did not start again");
+            }
+
+            /// A close requested while a suspend restores upgrades it, and completing it closes the stream.
+            #[test]
+            fn a_close_during_a_restore_closes_the_stream_once_restored() {
+                // Given
+                let scheduler = Scheduler::new(1);
+                let (mut tty, _terminal) = registered();
+                tty.request_start();
+                assert_eq!(tty.start_stream(), TtyStart::Started);
+                tty.native_mut()
+                    .request_suspend(Some(plan()));
+                assert_eq!(tty.advance_stop(), None);
+                assert!(
+                    tty.native_mut()
+                        .take_task_request()
+                        .is_some()
+                );
+                tty.native_mut()
+                    .adopt_tasks(pending_tasks(&scheduler));
+
+                // When
+                tty.native_mut()
+                    .request_close(true);
+                assert_eq!(tty.advance_stop(), None, "a close skipped the running restore");
+                tty.native_mut()
+                    .adopt_tasks(Scope::default());
+
+                // Then
+                assert_eq!(tty.advance_stop(), Some(TtyStop::Close));
+                assert_eq!(
+                    tty.native()
+                        .lifecycle,
+                    TtyNativeLifecycle::Closed
+                );
+                assert!(
+                    tty.native()
+                        .deadline_owner()
+                        .is_some(),
+                    "timers lost their owner before final cleanup"
+                );
+                assert!(tty.take_close_notification(), "the close lost its notification");
+                assert!(!tty.take_close_notification(), "the notification was handed over twice");
+                tty.finish_close();
+                assert!(
+                    tty.native()
+                        .port()
+                        .is_none(),
+                    "final cleanup kept the stream"
+                );
+            }
+
+            /// tmux `tty_stop_tty()` returns early for a terminal that never started: a close completes at once,
+            /// without restoring.
+            #[test]
+            fn closing_a_terminal_that_never_started_skips_restoration() {
+                // Given
+                let (mut tty, _terminal) = registered();
+                tty.native_mut()
+                    .prepare_restore(Some(plan()));
+                tty.native_mut()
+                    .request_close(false);
+
+                // When
+                let advanced = tty.advance_stop();
+
+                // Then
+                assert_eq!(advanced, Some(TtyStop::Close));
+                assert!(
+                    tty.native_mut()
+                        .take_task_request()
+                        .is_none(),
+                    "a closed terminal asked for tasks"
+                );
+                assert!(!tty.take_close_notification());
+            }
+
+            /// A descriptor that refuses nonblocking mode fails the start and closes the terminal instead.
+            #[test]
+            fn a_start_without_a_stream_fails_and_requests_close() {
+                // Given
+                let mut tty = Tty::new();
+                tty.native_mut()
+                    .lifecycle = TtyNativeLifecycle::Idle;
+                tty.pending_requests = true;
+                tty.request_start();
+
+                // When
+                let started = tty.start_stream();
+
+                // Then
+                assert_eq!(started, TtyStart::Failed);
+                assert_eq!(
+                    tty.native()
+                        .stop_intent(),
+                    Some(TtyStop::Close)
+                );
+                assert!(!tty.pending_requests(), "a failed start kept its queries");
             }
         }
 
@@ -4148,7 +4398,7 @@ mod tests {
                     assert_eq!(
                         tty.native
                             .stop_intent(),
-                        Some(QuiesceIntent::Suspend)
+                        Some(TtyStop::Suspend)
                     );
                     assert!(
                         tty.native
@@ -4182,7 +4432,7 @@ mod tests {
                     assert_eq!(
                         tty.native
                             .stop_intent(),
-                        Some(QuiesceIntent::Close)
+                        Some(TtyStop::Close)
                     );
                     assert!(
                         tty.native
@@ -4283,7 +4533,7 @@ mod tests {
                 // When
                 native.request_close(false);
                 // Then
-                assert_eq!(native.requested_stop, Some(QuiesceIntent::Close), "close intent changed");
+                assert_eq!(native.requested_stop, Some(TtyStop::Close), "close intent changed");
                 assert!(native.notify_closed, "repeated close lost notification");
                 assert_eq!(native.lifecycle, TtyNativeLifecycle::Unregistered, "request advanced lifecycle");
             }
@@ -4333,10 +4583,7 @@ mod tests {
     }
 
     mod tty_deadlines {
-        use std::rc::Rc;
         use std::time::Duration;
-
-        use soma_runtime::flow::transport_progress::TransportProgress;
 
         use super::super::{DeadlineDispatchOrder, TtyDeadlines, TtyTimer};
         use crate::client_tty::tty::{Tty, TtyFlags};
@@ -4383,10 +4630,7 @@ mod tests {
         }
 
         #[test]
-        fn stop_resume_and_free_retire_each_epoch_owner() {
-            use soma_runtime::runtime_startup;
-            let runtime = runtime_startup::build_current_thread().unwrap();
-            let _entered = runtime.enter();
+        fn stop_keeps_the_escape_timer_and_close_retires_it() {
             let fixture = TtyFixture::new();
             let first_owner = fixture.owner();
             let orders = fixture.with_tty(|tty| {
@@ -4431,32 +4675,16 @@ mod tests {
                     "stopped {kind:?} deadline"
                 );
             }
-            let resumed_source = fixture.resume();
-            fixture
-                .tty_mut()
-                .native
-                .register(resumed_source, Rc::new(TransportProgress::default()));
-            let resumed_owner = fixture.owner();
-            // Resuming changes the epoch; the escape timer keeps running, as the C timer does across stop/start.
-            fixture.with_tty(|tty| tty.carry_deadlines(fixture.deadlines(), Some(first_owner)));
+            // The stream owns the timers from identification to close, so a later start finds the escape timer still
+            // running, as the C timer does across stop/start.
+            assert_eq!(fixture.owner(), first_owner, "stopping changed the timer owner");
             assert_eq!(
                 fixture
                     .tty()
                     .deadlines
                     .orders,
                 orders,
-                "new epoch retains dispatch ranks"
-            );
-            let mux = &fixture;
-            assert!(
-                mux.deadlines()
-                    .is_armed(resumed_owner, TtyTimer::Key),
-                "resumed key deadline"
-            );
-            assert!(
-                !mux.deadlines()
-                    .is_armed(first_owner, TtyTimer::Key),
-                "carried away from the old epoch"
+                "a stopped terminal lost its dispatch ranks"
             );
             // C `tty_close` deletes the key timer after stopping.
             fixture.with_tty(|tty| {
@@ -4473,8 +4701,8 @@ mod tests {
             let mux = &fixture;
             assert!(
                 !mux.deadlines()
-                    .is_armed(resumed_owner, TtyTimer::Key),
-                "freed epoch deadline"
+                    .is_armed(first_owner, TtyTimer::Key),
+                "close kept the escape timer"
             );
         }
 
@@ -4872,15 +5100,10 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(tty.last_mouse_pane(), None);
-        assert_eq!(
+        assert!(
             tty.native
-                .resource(),
-            None
-        );
-        assert_eq!(
-            tty.native
-                .source(),
-            None
+                .port()
+                .is_none()
         );
         assert_eq!(
             tty.native

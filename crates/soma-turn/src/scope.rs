@@ -4,8 +4,9 @@ use crate::scheduler::TaskMeta;
 
 /// Owns a group of tasks; closing or dropping the scope cancels every task it still owns.
 ///
-/// Cancellation does not drop a pending future inside the caller's borrow. async-task reschedules an idle
-/// canceled task, and the scheduler drops its future the next time that runnable runs.
+/// While the scheduler exists, cancellation does not drop a pending future inside the caller's borrow.
+/// async-task reschedules an idle canceled task for the scheduler to drop its future. If the scheduler is
+/// already gone, the schedule callback drops the future immediately instead.
 #[derive(Default)]
 pub struct Scope {
     tasks: Vec<(&'static str, Task<(), TaskMeta>)>,
@@ -20,7 +21,8 @@ impl Scope {
             .push((name, task));
     }
 
-    /// Cancels every owned task; their futures are reclaimed when the scheduler next runs them.
+    /// Cancels every owned task; their futures are reclaimed when the scheduler next runs them,
+    /// or immediately if the scheduler is already gone.
     pub fn close(&mut self) {
         self.tasks
             .clear();
@@ -91,7 +93,6 @@ mod tests {
                 &mut scope,
                 "idle",
                 home,
-                false,
                 TrackedFuture {
                     polls: Rc::clone(&polls),
                     dropped: Rc::clone(&dropped),
@@ -124,7 +125,6 @@ mod tests {
                 &mut scope,
                 "queued",
                 Phase::new(0),
-                false,
                 TrackedFuture {
                     polls: Rc::clone(&polls),
                     dropped: Rc::clone(&dropped),
@@ -146,7 +146,7 @@ mod tests {
         assert!(scope.is_empty());
         scheduler
             .spawner()
-            .spawn(&mut scope, "finished", phase, false, async {});
+            .spawn(&mut scope, "finished", phase, async {});
         assert_eq!(scope.len(), 1);
         scheduler.begin_turn();
         assert_eq!(scheduler.drain(phase, 8), 1);
@@ -160,7 +160,7 @@ mod tests {
         );
         scheduler
             .spawner()
-            .spawn(&mut scope, "live", phase, false, future::pending());
+            .spawn(&mut scope, "live", phase, future::pending());
         assert_eq!(scope.len(), 1);
         assert_eq!(
             scope

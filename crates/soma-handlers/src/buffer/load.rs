@@ -1,82 +1,99 @@
-use std::io;
-
-use bstr::{BStr, BString};
+use bstr::BString;
 use soma_client::client_flags::ClientFlags;
-use soma_client::client_state::ClientState;
-use soma_client::client_view::ClientView;
-use soma_client::file::client_file::ClientFileEvent;
 use soma_client::file::client_files::ClientFiles;
 use soma_command::command_borrow::CommandBorrow;
-use soma_command::pending::file_operation::{FileOperation, LoadBufferCompletion};
+use soma_command::pending::file_operation::FileOperation;
+use soma_command::pending::file_wait::{FileDone, FileWait};
 use soma_command::queue::cmd_ctx::CmdCtx;
-use soma_command::queue::executor::{CmdExec, CmdResult};
-use soma_command::queue::queues::CommandQueues;
-use soma_error::error::{ClientError, Error};
+use soma_command::queue::cmd_cx::CmdCx;
+use soma_command::queue::command_pins::CommandPins;
+use soma_command::queue::executor::{CmdAsync, CommandResult};
 use soma_format::expander::format_single_from_target;
-use soma_id::queue_item::QueueFlow;
-use soma_language::command::Command;
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
 
-/// Applies load-buffer's terminal file event at the original completion point.
-pub(crate) fn on_file_load(
-    command: CommandBorrow<'_>,
-    completion: &mut LoadBufferCompletion,
-    event: ClientFileEvent<'_>,
-) -> usize {
-    let ClientFileEvent::Done {
-        path,
-        result,
-    } = event
-    else {
-        return 0;
-    };
-    let clients = command.clients();
-    complete_load(completion, clients.clients(), command, path, result)
+/// Builds load-buffer's read and selection delivery in its command task.
+pub(crate) const LOAD_BUFFER: CmdAsync = |cx| Box::pin(load_buffer(cx));
+
+/// Waits outside the initial control block; completion errors do not prune the remaining group.
+async fn load_buffer(cx: CmdCx) -> CommandResult {
+    // Step 1: expand the path and retain the selection target before starting the read.
+    let (request, wait) = cx
+        .step(LoadBufferRequest::prepare)
+        .await;
+
+    let done = wait.await;
+
+    // Step 2: store the buffer before checking whether its selection target is still attached.
+    cx.step(move |ctx| request.complete(ctx.command_borrow(), done))
+        .await
 }
 
-/// Finishes a client-file read: reports I/O or buffer errors and resumes the waiting queue item.
-/// Nonempty successful reads replace the buffer and may publish a selection to the pinned client.
-/// Effects run outside file/client borrows: store/report, publish, release the pin, then continue.
-/// # Panics
-/// The waiting item and optional pinned client must remain registered with no conflicting borrows.
-fn complete_load(
-    completion: &mut LoadBufferCompletion,
-    clients: &ClientState,
-    command: CommandBorrow<'_>,
-    path: &BStr,
-    result: io::Result<&[u8]>,
-) -> usize {
-    let item = completion.item();
-    if let Err(source) = result {
-        let error = Error::from(ClientError::FileIo {
-            path: BString::from(path),
-            source,
-        });
-        CommandQueues::new(command)
-            .item(item)
-            .report(&error);
-    } else if let Ok(buffer) = result
-        && !buffer.is_empty()
-    {
-        let name = completion
-            .name()
-            .map(BString::as_ref);
-        if let Err(error) = command
+/// Owns the destination name and optional selection pin until completion or item cancellation.
+struct LoadBufferRequest {
+    pins: CommandPins,
+    name: Option<BString>,
+}
+
+impl LoadBufferRequest {
+    /// Captures exec's inputs without retaining role borrows across the file wait.
+    fn prepare(ctx: &mut CmdCtx<'_, '_>) -> (Self, FileWait) {
+        let arguments = ctx
+            .command()
+            .args();
+        let command = ctx.command_borrow();
+
+        let path = format_single_from_target(
+            command.formats(),
+            ctx.item_id(),
+            arguments
+                .string(0)
+                .expect("load-buffer requires a path"),
+        );
+
+        let selection_client = if arguments.flag_count(b'w') != 0 {
+            ctx.target_client_key()
+        } else {
+            None
+        };
+        let request = Self {
+            pins: CommandPins::retain(command, selection_client, None, b"cmd_load_buffer_exec"),
+            name: arguments
+                .get(b'b')
+                .map(BString::from),
+        };
+
+        let admission =
+            ClientFiles::new(command.clients()).read(ctx.client_key(), &path, /* continuation */ true);
+        (request, FileOperation::awaited(command, ctx.client_key(), admission))
+    }
+
+    /// Returns failures to the task's sole reporter; empty reads leave all buffers unchanged.
+    fn complete(self, command: CommandBorrow<'_>, done: FileDone) -> CommandResult {
+        let buffer = done.into_bytes()?;
+        if buffer.is_empty() {
+            return Ok(());
+        }
+
+        let name = self
+            .name
+            .as_ref()
+            .map(|name| name.as_slice());
+        command
             .server()
             .buffer_use_case()
-            .set(buffer.to_vec(), name)
-        {
-            CommandQueues::new(command)
-                .item(item)
-                .report(&error);
-        } else if let Some(pin) = completion.client() {
-            let client = pin.client();
-            clients.assert_registry_unborrowed();
-            let attached = {
-                let registry = clients
-                    .registry()
-                    .borrow();
-                let client = registry
+            .set(buffer.clone(), name)?;
+
+        // With `-w`, the new buffer is mirrored to the target client's terminal while it is still attached and live.
+        let Some(client) = self
+            .pins
+            .client()
+        else {
+            return Ok(());
+        };
+        let is_attached = command
+            .clients()
+            .with_clients(|clients| {
+                let client = clients
                     .client(client)
                     .expect("selection client is pinned");
                 client
@@ -85,61 +102,16 @@ fn complete_load(
                     && !client
                         .flags()
                         .contains(ClientFlags::DEAD)
-            };
-            if attached {
-                command
-                    .clients()
-                    .output()
-                    .send(client, TtyOutputCommand::Selection(b"", buffer));
-            }
+            });
+        if is_attached {
+            command
+                .clients()
+                .output()
+                .send(client, TtyOutputCommand::Selection(b"", &buffer));
         }
-    }
-    if let Some(pin) = completion
-        .client_mut()
-        .take()
-    {
-        ClientView::new(command.clients(), pin.client()).release_pin(pin);
-    }
-    command
-        .clients()
-        .queue()
-        .continue_item(item);
-    0
-}
 
-pub(crate) const CMD_LOAD_BUFFER_EXEC: CmdExec = cmd_load_buffer_exec;
-/// Executes `load-buffer`, port of `cmd_load_buffer_exec()` in `cmd-load-buffer.c`.
-/// Expands the path, reads asynchronously into `-b`, and with `-w` pins the `-t` client for selection
-/// output. Returns `Wait`; the file completion reports errors and continues the queue.
-fn cmd_load_buffer_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
-    let arguments = command.args();
-    let command_pack = ctx.command_borrow();
-    let buffer_name = arguments
-        .get(b'b')
-        .map(BString::from);
-    let callback_client = if arguments.flag_count(b'w') != 0 {
-        ctx.target_client_key()
-    } else {
-        None
-    };
-    let callback_client = callback_client.map(|client| {
-        command_pack
-            .clients()
-            .with_clients_mut(|clients| clients.retain(client))
-            .unwrap_or_else(|_| soma_log::fatalx!("failed to pin selection client"))
-    });
-    let path_format = arguments
-        .string(0)
-        .expect("load-buffer requires a path");
-    let item = ctx.item_id();
-    let completion = LoadBufferCompletion::new(callback_client, item, buffer_name);
-    let path = format_single_from_target(command_pack.formats(), item, path_format);
-    let operation = FileOperation::LoadBuffer {
-        completion,
-    };
-    let admission = ClientFiles::new(command_pack.clients()).read(ctx.client_key(), &path, true);
-    operation.admit(command_pack, ctx.client_key(), admission);
-    Ok(QueueFlow::Wait)
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -147,6 +119,7 @@ pub(crate) mod tests {
     use std::rc::Rc;
 
     use soma_client::client_flags::ClientFlags;
+    use soma_client::client_view::ClientView;
     use soma_command::queue::executor::Executor;
     use soma_events::event_registry::SinkKind;
     use soma_events::payload::notification::Notification;
@@ -156,7 +129,15 @@ pub(crate) mod tests {
     use soma_server::event_dispatch;
     use soma_server::event_dispatch::SinkExecutor;
     use soma_server::server_borrow::ServerBorrow;
+    use soma_test_harness::local_runtime;
+    use soma_tty::client_terminal::ClientTerminal;
+    use soma_tty::client_tty::tty::TtyFlags;
+    use soma_tty::term::{TermDiscoveryInput, tty_term_create};
 
+    use super::BString;
+    use crate::test_fixtures;
+    use crate::test_fixtures::buffer_files::BufferFileScene;
+    use crate::test_fixtures::root::clients;
     use crate::test_fixtures::{CommandFixture, mock, queue_trace, record_trace, tracing_command};
 
     static EXECUTOR: Executor = Executor::new(
@@ -177,7 +158,6 @@ pub(crate) mod tests {
             mock::command(id, command, context)
         },
         mock::continuation,
-        mock::file_event,
         mock::prompt_input,
     );
     static SINKS: SinkExecutor = SinkExecutor::new(
@@ -186,6 +166,320 @@ pub(crate) mod tests {
         event_dispatch::hook_monitor,
         observe_selection,
     );
+
+    #[test]
+    fn named_and_automatic_buffers_wait_for_terminal_delivery_and_empty_reads_change_nothing() {
+        local_runtime::run_local(|| async {
+            let mut scene = BufferFileScene::new();
+            let path = scene.write(b"input", b"value-\xff");
+            for destination in ["-b named", ""] {
+                scene.enqueue(
+                    format!("load-buffer {destination} '{}'; display-message -p tail", path.display())
+                        .as_bytes(),
+                );
+                assert_eq!(scene.drain(), 0);
+                let mut task = scene.admitted();
+                assert!(
+                    scene
+                        .poll(&mut task)
+                        .is_pending()
+                );
+                scene.deliver_local();
+                scene.finish(task);
+                let formats = scene
+                    .core
+                    .format_borrow();
+                let buffer = if destination.is_empty() {
+                    formats
+                        .buffers()
+                        .get_top()
+                } else {
+                    formats
+                        .buffers()
+                        .get(b"named")
+                };
+                assert_eq!(
+                    buffer
+                        .unwrap()
+                        .data(),
+                    b"value-\xff"
+                );
+                assert_eq!(scene.drain(), 1);
+            }
+            let path = scene.write(b"empty", b"");
+            scene.enqueue(format!("load-buffer -b named '{}'", path.display()).as_bytes());
+            assert_eq!(scene.drain(), 0);
+            let task = scene.admitted();
+            scene.deliver_local();
+            scene.finish(task);
+            assert_eq!(
+                scene
+                    .core
+                    .format_borrow()
+                    .buffers()
+                    .get(b"named")
+                    .unwrap()
+                    .data(),
+                b"value-\xff"
+            );
+            assert_eq!(scene.drain(), 0);
+            scene
+                .driver
+                .shutdown()
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn file_and_buffer_errors_report_once_outside_the_block_and_keep_the_group() {
+        use std::os::unix::ffi::OsStrExt;
+
+        local_runtime::run_local(|| async {
+            let mut scene = BufferFileScene::new();
+            let missing = scene
+                .directory
+                .join("missing");
+            let path = scene.write(b"present", b"value");
+            let cases = [
+                (
+                    format!("load-buffer -b failed '{}'", missing.display()),
+                    [
+                        b"No such file or directory: ".as_slice(),
+                        missing
+                            .as_os_str()
+                            .as_bytes(),
+                    ]
+                    .concat(),
+                ),
+                (format!("load-buffer -b '' '{}'", path.display()), b"empty buffer name".to_vec()),
+            ];
+            for (source, error) in cases {
+                let before = scene
+                    .replies()
+                    .len();
+                scene.enqueue(format!("{source}; display-message -p tail").as_bytes());
+                assert_eq!(scene.drain(), 0);
+                let task = scene.admitted();
+                let replies = scene.replies();
+                assert!(
+                    replies
+                        .last()
+                        .unwrap()
+                        .starts_with(b"%end ")
+                );
+                scene.deliver_local();
+                scene.finish(task);
+                assert_eq!(scene.drain(), 1);
+                let replies = scene.replies();
+                let lines = &replies[before..];
+                assert_eq!(
+                    lines
+                        .iter()
+                        .filter(|line| **line == error)
+                        .count(),
+                    1
+                );
+                assert!(
+                    !lines
+                        .iter()
+                        .any(|line| line.starts_with(b"%error "))
+                );
+                assert!(
+                    lines
+                        .iter()
+                        .position(|line| line.starts_with(b"%end "))
+                        .unwrap()
+                        < lines
+                            .iter()
+                            .position(|line| **line == error)
+                            .unwrap()
+                );
+                assert!(
+                    lines
+                        .iter()
+                        .any(|line| line == b"tail")
+                );
+            }
+            scene
+                .driver
+                .shutdown()
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn live_selection_target_is_pinned_until_the_next_release_boundary() {
+        local_runtime::run_local(|| async {
+            let mut scene = BufferFileScene::new();
+            let session = clients::session(&scene.core, b"selection");
+            test_fixtures::link_window(
+                scene
+                    .core
+                    .server_borrow(),
+                session,
+                0,
+                b"selection",
+            );
+            let selected = clients::register_test_client_with_session(&scene.core, b"selection", session);
+            let capabilities =
+                [b"clear=clear".as_slice(), b"cup=cursor", b"Ms=clipboard:%p1%s:%p2%s"].map(BString::from);
+            let mut terminal = ClientTerminal::new();
+            let term = tty_term_create(
+                scene
+                    .core
+                    .client_borrow()
+                    .tty(),
+                &mut terminal,
+                TermDiscoveryInput {
+                    client_name: b"selection",
+                    name: b"test",
+                    capabilities: &capabilities,
+                    colorterm: None,
+                    configured_features: Vec::new(),
+                    overrides: Vec::new(),
+                },
+            )
+            .term
+            .unwrap();
+            ClientView::new(
+                scene
+                    .core
+                    .client_borrow(),
+                selected,
+            )
+            .update(|client| {
+                let tty = client.tty_mut();
+                tty.install_term(term);
+                tty.insert_flags(TtyFlags::STARTED);
+            });
+            let path = scene.write(b"selection", b"value");
+            scene.enqueue(format!("load-buffer -w -t selection -b selection '{}'", path.display()).as_bytes());
+            assert_eq!(scene.drain(), 0);
+            assert_eq!(scene.pins(selected), 2);
+            let task = scene.admitted();
+            scene.deliver_local();
+            scene.finish(task);
+            assert_eq!(scene.pins(selected), 2, "request destruction only submits a release fact");
+            assert_eq!(
+                ClientView::new(
+                    scene
+                        .core
+                        .client_borrow(),
+                    selected
+                )
+                .read(|client| client
+                    .tty()
+                    .output_len()),
+                b"clipboard::dmFsdWU=".len()
+            );
+            scene.apply_releases();
+            assert_eq!(scene.pins(selected), 1);
+            assert_eq!(scene.drain(), 0);
+            scene
+                .driver
+                .shutdown()
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn removing_a_waiting_item_drops_its_selection_request_without_loading_the_buffer() {
+        local_runtime::run_local(|| async {
+            let mut scene = BufferFileScene::new();
+            let session = clients::session(&scene.core, b"selection");
+            test_fixtures::link_window(
+                scene
+                    .core
+                    .server_borrow(),
+                session,
+                0,
+                b"selection",
+            );
+            let selected = clients::register_test_client_with_session(&scene.core, b"selection", session);
+            let path = scene.write(b"pending", b"must-not-load");
+            let item = scene
+                .enqueue(format!("load-buffer -w -t selection -b cancelled '{}'", path.display()).as_bytes());
+            assert_eq!(scene.drain(), 0);
+            assert_eq!(scene.pins(selected), 2);
+            scene
+                .core
+                .client_borrow()
+                .queue()
+                .continue_item(item);
+            assert_eq!(scene.drain(), 0);
+            assert_eq!(scene.pins(selected), 2);
+            scene.apply_releases();
+            assert_eq!(scene.pins(selected), 1);
+            scene.deliver_local();
+            assert!(
+                scene
+                    .core
+                    .command_borrow()
+                    .command_state()
+                    .tasks()
+                    .take_admitted()
+                    .is_none()
+            );
+            assert!(
+                scene
+                    .core
+                    .format_borrow()
+                    .buffers()
+                    .get(b"cancelled")
+                    .is_none()
+            );
+            scene
+                .driver
+                .shutdown()
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn refused_read_reports_in_the_first_block_and_prunes_the_group() {
+        local_runtime::run_local(|| async {
+            let mut scene = BufferFileScene::new();
+            scene
+                .core
+                .begin_shutdown();
+            scene.enqueue(b"load-buffer /refused; display-message -p pruned");
+            assert_eq!(scene.drain(), 1);
+            let replies = scene.replies();
+            assert_eq!(
+                replies
+                    .iter()
+                    .filter(|line| line.starts_with(b"Interrupted system call: /refused"))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                replies
+                    .iter()
+                    .filter(|line| line.starts_with(b"%error "))
+                    .count(),
+                1
+            );
+            assert!(
+                !replies
+                    .iter()
+                    .any(|line| line == b"pruned")
+            );
+            scene
+                .driver
+                .shutdown()
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    }
 
     fn observe_selection(server: ServerBorrow<'_>, _: &Notification, item: QueueItemId) {
         let clients = server.clients();
@@ -228,7 +522,12 @@ pub(crate) mod tests {
         });
     }
     mod load_buffer_completion {
-        use super::super::{BStr, BString, LoadBufferCompletion, complete_load, io};
+        use std::io;
+
+        use soma_command::queue::executor::CommandFailure;
+        use soma_command::queue::queues::CommandQueues;
+
+        use super::super::{BString, CommandPins, FileDone, LoadBufferRequest};
 
         mod completion {
             use soma_command::queue::queues::cmdq_next;
@@ -261,20 +560,31 @@ pub(crate) mod tests {
                         let pin = clients
                             .with_clients_mut(|clients| clients.retain(client))
                             .unwrap();
-                        let mut completion = LoadBufferCompletion::new(Some(pin), item, None);
+                        let completion = LoadBufferRequest {
+                            pins: CommandPins::from_client_pin(core.command_borrow(), pin),
+                            name: None,
+                        };
                         let result = if failed {
                             Err(io::Error::from(rustix_io::Errno::NOENT))
                         } else {
-                            Ok(b"".as_slice())
+                            Ok(Vec::new())
                         };
-                        complete_load(
-                            &mut completion,
-                            clients.clients(),
+                        let result = completion.complete(
                             core.command_borrow(),
-                            BStr::new(b"empty"),
-                            result,
+                            FileDone {
+                                path: BString::from(b"empty"),
+                                result,
+                            },
                         );
+                        assert_eq!(result.is_err(), failed);
+                        assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(2));
+                        core.command_borrow()
+                            .command_state()
+                            .apply_releases(core.command_borrow());
                         assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(1));
+                        clients
+                            .queue()
+                            .continue_item(item);
                         cmdq_next(core.command_borrow(), None, &mut driver.io_context());
                     }
                     driver
@@ -311,20 +621,25 @@ pub(crate) mod tests {
                         .client_borrow()
                         .admission()
                         .append(None, test_fixtures::empty_command(core.client_borrow()));
-                    let mut completion = LoadBufferCompletion::new(None, item, Some(BString::from(b"failed")));
+                    let completion = LoadBufferRequest {
+                        pins: CommandPins::retain(core.command_borrow(), None, None, b"load test"),
+                        name: Some(BString::from(b"failed")),
+                    };
 
                     // When
-                    assert_eq!(
-                        complete_load(
-                            &mut completion,
-                            core.client_borrow()
-                                .clients(),
-                            core.command_borrow(),
-                            BStr::new(b"file-\xfe"),
-                            Err(io::Error::from(rustix_io::Errno::NOENT))
-                        ),
-                        0
+                    let result = completion.complete(
+                        core.command_borrow(),
+                        FileDone {
+                            path: BString::from(b"file-\xfe"),
+                            result: Err(io::Error::from(rustix_io::Errno::NOENT)),
+                        },
                     );
+                    let Err(CommandFailure::Report(error)) = result else {
+                        panic!("load completion must return the unreported I/O error");
+                    };
+                    CommandQueues::new(core.command_borrow())
+                        .item(item)
+                        .report(&error);
 
                     // Then
                     let formats = core.format_borrow();
@@ -360,24 +675,22 @@ pub(crate) mod tests {
                 use crate::test_fixtures;
                 // Given
                 let core = test_fixtures::test_core();
-                let item = core
-                    .client_borrow()
-                    .admission()
-                    .append(None, test_fixtures::empty_command(core.client_borrow()));
-
                 // When / Then
-                let mut completion = LoadBufferCompletion::new(None, item, Some(BString::from(b"raw")));
                 for bytes in [b"".as_slice(), b"value-\xff"] {
-                    assert_eq!(
-                        complete_load(
-                            &mut completion,
-                            core.client_borrow()
-                                .clients(),
-                            core.command_borrow(),
-                            BStr::new(b"file-\xfe"),
-                            Ok(bytes)
-                        ),
-                        0
+                    let completion = LoadBufferRequest {
+                        pins: CommandPins::retain(core.command_borrow(), None, None, b"load test"),
+                        name: Some(BString::from(b"raw")),
+                    };
+                    assert!(
+                        completion
+                            .complete(
+                                core.command_borrow(),
+                                FileDone {
+                                    path: BString::from(b"file-\xfe"),
+                                    result: Ok(bytes.to_vec()),
+                                }
+                            )
+                            .is_ok()
                     );
                     let buffer = core
                         .format_borrow()
@@ -466,20 +779,29 @@ pub(crate) mod tests {
                                 .dispatch(),
                         )
                         .add_sink(b"paste-buffer-changed", SinkKind::WaitFor(item));
-                        let mut completion =
-                            LoadBufferCompletion::new(Some(pin), item, Some(BString::from(b"selection")));
-                        assert_eq!(
-                            complete_load(
-                                &mut completion,
-                                clients.clients(),
-                                core.command_borrow(),
-                                BStr::new(b"file"),
-                                Ok(b"value")
-                            ),
-                            0
+                        let completion = LoadBufferRequest {
+                            pins: CommandPins::from_client_pin(core.command_borrow(), pin),
+                            name: Some(BString::from(b"selection")),
+                        };
+                        assert!(
+                            completion
+                                .complete(
+                                    core.command_borrow(),
+                                    FileDone {
+                                        path: BString::from(b"file"),
+                                        result: Ok(b"value".to_vec()),
+                                    }
+                                )
+                                .is_ok()
                         );
                         assert_eq!(queue_trace(&events), ["set"]);
+                        core.command_borrow()
+                            .command_state()
+                            .apply_releases(core.command_borrow());
                         assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(1));
+                        clients
+                            .queue()
+                            .continue_item(item);
                         assert_eq!(
                             clients
                                 .queue()

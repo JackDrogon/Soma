@@ -1,37 +1,111 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
+use std::rc::Rc;
 
 use soma_child::child_signal;
 use soma_child::child_signal::ChildSignal;
 use soma_child::wait_status::WaitStatus;
 use soma_id::identity::JobId;
 use soma_log::log_bytes::LogBytes;
-use soma_runtime::io_resources::io_resources::IoResources;
-use soma_runtime::io_resources::lifecycle::{QuiesceIntent, ResourceLifecycle};
-use soma_runtime::{flow, identity};
-use tokio::sync::mpsc;
+use soma_resource::handle::Handle;
+use soma_resource::io::Io;
+use soma_resource::kind::Fd;
+use soma_resource::stream::Stream;
+use soma_turn::scheduler::{Phase, Spawner};
+use soma_turn::scope::Scope;
 
-use super::job::{Job, JobDelivery, JobDrive, JobFlags, JobRelease, JobState};
-use super::job_transport::{JobControl, JobDriverEvent};
+use crate::job::{Job, JobDelivery, JobFlags, JobRelease, JobState, JobStep};
+use crate::job_completion::{JobCompletion, JobOutcome};
+use crate::job_session::{JobReport, JobReports, JobSession};
 
 /// Owned role-turn work targeting a job ID; stale IDs are handled by the registry operations.
 pub enum JobRequest {
-    /// Cancels the identified job, terminating a tracked child and requesting transport closure.
+    /// Cancels the identified job, terminating a tracked child and closing its stream.
     Close(JobId),
 }
 
 /// Owns all jobs and their insertion-order index for one role, replacing tmux's `all_jobs` list.
 /// IDs are never reused; shutdown seals the registry against new launches before requesting closure.
-#[derive(Default)]
+///
+/// Each job's stream lives in the role's resource table; its I/O loop and session run in the role's job phase and
+/// report through this registry, which the role's job pass drains.
 pub struct JobRegistry {
+    io: Rc<Io>,
+    spawner: Spawner,
+    phase: Phase,
+    reports: Rc<JobReports>,
     next_id: u64,
     jobs: HashMap<JobId, Box<Job>>,
     order: Vec<JobId>,
-    complete_in_flight: HashSet<JobId>,
     closing: bool,
 }
 
 impl JobRegistry {
+    /// An empty registry whose job streams go into `io` and whose tasks `spawner` queues in `phase`.
+    pub fn new(io: Rc<Io>, spawner: Spawner, phase: Phase) -> Self {
+        Self {
+            io,
+            spawner,
+            phase,
+            reports: Rc::default(),
+            next_id: 0,
+            jobs: HashMap::new(),
+            order: Vec::new(),
+            closing: false,
+        }
+    }
+
+    /// Opens job `id`'s end of its child's stream in the role's table and starts the tasks serving it: the I/O loop,
+    /// the completion session, and unless `keep_write` (`JOB_KEEPWRITE`) the writer that half-closes once input drains.
+    pub(super) fn open_stream(
+        &self,
+        id: JobId,
+        pid: u32,
+        stream: Box<dyn Stream>,
+        keep_write: bool,
+    ) -> (Handle<Fd>, Scope) {
+        let child = self
+            .io
+            .expect_child(pid);
+        let handle = self
+            .io
+            .open::<Fd>(stream);
+        let port = self
+            .io
+            .port(handle.reference());
+        let mut tasks = Scope::default();
+        self.spawner
+            .spawn_io_loop(
+                &mut tasks,
+                "job-io",
+                self.phase,
+                port.clone()
+                    .io_loop(),
+            );
+        if !keep_write {
+            let writer = JobSession::new(id, port.clone(), Rc::clone(&self.reports));
+            self.spawner
+                .spawn(&mut tasks, "job-writer", self.phase, writer.run_writer());
+        }
+        let session = JobSession::new(id, port, Rc::clone(&self.reports));
+        self.spawner
+            .spawn(&mut tasks, "job-finish", self.phase, session.run_until_finished(child));
+        (handle, tasks)
+    }
+
+    /// Takes the oldest session report for the role's job pass.
+    pub fn take_report(&self) -> Option<JobReport> {
+        self.reports
+            .pop()
+    }
+
+    /// Whether a session report is waiting for the role's job pass.
+    pub fn has_reports(&self) -> bool {
+        !self
+            .reports
+            .is_empty()
+    }
+
     /// Reports whether the registry has been sealed against new launches.
     pub(crate) fn closing(&self) -> bool {
         self.closing
@@ -62,68 +136,82 @@ impl JobRegistry {
             .map(Box::as_mut)
     }
 
-    /// Matches a transport epoch to its live owner; events for released owners yield `None`.
-    fn id_by_source(&self, source: flow::write_protocol::ResourceEpoch) -> Option<JobId> {
-        self.jobs
-            .iter()
-            .find_map(|(id, job)| (job.source() == source).then_some(*id))
+    /// Subscribes to a job immediately after launch, in the same synchronous step.
+    ///
+    /// This replaces its complete notification; the role's job pass publishes the remaining output and raw status
+    /// or cancellation. Unknown jobs and jobs with a live completion return `None`. Dropping the completion leaves
+    /// the job running without a complete subscription and permits a replacement waiter.
+    pub fn await_completion(&mut self, id: JobId) -> Option<JobCompletion> {
+        self.get_mut(id)?
+            .await_completion()
     }
 
-    /// Applies one transport event before taking its owner's update subscription.
-    /// A taken subscription suppresses reentrant delivery, but not input appends.
-    pub fn prepare_event(&mut self, event: JobDriverEvent) -> Option<JobDelivery> {
-        let source = match &event {
-            JobDriverEvent::Output {
-                source,
-                ..
-            }
-            | JobDriverEvent::WriteProgress {
-                source,
-                ..
-            }
-            | JobDriverEvent::Terminal {
-                source,
-                ..
-            } => *source,
-        };
-        let id = self.id_by_source(source)?;
-        let job = self
-            .get_mut(id)
-            .expect("indexed job disappeared before event dispatch");
-        if matches!(job.release(), Some(JobRelease::Close)) {
-            if let JobDriverEvent::Terminal {
-                cause,
-                ..
-            } = event
-            {
-                job.set_terminal(Some(cause));
-            }
+    /// Applies one report, taking a notification subscription or releasing a finished or cancelled job. A taken
+    /// update subscription suppresses reentrant delivery; output keeps accumulating in the stream meanwhile.
+    /// A live completion receives the unread output and status, or cancellation, before the job is released.
+    /// Reports for released jobs, or non-cancellation reports for cancelled jobs, do nothing.
+    pub fn prepare_report(&mut self, report: JobReport) -> Option<JobStep> {
+        let (JobReport::Output(id)
+        | JobReport::Ended(id)
+        | JobReport::Reaped(id, _)
+        | JobReport::Finished(id)
+        | JobReport::Cancelled(id)) = report;
+        let job = self.get_mut(id)?;
+        if job
+            .release()
+            .is_some()
+            && !matches!(report, JobReport::Cancelled(_))
+        {
             return None;
         }
-        match event {
-            JobDriverEvent::Output {
-                bytes,
-                ..
-            } => {
-                job.input_mut()
-                    .extend_from_slice(&bytes);
+        match report {
+            JobReport::Output(_) => {
                 job.notifications_mut()
                     .update
                     .take()?;
-                Some(JobDelivery::Update {
+                Some(JobStep::Deliver(JobDelivery::Update {
                     job: id,
-                })
+                }))
             }
-            JobDriverEvent::WriteProgress {
-                ..
-            } => None,
-            JobDriverEvent::Terminal {
-                cause,
-                ..
-            } => {
-                job.set_terminal(Some(cause));
-                job.set_state(JobState::Closed);
+            JobReport::Ended(_) => {
+                if job.state() == JobState::Running {
+                    job.set_state(JobState::Closed);
+                }
                 None
+            }
+            JobReport::Reaped(_, status) => {
+                soma_log::log_debug!("job died {:p}: {}", job, LogBytes::new(job.command()));
+                job.set_status(status);
+                job.set_pid(None);
+                if job.state() == JobState::Running {
+                    job.set_state(JobState::Dead);
+                }
+                None
+            }
+            JobReport::Finished(_) => {
+                if let Some(completion) = job.take_completion() {
+                    completion.publish(JobOutcome::Finished {
+                        output: job.take_output(),
+                        status: job.status(),
+                    });
+                    return finalize_job(self, id).map(JobStep::Released);
+                }
+                let complete = job
+                    .notifications_mut()
+                    .complete
+                    .take();
+                if complete.is_some() {
+                    return Some(JobStep::Deliver(JobDelivery::Complete {
+                        job: id,
+                    }));
+                }
+                finalize_job(self, id).map(JobStep::Released)
+            }
+            JobReport::Cancelled(_) => {
+                if let Some(completion) = job.take_completion() {
+                    completion.publish(JobOutcome::Cancelled);
+                }
+                finalize_job(self, id).map(JobStep::Released)
             }
         }
     }
@@ -149,35 +237,27 @@ impl JobRegistry {
         }
     }
 
-    /// Takes a pending completion after the drive turn has checked task join, terminal I/O and reap.
-    /// The subscription records pending work; the in-flight set blocks reentrant finalization.
-    fn prepare_complete(&mut self, id: JobId) -> Option<JobDelivery> {
-        let job = self.get_mut(id)?;
-        job.notifications_mut()
-            .complete
-            .take()?;
-        let delivery = JobDelivery::Complete {
-            job: id,
-        };
-        self.complete_in_flight
-            .insert(id);
-        Some(delivery)
-    }
-
-    /// Ends one-shot delivery and reports whether the job survived it, before the caller quiesces the transport.
-    /// Cancellation during completion stays recorded and does not restore the callback.
-    fn finish_complete(&mut self, id: JobId) -> bool {
-        self.complete_in_flight
-            .remove(&id);
-        self.jobs
-            .contains_key(&id)
-    }
-
     /// Finds an unreaped job by child PID; unknown or already-reaped children yield `None`.
     fn id_by_pid(&self, pid: u32) -> Option<JobId> {
         self.jobs
             .iter()
             .find_map(|(id, job)| (job.pid() == Some(pid)).then_some(*id))
+    }
+
+    /// Port of the stop branch of `job_check_died()`: terminal-input/output stops and unknown children stay stopped;
+    /// other stopped job process groups receive SIGCONT. Exits go to the resource table's child wait instead.
+    pub fn child_stopped(&self, pid: u32, status: WaitStatus) {
+        if self
+            .id_by_pid(pid)
+            .is_none()
+            || status
+                .stop_signal()
+                .is_none()
+            || status.is_terminal_stop()
+        {
+            return;
+        }
+        let _ = child_signal::signal_child_group(pid, ChildSignal::Continue);
     }
 
     /// Visits live jobs in insertion order; callers finish this borrow before mutation or callbacks.
@@ -191,20 +271,15 @@ impl JobRegistry {
             })
     }
 
-    /// Registry jobs and their pending input.
+    /// Registry jobs.
     #[cfg(soma_internal_resource_probe)]
     pub const CENSUS_FAMILY: soma_runtime::census::resource_census::OwnerFamily =
         soma_runtime::census::resource_census::OwnerFamily::new("job");
 
-    /// Report the bytes jobs still hold. Descriptors, tasks and leases belong
-    /// to the resource table; a job only owns the input it has not handed to
-    /// its transport yet.
+    /// Declares that jobs hold no payload of their own: unread output and queued input stay in their streams, which
+    /// the resource table reports.
     #[cfg(soma_internal_resource_probe)]
     pub fn census(&self, census: &mut soma_runtime::census::resource_census::ResourceCensus) {
-        for job in self.iter() {
-            let (bytes, storage) = job.input_payload();
-            census.add_payload(bytes, storage);
-        }
         census.cover(Self::CENSUS_FAMILY);
     }
 
@@ -230,9 +305,8 @@ impl JobRegistry {
             .is_empty()
     }
 
-    /// Requests cancellation, porting `job_free()` to deferred transport closure.
-    /// A live child receives SIGTERM before the transport receives Close; repeat or stale requests
-    /// do nothing further. Registry removal after quiescence performs the final `Drop`.
+    /// Cancels a job as `job_free()` does: a live child receives SIGTERM, then the stream closes and its tasks end at
+    /// once. A `Cancelled` report leaves release to the next job pass; repeat or stale requests do nothing.
     pub(crate) fn close(&mut self, id: JobId) {
         let Some(job) = self.get_mut(id) else {
             return;
@@ -248,9 +322,9 @@ impl JobRegistry {
         if let Some(pid) = job.pid() {
             let _ = child_signal::signal_child(pid, ChildSignal::Terminate);
         }
-        let _ = job
-            .control()
-            .send(JobControl::Close);
+        job.close_stream();
+        self.reports
+            .push(JobReport::Cancelled(id));
     }
 
     /// Reads the raw wait status, as `job_get_status()` does; it is zero until reaping.
@@ -261,92 +335,37 @@ impl JobRegistry {
             .map(|job| job.status())
     }
 
-    /// Transfers all buffered raw output to the caller, leaving an empty buffer.
+    /// Transfers all output read so far to the caller, leaving none.
     /// Returns `None` for a removed or unknown job.
     pub fn take_output(&mut self, id: JobId) -> Option<Vec<u8>> {
-        self.get_mut(id)
-            .map(|job| job.take_input())
+        self.jobs
+            .get(&id)
+            .map(|job| job.take_output())
     }
 
     /// Drains complete LF-delimited output lines, removing a CR immediately before each LF.
-    /// Leaves an incomplete tail buffered; no complete lines yields an empty vector,
+    /// Leaves an incomplete tail unread; no complete lines yields an empty vector,
     /// while a removed or unknown job yields `None`.
     pub fn take_lines(&mut self, id: JobId) -> Option<Vec<Vec<u8>>> {
-        let input = self
-            .get_mut(id)?
-            .input_mut();
-        let mut lines = Vec::new();
-        let mut consumed = 0;
-        for (index, byte) in input
-            .iter()
-            .enumerate()
-        {
-            if *byte == b'\n' {
-                let mut line = input[consumed..index].to_vec();
-                if line.last() == Some(&b'\r') {
-                    line.pop();
-                }
-                lines.push(line);
-                consumed = index + 1;
-            }
-        }
-        input.drain(..consumed);
-        Some(lines)
+        self.jobs
+            .get(&id)
+            .map(|job| job.take_lines())
     }
 
-    /// Copies raw input into the bounded transport queue without waiting for capacity.
-    /// Full or closed queues return the copied bytes; a closing or stale job is closed.
-    pub fn write(&mut self, id: JobId, bytes: &[u8]) -> Result<(), mpsc::error::TrySendError<Vec<u8>>> {
-        let bytes = bytes.to_vec();
-        let Some(job) = self.get_mut(id) else {
-            return Err(mpsc::error::TrySendError::Closed(bytes));
-        };
-        if job
-            .release()
-            .is_some()
+    /// Queues bytes for the child's input; like upstream's buffered write it never waits or fails, and a cancelled or
+    /// stale job drops them.
+    pub fn write(&mut self, id: JobId, bytes: &[u8]) {
+        if let Some(job) = self
+            .jobs
+            .get(&id)
         {
-            return Err(mpsc::error::TrySendError::Closed(bytes));
+            job.write(bytes);
         }
-        job.output()
-            .try_send(bytes)
     }
 }
 
-/// Port of `job_check_died()`: records a child's raw wait status without invoking callbacks.
-/// Unknown children and terminal-input/output stops are ignored; other stopped process groups
-/// receive SIGCONT. Completion is deferred until the drive turn also observes terminal I/O.
-pub fn job_check_died(jobs: &mut JobRegistry, pid: u32, status: WaitStatus) {
-    let Some(id) = jobs.id_by_pid(pid) else {
-        return;
-    };
-    let Some(job) = jobs.get_mut(id) else {
-        return;
-    };
-    if status
-        .stop_signal()
-        .is_some()
-    {
-        if !status.is_terminal_stop() {
-            let _ = child_signal::signal_child_group(pid, ChildSignal::Continue);
-        }
-        return;
-    }
-    soma_log::log_debug!("job died {:p}: {}, pid {pid}", job, LogBytes::new(job.command()));
-    job.set_status(status.raw());
-    job.set_child_reaped(true);
-    job.set_pid(None);
-    if job
-        .terminal()
-        .is_some()
-    {
-        job.set_state(JobState::Closed);
-    } else {
-        job.set_state(JobState::Dead);
-    }
-}
-
-/// Port of `job_kill_all()`, sealing this registry before requesting each job's cancellation.
-/// Release stays deferred until transport quiescence; subsequent launches return `None`.
+/// Port of `job_kill_all()`, sealing this registry before cancelling each job.
+/// Each owner's release waits for its cancellation report; subsequent launches return `None`.
 pub fn job_kill_all(jobs: &mut JobRegistry) {
     jobs.closing = true;
     for id in jobs.ids() {
@@ -371,7 +390,7 @@ pub fn job_still_running(jobs: &JobRegistry) -> i32 {
 pub struct JobSummary<'a> {
     /// Raw command bytes as launched.
     pub command: &'a [u8],
-    /// The parent's end of the job transport, absent once the resource table released it.
+    /// The parent's end of the job's stream, absent once a cancelled job closed it.
     pub descriptor: Option<RawFd>,
     /// The child until it has been reaped.
     pub pid: Option<u32>,
@@ -380,19 +399,15 @@ pub struct JobSummary<'a> {
 }
 
 /// Snapshots live jobs in registry order for a summary report.
-pub fn job_summaries<'a>(
-    jobs: &'a JobRegistry,
-    resources: &'a IoResources,
-) -> impl Iterator<Item = JobSummary<'a>> {
+pub fn job_summaries(jobs: &JobRegistry) -> impl Iterator<Item = JobSummary<'_>> {
     jobs.iter()
         .map(|job| JobSummary {
             command: job
                 .command()
                 .as_slice(),
-            descriptor: match resources.descriptor(job.resource()) {
-                Ok(fd) => Some(fd.as_raw_fd()),
-                Err(_) => None,
-            },
+            descriptor: job
+                .port()
+                .and_then(|port| port.with_fd(|fd| fd.as_raw_fd())),
             pid: job.pid(),
             status: job.status(),
         })
@@ -405,93 +420,18 @@ pub fn apply_job_request(jobs: &mut JobRegistry, request: JobRequest) {
     }
 }
 
-/// Waits for task join before cancellation or normal completion.
-/// Ports the finalization parts of `job_check_died()` and `job_error_callback()`.
-/// Normal completion requires terminal I/O and child reaping; its delivery precedes quiescence.
-/// The caller dispatches business logic unborrowed, then explicitly finishes completion.
-/// Stale IDs are ignored.
-pub fn drive_job(jobs: &mut JobRegistry, resources: &mut IoResources, id: JobId) -> Option<JobDrive> {
-    if jobs
-        .complete_in_flight
-        .contains(&id)
-    {
-        return None;
-    }
-    let (source, resource, release, ready) = {
-        let job = jobs.get_mut(id)?;
-        (
-            job.source(),
-            job.resource(),
-            job.release()
-                .is_some(),
-            job.terminal()
-                .is_some()
-                && job.child_reaped(),
-        )
-    };
-    if resources.has_task(source) {
-        return None;
-    }
-    if release {
-        if matches!(resources.lifecycle(resource), Ok(ResourceLifecycle::Active)) {
-            let _ = resources.begin_quiesce(resource, QuiesceIntent::Close);
-        }
-        if resources
-            .finish_quiesce(resource)
-            .is_ok()
-        {
-            return finalize_job(jobs, id).map(JobDrive::Released);
-        }
-        return None;
-    }
-    if !ready {
-        return None;
-    }
-    if let Some(delivery) = jobs.prepare_complete(id) {
-        return Some(JobDrive::Complete(delivery));
-    }
-    quiesce_job(jobs, resources, id, resource).map(JobDrive::Released)
-}
-
-/// Rechecks a delivered completion before closing its transport and returning the released job.
-pub fn finish_job_complete(
-    jobs: &mut JobRegistry,
-    resources: &mut IoResources,
-    delivery: JobDelivery,
-) -> Option<JobId> {
+/// Rechecks a delivered completion, then releases the job, closing its stream.
+pub fn finish_job_complete(jobs: &mut JobRegistry, delivery: JobDelivery) -> Option<JobId> {
     let JobDelivery::Complete {
         job: id,
     } = delivery
     else {
         unreachable!("completion finish requires a complete delivery");
     };
-    if !jobs.finish_complete(id) {
-        return None;
-    }
-    let resource = jobs
-        .get_mut(id)?
-        .resource();
-    quiesce_job(jobs, resources, id, resource)
+    finalize_job(jobs, id)
 }
 
-/// Closes an already joined transport before detaching its owner; pending leases defer release.
-fn quiesce_job(
-    jobs: &mut JobRegistry,
-    resources: &mut IoResources,
-    id: JobId,
-    resource: identity::ResourceId,
-) -> Option<JobId> {
-    let _ = resources.begin_quiesce(resource, QuiesceIntent::Close);
-    if resources
-        .finish_quiesce(resource)
-        .is_ok()
-    {
-        return finalize_job(jobs, id);
-    }
-    None
-}
-
-/// Detaches and destroys a quiesced job before returning its ID for the starter's own release.
+/// Detaches and destroys a job, closing its stream, before returning its ID for the starter's own release.
 /// Removing an already-absent ID produces no release fact.
 fn finalize_job(jobs: &mut JobRegistry, id: JobId) -> Option<JobId> {
     drop(jobs.remove(id)?);
@@ -500,198 +440,218 @@ fn finalize_job(jobs: &mut JobRegistry, id: JobId) -> Option<JobId> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
-    use std::io::{self, Read};
-    use std::os::fd::OwnedFd;
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
-    use std::process::{Command, Stdio};
-    use std::rc::Rc;
+    use std::pin::Pin;
+    use std::process::{Child, Command, Stdio};
+    use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
     use bstr::BString;
-    use soma_runtime::channel;
-    use soma_runtime::flow::core_flow_state::IoTaskExit;
-    use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
-    use soma_runtime::flow::transit_bytes::TransitBytes;
-    use soma_runtime::flow::write_protocol::{IoFailure, ResourceEpoch, TerminalCause};
-    use soma_runtime::identity::ResourceId;
-    use soma_runtime::io_resources::io_resources::{IoTaskKind, TaskMetadata, UnregisteredResource};
-    use soma_runtime::io_terminal::StreamTerminalCause;
+    use rustix::process::{self, Pid, WaitOptions};
+    use soma_runtime::stream::fd_stream::FdStream;
     use soma_test_harness::local_runtime::run_local;
-    use tokio::sync::{oneshot, watch};
+    use tokio::time;
 
     use super::*;
-    use crate::job::{JobInit, JobNotifications};
-    use crate::job_io::JobIo;
-    use crate::test_fixtures::local::JobFixture;
+    use crate::job::JobNotifications;
+    use crate::test_fixtures::JobFixture;
 
-    /// Real child, indexed job and socket root; tests inject only the ordered driver events.
+    /// A registered job around a real, already exited child and a real socket pair; the test holds the child's end
+    /// and plays its output. Its writer is not started, so input never half-closes the socket.
     struct RegisteredJob {
         id: JobId,
-        source: ResourceEpoch,
-        resource: ResourceId,
         pid: u32,
         status: WaitStatus,
-        peer: UnixStream,
+        child: UnixStream,
     }
 
-    /// Keeps event delivery separate from reaping so either completion ordering is reproducible.
-    fn registered_job(io: &mut JobIo<'_>, notifications: JobNotifications) -> RegisteredJob {
-        let id = io
-            .jobs_mut()
+    /// Registers a real child's identity over a socket pair whose peer the test controls.
+    fn register_child(
+        jobs: &mut JobRegistry,
+        pid: u32,
+        command: &[u8],
+        notifications: JobNotifications,
+    ) -> (JobId, UnixStream) {
+        let id = jobs
             .next_id()
             .unwrap();
-        let (descriptor, peer) = UnixStream::pair().unwrap();
-        descriptor
-            .set_nonblocking(true)
-            .unwrap();
-        peer.set_nonblocking(true)
-            .unwrap();
-        let resources = io
-            .io()
-            .resources_mut();
-        let resource = resources
-            .try_register(UnregisteredResource::fd(OwnedFd::from(descriptor)))
-            .unwrap();
-        let source = resources
-            .source(resource)
-            .unwrap();
-        let mut child = Command::new("/bin/sh")
+        let (parent, child) = UnixStream::pair().unwrap();
+        let (stream, tasks) = jobs.open_stream(id, pid, Box::new(FdStream::new(parent.into()).unwrap()), true);
+        jobs.insert(Box::new(Job::new(
+            id,
+            JobFlags::empty(),
+            BString::from(command),
+            pid,
+            notifications,
+            stream,
+            tasks,
+        )));
+        (id, child)
+    }
+
+    fn registered_job(jobs: &mut JobRegistry, notifications: JobNotifications) -> RegisteredJob {
+        let mut process = Command::new("/bin/sh")
             .args(["-c", "exit 7"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let pid = child.id();
+        let pid = process.id();
+        let (id, child) = register_child(jobs, pid, b"exit 7", notifications);
         let status = WaitStatus::from_raw(
-            child
+            process
                 .wait()
                 .unwrap()
                 .into_raw(),
         );
-        let (output, _output) = channel::sender::bounded(1);
-        let (control, _control) = watch::channel(JobControl::Running);
-        io.jobs_mut()
-            .insert(Box::new(Job::new(JobInit {
-                id,
-                flags: JobFlags::empty(),
-                command: BString::from(b"exit 7"),
-                pid: Some(pid),
-                notifications,
-                resource,
-                source,
-                output,
-                control,
-            })));
         RegisteredJob {
             id,
-            source,
-            resource,
             pid,
             status,
-            peer,
+            child,
         }
     }
 
-    fn dispatch_job_event(io: &mut JobIo<'_>, event: JobDriverEvent) {
-        assert!(
-            io.jobs_mut()
-                .prepare_event(event)
-                .is_none(),
-            "unexpected update delivery"
-        );
+    /// Runs job-phase turns until a session reports, and returns that report undispatched. Each turn consumes
+    /// signals too, as the role does: the reaped test children leave a SIGCHLD that would otherwise keep every wait
+    /// ready, and a wait that never sleeps never lets the reactor see the socket.
+    async fn next_report(fixture: &mut JobFixture) -> JobReport {
+        time::timeout(Duration::from_secs(2), async {
+            loop {
+                fixture.dispatch_signal_turn();
+                fixture.run_job_phase();
+                if let Some(report) = fixture
+                    .jobs()
+                    .take_report()
+                {
+                    return report;
+                }
+                fixture
+                    .wait_for_progress()
+                    .await
+                    .unwrap();
+            }
+        })
+        .await
+        .expect("no job session report")
     }
 
-    fn drive_job(io: &mut JobIo<'_>, id: JobId) -> Option<JobDrive> {
-        let (jobs, resources) = io.jobs_and_resources();
-        super::drive_job(jobs, resources, id)
+    /// The child writes `bytes`; returns the session's report of that read.
+    async fn output(fixture: &mut JobFixture, job: &mut RegisteredJob, bytes: &[u8]) -> JobReport {
+        job.child
+            .write_all(bytes)
+            .unwrap();
+        next_report(fixture).await
     }
 
-    fn released(step: JobDrive) -> JobId {
-        let JobDrive::Released(released) = step else {
+    /// The child closes its output; returns the session's report of the EOF.
+    async fn end_output(fixture: &mut JobFixture, job: &RegisteredJob) -> JobReport {
+        job.child
+            .shutdown(Shutdown::Write)
+            .unwrap();
+        next_report(fixture).await
+    }
+
+    fn released(step: JobStep) -> JobId {
+        let JobStep::Released(released) = step else {
             panic!("expected release without completion")
         };
         released
     }
 
-    /// C job.c:309–315 exposes buffered input to update, allowing its owner to close the job reentrantly.
+    fn delivered(step: JobStep) -> JobDelivery {
+        let JobStep::Deliver(delivery) = step else {
+            panic!("expected notification before release")
+        };
+        delivery
+    }
+
+    /// Applies the next queued cancellation, which must be the only release report from repeated closes.
+    fn release_cancelled(jobs: &mut JobRegistry, id: JobId) {
+        let report = jobs
+            .take_report()
+            .expect("cancelled report");
+        assert_eq!(report, JobReport::Cancelled(id));
+        assert_eq!(
+            released(
+                jobs.prepare_report(report)
+                    .expect("cancelled job releases once")
+            ),
+            id
+        );
+        assert!(
+            jobs.take_report()
+                .is_none(),
+            "cancellation is one-shot"
+        );
+        assert!(
+            jobs.prepare_report(report)
+                .is_none(),
+            "released jobs ignore stale reports"
+        );
+    }
+
+    /// Whether the parent's end is closed, as the child would see it: a read returns EOF at once.
+    fn parent_closed(job: &mut RegisteredJob) -> bool {
+        job.child
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        job.child
+            .read(&mut [0])
+            .unwrap()
+            == 0
+    }
+
+    /// C job.c:309–315 exposes buffered output to update, and its owner may close the job reentrantly; job.c:269–286
+    /// closes the descriptor at once.
     #[test]
-    fn update_sees_input_before_reentrant_output_and_close() {
+    fn update_sees_output_and_may_close_the_job_reentrantly() {
         run_local(|| async {
+            // Given
             let mut fixture = JobFixture::start().unwrap();
-            let updates = Rc::new(RefCell::new(Vec::new()));
-            let job = registered_job(&mut fixture.io(), JobNotifications::OUTPUT);
-            let mut io = fixture.io();
-            job_check_died(io.jobs_mut(), job.pid, job.status);
-            let delivery = io
-                .jobs_mut()
-                .prepare_event(JobDriverEvent::Output {
-                    source: job.source,
-                    bytes: TransitBytes::hold(b"first\0\xfe".to_vec()),
-                })
+            let mut job = registered_job(fixture.jobs(), JobNotifications::OUTPUT);
+            let report = output(&mut fixture, &mut job, b"first\0\xfe").await;
+
+            // When
+            let jobs = fixture.jobs();
+            let step = jobs
+                .prepare_report(report)
                 .expect("subscribed output delivery");
-            let JobDelivery::Update {
-                job: id,
-                ..
-            } = delivery
-            else {
-                panic!("output delivery")
-            };
-            {
-                updates
-                    .borrow_mut()
-                    .push(
-                        io.jobs_mut()
-                            .take_output(id)
-                            .unwrap(),
-                    );
-                let source = io
-                    .jobs()
-                    .jobs[&id]
-                    .source();
-                dispatch_job_event(
-                    &mut io,
-                    JobDriverEvent::Output {
-                        source,
-                        bytes: TransitBytes::hold(b"nested-\xff".to_vec()),
-                    },
-                );
-                assert_eq!(
-                    io.jobs_mut()
-                        .take_output(id)
-                        .unwrap(),
-                    b"nested-\xff"
-                );
-                io.jobs_mut()
-                    .close(id);
-                io.jobs_mut()
-                    .close(id);
-            }
-            io.jobs_mut()
-                .finish_update(delivery);
-            dispatch_job_event(
-                &mut io,
-                JobDriverEvent::Output {
-                    source: job.source,
-                    bytes: TransitBytes::hold(b"after-close".to_vec()),
-                },
-            );
-            assert_eq!(*updates.borrow(), [b"first\0\xfe".to_vec()]);
-            let jobs = io.jobs_mut();
+            let delivery = delivered(step);
+            let first = jobs.take_output(job.id);
+            let report = output(&mut fixture, &mut job, b"nested-\xff").await;
+            let jobs = fixture.jobs();
             assert!(
-                jobs.take_output(job.id)
-                    .unwrap()
-                    .is_empty()
+                jobs.prepare_report(report)
+                    .is_none(),
+                "update is not reentrant"
             );
-            let released = released(drive_job(&mut io, job.id).expect("cancelled job releases once"));
-            assert_eq!(released, job.id);
-            assert!(drive_job(&mut io, job.id).is_none());
-            fixture
-                .shutdown()
-                .await
-                .unwrap();
+            let nested = jobs.take_output(job.id);
+            jobs.close(job.id);
+            jobs.close(job.id);
+            jobs.finish_update(delivery);
+
+            // Then
+            assert_eq!(first.as_deref(), Some(b"first\0\xfe".as_slice()));
+            assert_eq!(nested.as_deref(), Some(b"nested-\xff".as_slice()));
+            assert!(parent_closed(&mut job), "close releases the descriptor at once");
+            let jobs = fixture.jobs();
+            release_cancelled(jobs, job.id);
+            fixture.run_job_phase();
+            assert!(
+                !fixture
+                    .io()
+                    .complete_wait(
+                        job.pid,
+                        job.status
+                            .raw()
+                    ),
+                "cancelled child was forgotten"
+            );
         })
         .unwrap();
     }
@@ -700,443 +660,794 @@ mod tests {
     #[test]
     fn update_delivery_restores_its_subscription_for_the_next_output() {
         run_local(|| async {
+            // Given
             let mut fixture = JobFixture::start().unwrap();
-            let updates = Rc::new(RefCell::new(Vec::new()));
-            let job = registered_job(&mut fixture.io(), JobNotifications::OUTPUT);
-            let mut io = fixture.io();
-            let delivery = io
-                .jobs_mut()
-                .prepare_event(JobDriverEvent::Output {
-                    source: job.source,
-                    bytes: TransitBytes::hold(b"first".to_vec()),
-                })
-                .expect("buffered output takes its subscription");
-            let JobDelivery::Update {
-                job: id,
-            } = delivery
-            else {
-                panic!("output must prepare an update delivery");
-            };
-            assert_eq!(id, job.id);
+            let mut job = registered_job(fixture.jobs(), JobNotifications::OUTPUT);
+            let mut updates = Vec::new();
 
-            let jobs = io.jobs_mut();
-            let pending = jobs
-                .get_mut(id)
-                .unwrap()
-                .notifications_mut();
+            // When
+            for bytes in [b"first".as_slice(), b"second"] {
+                let report = output(&mut fixture, &mut job, bytes).await;
+                let jobs = fixture.jobs();
+                let step = jobs
+                    .prepare_report(report)
+                    .expect("restored output subscription");
+                let delivery = delivered(step);
+                updates.push(
+                    jobs.take_output(job.id)
+                        .unwrap(),
+                );
+                jobs.finish_update(delivery);
+            }
+
+            // Then
+            assert_eq!(updates, [b"first".to_vec(), b"second".to_vec()]);
+            let jobs = fixture.jobs();
+            jobs.close(job.id);
+            release_cancelled(jobs, job.id);
+        })
+        .unwrap();
+    }
+
+    /// Lines end at LF with a CR before it dropped; an incomplete last line waits for more output.
+    #[test]
+    fn lines_are_taken_whole_and_a_partial_line_waits() {
+        run_local(|| async {
+            // Given
+            let mut fixture = JobFixture::start().unwrap();
+            let mut job = registered_job(fixture.jobs(), JobNotifications::OUTPUT);
+            output(&mut fixture, &mut job, b"one\r\ntwo\n\nthr").await;
+
+            // When
+            let first = fixture
+                .jobs()
+                .take_lines(job.id);
+            output(&mut fixture, &mut job, b"ee\n").await;
+            let second = fixture
+                .jobs()
+                .take_lines(job.id);
+
+            // Then
+            assert_eq!(first, Some(vec![b"one".to_vec(), b"two".to_vec(), Vec::new()]));
+            assert_eq!(second, Some(vec![b"three".to_vec()]));
+            assert_eq!(
+                fixture
+                    .jobs()
+                    .take_output(job.id),
+                Some(Vec::new())
+            );
+        })
+        .unwrap();
+    }
+
+    /// Finishes a subscribed job, observing output and raw status before its single release.
+    async fn finish_and_release(fixture: &mut JobFixture, job: &mut RegisteredJob, expected_output: &[u8]) {
+        let finished = next_report(fixture).await;
+        assert_eq!(finished, JobReport::Finished(job.id));
+        let jobs = fixture.jobs();
+        let step = jobs
+            .prepare_report(finished)
+            .expect("ready completion");
+        let delivery = delivered(step);
+        assert!(matches!(delivery, JobDelivery::Complete { .. }));
+        assert_eq!(
+            jobs.status(job.id),
+            Some(
+                job.status
+                    .raw()
+            )
+        );
+        assert_eq!(
+            jobs.take_output(job.id)
+                .as_deref(),
+            Some(expected_output)
+        );
+        assert_eq!(finish_job_complete(jobs, delivery), Some(job.id));
+        assert!(
+            jobs.prepare_report(finished)
+                .is_none(),
+            "released jobs cannot complete twice"
+        );
+        assert!(parent_closed(job), "release closes the descriptor");
+        fixture.run_job_phase();
+        assert!(
+            fixture
+                .jobs()
+                .take_report()
+                .is_none(),
+            "the completion task reports once"
+        );
+    }
+
+    /// C job.c:339–353,358–385: EOF alone cannot complete a job; its later reap supplies the raw status.
+    #[test]
+    fn completion_waits_for_reaping_when_eof_arrives_first() {
+        run_local(|| async {
+            let mut fixture = JobFixture::start().unwrap();
+            let mut job = registered_job(fixture.jobs(), JobNotifications::COMPLETE);
+            let report = output(&mut fixture, &mut job, b"tail\0\xff").await;
             assert!(
-                pending
-                    .update
+                fixture
+                    .jobs()
+                    .prepare_report(report)
                     .is_none()
             );
-            updates
-                .borrow_mut()
-                .push(
-                    io.jobs_mut()
-                        .take_output(id)
-                        .unwrap(),
-                );
-            io.jobs_mut()
-                .finish_update(delivery);
-            let delivery = io
-                .jobs_mut()
-                .prepare_event(JobDriverEvent::Output {
-                    source: job.source,
-                    bytes: TransitBytes::hold(b"second".to_vec()),
-                })
-                .expect("restored output subscription");
-            updates
-                .borrow_mut()
-                .push(
-                    io.jobs_mut()
-                        .take_output(id)
-                        .unwrap(),
-                );
-            io.jobs_mut()
-                .finish_update(delivery);
-            assert_eq!(*updates.borrow(), [b"first".to_vec(), b"second".to_vec()]);
-            let jobs = io.jobs_mut();
-            let pending = jobs
-                .get_mut(id)
-                .unwrap()
-                .notifications_mut();
+
+            let ended = end_output(&mut fixture, &job).await;
+            assert_eq!(ended, JobReport::Ended(job.id));
+            let jobs = fixture.jobs();
             assert!(
-                pending
-                    .update
-                    .is_some()
+                jobs.prepare_report(ended)
+                    .is_none()
             );
-            job_check_died(io.jobs_mut(), job.pid, job.status);
-            io.jobs_mut()
-                .close(id);
-            let released = released(drive_job(&mut io, id).expect("cancelled owner releases once"));
-            assert_eq!(released, id);
-            fixture
-                .shutdown()
-                .await
-                .unwrap();
+            assert!(
+                jobs.get_mut(job.id)
+                    .unwrap()
+                    .state()
+                    == JobState::Closed
+            );
+            assert_eq!(job_still_running(jobs), 0);
+            assert!(!jobs.has_reports(), "EOF alone does not report completion");
+
+            assert!(
+                fixture
+                    .io()
+                    .complete_wait(
+                        job.pid,
+                        job.status
+                            .raw()
+                    )
+            );
+            let reaped = next_report(&mut fixture).await;
+            assert_eq!(
+                reaped,
+                JobReport::Reaped(
+                    job.id,
+                    job.status
+                        .raw()
+                )
+            );
+            let jobs = fixture.jobs();
+            assert!(
+                jobs.prepare_report(reaped)
+                    .is_none()
+            );
+            assert!(
+                jobs.get_mut(job.id)
+                    .unwrap()
+                    .state()
+                    == JobState::Closed
+            );
+            finish_and_release(&mut fixture, &mut job, b"tail\0\xff").await;
         })
         .unwrap();
     }
 
-    /// C job.c:339–353,358–385 keeps input/status alive through complete; Rust finishes delivery before release.
+    /// A child reaped before EOF is Dead, does not count as running, and still delivers later output before complete.
     #[test]
-    fn complete_delivery_keeps_the_job_alive_until_explicit_finish() {
+    fn completion_waits_for_eof_and_delivers_output_after_reaping() {
         run_local(|| async {
             let mut fixture = JobFixture::start().unwrap();
-            for close_during_complete in [false, true] {
-                let completions = Rc::new(Cell::new(0));
-                let completed = Rc::clone(&completions);
-                let complete = move |id, io: &mut JobIo<'_>| {
-                    assert!(
-                        io.jobs()
-                            .complete_in_flight
-                            .contains(&id)
-                    );
-                    assert!(
-                        io.jobs_mut()
-                            .prepare_complete(id)
-                            .is_none()
-                    );
-                    assert_eq!(
-                        io.jobs()
-                            .status(id),
-                        Some(7 << 8)
-                    );
-                    assert_eq!(
-                        io.jobs_mut()
-                            .take_output(id)
-                            .unwrap(),
-                        b"tail\0\xff"
-                    );
-                    if close_during_complete {
-                        io.jobs_mut()
-                            .close(id);
-                    }
-                    assert!(drive_job(io, id).is_none(), "in-flight completion cannot release its owner");
-                    let resource = io
-                        .jobs()
-                        .jobs[&id]
-                        .resource();
-                    assert_eq!(
-                        io.io()
-                            .resources()
-                            .lifecycle(resource)
-                            .unwrap(),
-                        ResourceLifecycle::Active
-                    );
-                    completed.set(completed.get() + 1);
-                };
-                let mut job = registered_job(&mut fixture.io(), JobNotifications::COMPLETE);
-                let mut io = fixture.io();
-                dispatch_job_event(
-                    &mut io,
-                    JobDriverEvent::Output {
-                        source: job.source,
-                        bytes: TransitBytes::hold(b"tail\0\xff".to_vec()),
-                    },
-                );
-                job_check_died(io.jobs_mut(), job.pid, job.status);
-                dispatch_job_event(
-                    &mut io,
-                    JobDriverEvent::Terminal {
-                        source: job.source,
-                        cause: StreamTerminalCause::Eof,
-                    },
-                );
-                let jobs = io.jobs_mut();
-                let delivery = jobs
-                    .prepare_complete(job.id)
-                    .unwrap();
-                let JobDelivery::Complete {
-                    job: id,
-                } = delivery
-                else {
-                    panic!("ready completion must prepare a complete delivery");
-                };
-                assert_eq!(id, job.id);
-
-                let jobs = io.jobs_mut();
-                let pending = jobs
-                    .get_mut(id)
+            let mut job = registered_job(fixture.jobs(), JobNotifications::OUTPUT);
+            assert!(
+                fixture
+                    .io()
+                    .complete_wait(
+                        job.pid,
+                        job.status
+                            .raw()
+                    )
+            );
+            let reaped = next_report(&mut fixture).await;
+            assert_eq!(
+                reaped,
+                JobReport::Reaped(
+                    job.id,
+                    job.status
+                        .raw()
+                )
+            );
+            let jobs = fixture.jobs();
+            assert!(
+                jobs.prepare_report(reaped)
+                    .is_none()
+            );
+            assert!(
+                jobs.get_mut(job.id)
                     .unwrap()
-                    .notifications_mut();
+                    .state()
+                    == JobState::Dead
+            );
+            assert_eq!(job_still_running(jobs), 0);
+            assert_eq!(
+                job_summaries(jobs)
+                    .next()
+                    .unwrap()
+                    .pid,
+                None
+            );
+            assert!(!jobs.has_reports(), "reaping alone does not report completion");
+
+            let report = output(&mut fixture, &mut job, b"after-reap\0\xff").await;
+            assert_eq!(report, JobReport::Output(job.id));
+            let jobs = fixture.jobs();
+            let step = jobs
+                .prepare_report(report)
+                .expect("output after reaping is delivered");
+            let delivery = delivered(step);
+            assert!(matches!(delivery, JobDelivery::Update { .. }));
+            jobs.finish_update(delivery);
+            let ended = end_output(&mut fixture, &job).await;
+            assert_eq!(ended, JobReport::Ended(job.id));
+            let jobs = fixture.jobs();
+            assert!(
+                jobs.prepare_report(ended)
+                    .is_none()
+            );
+            assert!(
+                jobs.get_mut(job.id)
+                    .unwrap()
+                    .state()
+                    == JobState::Dead
+            );
+            finish_and_release(&mut fixture, &mut job, b"after-reap\0\xff").await;
+        })
+        .unwrap();
+    }
+
+    /// Completion may close its own job: finishing releases it, and the queued cancellation cannot release it again.
+    #[test]
+    fn closing_during_completion_releases_exactly_once() {
+        run_local(|| async {
+            let mut fixture = JobFixture::start().unwrap();
+            let job = registered_job(fixture.jobs(), JobNotifications::COMPLETE);
+            let ended = end_output(&mut fixture, &job).await;
+            assert!(
+                fixture
+                    .jobs()
+                    .prepare_report(ended)
+                    .is_none()
+            );
+            assert!(
+                fixture
+                    .io()
+                    .complete_wait(
+                        job.pid,
+                        job.status
+                            .raw()
+                    )
+            );
+            let reaped = next_report(&mut fixture).await;
+            assert!(
+                fixture
+                    .jobs()
+                    .prepare_report(reaped)
+                    .is_none()
+            );
+            let finished = next_report(&mut fixture).await;
+            assert_eq!(finished, JobReport::Finished(job.id));
+            let jobs = fixture.jobs();
+            let delivery = delivered(
+                jobs.prepare_report(finished)
+                    .expect("completion delivery"),
+            );
+            jobs.close(job.id);
+            assert_eq!(finish_job_complete(jobs, delivery), Some(job.id));
+            let cancelled = jobs
+                .take_report()
+                .expect("close queued its cancellation");
+            assert_eq!(cancelled, JobReport::Cancelled(job.id));
+            assert!(
+                jobs.prepare_report(cancelled)
+                    .is_none(),
+                "completion already released the job"
+            );
+            assert!(
+                jobs.take_report()
+                    .is_none()
+            );
+            assert!(jobs.is_empty());
+        })
+        .unwrap();
+    }
+
+    /// A finished job without a completion subscription is released by its Finished report directly.
+    #[test]
+    fn an_unsubscribed_finished_job_releases_without_delivery() {
+        run_local(|| async {
+            let mut fixture = JobFixture::start().unwrap();
+            let job = registered_job(fixture.jobs(), JobNotifications::default());
+            let ended = end_output(&mut fixture, &job).await;
+            assert!(
+                fixture
+                    .jobs()
+                    .prepare_report(ended)
+                    .is_none()
+            );
+            assert!(
+                fixture
+                    .io()
+                    .complete_wait(
+                        job.pid,
+                        job.status
+                            .raw()
+                    )
+            );
+            let reaped = next_report(&mut fixture).await;
+            assert!(
+                fixture
+                    .jobs()
+                    .prepare_report(reaped)
+                    .is_none()
+            );
+            let finished = next_report(&mut fixture).await;
+            assert_eq!(finished, JobReport::Finished(job.id));
+            let jobs = fixture.jobs();
+            assert_eq!(
+                released(
+                    jobs.prepare_report(finished)
+                        .expect("unsubscribed job releases")
+                ),
+                job.id
+            );
+            assert!(jobs.is_empty());
+        })
+        .unwrap();
+    }
+
+    /// Neither end fact nor the session's Finished report publishes until the job pass applies that report.
+    #[test]
+    fn awaited_completion_takes_unread_output_once_after_both_end_facts() {
+        use std::future::Future;
+
+        run_local(|| async {
+            let mut fixture = JobFixture::start().unwrap();
+            for (reap_first, take_early) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut job = registered_job(fixture.jobs(), JobNotifications::COMPLETE);
+                let mut completion = fixture
+                    .jobs()
+                    .await_completion(job.id)
+                    .unwrap();
+                let mut context = Context::from_waker(Waker::noop());
                 assert!(
-                    pending
-                        .complete
+                    Pin::new(&mut completion)
+                        .poll(&mut context)
+                        .is_pending()
+                );
+
+                let first = output(&mut fixture, &mut job, b"first\0\xfe").await;
+                assert!(
+                    fixture
+                        .jobs()
+                        .prepare_report(first)
                         .is_none()
                 );
-                assert_eq!(completions.get(), 0, "preparation must not invoke completion");
-                complete(id, &mut io);
-                assert_eq!(completions.get(), 1);
+                if take_early {
+                    assert_eq!(
+                        fixture
+                            .jobs()
+                            .take_output(job.id),
+                        Some(b"first\0\xfe".to_vec())
+                    );
+                }
+                let second = output(&mut fixture, &mut job, b"last\xff").await;
                 assert!(
-                    io.jobs_mut()
-                        .finish_complete(id)
+                    fixture
+                        .jobs()
+                        .prepare_report(second)
+                        .is_none()
                 );
+
+                for reap in [reap_first, !reap_first] {
+                    let report = if reap {
+                        assert!(
+                            fixture
+                                .io()
+                                .complete_wait(
+                                    job.pid,
+                                    job.status
+                                        .raw()
+                                )
+                        );
+                        let reaped = next_report(&mut fixture).await;
+                        assert_eq!(
+                            reaped,
+                            JobReport::Reaped(
+                                job.id,
+                                job.status
+                                    .raw()
+                            )
+                        );
+                        reaped
+                    } else {
+                        let ended = end_output(&mut fixture, &job).await;
+                        assert_eq!(ended, JobReport::Ended(job.id));
+                        ended
+                    };
+                    assert!(
+                        fixture
+                            .jobs()
+                            .prepare_report(report)
+                            .is_none()
+                    );
+                    assert!(
+                        Pin::new(&mut completion)
+                            .poll(&mut context)
+                            .is_pending()
+                    );
+                }
+
+                let finished = next_report(&mut fixture).await;
+                assert_eq!(finished, JobReport::Finished(job.id));
                 assert!(
-                    !io.jobs()
-                        .complete_in_flight
-                        .contains(&id)
+                    Pin::new(&mut completion)
+                        .poll(&mut context)
+                        .is_pending()
                 );
+                let jobs = fixture.jobs();
+                assert_eq!(
+                    released(
+                        jobs.prepare_report(finished)
+                            .unwrap()
+                    ),
+                    job.id
+                );
+                let expected = if take_early {
+                    b"last\xff".as_slice()
+                } else {
+                    b"first\0\xfelast\xff"
+                };
+                assert_eq!(
+                    Pin::new(&mut completion).poll(&mut context),
+                    Poll::Ready(JobOutcome::Finished {
+                        output: expected.to_vec(),
+                        status: job
+                            .status
+                            .raw(),
+                    })
+                );
+                assert!(jobs.is_empty());
+                assert_eq!(jobs.take_output(job.id), None);
                 assert!(
-                    io.jobs_mut()
-                        .prepare_complete(id)
+                    jobs.prepare_report(finished)
                         .is_none(),
-                    "completion is one-shot"
+                    "completion releases only once"
                 );
-                assert_eq!(
-                    io.io()
-                        .resources()
-                        .lifecycle(job.resource)
-                        .unwrap(),
-                    ResourceLifecycle::Active
+                assert!(parent_closed(&mut job));
+                fixture.run_job_phase();
+                assert!(
+                    !fixture
+                        .jobs()
+                        .has_reports(),
+                    "the session reports completion only once"
                 );
-                let released = released(drive_job(&mut io, id).expect("finished completion releases once"));
-                assert_eq!(released, id);
-                assert_eq!(
-                    job.peer
-                        .read(&mut [0])
-                        .unwrap(),
-                    0
-                );
-                assert!(drive_job(&mut io, id).is_none());
-                assert_eq!(completions.get(), 1);
             }
-            fixture
-                .shutdown()
-                .await
-                .unwrap();
         })
         .unwrap();
     }
 
-    /// C job.c:339–353,358–385 completes once after both EOF/error and reap, before freeing the job.
+    /// Unknown IDs and duplicate live waiters are rejected; a dropped waiter may be replaced before cancellation.
     #[test]
-    fn completion_precedes_resource_close_in_both_reap_orders() {
-        use tokio::{task, time};
+    fn a_closed_awaited_job_publishes_cancellation_in_the_job_pass() {
+        use std::future::Future;
+
         run_local(|| async {
             let mut fixture = JobFixture::start().unwrap();
-            for terminal_first in [false, true] {
-                for cause in [
-                    StreamTerminalCause::Eof,
-                    StreamTerminalCause::Failed(IoFailure::from_parts(io::ErrorKind::BrokenPipe, Some(32))),
-                ] {
-                    let trace = Rc::new(RefCell::new(Vec::new()));
-                    let completed = Rc::clone(&trace);
-                    let complete = move |id, io: &mut JobIo<'_>| {
-                        let job = &io
-                            .jobs()
-                            .jobs[&id];
-                        let resource = job.resource();
-                        assert_eq!(
-                            io.io()
-                                .resources()
-                                .lifecycle(resource)
-                                .unwrap(),
-                            ResourceLifecycle::Active
-                        );
-                        assert_eq!(
-                            io.jobs()
-                                .status(id),
-                            Some(7 << 8)
-                        );
-                        assert_eq!(
-                            io.jobs_mut()
-                                .take_output(id)
-                                .unwrap(),
-                            b"tail\0\xff"
-                        );
-                        completed
-                            .borrow_mut()
-                            .push("complete");
-                    };
-                    let mut job = registered_job(&mut fixture.io(), JobNotifications::COMPLETE);
-                    let mut context = fixture.io();
-                    let io = context.io();
-                    let lease = io
-                        .resources()
-                        .try_lease_pollable(job.resource)
-                        .unwrap();
-                    let source = job.source;
-                    let producer = ResourceFlowProducer::new(source, io.data_entry());
-                    let (release_task, task_released) = oneshot::channel();
-                    fixture
-                        .try_spawn_io_task(TaskMetadata::new(job.source, IoTaskKind::Pollable), async move {
-                            let _lease = lease;
-                            task_released
-                                .await
-                                .unwrap();
-                            IoTaskExit::new(source, producer.write_fence(TerminalCause::Drained))
-                        })
-                        .unwrap_or_else(|_| panic!("tracked job task admission"));
-                    let mut io = fixture.io();
-                    dispatch_job_event(
-                        &mut io,
-                        JobDriverEvent::Output {
-                            source: job.source,
-                            bytes: TransitBytes::hold(b"tail\0\xff".to_vec()),
-                        },
-                    );
-                    if terminal_first {
-                        dispatch_job_event(
-                            &mut io,
-                            JobDriverEvent::Terminal {
-                                source: job.source,
-                                cause,
-                            },
-                        );
-                    } else {
-                        job_check_died(io.jobs_mut(), job.pid, job.status);
-                    }
-                    assert!(drive_job(&mut io, job.id).is_none());
-                    assert!(
-                        trace
-                            .borrow()
-                            .is_empty()
-                    );
-                    if terminal_first {
-                        job_check_died(io.jobs_mut(), job.pid, job.status);
-                    } else {
-                        dispatch_job_event(
-                            &mut io,
-                            JobDriverEvent::Terminal {
-                                source: job.source,
-                                cause,
-                            },
-                        );
-                    }
-
-                    assert!(drive_job(&mut io, job.id).is_none(), "completion must wait for task join");
-                    assert!(
-                        trace
-                            .borrow()
-                            .is_empty()
-                    );
-                    release_task
-                        .send(())
-                        .unwrap();
-                    time::timeout(Duration::from_secs(3), async {
-                        while {
-                            let mut io = fixture.io();
-                            io.io()
-                                .resources()
-                                .has_task(job.source)
-                        } {
-                            // Waiting alone can observe the child's pending signal without polling its job task.
-                            task::yield_now().await;
-                            fixture.dispatch_signal_turn();
-                            fixture
-                                .dispatch_io_turn()
-                                .unwrap();
-                        }
-                    })
-                    .await
-                    .expect("job task join");
-                    let mut io = fixture.io();
-                    let JobDrive::Complete(delivery) = drive_job(&mut io, job.id).expect("ready completion")
-                    else {
-                        panic!("completion must precede release");
-                    };
-                    complete(job.id, &mut io);
-                    let (jobs, resources) = io.jobs_and_resources();
-                    let released = finish_job_complete(jobs, resources, delivery).expect("ready job release");
-                    assert!(
-                        io.io()
-                            .resources()
-                            .descriptor(job.resource)
-                            .is_err()
-                    );
-                    assert_eq!(
-                        job.peer
-                            .read(&mut [0])
-                            .unwrap(),
-                        0,
-                        "quiesce must close the actual socket"
-                    );
-                    trace
-                        .borrow_mut()
-                        .push("quiesced");
-                    assert_eq!(released, job.id);
-                    assert!(
-                        !io.jobs()
-                            .ids()
-                            .contains(&job.id)
-                    );
-                    trace
-                        .borrow_mut()
-                        .push("release");
-                    job_check_died(io.jobs_mut(), job.pid, job.status);
-                    dispatch_job_event(
-                        &mut io,
-                        JobDriverEvent::Terminal {
-                            source: job.source,
-                            cause,
-                        },
-                    );
-                    assert!(drive_job(&mut io, job.id).is_none());
-                    assert_eq!(*trace.borrow(), ["complete", "quiesced", "release"]);
-                }
-            }
-            fixture
-                .shutdown()
-                .await
+            assert!(
+                fixture
+                    .jobs()
+                    .await_completion(JobId::new(1).unwrap())
+                    .is_none()
+            );
+            let job = registered_job(fixture.jobs(), JobNotifications::COMPLETE);
+            let mut completion = fixture
+                .jobs()
+                .await_completion(job.id)
                 .unwrap();
+            let mut context = Context::from_waker(Waker::noop());
+            assert!(
+                Pin::new(&mut completion)
+                    .poll(&mut context)
+                    .is_pending()
+            );
+            assert!(
+                fixture
+                    .jobs()
+                    .await_completion(job.id)
+                    .is_none()
+            );
+            drop(completion);
+            let mut replacement = fixture
+                .jobs()
+                .await_completion(job.id)
+                .unwrap();
+            assert!(
+                Pin::new(&mut replacement)
+                    .poll(&mut context)
+                    .is_pending()
+            );
+
+            let jobs = fixture.jobs();
+            jobs.close(job.id);
+            jobs.close(job.id);
+            assert!(
+                Pin::new(&mut replacement)
+                    .poll(&mut context)
+                    .is_pending()
+            );
+            release_cancelled(jobs, job.id);
+            assert_eq!(Pin::new(&mut replacement).poll(&mut context), Poll::Ready(JobOutcome::Cancelled));
+            assert!(jobs.is_empty());
+            assert!(
+                jobs.await_completion(job.id)
+                    .is_none()
+            );
         })
         .unwrap();
     }
 
-    /// C job.c:269–286 frees without complete; Rust shutdown cancellation also suppresses job.c:339/358 completion.
+    /// Awaiting replaces the complete subscription even if its future is later dropped.
     #[test]
-    fn cancellation_and_shutdown_suppress_ready_completion_and_stale_events() {
+    fn dropping_a_completion_releases_the_finished_job_without_delivery() {
+        run_local(|| async {
+            let mut fixture = JobFixture::start().unwrap();
+            let mut job = registered_job(fixture.jobs(), JobNotifications::COMPLETE);
+            let completion = fixture
+                .jobs()
+                .await_completion(job.id)
+                .unwrap();
+            drop(completion);
+            let report = output(&mut fixture, &mut job, b"abandoned").await;
+            assert!(
+                fixture
+                    .jobs()
+                    .prepare_report(report)
+                    .is_none()
+            );
+            let ended = end_output(&mut fixture, &job).await;
+            assert_eq!(ended, JobReport::Ended(job.id));
+            assert!(
+                fixture
+                    .jobs()
+                    .prepare_report(ended)
+                    .is_none()
+            );
+            assert!(
+                fixture
+                    .io()
+                    .complete_wait(
+                        job.pid,
+                        job.status
+                            .raw()
+                    )
+            );
+            let reaped = next_report(&mut fixture).await;
+            assert_eq!(
+                reaped,
+                JobReport::Reaped(
+                    job.id,
+                    job.status
+                        .raw()
+                )
+            );
+            assert!(
+                fixture
+                    .jobs()
+                    .prepare_report(reaped)
+                    .is_none()
+            );
+            let finished = next_report(&mut fixture).await;
+            assert_eq!(finished, JobReport::Finished(job.id));
+            let jobs = fixture.jobs();
+            assert_eq!(
+                released(
+                    jobs.prepare_report(finished)
+                        .unwrap()
+                ),
+                job.id
+            );
+            assert!(jobs.is_empty());
+            assert!(
+                jobs.prepare_report(finished)
+                    .is_none()
+            );
+            assert!(parent_closed(&mut job));
+        })
+        .unwrap();
+    }
+
+    /// C job.c:269–286 frees without complete: a closed or killed job never completes, even when ready, and its later
+    /// reports are ignored.
+    #[test]
+    fn cancellation_and_shutdown_suppress_ready_completion() {
         run_local(|| async {
             let mut fixture = JobFixture::start().unwrap();
             for shutdown in [false, true] {
-                let completions = Rc::new(Cell::new(0));
-                let job = registered_job(&mut fixture.io(), JobNotifications::COMPLETE);
-                let mut io = fixture.io();
-                job_check_died(io.jobs_mut(), job.pid, job.status);
-                dispatch_job_event(
-                    &mut io,
-                    JobDriverEvent::Terminal {
-                        source: job.source,
-                        cause: StreamTerminalCause::Failed(IoFailure::from_parts(
-                            io::ErrorKind::BrokenPipe,
-                            Some(32),
-                        )),
-                    },
+                // Given
+                let job = registered_job(fixture.jobs(), JobNotifications::COMPLETE);
+                assert!(
+                    fixture
+                        .io()
+                        .complete_wait(
+                            job.pid,
+                            job.status
+                                .raw()
+                        )
                 );
+                let reaped = next_report(&mut fixture).await;
+                assert!(
+                    fixture
+                        .jobs()
+                        .prepare_report(reaped)
+                        .is_none()
+                );
+                let ended = end_output(&mut fixture, &job).await;
+
+                // When
+                let jobs = fixture.jobs();
                 if shutdown {
-                    job_kill_all(io.jobs_mut());
-                    job_kill_all(io.jobs_mut());
-                    assert!(
-                        io.jobs()
-                            .closing
-                    );
+                    job_kill_all(jobs);
+                    job_kill_all(jobs);
                 } else {
-                    io.jobs_mut()
-                        .close(job.id);
-                    io.jobs_mut()
-                        .close(job.id);
+                    jobs.close(job.id);
+                    jobs.close(job.id);
                 }
-                let step = drive_job(&mut io, job.id).expect("cancelled owner releases once");
-                if matches!(step, JobDrive::Complete(_)) {
-                    completions.set(completions.get() + 1);
-                }
-                let released = released(step);
-                assert_eq!(released, job.id);
-                dispatch_job_event(
-                    &mut io,
-                    JobDriverEvent::Terminal {
-                        source: job.source,
-                        cause: StreamTerminalCause::Cancelled,
-                    },
+
+                // Then
+                assert!(
+                    jobs.prepare_report(ended)
+                        .is_none()
                 );
-                assert!(drive_job(&mut io, job.id).is_none());
-                assert_eq!(completions.get(), 0);
+                let finished = jobs
+                    .take_report()
+                    .expect("ready completion was queued");
+                assert_eq!(finished, JobReport::Finished(job.id));
+                assert!(
+                    jobs.prepare_report(finished)
+                        .is_none(),
+                    "cancelled jobs never complete"
+                );
+                release_cancelled(jobs, job.id);
+                assert_eq!(jobs.closing(), shutdown);
             }
-            fixture
-                .shutdown()
-                .await
+        })
+        .unwrap();
+    }
+
+    /// A failed assertion must not leave a stopped child behind.
+    struct StoppedChild(Child);
+
+    impl Drop for StoppedChild {
+        fn drop(&mut self) {
+            let _ = self
+                .0
+                .kill();
+            let _ = self
+                .0
+                .wait();
+        }
+    }
+
+    /// Waits for one state change of this test's child without blocking the local runtime.
+    async fn child_change(pid: Pid, options: WaitOptions) -> process::WaitStatus {
+        time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some((_, status)) = process::waitpid(Some(pid), options | WaitOptions::NOHANG).unwrap() {
+                    return status;
+                }
+                time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("child did not change state")
+    }
+
+    /// The stop branch of C job.c:358–372 ignores unknown children and terminal stops, but resumes other job groups.
+    #[test]
+    fn child_stopped_ignores_unknown_children_and_terminal_stops() {
+        use std::os::unix::process::CommandExt;
+
+        use rustix::process::Signal;
+
+        run_local(|| async {
+            let mut fixture = JobFixture::start().unwrap();
+            let command = "kill -STOP $$; IFS= read -r line; exit 23";
+            let mut process = Command::new("/bin/sh");
+            process
+                .args(["-c", command])
+                .process_group(0);
+            process
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let child = process
+                .spawn()
                 .unwrap();
+            let mut child = StoppedChild(child);
+            let pid = child
+                .0
+                .id();
+            let os_pid = Pid::from_raw(pid.cast_signed()).unwrap();
+            let stopped = child_change(os_pid, WaitOptions::UNTRACED).await;
+            let stopped = WaitStatus::from_raw(stopped.as_raw());
+            assert_eq!(stopped.stop_signal(), Some(Signal::STOP.as_raw()));
+
+            fixture
+                .jobs()
+                .child_stopped(pid, stopped);
+            let continued = WaitOptions::CONTINUED | WaitOptions::NOHANG;
+            assert!(
+                process::waitpid(Some(os_pid), continued)
+                    .unwrap()
+                    .is_none(),
+                "unknown child resumed"
+            );
+            let (id, _stream) =
+                register_child(fixture.jobs(), pid, command.as_bytes(), JobNotifications::COMPLETE);
+            for signal in [Signal::TTIN, Signal::TTOU] {
+                let terminal_stop = WaitStatus::from_raw((signal.as_raw() << 8) | 0x7f);
+                fixture
+                    .jobs()
+                    .child_stopped(pid, terminal_stop);
+                assert!(
+                    process::waitpid(Some(os_pid), continued)
+                        .unwrap()
+                        .is_none(),
+                    "terminal stop resumed the child: {signal:?}"
+                );
+            }
+
+            fixture
+                .jobs()
+                .child_stopped(pid, stopped);
+            let resumed = child_change(os_pid, WaitOptions::CONTINUED).await;
+            assert!(resumed.continued());
+            assert!(
+                !fixture
+                    .jobs()
+                    .has_reports(),
+                "stops do not report exit or completion"
+            );
+            let stdin = child
+                .0
+                .stdin
+                .as_mut()
+                .unwrap();
+            stdin
+                .write_all(b"resume\n")
+                .unwrap();
+            let status = time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Some(status) = child
+                        .0
+                        .try_wait()
+                        .unwrap()
+                    {
+                        return WaitStatus::from_raw(status.into_raw());
+                    }
+                    time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("resumed child did not exit");
+            assert_eq!(status.exit_code(), Some(23));
+            assert!(
+                fixture
+                    .io()
+                    .complete_wait(pid, status.raw())
+            );
+            let reaped = next_report(&mut fixture).await;
+            assert_eq!(reaped, JobReport::Reaped(id, status.raw()));
+            assert!(
+                fixture
+                    .jobs()
+                    .prepare_report(reaped)
+                    .is_none()
+            );
+            fixture
+                .jobs()
+                .close(id);
+            release_cancelled(fixture.jobs(), id);
         })
         .unwrap();
     }

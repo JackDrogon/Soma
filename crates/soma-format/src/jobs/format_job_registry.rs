@@ -37,6 +37,23 @@ pub(crate) enum RetireAction {
 }
 
 impl FormatJobRegistry {
+    /// Finds a process's retained cache owner, including owners awaiting restart or retirement.
+    pub fn key_for_job(&self, job: JobId) -> Option<FormatJobKey> {
+        self.format_jobs
+            .iter()
+            .find_map(|(key, owner)| {
+                let process = match *owner.state() {
+                    FormatJobState::Running(process)
+                    | FormatJobState::ClosingForRestart(process)
+                    | FormatJobState::Retiring(Some(process)) => process,
+                    FormatJobState::Idle | FormatJobState::Queued(_) | FormatJobState::Retiring(None) => {
+                        return None;
+                    }
+                };
+                (process == job).then_some(key)
+            })
+    }
+
     /// Copies launch inputs only for the exact queued ticket, before cwd or process preparation.
     pub fn prepare_start(
         &self,
@@ -303,6 +320,31 @@ mod tests {
                 job,
             )
             .unwrap_or_else(|_| panic!("format job fixture insertion failed"))
+    }
+
+    #[test]
+    fn process_lookup_includes_closing_and_retiring_owners_but_not_inactive_entries() {
+        let process = JobId::new(1).unwrap();
+        let unknown = JobId::new(2).unwrap();
+        let request = StartRequestId::new(7).unwrap();
+        for state in [
+            FormatJobState::Running(process),
+            FormatJobState::ClosingForRestart(process),
+            FormatJobState::Retiring(Some(process)),
+        ] {
+            let mut registry = FormatJobRegistry::default();
+            let key = insert_job(&mut registry, state);
+            registry.detach_format_job_index(key);
+            assert_eq!(registry.key_for_job(process), Some(key));
+            assert_eq!(registry.key_for_job(unknown), None);
+            drop(registry.remove_format_job(key));
+            assert_eq!(registry.key_for_job(process), None);
+        }
+        for state in [FormatJobState::Idle, FormatJobState::Queued(request), FormatJobState::Retiring(None)] {
+            let mut registry = FormatJobRegistry::default();
+            insert_job(&mut registry, state);
+            assert_eq!(registry.key_for_job(process), None);
+        }
     }
 
     /// C format.c:328,358 returns redraw work independently of output replacement and same-second throttling.

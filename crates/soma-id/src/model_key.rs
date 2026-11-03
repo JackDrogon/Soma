@@ -23,10 +23,9 @@ model_key!(LayoutNodeKey);
 model_key!(ClientKey);
 model_key!(MonitorKey);
 model_key!(HookMonitorKey);
-model_key!(RunShellKey);
-model_key!(IfShellKey);
 model_key!(ClientFileKey);
 model_key!(FormatJobKey);
+model_key!(CommandTaskId);
 
 /// One client keep-alive pin issued by the client registry and released explicitly by its owner.
 #[must_use]
@@ -61,69 +60,13 @@ impl EventSinkKey {
     }
 }
 
-// Stores need copyable lookup identities; queue work owns the non-cloneable release keys.
-model_key!(SourceFileId);
-model_key!(CopyJobId);
-model_key!(TreeContinuationId);
-
-/// Once-only authority to consume or cancel a source-file continuation owner.
-#[must_use]
-#[derive(Debug)]
-pub struct SourceFileKey(SourceFileId);
-
-impl SourceFileKey {
-    /// Wraps the registered owner identity for once-only source-file completion.
-    pub fn new(id: SourceFileId) -> Self {
-        Self(id)
-    }
-
-    /// Consumes completion authority and returns its registered owner identity.
-    pub fn into_inner(self) -> SourceFileId {
-        self.0
-    }
-}
-
-/// Once-only authority to start or cancel a retained copy job.
-#[must_use]
-#[derive(Debug)]
-pub struct CopyJobKey(CopyJobId);
-
-impl CopyJobKey {
-    /// Wraps the registered owner identity for once-only copy-job execution.
-    pub fn new(id: CopyJobId) -> Self {
-        Self(id)
-    }
-
-    /// Consumes execution authority and returns its registered owner identity.
-    pub fn into_inner(self) -> CopyJobId {
-        self.0
-    }
-}
-
-/// Once-only authority to consume or cancel an exact tree-mode share.
-#[must_use]
-#[derive(Debug)]
-pub struct TreeContinuationKey(TreeContinuationId);
-
-impl TreeContinuationKey {
-    /// Wraps the registered owner identity for once-only tree continuation.
-    pub fn new(id: TreeContinuationId) -> Self {
-        Self(id)
-    }
-
-    /// Consumes continuation authority and returns its registered owner identity.
-    pub fn into_inner(self) -> TreeContinuationId {
-        self.0
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::mem::size_of;
 
     use super::{
-        ClientFileKey, ClientKey, FormatJobKey, IfShellKey, MonitorKey, PaneKey, RunShellKey, SessionKey,
-        WinLinkKey, WindowKey,
+        ClientFileKey, ClientKey, CommandTaskId, FormatJobKey, MonitorKey, PaneKey, SessionKey, WinLinkKey,
+        WindowKey,
     };
 
     #[test]
@@ -135,9 +78,8 @@ mod tests {
         assert_eq!(size_of::<Option<WinLinkKey>>(), size_of::<u64>());
         assert_eq!(size_of::<Option<ClientKey>>(), size_of::<u64>());
         assert_eq!(size_of::<Option<MonitorKey>>(), size_of::<u64>());
-        assert_eq!(size_of::<Option<RunShellKey>>(), size_of::<u64>());
-        assert_eq!(size_of::<Option<IfShellKey>>(), size_of::<u64>());
         assert_eq!(size_of::<Option<ClientFileKey>>(), size_of::<u64>());
         assert_eq!(size_of::<Option<FormatJobKey>>(), size_of::<u64>());
+        assert_eq!(size_of::<Option<CommandTaskId>>(), size_of::<u64>());
     }
 }

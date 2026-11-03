@@ -359,7 +359,7 @@ fn prepare_new_session_terminal(
     let arguments = command.args();
     let command_pack = ctx.command_borrow();
     let client_key = ctx.client_key();
-    let (is_control, previous_session, client_fd, tty_resource) = match client_view {
+    let (is_control, previous_session, client_fd, tty_stream) = match client_view {
         Some(view) => view.read(|client| {
             (
                 client
@@ -370,7 +370,7 @@ fn prepare_new_session_terminal(
                 client
                     .tty()
                     .native()
-                    .resource(),
+                    .port(),
             )
         }),
         None => (false, None, None, None),
@@ -406,14 +406,11 @@ fn prepare_new_session_terminal(
 
     // Capture the original settings before open prepares the terminal with tcsetattr.
     let session_termios = if save_termios {
-        let resources = ctx
-            .io()
-            .io()
-            .resources();
-        let fd = resources
-            .descriptor(tty_resource.expect("live client fd has a TTY resource"))
-            .expect("client TTY resource has a descriptor");
-        Some(match tcgetattr(fd) {
+        let settings = tty_stream
+            .expect("live client fd has a terminal stream")
+            .with_fd(|fd| tcgetattr(fd))
+            .expect("client terminal stream has a descriptor");
+        Some(match settings {
             Ok(settings) => settings,
             Err(error) => fatal!(error, "tcgetattr failed"),
         })
@@ -774,7 +771,6 @@ pub(crate) mod tests {
                 _ => mock::command(id, command, context),
             },
             mock::continuation,
-            mock::file_event,
             mock::prompt_input,
         );
 

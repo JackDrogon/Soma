@@ -23,7 +23,7 @@ pub(crate) struct PaneSession {
 }
 
 impl PaneSession {
-    /// Starts the pump and sessions of every pane stream that passed its open gate.
+    /// Starts the I/O loop and sessions of every pane stream that passed its open gate.
     pub(crate) fn start_all(root: &Arc<CoreState>) {
         let mux = root.mux_borrow();
         let panes = mux.with_registry(|registry| {
@@ -42,37 +42,35 @@ impl PaneSession {
             };
             Panes::new(mux).start_streams(key, |start| {
                 if let Some((pty, gate, scope)) = start.pty {
-                    spawner.spawn(
+                    spawner.spawn_io_loop(
                         scope,
-                        "pane-pty-pump",
+                        "pane-pty-io",
                         ENDPOINT,
-                        true,
                         pty.clone()
-                            .pump(),
+                            .io_loop(),
                     );
                     let pty_session = session
                         .clone()
                         .run_pty(pty, Rc::clone(gates), gate);
-                    spawner.spawn(scope, "pane-pty-session", ENDPOINT, false, pty_session);
+                    spawner.spawn(scope, "pane-pty-session", ENDPOINT, pty_session);
                 }
                 if let Some((pipe, reads, scope)) = start.pipe {
-                    spawner.spawn(
+                    spawner.spawn_io_loop(
                         scope,
-                        "pane-pipe-pump",
+                        "pane-pipe-io",
                         ENDPOINT,
-                        true,
                         pipe.clone()
-                            .pump(),
+                            .io_loop(),
                     );
                     let watcher = session
                         .clone()
                         .run_pipe_watcher(pipe.clone());
-                    spawner.spawn(scope, "pane-pipe-watcher", ENDPOINT, false, watcher);
+                    spawner.spawn(scope, "pane-pipe-watcher", ENDPOINT, watcher);
                     if reads {
                         let reader = session
                             .clone()
                             .run_pipe_reader(pipe);
-                        spawner.spawn(scope, "pane-pipe-reader", ENDPOINT, false, reader);
+                        spawner.spawn(scope, "pane-pipe-reader", ENDPOINT, reader);
                     }
                 }
             });

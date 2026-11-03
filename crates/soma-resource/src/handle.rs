@@ -1,6 +1,7 @@
 use std::any::Any;
 use std::fmt;
 use std::future::Future;
+use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
@@ -39,6 +40,13 @@ impl<K> PartialEq for Ref<K> {
 
 impl<K> Eq for Ref<K> {}
 
+impl<K> Hash for Ref<K> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key
+            .hash(state);
+    }
+}
+
 impl<K> Ref<K> {
     /// The table identity behind this reference: diagnostics (USDT probes, census) report its slot and generation.
     #[must_use]
@@ -59,7 +67,7 @@ impl<K> fmt::Debug for Ref<K> {
 ///
 /// The role root owns `Rc<Io>`. A weak reference lets Drop reach that table without keeping
 /// it alive. A handle must not be dropped inside a [`Port::with_unread`] callback: that callback
-/// already borrows the table. Waking the pump schedules it; Drop never polls it or waits for IO.
+/// already borrows the table. Waking the I/O loop schedules it; Drop never polls it or waits for IO.
 pub struct Handle<K> {
     r: Ref<K>,
     io: Weak<Io>,
@@ -83,7 +91,7 @@ impl<K> Handle<K> {
         self.r
     }
 
-    /// Returns the stream's operations while its role root or pump still keeps the table alive.
+    /// Returns the stream's operations while its role root or I/O loop still keeps the table alive.
     ///
     /// The port shares table ownership with the caller; the handle itself remains weak.
     #[must_use]
@@ -97,8 +105,8 @@ impl<K> Handle<K> {
 impl<K: ByteStream> Handle<K> {
     /// Consumes the owner and waits for the requested close, reporting output left unsent.
     ///
-    /// `Discard` removes the entry on the first poll, without waiting for the pump. Cancelling
-    /// a graceful close leaves it running and delegates final removal to the pump. The future
+    /// `Discard` removes the entry on the first poll, without waiting for the I/O loop. Cancelling
+    /// a graceful close leaves it running and delegates final removal to the I/O loop. The future
     /// owns an upgraded table reference and does not borrow the handle or the caller.
     /// Re-enable writes with [`Port::set_writable`] before graceful close: a disabled output queue
     /// cannot drain, so `Drain` and `ShutdownWrite` would keep waiting for queued bytes.
@@ -195,7 +203,7 @@ pub struct CloseOutcome {
     pub unsent: usize,
 }
 
-/// Owns the table only while closing; cancellation transfers cleanup to the pump.
+/// Owns the table only while closing; cancellation transfers cleanup to the I/O loop.
 struct Close {
     io: Option<Rc<Io>>,
     key: ResourceKey,
@@ -238,7 +246,7 @@ impl Future for Close {
             .is_none()
         {
             entry.close = Some(self.mode);
-            entry.wake_pump();
+            entry.wake_io_loop();
         }
         Poll::Pending
     }
@@ -268,6 +276,6 @@ impl Drop for Close {
         entry.close = Some(self.mode);
         entry.owner_dropped = true;
         entry.close_waker = None;
-        entry.wake_pump();
+        entry.wake_io_loop();
     }
 }

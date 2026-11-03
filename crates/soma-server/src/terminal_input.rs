@@ -11,7 +11,8 @@ use soma_id::model_key::ClientKey;
 use soma_key::key::Key;
 use soma_mux::options::option_view::OptionView;
 use soma_mux::session::sessions::Sessions;
-use soma_runtime::flow::write_protocol::ResourceEpoch;
+use soma_resource::handle::Ref;
+use soma_resource::kind::Fd;
 use soma_tty::client_tty::tty::TtyFlags;
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
 use soma_tty::keys::tty_keys::{DecodedTerminalStep, ReplyAction, TerminalSequenceCommit, TtyKeys};
@@ -44,11 +45,11 @@ impl TerminalStep {
     }
 }
 
-/// One-shot drain authority for the original client and terminal epoch, never a retained borrow.
+/// One-shot drain authority for the original client and terminal stream, never a retained borrow.
 #[must_use]
 pub struct TerminalDrain {
     client: ClientKey,
-    source: Option<ResourceEpoch>,
+    source: Option<Ref<Fd>>,
     size: usize,
 }
 
@@ -169,7 +170,7 @@ impl<'a> TerminalInput<'a> {
         let tty = client.tty_mut();
         if tty
             .native()
-            .source()
+            .stream()
             != token.source
         {
             return;
@@ -195,7 +196,7 @@ impl<'a> TerminalInput<'a> {
     }
 
     /// Samples escape-time only for a partial sequence, then completes the decoder under short terminal borrows.
-    fn decode(&self) -> Option<(DecodedTerminalStep, Option<ResourceEpoch>)> {
+    fn decode(&self) -> Option<(DecodedTerminalStep, Option<Ref<Fd>>)> {
         self.clients()
             .assert_registry_unborrowed();
         let (mut prepared, name, source) = {
@@ -213,7 +214,7 @@ impl<'a> TerminalInput<'a> {
             let tty = client.tty_mut();
             let source = tty
                 .native()
-                .source();
+                .stream();
             let prepared = self
                 .keys()
                 .prepare_key(tty, &name, has_session)?;
@@ -471,12 +472,11 @@ mod tests {
     #[test]
     fn key_expiry_wraps_clipboard_reply_and_input_drain() {
         use std::fs::File;
-        use std::rc::Rc;
 
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
-        use soma_runtime::flow::transport_progress::TransportProgress;
-        use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+        use soma_resource::kind::Fd;
+        use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
         use soma_tty::client_tty::tty::TtyFlags;
 
         use crate::event_dispatch::{self, SinkExecutor};
@@ -520,18 +520,16 @@ mod tests {
         let key = server
             .clients()
             .with_clients(|clients| clients.client_keys()[0]);
-        // Key and clipboard timers belong to the terminal's registered resource epoch.
-        let mut resources = IoResources::default();
-        let resource = resources
-            .try_register(UnregisteredResource::fd(
+        // Key and clipboard timers belong to the terminal's stream.
+        let stream = server
+            .mux()
+            .streams()
+            .io()
+            .open::<Fd>(Box::new(BlockingFdStream::new(
                 File::open("/dev/null")
                     .unwrap()
                     .into(),
-            ))
-            .unwrap();
-        let source = resources
-            .source(resource)
-            .unwrap();
+            )));
         server
             .clients()
             .with_clients_mut(|clients| {
@@ -540,7 +538,7 @@ mod tests {
                     .unwrap()
                     .tty_mut();
                 tty.native_mut()
-                    .register(source, Rc::new(TransportProgress::default()));
+                    .register(stream);
                 tty.insert_flags(TtyFlags::OSC52_QUERY | TtyFlags::KEY_TIMER);
                 tty.feed_input(WIRE);
             });

@@ -1,13 +1,13 @@
 use std::cell::RefCell;
-use std::fs::File;
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::num::NonZeroU64;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::pin::pin;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::task::{Context, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -39,9 +39,6 @@ use soma_grid::history_clock::HistoryClock;
 use soma_grid::hyperlinks::HyperlinkStore;
 use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
 use soma_id::root_id::RootId;
-use soma_job::job_io::JobIo;
-use soma_job::job_registry::JobRegistry;
-use soma_job::job_transport::{JobEventReceiver, JobEventSender, job_event_channel};
 use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_mux::deferred_free::{DeferredFree, DeferredFreeQueue};
 use soma_mux::emulator_settings::default_emulator_settings;
@@ -57,43 +54,33 @@ use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
 use soma_queue::queue_store::QueueStore;
 use soma_resource::io::Io;
-use soma_runtime::flow::core_flow_state::IoTaskExit;
-use soma_runtime::flow::data_entry_receiver::{DataEntryReceiver, data_entry};
-use soma_runtime::flow::data_entry_sender::DataEntrySender;
-use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
-use soma_runtime::flow::transport_progress::TransportProgress;
-use soma_runtime::io_context::IoContext;
-use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
-use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
+use soma_resource::kind::Fd;
+use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
 use soma_runtime::witness::descriptor::Descriptor;
 use soma_test_harness::local_runtime;
 use soma_text::width::width_table::WidthTable;
 use soma_timer::deadlines::DispatchOrders;
 use soma_timer::turn_time::TurnTime;
 use soma_tmux_ipc::frame::FrameHeader;
-use soma_tmux_transport::peer_link::PeerRead;
 use soma_tmux_transport::peer_message::PeerMessage;
 use soma_tmux_transport::peer_sender::PeerSender;
-use soma_tmux_transport::peers::{PeerId, PeerWrite, Peers};
+use soma_tmux_transport::peer_session::PeerEvent;
+use soma_tmux_transport::peers::{PeerId, Peers};
 use soma_tty::client_terminal::ClientTerminal;
 use soma_tty::client_tty::tty::Tty;
-use soma_tty::client_tty::tty_driver::{TtyDriver, TtyTransport};
-use soma_tty::driver::tty_transport::{tty_event_channel, tty_output_channel};
 use soma_tty::term::{TermCaps, TermDiscoveryInput, tty_term_create};
 use soma_tty::tty_state::TtyState;
 use soma_turn::deferred_frees::DeferredFrees;
 use soma_turn::pending_work::PendingWork;
+use soma_turn::scheduler::{Phase, Scheduler};
 use soma_turn::turn_clock::TurnClock;
 use tokio::runtime::Handle;
-use tokio::sync::watch;
-use tokio::task::JoinSet;
-use tokio::{task, time};
+use tokio::time;
 
 use super::client::Client;
 use super::client_borrow::{ClientBorrow, ClientBorrowInit};
 use super::client_state::ClientState;
 use super::file::client_file_owners::ClientFileOwners;
-use super::file::file_transport::{FileEventReceiver, FileEventSender, file_event_channel};
 use crate::client_flags::ClientFlags;
 
 /// The client layer's own fixture: production model stores plus every store the client bundle lends (client records,
@@ -106,45 +93,12 @@ pub(crate) struct ClientFixture {
     io: ClientIoFixture,
 }
 
-/// The fixture's outbound half, held next to the stores as the role driver is held next to the root: the peer table,
-/// the process I/O backing and the file-event route. [`ClientFixture::split`] lends it beside the client bundle.
+/// The fixture's outbound half, held next to the stores as the role driver is held next to the root: the peer table
+/// and the scheduler that runs its sockets. [`ClientFixture::split`] lends it beside the client bundle.
 pub(crate) struct ClientIoFixture {
-    // Release peer socket holds before the resource table drops, as in the role driver.
     peers: Peers,
-    io_state: ProcessIoState,
-    file_events: FileEventSender,
-    _file_receiver: FileEventReceiver,
-}
-
-/// The process/runtime I/O and file-event views used by the client's wire tests, without server facilities.
-pub(crate) struct FixtureIo<'a> {
-    process_io: JobIo<'a>,
-    file_events: &'a FileEventSender,
-}
-
-impl<'a> FixtureIo<'a> {
-    fn new(state: &'a mut ProcessIoState, file_events: &'a FileEventSender) -> Self {
-        Self {
-            process_io: state.io(),
-            file_events,
-        }
-    }
-
-    /// Borrows process facilities for a narrower operation.
-    pub(crate) fn process_io(&mut self) -> &mut JobIo<'a> {
-        &mut self.process_io
-    }
-
-    /// Borrows runtime facilities for an operation with no process requirements.
-    pub(crate) fn io(&mut self) -> &mut IoContext<'a> {
-        self.process_io
-            .io()
-    }
-
-    /// Borrows the file-event route independently of the mutable runtime block.
-    pub(crate) fn file_events(&self) -> &'a FileEventSender {
-        self.file_events
-    }
+    /// Runs the peers' socket I/O loops and sessions, as the role driver's peer phase does.
+    scheduler: Scheduler,
 }
 
 /// Store borrowing is independent of mutable transport state, so connecting never borrows the whole fixture.
@@ -158,7 +112,8 @@ struct ClientStores {
     screen_resources: ScreenResources,
     deferred_frees: DeferredFrees<DeferredFree>,
     pending_work: PendingWork,
-    resources: RefCell<IoResources>,
+    /// The other end of each terminal client's stream, where its output arrives.
+    terminal_peers: RefCell<Vec<(ClientKey, UnixStream)>>,
     tty: TtyState,
     clients: ClientState,
     files: ClientFileOwners,
@@ -196,7 +151,7 @@ impl ClientStores {
             },
             deferred_frees: DeferredFrees::default(),
             pending_work: PendingWork::default(),
-            resources: RefCell::new(IoResources::default()),
+            terminal_peers: RefCell::default(),
             tty: TtyState::new(),
             clients: ClientState::new(),
             files: ClientFileOwners::new(),
@@ -321,23 +276,25 @@ impl ClientFixture {
         key
     }
 
-    /// Registers an inserted client's terminal on one transport resource epoch, as [`Self::terminal_client`] does.
+    /// Gives an inserted client's terminal a stream in the role's table, as [`Self::terminal_client`] does: one end of
+    /// a socket pair written inline, whose other end [`Self::bytes`] reads.
     pub(crate) fn register_terminal(&self, key: ClientKey) {
-        let mut resources = self
+        let (local, peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true)
+            .unwrap();
+        let handle = self
             .stores
-            .resources
-            .borrow_mut();
-        let descriptor = File::open("/dev/null").unwrap();
-        let resource = resources
-            .try_register(UnregisteredResource::fd(descriptor.into()))
-            .unwrap();
-        let source = resources
-            .source(resource)
-            .unwrap();
+            .streams
+            .io()
+            .open::<Fd>(Box::new(BlockingFdStream::new(local.into())));
         self.with_tty(key, |tty| {
             tty.native_mut()
-                .register(source, Rc::new(TransportProgress::default()));
+                .register(handle)
         });
+        self.stores
+            .terminal_peers
+            .borrow_mut()
+            .push((key, peer));
     }
 
     /// A named session with status and locking off and no creation pin, as the root `session` fixture leaves it;
@@ -482,81 +439,37 @@ impl ClientFixture {
             })
     }
 
-    /// Flushes a client's queued terminal bytes through the production transport, outside the registry borrow.
+    /// Hands a client's terminal output to its stream, runs one round of the stream's read/write loop, which writes
+    /// inline, and returns what reached the terminal.
     pub(crate) fn bytes(&self, key: ClientKey) -> Vec<u8> {
-        let length = self.with_tty(key, |tty| tty.output_len());
-        if length == 0 {
-            return Vec::new();
+        let port = self.with_tty(key, |tty| {
+            tty.submit_output();
+            tty.native()
+                .port()
+                .expect("fixture terminal has a stream")
+        });
+        let round = pin!(port.io_loop()).poll(&mut Context::from_waker(Waker::noop()));
+        assert!(round.is_pending(), "fixture terminal stream ended");
+        let peers = self
+            .stores
+            .terminal_peers
+            .borrow();
+        let (_, peer) = peers
+            .iter()
+            .find(|(terminal, _)| *terminal == key)
+            .expect("fixture client has no terminal");
+        let mut peer: &UnixStream = peer;
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            match peer.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => bytes.extend_from_slice(&buffer[..count]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("terminal output read failed: {error}"),
+            }
         }
-        local_runtime::run_local(|| async {
-            let (socket, mut peer) = UnixStream::pair().unwrap();
-            peer.set_nonblocking(true)
-                .unwrap();
-            let mut resources = IoResources::default();
-            let resource = resources
-                .try_register(UnregisteredResource::fd(socket.into()))
-                .unwrap();
-            let source = resources
-                .source(resource)
-                .unwrap();
-            let lease = resources
-                .try_lease_pollable(resource)
-                .unwrap();
-            let (sender, receiver) = tty_output_channel();
-            let progress = Rc::new(TransportProgress::default());
-            let (cancel, cancelled) = watch::channel(false);
-            let (events, _events_received) = tty_event_channel();
-            let (data, _data_received) = data_entry();
-            let timers = self
-                .borrow()
-                .tty_timers();
-            self.with_tty(key, |tty| {
-                TtyDriver::commit_start(
-                    tty,
-                    timers,
-                    source,
-                    sender,
-                    Rc::clone(&progress),
-                    cancel.clone(),
-                    false,
-                );
-                tty.submit_output();
-            });
-            let task = task::spawn_local(
-                TtyTransport::new(
-                    source,
-                    lease,
-                    receiver,
-                    events,
-                    cancelled,
-                    progress,
-                    ResourceFlowProducer::new(source, data),
-                )
-                .run(),
-            );
-            let bytes = time::timeout(Duration::from_secs(2), async {
-                let mut bytes = Vec::new();
-                while bytes.len() < length {
-                    let mut buffer = [0; 4096];
-                    match peer.read(&mut buffer) {
-                        Ok(0) => panic!("terminal output closed before draining"),
-                        Ok(count) => bytes.extend_from_slice(&buffer[..count]),
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => task::yield_now().await,
-                        Err(error) => panic!("terminal output read failed: {error}"),
-                    }
-                }
-                bytes
-            })
-            .await
-            .unwrap();
-            cancel.send_replace(true);
-            time::timeout(Duration::from_secs(2), task)
-                .await
-                .unwrap()
-                .unwrap();
-            bytes
-        })
-        .unwrap()
+        bytes
     }
 }
 
@@ -679,11 +592,10 @@ pub(crate) fn received_message(
             let (socket, peer) = UnixStream::pair().unwrap();
             peer.set_write_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
-            let ready = Arc::new(EndpointReadyQueue::default());
-            let mut resources = IoResources::default();
-            let mut peers = Peers::new(Arc::clone(&ready));
+            let mut scheduler = Scheduler::new(1);
+            let mut peers = fixture_peers(&scheduler);
             let receiver = peers
-                .add_peer_fd(socket.into(), &mut resources)
+                .add_peer_fd(socket.into())
                 .unwrap();
             let encoded = header.encode(payload.len(), descriptor.is_some());
             let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -705,21 +617,20 @@ pub(crate) fn received_message(
 
             time::timeout(Duration::from_secs(2), async {
                 loop {
-                    poll_fn(|context| ready.poll_ready(context)).await;
-                    // Pop before service so another partial read can queue a fresh wakeup.
-                    let _ = ready.pop();
-                    assert_ne!(
-                        peers
-                            .read_peer(receiver.id())
-                            .unwrap(),
-                        PeerRead::Eof,
-                        "fixture peer closed before a complete frame arrived"
-                    );
-                    if let Some(message) = peers
-                        .next_frame(receiver.id())
-                        .unwrap()
-                    {
-                        break message;
+                    run_peer_phase(&mut scheduler).await;
+                    while let Some((_, event)) = peers.pop_ready() {
+                        assert_eq!(
+                            event,
+                            PeerEvent::Readable,
+                            "fixture peer closed before a complete frame arrived"
+                        );
+                        if let Some(message) = peers
+                            .next_frame(receiver.id())
+                            .unwrap()
+                        {
+                            return message;
+                        }
+                        peers.dispatched(receiver.id());
                     }
                 }
             })
@@ -742,13 +653,28 @@ pub(crate) fn received_message(
 }
 
 /// A real peer whose remote end is already closed, without an outbound driver.
-pub(crate) fn closed_sender(peers: &mut Peers, resources: &mut IoResources) -> PeerSender {
+pub(crate) fn closed_sender(peers: &mut Peers) -> PeerSender {
     let (socket, peer) = UnixStream::pair().unwrap();
     let sender = peers
-        .add_peer_fd(socket.into(), resources)
+        .add_peer_fd(socket.into())
         .unwrap();
     drop(peer);
     sender
+}
+
+/// The phase the fixtures' peer sockets run in; fixtures schedule nothing else.
+const PEER_PHASE: Phase = Phase::new(0);
+
+/// A peer table for a fixture, its tasks run by `scheduler`.
+pub(crate) fn fixture_peers(scheduler: &Scheduler) -> Peers {
+    Peers::new(Rc::new(Io::default()), scheduler.spawner(), PEER_PHASE)
+}
+
+/// Waits until a peer task can run, then runs the peer phase once: one turn of the role's peer service.
+async fn run_peer_phase(scheduler: &mut Scheduler) {
+    poll_fn(|context| scheduler.poll_runnable(context)).await;
+    scheduler.begin_turn();
+    scheduler.drain(PEER_PHASE, 64);
 }
 
 /// Installs schema defaults without introducing command parsing into client tests.
@@ -779,52 +705,6 @@ pub(crate) fn install_non_command_defaults(globals: &ConfigGlobals) {
     }
 }
 
-/// Private backing for the public process-I/O constructor; channel receivers keep their routes open.
-struct ProcessIoState {
-    resources: IoResources,
-    data_sender: DataEntrySender,
-    _data_receiver: DataEntryReceiver,
-    job_sender: JobEventSender,
-    _job_receiver: JobEventReceiver,
-    endpoint_ready: Arc<EndpointReadyQueue>,
-    turn_requested: bool,
-    jobs: JobRegistry,
-    tasks: JoinSet<IoTaskExit>,
-}
-
-impl ProcessIoState {
-    fn new() -> Self {
-        let (data_sender, data_receiver) = data_entry();
-        let (job_sender, job_receiver) = job_event_channel();
-        Self {
-            resources: IoResources::default(),
-            data_sender,
-            _data_receiver: data_receiver,
-            job_sender,
-            _job_receiver: job_receiver,
-            endpoint_ready: Arc::default(),
-            turn_requested: false,
-            jobs: JobRegistry::default(),
-            tasks: JoinSet::new(),
-        }
-    }
-
-    fn io(&mut self) -> JobIo<'_> {
-        let io = IoContext::new(
-            &mut self.resources,
-            &mut self.tasks,
-            &self.data_sender,
-            &self.endpoint_ready,
-            &mut self.turn_requested,
-        );
-        JobIo::new(io, &mut self.jobs, &self.job_sender)
-    }
-
-    fn endpoint_ready(&self) -> &Arc<EndpointReadyQueue> {
-        &self.endpoint_ready
-    }
-}
-
 impl Default for ClientFixture {
     fn default() -> Self {
         Self::new()
@@ -835,38 +715,26 @@ impl ClientIoFixture {
     /// A fresh outbound half for a layer above that pairs it with its own stores, as the role driver pairs with the
     /// root.
     pub(crate) fn new() -> Self {
-        let io_state = ProcessIoState::new();
-        let (file_events, file_receiver) = file_event_channel();
+        let scheduler = Scheduler::new(1);
         Self {
-            peers: Peers::new(Arc::clone(io_state.endpoint_ready())),
-            io_state,
-            file_events,
-            _file_receiver: file_receiver,
+            peers: fixture_peers(&scheduler),
+            scheduler,
         }
     }
 
-    /// Borrows the same runtime and file-event views that wire tests use on the role driver.
-    pub(crate) fn io_context(&mut self) -> FixtureIo<'_> {
-        FixtureIo::new(&mut self.io_state, &self.file_events)
-    }
-
-    /// Borrows I/O views alongside the peer table for operations that need both owners.
-    pub(crate) fn io_context_and_peers(&mut self) -> (FixtureIo<'_>, &mut Peers) {
-        (FixtureIo::new(&mut self.io_state, &self.file_events), &mut self.peers)
+    /// Borrows the peer table, whose peers need no I/O view of their own.
+    pub(crate) fn peers_mut(&mut self) -> &mut Peers {
+        &mut self.peers
     }
 
     /// Creates the production client and its peer, without the server's ui companion. Requires an entered runtime.
     pub(crate) fn connect(&mut self, clients: ClientBorrow<'_>, fd: OwnedFd) -> ClientKey {
-        let mut io = FixtureIo::new(&mut self.io_state, &self.file_events);
-        super::lifecycle::create_client_from_fd(clients, fd, &mut self.peers, io.process_io())
+        super::lifecycle::create_client_from_fd(clients, fd, &mut self.peers)
     }
 
-    /// Writes only this peer's accepted output, with a two-second total deadline. Missing/terminal peers fail.
-    /// Readiness is only a wakeup: no inbound dispatch, file completion delivery, task or process-exit shortcut runs.
+    /// Writes this peer's accepted output, with a two-second total deadline. Missing or ended peers fail.
+    /// Only the peer phase runs: no inbound dispatch, file completion delivery, task or process-exit shortcut.
     pub(crate) async fn flush_outbound(&mut self, id: PeerId) -> io::Result<()> {
-        let ready = self
-            .io_state
-            .endpoint_ready();
         let deadline = time::Instant::now() + Duration::from_secs(2);
         loop {
             self.peers
@@ -881,30 +749,18 @@ impl ClientIoFixture {
             if !peer.has_pending_output() {
                 return Ok(());
             }
-
-            // Consume wakeups before service so a partial write can rearm. Each flush also tries its target
-            // directly: another peer's consumed wakeup must not strand that peer's later outbound flush.
-            for _ in 0..ready.len() {
-                let _ = ready.pop();
-            }
-            if matches!(
-                self.peers
-                    .write_peer(id)?,
-                PeerWrite::End
-            ) {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "fixture peer ended"));
-            }
-            if !self
-                .peers
-                .peer(id)
-                .unwrap()
-                .has_pending_output()
-            {
-                return Ok(());
-            }
-            time::timeout_at(deadline, poll_fn(|context| ready.poll_ready(context)))
+            time::timeout_at(deadline, run_peer_phase(&mut self.scheduler))
                 .await
                 .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "fixture outbound flush timed out"))?;
+            // Inbound reads are not dispatched here; only an end of this peer is.
+            while let Some((ended, event)) = self
+                .peers
+                .pop_ready()
+            {
+                if ended == id && event == PeerEvent::Ended {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "fixture peer ended"));
+                }
+            }
         }
     }
 }

@@ -20,7 +20,11 @@ impl AsyncDescriptor {
     pub(super) fn new(fd: OwnedFd) -> io::Result<Self> {
         let flags = fs::fcntl_getfl(&fd)?;
         fs::fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
+        Self::register(fd)
+    }
 
+    /// Registers ownership with the current role runtime, leaving the descriptor's blocking mode to its owner.
+    pub(super) fn register(fd: OwnedFd) -> io::Result<Self> {
         let descriptor = Descriptor::registered(fd);
         #[allow(unsafe_code, reason = "Tokio's only non-deprecated AsyncFd constructor is unsafe (I/O safety)")]
         // SAFETY: `Descriptor<OwnedFd>` owns the fd and `AsyncFd` owns it until drop.
@@ -50,37 +54,22 @@ impl AsyncDescriptor {
         if buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
-        loop {
-            let mut ready = ready!(
-                self.registration
-                    .poll_read_ready(cx)
-            )?;
-            let wanted = buf.remaining();
-            match ready.try_io(|registration| {
-                rustix_io::read(registration.get_ref(), buf.initialize_unfilled()).map_err(io::Error::from)
-            }) {
-                Ok(Ok(read)) => {
-                    buf.advance(read);
-                    // A short read drained the descriptor, as Tokio's own streams assume. Keeping the
-                    // readiness would let the next poll read again without a reactor turn, so a busy
-                    // stream could keep the role from ever yielding to the reactor.
-                    if read != 0 && read < wanted {
-                        ready.clear_ready();
-                    }
-                    return Poll::Ready(Ok(()));
-                }
-                Ok(Err(error)) if error.kind() == io::ErrorKind::Interrupted => continue,
+        let wanted = buf.remaining();
+        let read = ready!(self.poll_call(
+            cx,
+            Interest::READABLE,
+            |fd| match rustix_io::read(fd, buf.initialize_unfilled()) {
                 // A PTY master reports its slave's last close as EIO after the tail.
-                Ok(Err(error))
-                    if eio_is_eof && error.raw_os_error() == Some(rustix_io::Errno::IO.raw_os_error()) =>
-                {
-                    return Poll::Ready(Ok(()));
-                }
-                Ok(Err(error)) => return Poll::Ready(Err(error)),
-                // `try_io` cleared readiness; the next poll arms the waker.
-                Err(_would_block) => continue,
-            }
-        }
+                Err(rustix_io::Errno::IO) if eio_is_eof => Ok(0),
+                result => result.map_err(io::Error::from),
+            },
+            // A short read drained the descriptor, as Tokio's own streams assume. Keeping the readiness would let
+            // the next poll read again without a reactor turn, so a busy stream could keep the role from ever
+            // yielding to the reactor.
+            |&read| read != 0 && read < wanted,
+        ))?;
+        buf.advance(read);
+        Poll::Ready(Ok(()))
     }
 
     /// Writes once ready, retrying interruptions and false readiness.
@@ -88,23 +77,56 @@ impl AsyncDescriptor {
         if bytes.is_empty() {
             return Poll::Ready(Ok(0));
         }
+        // A short write filled the descriptor; the next write waits for a writability edge.
+        self.poll_call(
+            cx,
+            Interest::WRITABLE,
+            |fd| rustix_io::write(fd, bytes).map_err(io::Error::from),
+            |&written| written < bytes.len(),
+        )
+    }
+
+    /// Makes one nonblocking `call` once the descriptor is ready for `interest`, retrying interruptions and false
+    /// readiness (`WouldBlock`).
+    ///
+    /// `drained` says whether a successful result proved the descriptor drained or filled; the next call then waits
+    /// for a new readiness edge instead of spending a turn to learn about `EAGAIN`.
+    pub(super) fn poll_call<T>(
+        &self,
+        cx: &mut Context<'_>,
+        interest: Interest,
+        mut call: impl FnMut(BorrowedFd<'_>) -> io::Result<T>,
+        drained: impl Fn(&T) -> bool,
+    ) -> Poll<io::Result<T>> {
         loop {
-            let mut ready = ready!(
-                self.registration
-                    .poll_write_ready(cx)
-            )?;
-            match ready
-                .try_io(|registration| rustix_io::write(registration.get_ref(), bytes).map_err(io::Error::from))
-            {
-                Ok(Err(error)) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Ok(result) => {
-                    // A short write filled the descriptor; the next write waits for a writability edge.
-                    if matches!(result, Ok(written) if written < bytes.len()) {
+            let mut ready = if interest.is_readable() {
+                ready!(
+                    self.registration
+                        .poll_read_ready(cx)
+                )?
+            } else {
+                ready!(
+                    self.registration
+                        .poll_write_ready(cx)
+                )?
+            };
+            match ready.try_io(|registration| {
+                call(
+                    registration
+                        .get_ref()
+                        .as_fd(),
+                )
+            }) {
+                Ok(Err(error)) if error.kind() == io::ErrorKind::Interrupted => {}
+                Ok(Ok(value)) => {
+                    if drained(&value) {
                         ready.clear_ready();
                     }
-                    return Poll::Ready(result);
+                    return Poll::Ready(Ok(value));
                 }
-                Err(_would_block) => continue,
+                Ok(Err(error)) => return Poll::Ready(Err(error)),
+                // `try_io` cleared readiness; the next poll arms the waker.
+                Err(_would_block) => {}
             }
         }
     }

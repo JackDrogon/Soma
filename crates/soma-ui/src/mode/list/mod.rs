@@ -9,8 +9,6 @@ pub mod preview;
 /// Standalone tree fixtures and observations of retained mode identity for tests.
 #[cfg(test)]
 pub(crate) mod test_fixtures;
-/// Exact tree shares retained until queued continuations execute or are cancelled.
-pub mod tree_continuations;
 /// Row and preview rendering with separate, short-lived screen leases.
 pub mod tree_draw;
 /// Shared navigation help and mode-specific additions rendered in a centered overlay.

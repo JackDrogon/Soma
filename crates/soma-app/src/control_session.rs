@@ -32,7 +32,7 @@ pub(crate) struct ControlSession {
 }
 
 impl ControlSession {
-    /// Starts the pumps and tasks of every control client whose stdio has not started yet.
+    /// Starts the I/O loops and tasks of every control client whose stdio has not started yet.
     /// Runs where upstream admitted the bufferevents, after the turn's command queues.
     pub(crate) fn start_all(root: &Arc<CoreState>) {
         let spawner = root.spawner();
@@ -48,24 +48,22 @@ impl ControlSession {
             };
             let input = streams.input();
             let output = streams.output();
-            // `-CC` writes through its input stream, which already has a pump.
+            // `-CC` writes through its input stream, which already has an I/O loop.
             let shared = matches!((&input, &output), (Some(input), Some(output)) if input.reference() == output.reference());
             let tasks = streams.tasks();
             if let Some(input) = input {
-                spawner.spawn(
+                spawner.spawn_io_loop(
                     tasks,
-                    "control-input-pump",
+                    "control-input-io",
                     ENDPOINT,
-                    true,
                     input
                         .clone()
-                        .pump(),
+                        .io_loop(),
                 );
                 spawner.spawn(
                     tasks,
                     "control-input",
                     ENDPOINT,
-                    false,
                     session
                         .clone()
                         .run_input(input),
@@ -73,17 +71,16 @@ impl ControlSession {
             }
             if let Some(output) = output {
                 if !shared {
-                    spawner.spawn(
+                    spawner.spawn_io_loop(
                         tasks,
-                        "control-output-pump",
+                        "control-output-io",
                         ENDPOINT,
-                        true,
                         output
                             .clone()
-                            .pump(),
+                            .io_loop(),
                     );
                 }
-                spawner.spawn(tasks, "control-output", ENDPOINT, false, session.run_output(output));
+                spawner.spawn(tasks, "control-output", ENDPOINT, session.run_output(output));
             }
         });
     }
@@ -97,9 +94,16 @@ impl ControlSession {
         let mut lines = AnyDelimiterCodec::new(b"\n".to_vec(), Vec::new());
         // Step 2: discard stops reading for good; upstream never re-enables `EV_READ`.
         while self.read_gate() == ReadGate::Reading {
-            let read = input
-                .read()
-                .await;
+            let read = tokio::select! {
+                biased;
+                () = self.conditions.until(self.cond, || self.read_gate() != ReadGate::Reading) => {
+                    // Upstream disables `EV_READ`: input not yet read stays in the descriptor, where a wait-exit
+                    // client reads its terminating empty line.
+                    input.withdraw_read();
+                    return;
+                }
+                read = input.read() => read,
+            };
             let open = matches!(read, Ok(Read::Data(_)));
             let reading = self.with(|core, control| {
                 if control.read_gate() != ReadGate::Reading {

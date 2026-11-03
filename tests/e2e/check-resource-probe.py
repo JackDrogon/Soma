@@ -22,8 +22,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from resource_contract import (  # noqa: E402 - path is prepared just above.
     COUNT_KEYS,
     DIAGNOSTIC_KEYS,
-    OWNERSHIP_KEYS,
-    SETTLED_KEYS,
     CheckFailure,
     ResourceContract,
 )
@@ -335,12 +333,7 @@ class ResourceCheck(ResourceContract):
         consecutive = 0
         for sample in range(120):
             current = self.snapshot(connection, f"{label}-{sample:03d}")
-            consecutive = (
-                consecutive + 1
-                if current == self.lifecycle_baseline
-                and all(current[key] == 0 for key in SETTLED_KEYS)
-                else 0
-            )
+            consecutive = consecutive + 1 if current == self.lifecycle_baseline else 0
             if consecutive == 3:
                 self.trace("resource-quiescent", label=label, samples=sample + 1)
                 return self.snapshot(connection, label)
@@ -381,8 +374,8 @@ class ResourceCheck(ResourceContract):
                 self.fail("lifecycle warm-up resource graph did not stabilize")
             self.assert_equal(
                 "warmup-returns-every-native-owner",
-                {key: previous[key] for key in OWNERSHIP_KEYS},
-                {key: prewarm[key] for key in OWNERSHIP_KEYS},
+                {key: previous[key] for key in COUNT_KEYS},
+                {key: prewarm[key] for key in COUNT_KEYS},
             )
             reset = control.request(b"__soma-resource-probe-v1 reset lifecycle")
             self.assert_equal("lifecycle-measured-reset", reset.get("scenario"), "lifecycle")
@@ -390,7 +383,7 @@ class ResourceCheck(ResourceContract):
             self.lifecycle_baseline = baseline
             self.assert_true(
                 "lifecycle-baseline-owns-the-probe-connection",
-                baseline["roots"] > 0 and baseline["owned_fds"] >= baseline["roots"],
+                baseline["streams"] > 0 and baseline["owned_fds"] >= baseline["streams"],
                 baseline,
             )
             for cycle in range(20):

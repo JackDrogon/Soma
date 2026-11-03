@@ -30,7 +30,7 @@ impl PaneStreamState {
         }
     }
 
-    /// Shares the resource table with independently waiting pump and session tasks.
+    /// Shares the resource table with independently waiting I/O loop and session tasks.
     pub fn io(&self) -> &Rc<Io> {
         &self.io
     }

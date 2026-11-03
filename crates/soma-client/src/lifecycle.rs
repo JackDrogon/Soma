@@ -6,7 +6,6 @@ use soma_colour::colour::{Colour, ThemeColour};
 use soma_colour::theme::ClientTheme;
 use soma_config::key_bindings::key_table_ref::KeyTableRef;
 use soma_id::model_key::ClientKey;
-use soma_job::job_io::JobIo;
 use soma_tmux_transport::accepted_connection::AcceptedConnection;
 use soma_tmux_transport::peer_sender::PeerSender;
 use soma_tmux_transport::peers::Peers;
@@ -16,35 +15,26 @@ use super::client::Client;
 use super::client_borrow::ClientBorrow;
 
 /// Registers the inherited socket as a nonblocking peer before creating its client state.
-pub fn create_client_from_fd(
-    core: ClientBorrow<'_>,
-    fd: OwnedFd,
-    peers: &mut Peers,
-    io: &mut JobIo<'_>,
-) -> ClientKey {
+pub fn create_client_from_fd(core: ClientBorrow<'_>, fd: OwnedFd, peers: &mut Peers) -> ClientKey {
     let stream = net::UnixStream::from(fd);
     stream
         .set_nonblocking(true)
         .unwrap_or_else(|error| soma_log::fatal!(error, "set peer nonblocking"));
     let stream = tokio_net::UnixStream::from_std(stream)
         .unwrap_or_else(|error| soma_log::fatal!(error, "register peer stream"));
-    create_client(core, AcceptedConnection::new(stream), peers, io)
+    create_client(core, AcceptedConnection::new(stream), peers)
 }
 
 /// Creates a client for an accepted socket; the role owns both until deferred teardown completes.
-pub fn create_client(
-    core: ClientBorrow<'_>,
-    connection: AcceptedConnection,
-    peers: &mut Peers,
-    io: &mut JobIo<'_>,
-) -> ClientKey {
+pub fn create_client(core: ClientBorrow<'_>, connection: AcceptedConnection, peers: &mut Peers) -> ClientKey {
     // The client keeps the peer's sender; that is how the driver routes the peer's frames to this client.
     server_client_create_inner(core, || {
-        let peer = peers.add_peer(
-            connection,
-            io.io()
-                .resources_mut(),
-        );
+        let peer = peers
+            .add_peer(connection)
+            .unwrap_or_else(|error| {
+                let step = error.step();
+                soma_log::fatal!(error.into_io_error(), "{step}")
+            });
         let credentials = peers
             .peer(peer.id())
             .expect("new client peer disappeared")
@@ -123,20 +113,18 @@ mod tests {
         /// routes the peer's frames by it -- and is published in dispatch order with its owner pin.
         #[test]
         fn the_new_client_keeps_its_peer() {
-            use std::sync;
-
-            use soma_runtime::io_resources::io_resources;
             use soma_runtime::runtime_startup;
+            use soma_turn::scheduler::Scheduler;
 
-            use crate::test_fixtures::closed_sender;
+            use crate::test_fixtures::{closed_sender, fixture_peers};
             // Given
             let runtime = runtime_startup::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let fixture = ClientFixture::new();
             let clients = fixture.borrow();
-            let mut peers = Peers::new(sync::Arc::default());
-            let mut resources = io_resources::IoResources::default();
-            let sender = closed_sender(&mut peers, &mut resources);
+            let scheduler = Scheduler::new(1);
+            let mut peers = fixture_peers(&scheduler);
+            let sender = closed_sender(&mut peers);
             let peer_id = sender.id();
 
             // When

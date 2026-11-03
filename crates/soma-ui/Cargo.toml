@@ -62,5 +62,7 @@ soma-tmux-transport.workspace = true
 
 soma-test-harness.workspace = true
 
+rustix.workspace = true
+
 [lints]
 workspace = true

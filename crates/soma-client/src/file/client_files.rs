@@ -8,18 +8,18 @@ use rustix::fs::OFlags;
 use rustix::io as rustix_io;
 use soma_id::model_key;
 use soma_id::model_key::{ClientFileKey, ClientKey};
-use soma_runtime::flow::write_protocol::ResourceEpoch;
 use soma_text::c_string::c_string_bytes;
 use soma_tmux_ipc::message;
 use soma_tmux_ipc::outgoing::Outgoing;
 use soma_tmux_transport::peer_sender::PeerSender;
 
 use super::client_file::{ClientFile, FileCompletionState, FileContinuation, FileTerminalCallback};
-use super::client_file_io::ClientFileIo;
+use super::client_file_io::{ClientFileIo, FileDirection};
 use super::client_file_owners::ClientFileOwners;
 use super::client_file_registry::FileScope;
 use super::file_protocol::{STDERR_FD, STDIN_FD, STDOUT_FD, file_append, file_drain};
 use super::file_stream::FileStream;
+use super::local_files::LocalFiles;
 use crate::client_borrow::ClientBorrow;
 use crate::client_flags::ClientFlags;
 use crate::client_view::server_client_get_cwd;
@@ -199,18 +199,148 @@ impl<'a> ClientFiles<'a> {
             })
     }
 
-    /// Whether a scope still has bytes waiting for pollable output.
+    /// Whether a scope still has bytes waiting to reach a local descriptor (upstream `file_write_left()`).
     pub fn write_left(&self, scope: FileScope) -> bool {
         self.owners
             .with_registry(|registry| {
                 registry
                     .client_file_keys(scope)
                     .any(|key| {
-                        registry.client_file(key).is_some_and(|file| matches!(
-                        file.state().io(), Some(ClientFileIo::PollableWrite { unwritten, .. }) if *unwritten != 0
-                    ))
+                        registry
+                            .client_file(key)
+                            .and_then(|file| {
+                                file.state()
+                                    .io()
+                            })
+                            .is_some_and(|io| io.unwritten() != 0)
                     })
             })
+    }
+
+    /// Port of `file_write_ready()`: starts pushing the matching stream on success, or queues its terminal errno.
+    /// A stale or unknown stream is ignored.
+    pub fn write_ready(&self, scope: FileScope, stream: i32, result: io::Result<()>) {
+        let Some(key) = self.key_for_stream(scope, FileStream::new(stream)) else {
+            return;
+        };
+        if let Err(error) = result {
+            self.request_completion(key, Err(error), FileTerminalCallback::Done);
+        } else {
+            self.push(key);
+        }
+    }
+
+    /// Port of `file_write_done()`: queues the peer's result only for WRITE_ACK clients. Missing streams and
+    /// clients without acknowledgements are ignored.
+    pub fn write_done(&self, scope: FileScope, stream: i32, result: io::Result<()>) {
+        let stream = FileStream::new(stream);
+        let Some(key) = self.key_for_stream(scope, stream) else {
+            return;
+        };
+        let client = self
+            .owners
+            .with_client_file(key, |file| file.client())
+            .expect("indexed client file disappeared");
+        if !self
+            .client_flags(client)
+            .is_some_and(|flags| flags.intersects(ClientFlags::WRITE_ACK))
+        {
+            return;
+        }
+        soma_log::log_debug!("file {stream} write done");
+        self.request_completion(key, result, FileTerminalCallback::Done);
+    }
+
+    /// Port of `file_read_data()`: appends MSG_READ bytes and returns the stream for synchronous delivery.
+    /// Closed, failed or stale streams ignore late bytes.
+    pub fn read_data(&self, scope: FileScope, stream: i32, bytes: &[u8]) -> Option<ClientFileKey> {
+        let stream = FileStream::new(stream);
+        let key = self.key_for_stream(scope, stream)?;
+        soma_log::log_debug!("file {stream} read {} bytes", bytes.len());
+        let appended = self
+            .owners
+            .with_client_file(key, |file| {
+                let state = file.state();
+                if state
+                    .error()
+                    .is_some()
+                    || matches!(
+                        state.completion(),
+                        FileCompletionState::Delivered {
+                            failed: true
+                        }
+                    )
+                    || state.closed()
+                {
+                    return false;
+                }
+                file_append(
+                    file.state_mut()
+                        .buffer_mut(),
+                    bytes,
+                );
+                true
+            })
+            .expect("indexed client file disappeared");
+        appended.then_some(key)
+    }
+
+    /// Port of `file_read_done()`: queues at-most-once terminal delivery with the peer's errno. Missing streams are
+    /// ignored.
+    pub fn read_done(&self, scope: FileScope, stream: i32, result: io::Result<()>) {
+        let stream = FileStream::new(stream);
+        let Some(key) = self.key_for_stream(scope, stream) else {
+            return;
+        };
+        soma_log::log_debug!("file {stream} read done");
+        self.request_completion(key, result, FileTerminalCallback::Done);
+    }
+
+    /// Marks every stream closed for role shutdown: a local stream ends as [`LocalFiles`] rules, a stream without a
+    /// descriptor queues an INTR completion.
+    pub fn shutdown(&self) {
+        let keys = self
+            .owners
+            .with_registry(|registry| {
+                registry
+                    .client_file_keys_all()
+                    .collect::<Vec<_>>()
+            });
+        for key in keys {
+            let Some(direction) = self
+                .owners
+                .with_client_file(key, |file| {
+                    file.state_mut()
+                        .set_closed(true);
+                    file.state_mut()
+                        .set_shutdown_requested(true);
+                    file.state()
+                        .io()
+                        .map(ClientFileIo::direction)
+                })
+            else {
+                continue;
+            };
+            match direction {
+                Some(direction) => LocalFiles::new(self.borrow).shut_down(key, direction),
+                None => self.shutdown_without_io(key),
+            }
+        }
+    }
+
+    /// Whether a stream's completion may be delivered: a shutting-down stream waits until its descriptor is closed.
+    pub fn shutdown_ready(&self, key: ClientFileKey) -> bool {
+        self.owners
+            .with_client_file(key, |file| {
+                !file
+                    .state()
+                    .shutdown_requested()
+                    || file
+                        .state()
+                        .io()
+                        .is_none()
+            })
+            .unwrap_or(true)
     }
 
     /// Whether every stream in a scope is an open write with all accepted bytes written, so ending the
@@ -225,26 +355,15 @@ impl<'a> ClientFiles<'a> {
                             return false;
                         };
                         let state = file.state();
-                        let idle_io = match state.io() {
-                            Some(ClientFileIo::PollableWrite {
-                                unwritten,
-                                close_requested,
-                                ..
-                            }) => *unwritten == 0 && !close_requested,
-                            Some(ClientFileIo::ImmediateWrite {
-                                pending,
-                                close_requested,
-                                ..
-                            }) => pending.is_empty() && !close_requested,
-                            _ => false,
-                        };
+                        let idle_io = state
+                            .io()
+                            .is_some_and(|io| io.direction() == FileDirection::Write && io.unwritten() == 0);
                         // Closing, failed or finishing streams still owe the server a completion.
                         let open = !state.closed()
                             && matches!(state.completion(), FileCompletionState::Open)
                             && state
                                 .error()
-                                .is_none()
-                            && !state.transport_done_pending();
+                                .is_none();
                         idle_io
                             && open
                             && state
@@ -270,20 +389,6 @@ impl<'a> ClientFiles<'a> {
     pub(super) fn key_for_stream(&self, scope: FileScope, stream: FileStream) -> Option<ClientFileKey> {
         self.owners
             .with_registry(|registry| registry.client_file_key(scope, stream.into_inner()))
-    }
-
-    /// Pumps pending chunks without holding the registry across I/O.
-    pub(super) fn flush_pollable_write(&self, key: ClientFileKey) {
-        let Some(error) = self
-            .owners
-            .with_client_file_io(key, ClientFileIo::flush_pollable_write)
-        else {
-            return;
-        };
-        if let Err(error) = error {
-            self.owners
-                .with_client_file(key, |file| file.record_error(error));
-        }
     }
 
     /// Snapshots client flags before a file operation can call back or send messages.
@@ -565,39 +670,6 @@ impl<'a> ClientFiles<'a> {
             .is_some()
     }
 
-    /// Accounts for written bytes, takes the continuation, then flushes outside the file borrow.
-    pub fn begin_write_progress(&self, key: ClientFileKey, bytes: usize) -> bool {
-        let available = self
-            .owners
-            .with_client_file(key, |file| {
-                if let Some(ClientFileIo::PollableWrite {
-                    unwritten,
-                    ..
-                }) = file
-                    .state_mut()
-                    .io_mut()
-                {
-                    *unwritten -= bytes;
-                }
-                file.state_mut()
-                    .continuation_mut()
-                    .begin()
-            })
-            == Some(true);
-        self.flush_pollable_write(key);
-        available
-    }
-
-    /// Restores write-progress availability only after business delivery has finished.
-    pub fn finish_write_progress(&self, key: ClientFileKey) -> bool {
-        self.owners
-            .with_client_file(key, |file| {
-                file.state_mut()
-                    .set_continuation(FileContinuation::Idle)
-            })
-            .is_some()
-    }
-
     /// Pushes buffered writes in protocol-sized chunks and retains any unsent remainder.
     pub(super) fn push(&self, key: ClientFileKey) {
         let Some((stream, client, mut bytes)) = self
@@ -667,7 +739,7 @@ impl<'a> ClientFiles<'a> {
     }
 
     /// Runs the pending peer-write phase of a driver turn without retaining a file borrow.
-    pub(super) fn retry_pending_pushes(&self) {
+    pub fn retry_pending_pushes(&self) {
         let keys = self
             .owners
             .with_registry(|registry| {
@@ -717,59 +789,6 @@ impl<'a> ClientFiles<'a> {
             return;
         }
         self.request_completion(key, Err(io::Error::from(rustix_io::Errno::INTR)), FileTerminalCallback::Done);
-    }
-
-    /// Resolves driver events by epoch so a reused stream cannot receive stale transport events.
-    pub fn key_for_source(&self, source: ResourceEpoch) -> Option<ClientFileKey> {
-        self.owners
-            .with_registry(|registry| {
-                registry
-                    .client_file_keys_all()
-                    .find(|key| {
-                        let file = registry
-                            .client_file(*key)
-                            .expect("iterated client file disappeared");
-                        match file
-                            .state()
-                            .io()
-                            .as_ref()
-                        {
-                            Some(ClientFileIo::PollableRead {
-                                source: candidate,
-                                ..
-                            })
-                            | Some(ClientFileIo::PollableWrite {
-                                source: candidate,
-                                ..
-                            }) => *candidate == source,
-                            _ => false,
-                        }
-                    })
-            })
-    }
-
-    /// Forwards a transport chunk to its peer after releasing the file borrow.
-    pub fn forward_read(&self, key: ClientFileKey, bytes: &[u8]) {
-        let Some(stream) = self
-            .owners
-            .with_client_file(key, |file| file.stream())
-        else {
-            return;
-        };
-        self.owners
-            .with_peer(key, |peer| stream.send_read(peer, bytes));
-    }
-
-    /// Records transport completion; resource retirement still precedes terminal delivery.
-    pub fn transport_done(&self, key: ClientFileKey, result: io::Result<()>) {
-        self.owners
-            .with_client_file(key, |file| {
-                if let Err(error) = result {
-                    file.record_error(error);
-                }
-                file.state_mut()
-                    .set_transport_done_pending(true);
-            });
     }
 
     /// Starts a write using client identity, with no client borrow held across completion or transport.
@@ -1008,17 +1027,16 @@ impl<'a> ClientFiles<'a> {
         let _ = self.send(key, &message);
     }
 
-    /// Client files: buffered bytes and immediate pending writes.
+    /// Client files: payload buffered for the peer or the command.
     #[cfg(soma_internal_resource_probe)]
     pub const CENSUS_FAMILY: soma_runtime::census::resource_census::OwnerFamily =
         soma_runtime::census::resource_census::OwnerFamily::new("file");
 
-    /// Counts only bytes still owned by files, not chunks already handed to channels or tasks.
-    /// `unwritten` spans all those stages and would count the same chunk more than once.
-    /// Descriptors and tasks belong to the resource table.
+    /// Counts only bytes still owned by files. Bytes queued for a local descriptor live in the role's resource
+    /// table, which counts them with every other stream.
     #[cfg(soma_internal_resource_probe)]
     pub fn census_client_files(&self, census: &mut soma_runtime::census::resource_census::ResourceCensus) {
-        // Step 1: count file-owned buffers without counting chunks transferred to tasks or channels.
+        // Step 1: count file-owned buffers.
         self.owners
             .with_registry(|registry| {
                 let keys: Vec<_> = registry
@@ -1035,7 +1053,7 @@ impl<'a> ClientFiles<'a> {
         census.cover(Self::CENSUS_FAMILY);
     }
 
-    /// Counts one file's retained input and immediate/backlog output, excluding in-transit chunks.
+    /// Counts one file's retained payload.
     /// The caller holds the file registry's read borrow; this probe never invokes callbacks.
     #[cfg(soma_internal_resource_probe)]
     fn census_file(file: &ClientFile, census: &mut soma_runtime::census::resource_census::ResourceCensus) {
@@ -1047,47 +1065,6 @@ impl<'a> ClientFiles<'a> {
                 .buffer()
                 .capacity(),
         );
-        match file
-            .state()
-            .io()
-            .as_ref()
-        {
-            Some(ClientFileIo::ImmediateWrite {
-                pending,
-                ..
-            }) => {
-                for (bytes, cursor) in pending {
-                    let unwritten = census.checked_difference(
-                        bytes.len(),
-                        *cursor,
-                        "immediate write cursor passed the end of its chunk",
-                    );
-                    census.add_payload(unwritten, bytes.capacity());
-                }
-            }
-            Some(ClientFileIo::PollableWrite {
-                backlog,
-                ..
-            }) => {
-                census.add_payload(
-                    backlog
-                        .iter()
-                        .map(Vec::len)
-                        .sum(),
-                    backlog
-                        .iter()
-                        .map(Vec::capacity)
-                        .sum(),
-                );
-            }
-            Some(ClientFileIo::ImmediateRead {
-                ..
-            })
-            | Some(ClientFileIo::PollableRead {
-                ..
-            })
-            | None => {}
-        }
     }
 }
 
@@ -1523,7 +1500,6 @@ mod tests {
         use crate::client_borrow::ClientBorrow;
         use crate::file::client_file::ClientFile;
         use crate::file::client_file_registry::FileScope;
-        use crate::file::file_operations::file_read_data;
         use crate::file::file_protocol::file_drain;
         use crate::test_fixtures::ClientFixture;
 
@@ -1742,7 +1718,11 @@ mod tests {
                 })
             ));
             // When
-            assert!(file_read_data(fixture.borrow(), FileScope::Role, 23, b"late data").is_none());
+            assert!(
+                ClientFiles::new(fixture.borrow())
+                    .read_data(FileScope::Role, 23, b"late data")
+                    .is_none()
+            );
             // Then
             let key = files
                 .key_for_stream(FileScope::Role, FileStream::new(23))
@@ -2371,24 +2351,6 @@ mod tests {
             // Then
             assert_eq!(result, None, "stale key unexpectedly resolved");
             assert!(dropped.get(), "captured operation did not drop");
-        }
-
-        /// Given an admitted file without native I/O, when serviced, then no operation runs and ownership stays.
-        #[test]
-        fn missing_io_does_not_run_the_operation_or_remove_the_file() {
-            // Given
-            let fixture = ClientFixture::new();
-            let key = ClientFiles::new(fixture.borrow()).create_with_peer(None, FileStream::new(3), false);
-            let ran = Cell::new(false);
-            // When
-            let files = fixture
-                .borrow()
-                .files();
-            let result = files.with_client_file_io(key, |_| ran.set(true));
-            // Then
-            assert_eq!(result, None, "file without native I/O was serviced");
-            assert!(!ran.get(), "operation ran without native I/O");
-            assert_eq!(files.with_client_file(key, |_| ()), Some(()), "file owner was removed");
         }
     }
 }

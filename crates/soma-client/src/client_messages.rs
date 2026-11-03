@@ -1,4 +1,4 @@
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
 use bstr::BString;
 use rustix::fs;
@@ -6,9 +6,8 @@ use soma_error::error::{ClientError, Result};
 use soma_id::model_key::{ClientKey, SessionKey};
 use soma_log::log_bytes::LogBytes;
 use soma_mux::session::session::SessionTime;
-use soma_runtime::io_context::IoContext;
-use soma_runtime::io_resources::io_resources::UnregisteredResource;
-use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+use soma_resource::kind::Fd;
+use soma_runtime::stream::tty_stream::TtyStream;
 use soma_runtime::witness::descriptor::Descriptor;
 use soma_text::c_string::c_string_bytes;
 use soma_tty::features::{TerminalFeatures, tty_get_features};
@@ -295,73 +294,58 @@ impl<'a> ClientIdentify<'a> {
     }
 }
 
-/// Registers identify stdin and initializes its TTY; connection calls server-side resize before finishing handoff.
-/// Failed initialization closes identify stdout here; successful initialization returns its handoff token.
+/// Initializes the client's TTY from identify stdin, then opens stdin as the terminal's stream in the role's resource
+/// table; connection calls server-side resize before finishing handoff. Failed initialization closes stdin and
+/// identify stdout here; success returns the handoff token.
 /// # Errors
-/// Resource admission failure closes the rejected stdin and leaves stdout untouched.
-/// # Panics
-/// A freshly registered resource must expose its epoch, progress and descriptor.
+/// A descriptor the reactor refuses is closed with the rejected stdin, leaving stdout untouched.
 pub fn install_identified_terminal(
     client: &ClientView<'_>,
     stdin: Option<Descriptor<OwnedFd>>,
-    io: &mut IoContext<'_>,
 ) -> Result<Option<InstalledTerminal>> {
     let Some(stdin) = stdin else { return Ok(None) };
-    // Step 1: register stdin before initializing the terminal from its descriptor.
+    // Step 1: initialize the terminal from the descriptor; tmux `tty_init()` rejects anything but a terminal.
     let descriptor = stdin.release_ownership();
-    let raw_fd = descriptor.as_raw_fd();
-    let resource = match io
-        .resources_mut()
-        .try_register(UnregisteredResource::fd(descriptor))
-    {
-        Ok(resource) => resource,
-        Err(error) => {
-            drop(error.into_resource());
-            return Err(ClientError::ConnectionMessageInvalid.into());
-        }
-    };
-    let source = io
-        .resources()
-        .source(resource)
-        .expect("new TTY root has no epoch");
-    let progress = io
-        .resources()
-        .transport_progress(resource)
-        .expect("new TTY root has no transport progress");
-    let descriptor = io
-        .resources()
-        .descriptor(resource)
-        .expect("new TTY root has no descriptor");
     let initialized = client.update(|client| {
         client
             .peer_identity_mut()
-            .set_fd(raw_fd);
-        let native = client
-            .tty_mut()
-            .native_mut();
-        native.register(source, progress);
+            .set_fd(descriptor.as_raw_fd());
         client
             .tty_mut()
-            .initialize_from_fd(descriptor)
+            .initialize_from_fd(descriptor.as_fd())
             .is_ok()
     });
-    if initialized {
-        return Ok(Some(InstalledTerminal));
+    if !initialized {
+        drop(descriptor);
+        client.update(Client::forget_fd);
+        client.update(|client| {
+            client
+                .identified()
+                .replace_stdout(None)
+        });
+        return Ok(None);
     }
-    // Step 2: failed initialization retains the client-side quiesce and stdout-close order.
-    let _ = io
-        .resources_mut()
-        .begin_quiesce(resource, QuiesceIntent::Close);
-    let _ = io
-        .resources_mut()
-        .finish_quiesce(resource);
-    client.update(Client::forget_fd);
+    // Step 2: the stream owns the descriptor from now until the terminal closes.
+    let stream = match TtyStream::new(descriptor) {
+        Ok(stream) => stream,
+        Err(_) => {
+            client.update(Client::forget_fd);
+            return Err(ClientError::ConnectionMessageInvalid.into());
+        }
+    };
+    let handle = client
+        .core()
+        .mux()
+        .streams()
+        .io()
+        .open::<Fd>(Box::new(stream));
     client.update(|client| {
         client
-            .identified()
-            .replace_stdout(None)
+            .tty_mut()
+            .native_mut()
+            .register(handle)
     });
-    Ok(None)
+    Ok(Some(InstalledTerminal))
 }
 
 /// Called by connection after publishing client-created: expires paste, then returns whether this client

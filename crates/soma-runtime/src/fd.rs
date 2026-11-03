@@ -1,15 +1,22 @@
 use std::io;
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use rustix::fs::{FileType, fstat, major, minor};
+use soma_resource::stream::Stream;
+
+use crate::stream::blocking_fd_stream::BlockingFdStream;
+use crate::stream::fd_stream::FdStream;
 
 const LINUX_MEMORY_DEVICE_MAJOR: u32 = 1;
 const LINUX_NULL_MINOR: u32 = 3;
 const LINUX_ZERO_MINOR: u32 = 5;
 const LINUX_FULL_MINOR: u32 = 7;
 
-/// Whether a borrowed descriptor uses reactor readiness or direct synchronous I/O.
-/// Classification neither owns the descriptor nor proves that an I/O call cannot block.
+/// Whether the reactor can wait on a descriptor, which decides its stream: `FdStream` or `BlockingFdStream`.
+///
+/// epoll refuses regular files and the memory devices (`EPERM`): they are always ready, and their I/O completes
+/// or fails in the system call, blocking the calling thread for as long as the kernel takes. Classification neither
+/// owns the descriptor nor changes its status flags.
 ///
 /// # Examples
 ///
@@ -21,89 +28,61 @@ const LINUX_FULL_MINOR: u32 = 7;
 /// let (reader, writer) = rustix::pipe::pipe().unwrap();
 /// assert_eq!(FdClass::of(reader.as_fd()).unwrap(), FdClass::Pollable);
 /// assert_eq!(FdClass::of(writer.as_fd()).unwrap(), FdClass::Pollable);
+/// let null = std::fs::File::open("/dev/null").unwrap();
+/// assert_eq!(FdClass::of(null.as_fd()).unwrap(), FdClass::Blocking);
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FdClass {
-    /// Use reactor readiness for this descriptor; classification does not guarantee registration succeeds.
+    /// The reactor reports readiness; whether registration succeeds is only known when it is tried.
     Pollable,
-    /// Use direct I/O without a reactor registration, according to the attached file/device class.
-    Immediate(ImmediateKind),
+    /// A regular file or Linux null/full/zero device: always ready, so its I/O blocks the calling thread.
+    Blocking,
 }
 
-/// File and Linux memory-device classes served without an `AsyncFd` registration.
-/// These describe I/O behavior, not ownership; the caller still owns and closes the fd.
+impl FdClass {
+    /// Classifies `descriptor` by `fstat`; an `fstat` failure is returned.
+    ///
+    /// Regular files and the Linux null/full/zero devices are blocking; every other descriptor is pollable.
+    pub fn of(descriptor: BorrowedFd<'_>) -> io::Result<Self> {
+        let metadata = fstat(descriptor)?;
+        let blocking = match FileType::from_raw_mode(metadata.st_mode) {
+            FileType::RegularFile => true,
+            FileType::CharacterDevice => {
+                major(metadata.st_rdev) == LINUX_MEMORY_DEVICE_MAJOR
+                    && [LINUX_NULL_MINOR, LINUX_ZERO_MINOR, LINUX_FULL_MINOR].contains(&minor(metadata.st_rdev))
+            }
+            _ => false,
+        };
+        Ok(if blocking { Self::Blocking } else { Self::Pollable })
+    }
+}
+
+/// Opens the stream that serves `fd` in a resource table: `BlockingFdStream` for a blocking descriptor, otherwise
+/// `FdStream`.
+///
+/// Upstream runs libevent on `poll(2)` (Linux epoll refuses `/dev/null`), so every descriptor gets a bufferevent; the
+/// two streams give every descriptor the same I/O loop.
+///
+/// # Errors
+///
+/// Classification (`fstat`) or reactor registration fails; the descriptor is closed.
 ///
 /// # Examples
 ///
 /// ```
-/// use std::io::Read;
-/// use std::os::fd::AsFd;
-///
-/// use soma_runtime::fd::{FdClass, ImmediateKind};
-///
-/// let mut null = std::fs::File::open("/dev/null").unwrap();
-/// assert_eq!(FdClass::of(null.as_fd()).unwrap(), FdClass::Immediate(ImmediateKind::Null));
-/// assert_eq!(
-///     null.read(&mut [0; 8])
-///         .unwrap(),
-///     0
-/// );
+/// let runtime = soma_runtime::runtime_startup::build_current_thread()?;
+/// let _entered = runtime.enter();
+/// let null = std::fs::File::open("/dev/null")?;
+/// let (socket, _peer) = std::os::unix::net::UnixStream::pair()?;
+/// assert!(soma_runtime::fd::open_stream(null.into()).is_ok());
+/// assert!(soma_runtime::fd::open_stream(socket.into()).is_ok());
+/// # Ok::<(), std::io::Error>(())
 /// ```
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ImmediateKind {
-    /// A regular file identified by `fstat`, served synchronously rather than through reactor readiness.
-    RegularFile,
-    /// Linux `/dev/null`: reads return EOF and writes discard the supplied bytes.
-    Null,
-    /// Linux `/dev/full`: reads yield zero-valued bytes and writes fail with `ENOSPC`.
-    Full,
-    /// Linux `/dev/zero`: reads yield zero-valued bytes and writes discard the supplied bytes.
-    Zero,
-}
-
-impl FdClass {
-    /// Inspect descriptor metadata without changing its ownership or status flags.
-    ///
-    /// Regular files and Linux null/full/zero devices are immediate; every other class is
-    /// treated as pollable. An `fstat` failure is propagated, and pollability is not tested
-    /// by attempting a reactor registration here.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::os::fd::AsFd;
-    ///
-    /// use soma_runtime::fd::{FdClass, ImmediateKind};
-    ///
-    /// let null = std::fs::File::open("/dev/null").unwrap();
-    /// assert_eq!(FdClass::of(null.as_fd()).unwrap(), FdClass::Immediate(ImmediateKind::Null));
-    /// let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-    /// assert_eq!(FdClass::of(socket.as_fd()).unwrap(), FdClass::Pollable);
-    /// ```
-    pub fn of(descriptor: BorrowedFd<'_>) -> io::Result<Self> {
-        let metadata = fstat(descriptor)?;
-        let file_type = FileType::from_raw_mode(metadata.st_mode);
-
-        if file_type == FileType::RegularFile {
-            return Ok(Self::Immediate(ImmediateKind::RegularFile));
-        }
-        if file_type != FileType::CharacterDevice {
-            return Ok(Self::Pollable);
-        }
-
-        let device_major = major(metadata.st_rdev);
-        let device_minor = minor(metadata.st_rdev);
-        if device_major != LINUX_MEMORY_DEVICE_MAJOR {
-            return Ok(Self::Pollable);
-        }
-
-        Ok(match device_minor {
-            LINUX_NULL_MINOR => Self::Immediate(ImmediateKind::Null),
-            LINUX_FULL_MINOR => Self::Immediate(ImmediateKind::Full),
-            LINUX_ZERO_MINOR => Self::Immediate(ImmediateKind::Zero),
-            _ => Self::Pollable,
-        })
-    }
+pub fn open_stream(fd: OwnedFd) -> io::Result<Box<dyn Stream>> {
+    Ok(match FdClass::of(fd.as_fd())? {
+        FdClass::Blocking => Box::new(BlockingFdStream::new(fd)),
+        FdClass::Pollable => Box::new(FdStream::new(fd)?),
+    })
 }
 
 #[cfg(test)]
@@ -130,7 +109,7 @@ mod tests {
         eprintln!("TRACE class={expected:?} fd={} flags={:#x}", descriptor.as_raw_fd(), after.bits());
     }
 
-    fn regular_file_is_immediate_and_remains_owned_by_the_caller() -> io::Result<()> {
+    fn regular_file_is_blocking_and_remains_owned_by_the_caller() -> io::Result<()> {
         let path = env::temp_dir().join(format!("soma-fd-regular-{}", process::id()));
         let mut file = OpenOptions::new()
             .create_new(true)
@@ -138,7 +117,7 @@ mod tests {
             .write(true)
             .open(&path)?;
 
-        assert_class_preserves_status_flags(file.as_fd(), FdClass::Immediate(ImmediateKind::RegularFile));
+        assert_class_preserves_status_flags(file.as_fd(), FdClass::Blocking);
         file.write_all(b"owned")?;
         assert_eq!(
             file.metadata()?
@@ -185,12 +164,12 @@ mod tests {
         Ok(())
     }
 
-    fn linux_memory_devices_are_explicit_immediate_classes_with_real_io() -> io::Result<()> {
+    fn linux_memory_devices_are_blocking_with_real_io() -> io::Result<()> {
         let mut null = OpenOptions::new()
             .read(true)
             .write(true)
             .open("/dev/null")?;
-        assert_class_preserves_status_flags(null.as_fd(), FdClass::Immediate(ImmediateKind::Null));
+        assert_class_preserves_status_flags(null.as_fd(), FdClass::Blocking);
         null.write_all(b"null0000")?;
         let mut null_bytes = [0; 4];
         let null_read = null.read(&mut null_bytes)?;
@@ -201,7 +180,7 @@ mod tests {
             .read(true)
             .write(true)
             .open("/dev/full")?;
-        assert_class_preserves_status_flags(full.as_fd(), FdClass::Immediate(ImmediateKind::Full));
+        assert_class_preserves_status_flags(full.as_fd(), FdClass::Blocking);
         let mut full_bytes = [1; 4];
         full.read_exact(&mut full_bytes)?;
         assert_eq!(full_bytes, [0; 4]);
@@ -219,7 +198,7 @@ mod tests {
             .read(true)
             .write(true)
             .open("/dev/zero")?;
-        assert_class_preserves_status_flags(zero.as_fd(), FdClass::Immediate(ImmediateKind::Zero));
+        assert_class_preserves_status_flags(zero.as_fd(), FdClass::Blocking);
         zero.write_all(b"zeroprob")?;
         let mut zero_bytes = [1; 8];
         zero.read_exact(&mut zero_bytes)?;
@@ -289,10 +268,10 @@ exec "${SANDBOX_BWRAP[@]}" --setenv SOMA_FD_CLASS_CASE "$3" \
             .to_str()
             .expect("non-UTF-8 descriptor case")
         {
-            "regular" => regular_file_is_immediate_and_remains_owned_by_the_caller(),
+            "regular" => regular_file_is_blocking_and_remains_owned_by_the_caller(),
             "pipe-socket" => pipe_and_socketpair_remain_pollable_and_usable(),
             "pty" => owned_pty_remains_pollable(),
-            "memory-devices" => linux_memory_devices_are_explicit_immediate_classes_with_real_io(),
+            "memory-devices" => linux_memory_devices_are_blocking_with_real_io(),
             other => panic!("unknown descriptor case: {other}"),
         }
     }

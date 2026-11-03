@@ -3,14 +3,12 @@
 
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::executor::CmdResult;
-use soma_command::queue::queues::CommandQueues;
 use soma_id::queue_item::{QueueFlow, QueueItemId};
 use soma_key::key::Key;
 use soma_queue::continuation::Continuation;
 use soma_server::server_io::ServerIo;
 
 use crate::key_dispatch::server_client_key_callback;
-use crate::mode::list;
 use crate::prompt::dispatch as prompt_dispatch;
 
 /// Executes owner work the queue took from storage, outside the item borrow, preserving the original callback
@@ -29,20 +27,6 @@ pub fn dispatch(
             client,
         } => {
             prompt_dispatch::status_key(command, client, Key::from_char('y'), None);
-        }
-        Continuation::TreePromptAccept {
-            token,
-        } => {
-            let tree = command
-                .tree_continuations()
-                .take(token);
-            list::input::prompt_accept(
-                tree,
-                command,
-                CommandQueues::new(command)
-                    .item(id)
-                    .client_key(),
-            );
         }
         _ => unreachable!("the queue runs its own continuations"),
     }

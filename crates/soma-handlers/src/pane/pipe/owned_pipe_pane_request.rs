@@ -259,7 +259,6 @@ pub(crate) mod tests {
                 _ => mock::handler(id, command, context),
             },
             mock::continuation,
-            mock::file_event,
             mock::prompt_input,
         );
 
@@ -281,11 +280,7 @@ pub(crate) mod tests {
                     assert!(io.has_live_pty());
                 });
             let io = context.io();
-            assert!(
-                io.process_io()
-                    .jobs()
-                    .is_empty()
-            );
+            assert!(io.with_jobs(|jobs| jobs.is_empty()));
             let label = command
                 .args()
                 .string(0)
@@ -381,12 +376,8 @@ pub(crate) mod tests {
                         b"message: target pane has exited"
                     );
                     assert!(!driver.has_pending_format_start());
-                    let mut io = driver.io_context();
-                    assert!(
-                        io.process_io()
-                            .jobs()
-                            .is_empty()
-                    );
+                    let io = driver.io_context();
+                    assert!(io.with_jobs(|jobs| jobs.is_empty()));
                     mux.with_registry_and_pane_process(|registry, processes| {
                         let process = processes
                             .processes()
@@ -674,8 +665,6 @@ pub(crate) mod tests {
         /// Given a pane cursor and pipe PID, when pipe ownership is installed then tasks start, its snapshot is stable and no Job is registered.
         #[test]
         fn start_pipe_snapshots_offset_before_tasks_start_and_pipe_pid_is_not_a_job() {
-            use soma_child::wait_status::WaitStatus;
-            use soma_job::job_registry;
             use soma_server::pane_create;
 
             use crate::test_fixtures;
@@ -708,12 +697,8 @@ pub(crate) mod tests {
                         .output_offset_mut()
                         .set_used(17);
                 });
-                let mut io = driver.io_context();
-                assert!(
-                    io.process_io()
-                        .jobs()
-                        .is_empty()
-                );
+                let io = driver.io_context();
+                assert!(io.with_jobs(|jobs| jobs.is_empty()));
                 log.borrow_mut()
                     .push("pipe PID stored(no Job)");
                 test_fixtures::install_pipe(mux, pane, pipe.into(), true, true);
@@ -749,26 +734,16 @@ pub(crate) mod tests {
                 });
 
                 // Then
-                let mut io = driver.io_context();
+                let io = driver.io_context();
+                assert!(io.with_jobs(|jobs| jobs.is_empty()));
                 assert!(
-                    io.process_io()
-                        .jobs()
-                        .is_empty()
+                    !mux.streams()
+                        .io()
+                        .complete_wait(pid, 0),
+                    "a pipe PID has no job child wait"
                 );
-                job_registry::job_check_died(
-                    driver
-                        .io_context()
-                        .process_io()
-                        .jobs_mut(),
-                    pid,
-                    WaitStatus::from_raw(0),
-                );
-                let mut io = driver.io_context();
-                assert!(
-                    io.process_io()
-                        .jobs()
-                        .is_empty()
-                );
+                let io = driver.io_context();
+                assert!(io.with_jobs(|jobs| jobs.is_empty()));
                 assert_eq!(
                     *log.borrow(),
                     [
@@ -828,7 +803,6 @@ pub(crate) mod tests {
                 _ => mock::command(id, command, context),
             },
             mock::continuation,
-            mock::file_event,
             mock::prompt_input,
         );
 
@@ -1153,10 +1127,10 @@ pub(crate) mod tests {
                 let io = mux
                     .streams()
                     .io();
-                // The fixture and its pump share the table while the ordinary reader retains the input.
+                // The fixture and its I/O loop share the table while the ordinary reader retains the input.
                 time::timeout(Duration::from_secs(2), async {
                     tokio::select! {
-                        () = io.port(pipe).pump() => panic!("pipe closed before fixture input"),
+                        () = io.port(pipe).io_loop() => panic!("pipe closed before fixture input"),
                         result = io.port(pipe).read() => assert_eq!(result.unwrap(), Read::Data(input.len())),
                     }
                 })

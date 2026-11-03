@@ -19,15 +19,14 @@ use soma_text::c_string::c_string_bytes;
 use soma_tmux_ipc::message;
 use soma_tty::client_tty::tty::TtyFlags;
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
-use soma_tty::client_tty::tty_driver::TtyDriveOutcome;
 use soma_ui::mode::modes::Modes;
 use soma_ui::redraw::screen_redraw::ScreenRedraw;
 
 use crate::client_loss::{finish_client_loss, server_client_lost};
 use crate::server_actions::ServerActions;
 use crate::server_borrow::ServerBorrow;
-use crate::server_io::ServerIo;
 use crate::server_timer::{ServerTimer, ServerTimerOwner};
+use crate::tty_lifecycle::{TtyDriveOutcome, TtyLifecycle};
 use crate::{client_appearance, client_terminal, window_name};
 
 /// Consumes the role redraw wakeup corresponding to `server_client_redraw_timer()`.
@@ -350,9 +349,8 @@ impl<'a> ClientRedraw<'a> {
 /// Port of `server_client_loop()`: after the role's deadline turn, applies window
 /// resize/style work, drives active client TTY/exit/redraw/reset, then
 /// maintains pane resize/buffers and clears dirty flags before theme updates.
-/// The I/O context and server inputs must belong to the same role; ordered key snapshots
-/// allow callbacks to re-enter without holding model borrows across effects.
-pub fn server_client_loop(server: ServerBorrow<'_>, io: &mut ServerIo<'_>) {
+/// Ordered key snapshots allow callbacks to re-enter without holding model borrows across effects.
+pub fn server_client_loop(server: ServerBorrow<'_>) {
     // Step 1: resize windows before mode style callbacks and client drawing.
     for window_key in Windows::new(server.mux()).keys() {
         ServerActions::new(server).check_window_resize(window_key);
@@ -360,7 +358,7 @@ pub fn server_client_loop(server: ServerBorrow<'_>, io: &mut ServerIo<'_>) {
     refresh_mode_styles(server);
     // Step 2: finish each client's terminal lifecycle before its exit/redraw/reset work.
     for key in ServerActions::new(server).active_clients() {
-        maintain_client(server, io, key);
+        maintain_client(server, key);
     }
     // Step 3: shared pane damage can clear only after every client has observed it.
     maintain_windows(server);
@@ -407,7 +405,7 @@ fn refresh_mode_styles(server: ServerBorrow<'_>) {
 /// Drives one active client's TTY before exit, drawing and reset; removed clients are skipped.
 /// # Panics
 /// A retained client's state and current window must remain valid during their respective operations.
-fn maintain_client(server: ServerBorrow<'_>, io: &mut ServerIo<'_>, key: ClientKey) {
+fn maintain_client(server: ServerBorrow<'_>, key: ClientKey) {
     let clients = server.clients();
     let Some(terminal) = clients.with_clients(|clients| {
         Some(
@@ -420,7 +418,7 @@ fn maintain_client(server: ServerBorrow<'_>, io: &mut ServerIo<'_>, key: ClientK
         return;
     };
     let client = ClientView::new(clients, key);
-    if terminal && !drive_client_terminal(server, io, &client, key) {
+    if terminal && !drive_client_terminal(server, &client, key) {
         return;
     }
     check_exit(server, key, false);
@@ -456,13 +454,8 @@ fn maintain_client(server: ServerBorrow<'_>, io: &mut ServerIo<'_>, key: ClientK
 
 /// Drives a terminal client's TTY for this turn and sends what it asks for: `MSG_LOCK` or `MSG_SUSPEND` once the
 /// terminal is suspended, `MSG_EXITED` once it closed. Returns false when the closed client was dead and is now lost.
-fn drive_client_terminal(
-    server: ServerBorrow<'_>,
-    io: &mut ServerIo<'_>,
-    client: &ClientView<'_>,
-    key: ClientKey,
-) -> bool {
-    match io.drive_tty(server, key) {
+fn drive_client_terminal(server: ServerBorrow<'_>, client: &ClientView<'_>, key: ClientKey) -> bool {
+    match TtyLifecycle::new(server, key).drive() {
         TtyDriveOutcome::Suspended => {
             let lock = client.update(|client| {
                 client.suspend();
@@ -860,7 +853,7 @@ mod tests {
                 let (_master, slave) = open_pty(None, None)
                     .unwrap()
                     .into_parts();
-                io.identify_terminal(&fixture, key, slave);
+                fixture.identify_terminal(key, slave);
                 view.update(|client| {
                     client.apply_flags(ClientFlags::empty(), ClientFlags::EXIT);
                     client.commit_attachment(None, Some(session));
@@ -873,7 +866,7 @@ mod tests {
                     .unwrap();
 
                 ServerActions::new(fixture.borrow()).lock_client(key);
-                server_client_loop(fixture.borrow(), &mut io.io_context());
+                server_client_loop(fixture.borrow());
 
                 assert!(view.read(|client| {
                     client
@@ -925,7 +918,7 @@ mod tests {
                 let (_master, slave) = open_pty(None, None)
                     .unwrap()
                     .into_parts();
-                io.identify_terminal(&fixture, key, slave);
+                fixture.identify_terminal(key, slave);
                 view.update(|client| {
                     client.apply_flags(ClientFlags::empty(), ClientFlags::EXIT);
                     client.commit_attachment(None, Some(session));
@@ -939,7 +932,7 @@ mod tests {
 
                 // When
                 ServerActions::new(fixture.borrow()).suspend_client(key);
-                server_client_loop(fixture.borrow(), &mut io.io_context());
+                server_client_loop(fixture.borrow());
                 time::timeout(Duration::from_secs(2), io.flush_peer(peer_id))
                     .await
                     .unwrap()
@@ -950,7 +943,7 @@ mod tests {
 
                 // When
                 client_terminal::close(fixture.borrow(), key);
-                server_client_loop(fixture.borrow(), &mut io.io_context());
+                server_client_loop(fixture.borrow());
                 time::timeout(Duration::from_secs(2), io.flush_peer(peer_id))
                     .await
                     .unwrap()

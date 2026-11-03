@@ -30,8 +30,6 @@ pub mod client_registry;
 pub mod client_state;
 pub mod client_targets;
 pub mod client_timer;
-/// Terminal event routing by client identity without retaining registry borrows.
-pub mod client_tty_events;
 /// Short-lived client access for execution, queue admission and lifecycle updates.
 pub mod client_view;
 /// Pending exit replies and detach modes sent when a client leaves.

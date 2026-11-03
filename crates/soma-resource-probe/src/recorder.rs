@@ -725,7 +725,7 @@ pub mod imp {
                 }
                 let label = std::str::from_utf8(label).map_err(|_| ProbeError::SnapshotLabelInvalid)?;
                 let response = format!(
-                    "%soma-resource-probe-v1 kind=resource schema=4 label={label} {}",
+                    "%soma-resource-probe-v1 kind=resource schema=5 label={label} {}",
                     collect_snapshot().fields()
                 );
                 STATE.with(|state| {
@@ -1041,12 +1041,13 @@ pub mod imp {
 
     /// Record one stage of the shutdown boundary.
     ///
-    /// The three phases are written from different places on purpose. `before` and
-    /// `joined` bracket the joins while the driver still owns the resource table,
-    /// so both are full censuses. `after` is written by the role epilogue, once
+    /// The two phases are written from different places on purpose. `before` is
+    /// taken when the driver begins its shutdown and still owns every stream and
+    /// task, so it is a full census. `after` is written by the role epilogue, once
     /// the driver and the role process have been dropped; nothing is left to
-    /// interrogate there, which is exactly why it reports the lifetime witnesses
-    /// alone. No snapshot can therefore be taken early enough to hide an owner.
+    /// interrogate there, which is exactly why it reports the live task count and
+    /// the lifetime witnesses alone. No snapshot can therefore be taken early
+    /// enough to hide an owner.
     pub fn record_shutdown_phase(phase: &str, collect_snapshot: impl FnOnce() -> NativeResourceSnapshot) {
         write_shutdown_phase(phase, collect_snapshot());
     }
@@ -1074,7 +1075,7 @@ pub mod imp {
             }
             state
                 .write_line(&format!(
-                    "SOMA_RESOURCE_REPORT schema=4 kind=shutdown phase={phase} {}",
+                    "SOMA_RESOURCE_REPORT schema=5 kind=shutdown phase={phase} {}",
                     snapshot.fields()
                 ))
                 .unwrap_or_else(|error| {
@@ -1111,7 +1112,7 @@ pub mod imp {
         #[test]
         fn snapshot_releases_idle_ingress_before_sampling_and_other_requests_do_not() {
             use soma_runtime::census::resource_census::collect_after_owners;
-            use soma_runtime::flow::transit_bytes::TransitBytes;
+            use soma_runtime::witness::payload::Payload;
 
             let path = arm_test_trace("snapshot");
             assert!(
@@ -1127,7 +1128,7 @@ pub mod imp {
                 || panic!("report release"),
                 || panic!("report census"),
             );
-            let held = TransitBytes::hold(b"spare-reader-storage".to_vec());
+            let held = Payload::hold(b"spare-reader-storage".len(), 32);
             let response = answer_request(
                 b"__soma-resource-probe-v1 snapshot released",
                 || drop(held),

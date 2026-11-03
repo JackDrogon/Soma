@@ -3,7 +3,6 @@ use std::num::NonZeroU64;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::{array, fs, io, str};
 
 use bstr::BString;
@@ -15,10 +14,9 @@ use soma_client::client_flags::ClientFlags;
 use soma_client::client_state::ClientState;
 use soma_client::client_view::ClientView;
 use soma_client::file::client_file_owners::ClientFileOwners;
-use soma_client::file::file_transport::{FileEventReceiver, FileEventSender, file_event_channel};
 use soma_client::lifecycle;
 use soma_command::command_borrow::{CommandBorrow, CommandBorrowInit};
-use soma_command::pending::{copy_job, file_operation, run_shell as pending_run_shell, source_file};
+use soma_command::pending::file_operation;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::command_state::CommandState;
 use soma_command::queue::executor::{CmdResult, Executor};
@@ -49,10 +47,8 @@ use soma_grid::hyperlinks::HyperlinkStore;
 use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
 use soma_id::queue_item::{QueueFlow, QueueItemId};
 use soma_id::root_id;
-use soma_job::job_io::JobIo;
 use soma_job::job_registry::JobRegistry;
 use soma_job::job_requests::JobRequests;
-use soma_job::job_transport::{JobEventReceiver, JobEventSender, job_event_channel};
 use soma_language::arg_string::ArgString;
 use soma_language::arg_value::ArgValue;
 use soma_language::catalogue::registration;
@@ -77,12 +73,6 @@ use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
 use soma_resource::io::Io;
 use soma_resource::kind::Pty;
-use soma_runtime::flow::core_flow_state::IoTaskExit;
-use soma_runtime::flow::data_entry_receiver::{DataEntryReceiver, data_entry};
-use soma_runtime::flow::data_entry_sender::DataEntrySender;
-use soma_runtime::io_context::IoContext;
-use soma_runtime::io_resources::io_resources::IoResources;
-use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
 use soma_runtime::stream::pty_stream::PtyStream;
 use soma_server::event_dispatch::SinkExecutor;
 use soma_server::server_borrow::ServerBorrow;
@@ -96,20 +86,18 @@ use soma_time::time_locale::TimeLocale;
 use soma_timer::deadlines::DispatchOrders;
 use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peers::Peers;
-use soma_tty::driver::tty_transport::{TtyEventReceiver, TtyEventSender, tty_event_channel};
 use soma_tty::tty_state::TtyState;
 use soma_turn::deferred_frees::DeferredFrees;
 use soma_turn::pending_work::PendingWork;
+use soma_turn::scheduler::{Phase, Scheduler};
 use soma_turn::turn_clock;
 use soma_ui::client_view_store::ClientViewStore;
-use soma_ui::mode::list::tree_continuations;
 use soma_ui::pane_ui_state::PaneUiState;
 use soma_ui::prompt::history::PromptHistory;
 use soma_ui::status::message_log::MessageLog;
 use soma_ui::ui_borrow;
 use soma_ui::ui_timer::UiTimerTable;
 use soma_ui::window_ui_state::WindowUiState;
-use tokio::task::JoinSet;
 use tokio::time;
 
 /// Owns the production stores in the role root's destruction order, without lower-layer fixtures.
@@ -125,7 +113,6 @@ pub(crate) struct CommandFixture {
     clients: ClientState,
     client_views: ClientViewStore,
     monitors: EventMonitorState,
-    run_shells: pending_run_shell::RunShellStore,
     file_operations: file_operation::FileOperations,
     files: ClientFileOwners,
     format_jobs: FormatJobStore,
@@ -156,9 +143,6 @@ pub(crate) struct CommandFixture {
     hyperlink_store: Rc<RefCell<HyperlinkStore>>,
     queue_store: QueueStore,
     command_state: CommandState,
-    source_files: source_file::SourceFiles,
-    copy_jobs: copy_job::CopyJobs,
-    tree_continuations: tree_continuations::TreeContinuations,
     message_log: MessageLog,
     prompt_history: PromptHistory,
     executor: &'static Executor,
@@ -200,7 +184,6 @@ impl CommandFixture {
             clients: ClientState::new(),
             client_views: ClientViewStore::new(),
             monitors: EventMonitorState::new(),
-            run_shells: pending_run_shell::RunShellStore::new(),
             file_operations: Default::default(),
             files: ClientFileOwners::new(),
             format_jobs: FormatJobStore::new(),
@@ -231,9 +214,6 @@ impl CommandFixture {
             characters: Rc::new(LoggedCharacterTable::default()),
             queue_store: QueueStore::new(),
             command_state: CommandState::new(),
-            source_files: Default::default(),
-            copy_jobs: Default::default(),
-            tree_continuations: Default::default(),
             message_log: MessageLog::new(),
             prompt_history: PromptHistory::new(),
             executor,
@@ -246,12 +226,8 @@ impl CommandFixture {
         CommandBorrow::new(CommandBorrowInit {
             server: self.server_borrow(),
             executor: self.executor,
-            run_shells: &self.run_shells,
             file_operations: &self.file_operations,
             command_state: &self.command_state,
-            source_files: &self.source_files,
-            copy_jobs: &self.copy_jobs,
-            tree_continuations: &self.tree_continuations,
         })
     }
 }
@@ -433,58 +409,26 @@ use soma_test_harness::local_runtime::run_local as run_role;
 /// turns are the app's, and tests that need them live there.
 struct FixtureIo {
     peers: Peers,
-    resources: IoResources,
-    tasks: JoinSet<IoTaskExit>,
-
-    jobs: JobRegistry,
-    data: DataEntrySender,
-    _data_receiver: DataEntryReceiver,
-    job_events: JobEventSender,
-    _job_receiver: JobEventReceiver,
-    ready: Arc<EndpointReadyQueue>,
-    turn_requested: bool,
-    file_events: FileEventSender,
-    _file_receiver: FileEventReceiver,
-    tty_events: TtyEventSender,
-    _tty_receiver: TtyEventReceiver,
+    // Jobs drop, cancelling their tasks, before the scheduler that queues them.
+    jobs: RefCell<JobRegistry>,
+    /// Runs job tasks when a test drives jobs; command tests never run the peer phase.
+    scheduler: Scheduler,
+    turn_requested: Cell<bool>,
 }
 
 impl FixtureIo {
-    fn new() -> Self {
-        let ready = Arc::new(EndpointReadyQueue::default());
-        let (data, data_receiver) = data_entry();
-        let (job_events, job_receiver) = job_event_channel();
-        let (file_events, file_receiver) = file_event_channel();
-        let (tty_events, tty_receiver) = tty_event_channel();
+    fn new(io: Rc<Io>) -> Self {
+        let scheduler = Scheduler::new(1);
         Self {
-            peers: Peers::new(Arc::clone(&ready)),
-            resources: IoResources::default(),
-            tasks: JoinSet::new(),
-
-            jobs: JobRegistry::default(),
-            data,
-            _data_receiver: data_receiver,
-            job_events,
-            _job_receiver: job_receiver,
-            ready,
-            turn_requested: false,
-            file_events,
-            _file_receiver: file_receiver,
-            tty_events,
-            _tty_receiver: tty_receiver,
+            peers: Peers::new(Rc::clone(&io), scheduler.spawner(), Phase::new(0)),
+            jobs: RefCell::new(JobRegistry::new(io, scheduler.spawner(), Phase::new(0))),
+            scheduler,
+            turn_requested: Cell::new(false),
         }
     }
 
     fn io_context_and_peers(&mut self) -> (ServerIo<'_>, &mut Peers) {
-        let io = IoContext::new(
-            &mut self.resources,
-            &mut self.tasks,
-            &self.data,
-            &self.ready,
-            &mut self.turn_requested,
-        );
-        let process = JobIo::new(io, &mut self.jobs, &self.job_events);
-        (ServerIo::new(process, &self.tty_events, &self.file_events), &mut self.peers)
+        (ServerIo::new(&self.jobs, &self.turn_requested), &mut self.peers)
     }
 }
 
@@ -497,8 +441,15 @@ pub(crate) struct IoFixture {
 impl IoFixture {
     /// Takes the owner, as `RoleDriver::start` takes the root. No task is spawned.
     pub(crate) fn start(owner: CommandOwner) -> io::Result<Self> {
+        // Jobs and the root share the table that receives reaped children's wait statuses.
+        let io = Rc::clone(
+            owner
+                .mux_borrow()
+                .streams()
+                .io(),
+        );
         Ok(Self {
-            io: FixtureIo::new(),
+            io: FixtureIo::new(io),
             owner,
         })
     }
@@ -510,117 +461,68 @@ impl IoFixture {
             .0
     }
 
-    /// Drains real job transports and reaps children in an isolated test process. This layer only starts detached
-    /// jobs (copy pipes), whose updates and completions have no owner to notify; any other owner fails the test,
-    /// since its dispatch lives in the handlers.
+    /// Drains real job transports and reaps children in an isolated test process through the command job pass.
     pub(crate) async fn finish_jobs(&mut self) {
         use std::time::Duration;
 
         use rustix::io::Errno;
         use rustix::process::{self, WaitOptions};
         use soma_child::wait_status::WaitStatus;
-        use soma_command::pending::jobs as pending_jobs;
-        use soma_job::job::{JobDelivery, JobDrive};
-        use soma_job::job_registry;
-        use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+        use soma_command::format_jobs::FormatJobs;
+
+        /// The role's per-turn quota for one phase.
+        const JOB_QUANTUM: usize = 64;
 
         time::timeout(Duration::from_secs(3), async {
             loop {
-                let reaped = match process::wait(WaitOptions::NOHANG) {
+                let core = Rc::clone(&self.owner);
+                let reaped = match process::wait(WaitOptions::NOHANG | WaitOptions::UNTRACED) {
                     // `ECHILD` below means every child is gone, which `reap_child()` does not distinguish.
-                    Ok(Some((pid, status))) if status.exited() || status.signaled() => {
-                        job_registry::job_check_died(
-                            &mut self
-                                .io
-                                .jobs,
-                            pid.as_raw_nonzero()
-                                .get()
-                                .unsigned_abs(),
-                            WaitStatus::from_raw(status.as_raw()),
-                        );
+                    Ok(Some((pid, status))) => {
+                        let pid = pid
+                            .as_raw_nonzero()
+                            .get()
+                            .unsigned_abs();
+                        let status = WaitStatus::from_raw(status.as_raw());
+                        if status.has_ended() {
+                            let mux = core.mux_borrow();
+                            mux.streams()
+                                .io()
+                                .complete_wait(pid, status.raw());
+                        } else if status
+                            .stop_signal()
+                            .is_some()
+                        {
+                            self.io
+                                .jobs
+                                .borrow()
+                                .child_stopped(pid, status);
+                        } else {
+                            panic!("unexpected job child status: {status:?}");
+                        }
                         false
                     }
                     Ok(None) => false,
                     Err(Errno::CHILD) => true,
                     other => panic!("unexpected job child status: {other:?}"),
                 };
-                while let TryDataEntry::Ready(fact) = self
-                    .io
-                    ._data_receiver
-                    .try_recv_entry()
-                {
-                    self.io
-                        .resources
-                        .observe_data(fact)
-                        .unwrap();
-                }
-                while let Some(joined) = self
-                    .io
-                    .tasks
-                    .try_join_next_with_id()
-                {
-                    let (task, exit) = joined.expect("job transport completes without panic");
-                    self.io
-                        .resources
-                        .observe_task_exit(task, exit)
-                        .unwrap();
-                }
-                let core = Rc::clone(&self.owner);
+                // The role's job pass: the job phase runs, then each report is dispatched.
+                self.io
+                    .scheduler
+                    .begin_turn();
+                self.io
+                    .scheduler
+                    .drain(Phase::new(0), JOB_QUANTUM);
                 let command = core.command_borrow();
-                while let Ok(event) = self
-                    .io
-                    ._job_receiver
-                    .try_recv()
-                {
-                    let Some(delivery) = self
-                        .io
-                        .jobs
-                        .prepare_event(event)
-                    else {
-                        continue;
-                    };
-                    self.io
-                        .jobs
-                        .finish_update(delivery);
-                }
-                for id in self
-                    .io
-                    .jobs
-                    .ids()
-                {
-                    let mut context = self.io_context();
-                    let (jobs, resources) = context
-                        .process_io()
-                        .jobs_and_resources();
-                    let released = match job_registry::drive_job(jobs, resources, id) {
-                        None => None,
-                        Some(JobDrive::Released(released)) => Some(released),
-                        Some(JobDrive::Complete(delivery)) => {
-                            let JobDelivery::Complete {
-                                job,
-                            } = delivery
-                            else {
-                                unreachable!("a completing drive carries a complete delivery");
-                            };
-                            assert_eq!(
-                                command
-                                    .command_state()
-                                    .job_owners()
-                                    .get(job),
-                                None,
-                                "interaction tests start only ownerless jobs"
-                            );
-                            job_registry::finish_job_complete(jobs, resources, delivery)
-                        }
-                    };
-                    if let Some(released) = released {
-                        pending_jobs::release_job(command, released);
-                    }
+                let io = self.io_context();
+                while let Some(report) = io.with_jobs(|jobs| jobs.take_report()) {
+                    FormatJobs::new(command).report(&io, report);
                 }
                 if reaped
                     && self
                         .io
                         .jobs
+                        .borrow()
                         .is_empty()
                 {
                     break;
@@ -684,7 +586,7 @@ pub(crate) fn install_pty(core: &CommandFixture, pane: PaneKey, descriptor: Owne
     drop(previous);
 }
 
-/// Samples queued application bytes without driving the pump or changing input-routing observations.
+/// Samples queued application bytes without driving the I/O loop or changing input-routing observations.
 pub(crate) fn pending_pty_write(core: &CommandFixture, pane: PaneKey) -> Option<usize> {
     let mux = core.mux_borrow();
     mux.with_pane_process(pane, |record| {
@@ -1040,127 +942,83 @@ pub(crate) mod root {
 
     /// Terminal-output capture over the fixture's registered clients.
     pub(crate) mod client_tty {
-        use std::io::{self, Read};
-        use std::os::unix::net::UnixStream;
-        use std::rc::Rc;
-        use std::time::Duration;
+        use std::future::Future;
+        use std::pin::pin;
+        use std::task::{Context, Waker};
 
+        use rustix::fs::{MemfdFlags, SeekFrom, memfd_create, seek};
+        use rustix::io::pread;
         use soma_id::model_key::ClientKey;
-        use soma_runtime::flow::data_entry_receiver::data_entry;
-        use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
-        use soma_runtime::flow::transport_progress::TransportProgress;
-        use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
-        use soma_test_harness::local_runtime;
-        use soma_tty::client_tty::tty_driver::{TtyDriver, TtyTransport};
-        use soma_tty::driver::tty_transport::{tty_event_channel, tty_output_channel};
-        use tokio::sync::watch;
-        use tokio::{task, time};
+        use soma_resource::kind::Fd;
+        use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
 
         use super::CommandFixture;
 
-        /// Flushes and collects the client's pending terminal output through the server fixture.
+        /// Hands the client's terminal output to its stream, giving the terminal an in-memory transcript stream if it
+        /// has none, runs one round of the stream's read/write loop, which writes inline, and returns what it wrote.
         pub(crate) fn tty_bytes(core: &CommandFixture, key: ClientKey) -> Vec<u8> {
             let clients = core.client_borrow();
-            let length = clients.with_clients(|clients| {
-                clients
-                    .client(key)
+            let port = clients.with_clients_mut(|registry| {
+                let tty = registry
+                    .client_mut(key)
                     .unwrap()
-                    .tty()
-                    .output_len()
+                    .tty_mut();
+                if tty
+                    .native()
+                    .port()
+                    .is_none()
+                {
+                    let file = memfd_create("tty-transcript", MemfdFlags::CLOEXEC).unwrap();
+                    let stream = clients
+                        .mux()
+                        .streams()
+                        .io()
+                        .open::<Fd>(Box::new(BlockingFdStream::new(file)));
+                    tty.native_mut()
+                        .register(stream);
+                }
+                tty.submit_output();
+                tty.native()
+                    .port()
+                    .unwrap()
             });
-            if length == 0 {
-                return Vec::new();
-            }
-            local_runtime::run_local(|| async {
-                let (socket, mut peer) = UnixStream::pair().unwrap();
-                peer.set_nonblocking(true)
-                    .unwrap();
-                let mut resources = IoResources::default();
-                let resource = resources
-                    .try_register(UnregisteredResource::fd(socket.into()))
-                    .unwrap();
-                let source = resources
-                    .source(resource)
-                    .unwrap();
-                let lease = resources
-                    .try_lease_pollable(resource)
-                    .unwrap();
-                let (sender, receiver) = tty_output_channel();
-                let progress = Rc::new(TransportProgress::default());
-                let (cancel, cancelled) = watch::channel(false);
-                let (events, _events_received) = tty_event_channel();
-                let (data, _data_received) = data_entry();
-                let timers = clients.tty_timers();
-                clients.with_clients_mut(|clients| {
-                    let tty = clients
-                        .client_mut(key)
-                        .unwrap()
-                        .tty_mut();
-                    TtyDriver::commit_start(
-                        tty,
-                        timers,
-                        source,
-                        sender,
-                        Rc::clone(&progress),
-                        cancel.clone(),
-                        false,
-                    );
-                    tty.submit_output();
-                });
-                let transport = TtyTransport::new(
-                    source,
-                    lease,
-                    receiver,
-                    events,
-                    cancelled,
-                    progress,
-                    ResourceFlowProducer::new(source, data),
-                );
-                let task = task::spawn_local(transport.run());
-                let bytes = time::timeout(Duration::from_secs(2), async {
-                    let mut bytes = Vec::new();
-                    while bytes.len() < length {
-                        let mut buffer = [0; 4096];
-                        match peer.read(&mut buffer) {
-                            Ok(0) => panic!("terminal output closed before draining"),
-                            Ok(count) => bytes.extend_from_slice(&buffer[..count]),
-                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => task::yield_now().await,
-                            Err(error) => panic!("terminal output read failed: {error}"),
-                        }
-                    }
-                    bytes
-                })
-                .await
-                .unwrap();
-                cancel.send_replace(true);
-                time::timeout(Duration::from_secs(2), task)
-                    .await
+            let written_end = || {
+                port.with_fd(|fd| seek(fd, SeekFrom::Current(0)))
                     .unwrap()
-                    .unwrap();
-                bytes
-            })
-            .unwrap()
+                    .unwrap()
+            };
+            let start = written_end();
+            let round = pin!(
+                port.clone()
+                    .io_loop()
+            )
+            .poll(&mut Context::from_waker(Waker::noop()));
+            assert!(round.is_pending(), "transcript stream ended");
+            let mut bytes = vec![0; usize::try_from(written_end() - start).unwrap()];
+            let read = port
+                .with_fd(|fd| pread(fd, &mut bytes, start))
+                .unwrap()
+                .unwrap();
+            assert_eq!(read, bytes.len(), "transcript read was short");
+            bytes
         }
     }
 
     /// Control-client output-ordering scenes and captured protocol replies.
     pub(crate) mod control {
-        use std::io;
-
         use soma_control::control_clients::ControlClients;
-        use soma_control::transport::control_stdio::{ControlInput, ControlOutput, ImmediateOutput};
+        use soma_control::transport::control_stdio::{ControlInput, ControlOutput};
         use soma_id::model_key::ClientKey;
 
         use crate::test_fixtures::CommandFixture;
 
-        /// Registers a control client whose output is discarded: these scenes observe queue state, not replies,
-        /// and a sink never blocks or fails however much a scene writes.
+        /// Registers a control client without stdout, so its output is discarded: these scenes observe queue state,
+        /// not replies, and no output ever blocks or fails however much a scene writes.
         pub(crate) fn queued_client(core: &CommandFixture) -> ClientKey {
             let key = super::clients::register_test_client(core, b"control-ordering");
-            let output = ControlOutput::Immediate(ImmediateOutput::new(Box::new(io::sink())));
             ControlClients::new(core.control_borrow())
                 .context(key)
-                .start(ControlInput::Missing, output);
+                .start(ControlInput::Missing, ControlOutput::Unavailable);
             key
         }
     }
@@ -1251,12 +1109,10 @@ pub(crate) mod root {
 /// `static` table to `CommandFixture::with_executor`.
 ///
 /// This layer binds its own owner continuations and prompt input policy, as the production table does. It has
-/// no handlers: a command or file callback the table does not bind fails the test that reached it; rules
+/// no handlers: a command the table does not bind fails the test that reached it; rules
 /// observed through a real command's effect are tested in `soma-handlers`.
 pub(crate) mod mock {
-    use soma_client::file::client_file::ClientFileEvent;
     use soma_command::command_borrow::CommandBorrow;
-    use soma_command::pending::file_operation::FileOperation;
     use soma_command::queue::cmd_ctx::CmdCtx;
     use soma_command::queue::executor::{CmdResult, Executor};
     use soma_id::model_key::ClientKey;
@@ -1272,8 +1128,7 @@ pub(crate) mod mock {
     use crate::prompt::dispatch;
 
     /// Binds two command stand-ins: `kill-server` waits and `wait-for` records into the item's queue state.
-    pub(crate) static EXECUTOR: Executor =
-        Executor::new(command, continuations::dispatch, file_event, dispatch::deliver);
+    pub(crate) static EXECUTOR: Executor = Executor::new(command, continuations::dispatch, dispatch::deliver);
 
     /// The default table's command behavior, reusable by test tables that override other commands.
     pub(crate) fn command(id: CommandId, command: &Command, context: &mut CmdCtx<'_, '_>) -> CmdResult {
@@ -1324,11 +1179,6 @@ pub(crate) mod mock {
         fire: &mut PromptFire,
     ) -> PromptResult {
         dispatch::deliver(command, client, fire)
-    }
-
-    /// File callbacks belong to the handlers that started the transfer.
-    pub(crate) fn file_event(_: &mut FileOperation, _: CommandBorrow<'_>, _: ClientFileEvent<'_>) -> usize {
-        panic!("the interaction test table binds no file callback")
     }
 }
 
@@ -1470,15 +1320,7 @@ pub(crate) fn drain_global_queue(owner: CommandOwner) {
 /// test.
 pub(crate) fn release_command_item(command: CommandBorrow<'_>, mut item: Box<QueueItem>) {
     assert!(
-        !matches!(
-            item.kind(),
-            QueueItemKind::Continuation(Some(
-                Continuation::TreePromptAccept { .. }
-                    | Continuation::TreeRefresh { .. }
-                    | Continuation::SourceFileDone { .. }
-                    | Continuation::StartCopyJob { .. }
-            ))
-        ),
+        !matches!(item.kind(), QueueItemKind::Continuation(Some(Continuation::Task { .. }))),
         "a test released an item with unrun owner work"
     );
     let clients = command.clients();
@@ -1621,11 +1463,15 @@ fn register_client(
     let entered = runtime
         .as_ref()
         .map(|runtime| runtime.enter());
-    let mut io = FixtureIo::new();
+    let mut io = FixtureIo::new(Rc::clone(
+        core.mux_borrow()
+            .streams()
+            .io(),
+    ));
     let (socket, _peer) = UnixStream::pair().unwrap();
     let key = {
-        let (mut io, peers) = io.io_context_and_peers();
-        lifecycle::create_client_from_fd(core.client_borrow(), socket.into(), peers, io.process_io())
+        let (_, peers) = io.io_context_and_peers();
+        lifecycle::create_client_from_fd(core.client_borrow(), socket.into(), peers)
     };
     client_lifecycle::initialize_view(core.server_borrow(), key);
     let identify = ClientIdentify::new(core.client_borrow(), key);

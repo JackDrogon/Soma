@@ -280,10 +280,7 @@ mod tests {
                     }));
                     // The continued waiter stays queued until the queue runs; drop requires an empty queue.
                     assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
-                    driver
-                        .shutdown()
-                        .await
-                        .unwrap();
+                    driver.shutdown();
                 })
                 .unwrap();
             }
@@ -605,10 +602,7 @@ mod tests {
                         )
                         .remove_sink(sink);
                     }
-                    driver
-                        .shutdown()
-                        .await
-                        .unwrap();
+                    driver.shutdown();
                     log
                 })
                 .unwrap()
@@ -827,7 +821,7 @@ mod tests {
                             )
                         );
                     });
-                    // Pending teardown prevents the pipe's pump and sessions from starting.
+                    // Pending teardown prevents the pipe's I/O loop and sessions from starting.
                     Panes::new(mux).start_streams(key, |_| panic!("pending teardown must keep streams stopped"));
                     record(core.server_borrow(), b"EOF sets EXITED without status|");
                     command_pane_lifecycle::dispatch_lifecycle(core.command_borrow(), &mut driver.io_context());
@@ -867,9 +861,7 @@ mod tests {
                     )
                     .remove_sink(sink);
                     driver
-                        .shutdown()
-                        .await
-                        .unwrap();
+                        .shutdown();
                 })
                 .unwrap();
             }
@@ -1005,10 +997,7 @@ mod tests {
                             "DeferredFree reclaims pane"
                         ]
                     );
-                    driver
-                        .shutdown()
-                        .await
-                        .unwrap();
+                    driver.shutdown();
                 })
                 .unwrap();
             }
@@ -1176,10 +1165,7 @@ mod tests {
                         MonitorNotifyFlags::empty(),
                     );
                     assert!(!timers.is_armed(key, MonitorTimer::Subscriptions));
-                    driver
-                        .shutdown()
-                        .await
-                        .unwrap();
+                    driver.shutdown();
                 })
                 .unwrap();
             }
@@ -1314,10 +1300,7 @@ mod tests {
                     );
                     assert_eq!(tree.expand(b"#(printf job)"), b"<'printf job' didn't start>");
                     cmdq_next(core.command_borrow(), None, &mut driver.io_context());
-                    driver
-                        .shutdown()
-                        .await
-                        .expect("test shutdown");
+                    driver.shutdown();
                 })
                 .expect("test runtime");
             }
@@ -1442,10 +1425,7 @@ mod tests {
                             0
                         );
                     }
-                    driver
-                        .shutdown()
-                        .await
-                        .unwrap();
+                    driver.shutdown();
                 })
                 .unwrap();
             }
@@ -1515,7 +1495,6 @@ mod tests {
                 static EXECUTOR: Executor = Executor::new(
                     |id, _, _| panic!("the click deadline test queues no command: {id:?}"),
                     continuations::dispatch,
-                    |_, _, _| panic!("the click deadline test starts no file transfer"),
                     observe_input,
                 );
 
@@ -1630,10 +1609,7 @@ mod tests {
                         );
                     });
                     assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
-                    driver
-                        .shutdown()
-                        .await
-                        .unwrap();
+                    driver.shutdown();
                 })
                 .unwrap();
             }
@@ -1655,20 +1631,15 @@ mod tests {
             #[test]
             fn lost_client_close_release_child() {
                 use std::env;
-                use std::time::Duration;
 
                 use soma_client::client_flags::ClientFlags;
-                use soma_command::pending::job_owner::JobOwner;
-                use soma_command::pending::jobs as pending_jobs;
+                use soma_command::format_jobs::FormatJobs;
                 use soma_environ::environment::Environment;
                 use soma_format::format_tree::{FormatFlags, FormatTree};
                 use soma_format::jobs::cache_identity::FormatTag;
-                use soma_handlers::jobs;
-                use soma_handlers::jobs::drive as drive_job;
                 use soma_job::job_registry;
                 use soma_job::job_registry::JobRequest;
-                use tokio::task;
-                use tokio::time::timeout;
+                use soma_job::job_session::JobReport;
 
                 use crate::core::test_support;
                 use crate::driver::{RoleDriver, run_role};
@@ -1713,17 +1684,11 @@ mod tests {
                     assert_eq!(starts, 1);
                     driver.dispatch_format_starts(&mut starts);
                     let job = {
-                        let mut io = driver.io_context();
-                        let job = io
-                            .process_io()
-                            .jobs()
-                            .ids()[0];
-                        assert_eq!(
-                            io.process_io()
-                                .jobs()
-                                .ids(),
-                            [job]
-                        );
+                        let io = driver.io_context();
+                        let ids = io.with_jobs(|jobs| jobs.ids());
+                        let [job] = ids[..] else {
+                            panic!("one format job expected, got {ids:?}");
+                        };
                         assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(1));
                         FormatTree::forget_client(formats, client);
                         formats
@@ -1754,12 +1719,8 @@ mod tests {
                     assert!(
                         matches!(driver.pop_job_request(&mut requests), Some(JobRequest::Close(id)) if id == job)
                     );
-                    let mut io = driver.io_context();
-                    job_registry::apply_job_request(
-                        io.process_io()
-                            .jobs_mut(),
-                        JobRequest::Close(job),
-                    );
+                    let io = driver.io_context();
+                    io.with_jobs(|jobs| job_registry::apply_job_request(jobs, JobRequest::Close(job)));
                     assert_eq!(
                         formats
                             .jobs()
@@ -1768,49 +1729,20 @@ mod tests {
                                 .count()),
                         1
                     );
-                    let released = timeout(Duration::from_secs(3), async {
-                        loop {
-                            driver
-                                .dispatch_io_turn()
-                                .unwrap();
-                            driver.dispatch_job_turn(|io, event| jobs::event(core.command_borrow(), io, event));
-                            if let Some(released) = drive_job(
-                                core.command_borrow(),
-                                driver
-                                    .io_context()
-                                    .process_io(),
-                                job,
-                            ) {
-                                break released;
-                            }
-                            task::yield_now().await;
-                        }
-                    })
-                    .await
-                    .unwrap();
-                    let mut io = driver.io_context();
-                    assert_eq!(released, job);
-                    assert_eq!(
-                        core.command_borrow()
-                            .command_state()
-                            .job_owners()
-                            .get(released),
-                        Some(JobOwner::FormatJob(key))
-                    );
-                    assert!(
-                        io.process_io()
-                            .jobs()
-                            .is_empty()
-                    );
+                    // Closing frees the stream at once, as `job_free()` does; its cancellation report releases the job.
+                    let report = io
+                        .with_jobs(|jobs| jobs.take_report())
+                        .expect("close reports cancellation");
+                    assert!(matches!(report, JobReport::Cancelled(id) if id == job));
                     assert_eq!(
                         formats
                             .jobs()
-                            .with_registry(|jobs| jobs
-                                .format_job_keys_all()
-                                .count()),
-                        1
+                            .with_registry(|jobs| jobs.key_for_job(job)),
+                        Some(key)
                     );
-                    pending_jobs::release_job(core.command_borrow(), released);
+                    let format_jobs = FormatJobs::new(core.command_borrow());
+                    format_jobs.report(&io, report);
+                    assert!(io.with_jobs(|jobs| jobs.is_empty()));
                     assert_eq!(
                         formats
                             .jobs()
@@ -1819,12 +1751,15 @@ mod tests {
                                 .count()),
                         0
                     );
-                    assert!(drive_job(core.command_borrow(), io.process_io(), job).is_none());
+                    format_jobs.report(&io, report);
+                    assert_eq!(
+                        formats
+                            .jobs()
+                            .with_registry(|jobs| jobs.key_for_job(job)),
+                        None
+                    );
                     assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(1));
-                    timeout(Duration::from_secs(3), driver.shutdown())
-                        .await
-                        .unwrap()
-                        .unwrap();
+                    driver.shutdown();
                 })
                 .unwrap();
             }
@@ -1890,6 +1825,12 @@ mod tests {
                     };
                     let mut remaining = driver.file_done_turn_cutoff();
                     driver.dispatch_file_work(&mut remaining);
+
+                    assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(pins + 1));
+                    core.command_borrow()
+                        .command_state()
+                        .apply_releases(core.command_borrow());
+
                     let mut io = driver.io_context();
                     assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(pins));
                     assert_eq!(
@@ -1923,7 +1864,9 @@ mod tests {
                 use soma_server::{layout_fix, pane_create, session_links, window_lifecycle};
                 use soma_test_harness::child_test;
 
+                use crate::command_session::CommandSession;
                 use crate::core::test_support as core_test_support;
+                use crate::phases::COMMAND;
                 use crate::test_fixtures::{
                     clients as test_support, connect_client, finish_loading, parser as test_support_parser,
                 };
@@ -2021,6 +1964,8 @@ mod tests {
                             cmdq_next(command, Some(client), &mut io);
                         }
                         driver.dispatch_file_work(&mut 16);
+                        CommandSession::admit_all(&root);
+                        driver.drain_phase(COMMAND);
                         {
                             let mut io = driver.io_context();
                             cmdq_next(command, Some(client), &mut io);
@@ -2062,10 +2007,7 @@ mod tests {
                                 "verbose output expected: {expected}; screen: {lines:?}"
                             );
                         }
-                        driver
-                            .shutdown()
-                            .await
-                            .unwrap();
+                        driver.shutdown();
                         fs::remove_dir_all(directory).unwrap();
                     })
                     .unwrap();
@@ -2088,7 +2030,9 @@ mod tests {
 
                     use soma_test_harness::child_test;
 
+                    use crate::command_session::CommandSession;
                     use crate::core::test_support;
+                    use crate::phases::COMMAND;
                     use crate::test_fixtures::parser;
                     use crate::{driver, test_fixtures as command_test_support};
                     driver::run_role(|| async {
@@ -2123,6 +2067,8 @@ mod tests {
                             cmdq_next(command, None, &mut io);
                         }
                         driver.dispatch_file_work(&mut 16);
+                        CommandSession::admit_all(&root);
+                        driver.drain_phase(COMMAND);
                         // Then
                         let mut io = driver.io_context();
                         cmdq_next(command, None, &mut io);
@@ -2138,10 +2084,7 @@ mod tests {
                                 .as_bytes(),
                         );
                         assert_eq!(messages[0].text, expected);
-                        driver
-                            .shutdown()
-                            .await
-                            .unwrap();
+                        driver.shutdown();
                         fs::remove_dir_all(directory).unwrap();
                     })
                     .unwrap();
@@ -2155,6 +2098,8 @@ mod tests {
             use soma_error::error::Message;
             use soma_queue::queue_item_batch::cmdq_get_command;
 
+            use crate::command_session::CommandSession;
+            use crate::phases::COMMAND;
             use crate::test_fixtures::finish_loading;
 
             /// Given a missing output directory, when save completion fails, then its error and queue continuation survive.
@@ -2189,6 +2134,8 @@ mod tests {
                     cmdq_next(core.command_borrow(), None, &mut driver.io_context());
                     let mut remaining = 16;
                     driver.dispatch_file_work(&mut remaining);
+                    CommandSession::admit_all(&root);
+                    driver.drain_phase(COMMAND);
                     cmdq_next(core.command_borrow(), None, &mut driver.io_context());
                     // Then
                     let messages = core
@@ -2221,9 +2168,7 @@ mod tests {
                         b"done"
                     );
                     driver
-                        .shutdown()
-                        .await
-                        .unwrap();
+                        .shutdown();
                 })
                 .unwrap();
             }

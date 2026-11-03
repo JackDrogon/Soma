@@ -46,17 +46,17 @@ pub(crate) fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
 }
 
-/// Flushes a sub-capacity payload in one pump service and checks the peer's exact bytes.
+/// Flushes a sub-capacity payload in one I/O loop service and checks the peer's exact bytes.
 pub(crate) fn assert_output<K: ByteStream>(io: &Rc<Io>, r: Ref<K>, peer: &mut DuplexStream, expected: &[u8]) {
     use tokio::io::AsyncReadExt;
 
-    // The test and this short-lived pump share only the resource table.
+    // The test and this short-lived I/O loop share only the resource table.
     let port = io.port(r);
-    let mut pumping = pin!(
+    let mut io_loop = pin!(
         port.clone()
-            .pump()
+            .io_loop()
     );
-    assert!(poll_once(pumping.as_mut()).is_pending());
+    assert!(poll_once(io_loop.as_mut()).is_pending());
     assert_eq!(port.pending_write(), 0);
     let mut actual = vec![0; expected.len()];
     {

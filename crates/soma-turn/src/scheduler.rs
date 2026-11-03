@@ -8,6 +8,7 @@ use std::task::{Context, Poll, Waker};
 use async_task::{Builder, Runnable};
 
 use crate::scope::Scope;
+use crate::task_census;
 
 /// A task's home queue, named and ordered by the role driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,18 +26,18 @@ impl Phase {
     }
 }
 
-/// Facts stored beside the future so wakeups retain their home phase and pump budget.
+/// Facts stored beside the future so wakeups retain their home phase and I/O loop turn fence.
 pub(crate) struct TaskMeta {
     name: &'static str,
     home: Phase,
-    pump: bool,
+    is_io_loop: bool,
     last_run: AtomicU64,
 }
 
 /// Only the inbox and driver wake registration cross the task/driver boundary.
 struct Shared {
     phase_count: usize,
-    inbox: Mutex<VecDeque<Runnable<TaskMeta>>>,
+    inbox: Mutex<Option<VecDeque<Runnable<TaskMeta>>>>,
     waker: Mutex<Option<Waker>>,
 }
 
@@ -51,7 +52,8 @@ pub struct Spawner {
 
 impl Spawner {
     /// Queues a thread-local task in `home` and gives its cancellation handle to `scope`.
-    /// A pump may run only once between calls to [`Scheduler::begin_turn`].
+    ///
+    /// If the scheduler has already been dropped, drops the future immediately without polling it.
     ///
     /// # Panics
     ///
@@ -67,20 +69,41 @@ impl Spawner {
     /// let mut scope = Scope::default();
     /// scheduler
     ///     .spawner()
-    ///     .spawn(&mut scope, "work", Phase::new(1), false, async {});
+    ///     .spawn(&mut scope, "work", Phase::new(1), async {});
     /// scheduler.begin_turn();
     /// assert_eq!(scheduler.drain(Phase::new(0), 8), 0);
     /// assert_eq!(scheduler.drain(Phase::new(1), 8), 1);
     /// assert!(scope.is_empty());
     /// ```
-    pub fn spawn<F>(&self, scope: &mut Scope, name: &'static str, home: Phase, pump: bool, future: F)
+    pub fn spawn<F>(&self, scope: &mut Scope, name: &'static str, home: Phase, future: F)
+    where
+        F: Future<Output = ()> + 'static,
+    {
+        self.spawn_task(scope, name, home, false, future);
+    }
+
+    /// Queues a stream's read/write loop like [`Spawner::spawn`], except that it runs at most once between calls to
+    /// [`Scheduler::begin_turn`]: a later wake in the same turn defers it to the next turn, so one stream cannot
+    /// monopolise a turn.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `home` is outside the scheduler's configured phase count.
+    pub fn spawn_io_loop<F>(&self, scope: &mut Scope, name: &'static str, home: Phase, future: F)
+    where
+        F: Future<Output = ()> + 'static,
+    {
+        self.spawn_task(scope, name, home, true, future);
+    }
+
+    fn spawn_task<F>(&self, scope: &mut Scope, name: &'static str, home: Phase, is_io_loop: bool, future: F)
     where
         F: Future<Output = ()> + 'static,
     {
         let metadata = TaskMeta {
             name,
             home,
-            pump,
+            is_io_loop,
             last_run: AtomicU64::new(0),
         };
         assert!(
@@ -98,13 +121,27 @@ impl Spawner {
         let (runnable, task) = Builder::new()
             .metadata(metadata)
             .spawn_local(
-                move |_| future,
+                move |_| task_census::counted(future),
                 move |runnable| {
-                    shared
-                        .inbox
-                        .lock()
-                        .expect("scheduler inbox poisoned")
-                        .push_back(runnable);
+                    let rejected = {
+                        let mut inbox = shared
+                            .inbox
+                            .lock()
+                            .expect("scheduler inbox poisoned");
+                        match inbox.as_mut() {
+                            Some(inbox) => {
+                                inbox.push_back(runnable);
+                                None
+                            }
+                            None => Some(runnable),
+                        }
+                    };
+                    // After shutdown nobody can run it; retaining it would cycle through the closure's Arc.
+                    // Drop outside the lock because a future's destructor may wake or spawn another task.
+                    if let Some(runnable) = rejected {
+                        drop(runnable);
+                        return;
+                    }
                     let waker = shared
                         .waker
                         .lock()
@@ -137,7 +174,7 @@ impl Scheduler {
         Self {
             shared: Arc::new(Shared {
                 phase_count,
-                inbox: Mutex::new(VecDeque::new()),
+                inbox: Mutex::new(Some(VecDeque::new())),
                 waker: Mutex::new(None),
             }),
             queues: (0..phase_count)
@@ -156,7 +193,7 @@ impl Scheduler {
     }
 
     /// Reports queued work, or registers the latest driver waker without losing concurrent admission.
-    /// Deferred pumps count as work because they require a new turn, not another external wakeup.
+    /// Deferred I/O loops count as work because they require a new turn, not another external wakeup.
     pub fn poll_runnable(&self, context: &mut Context<'_>) -> Poll<()> {
         if !self
             .deferred
@@ -168,14 +205,18 @@ impl Scheduler {
         {
             return Poll::Ready(());
         }
-        if !self
-            .shared
-            .inbox
-            .lock()
-            .expect("scheduler inbox poisoned")
-            .is_empty()
         {
-            return Poll::Ready(());
+            let inbox = self
+                .shared
+                .inbox
+                .lock()
+                .expect("scheduler inbox poisoned");
+            if inbox
+                .as_ref()
+                .is_some_and(|inbox| !inbox.is_empty())
+            {
+                return Poll::Ready(());
+            }
         }
 
         *self
@@ -188,20 +229,22 @@ impl Scheduler {
                 .clone(),
         );
         // Admission between the first check and registration must not let the driver sleep.
-        if self
+        let inbox = self
             .shared
             .inbox
             .lock()
-            .expect("scheduler inbox poisoned")
-            .is_empty()
+            .expect("scheduler inbox poisoned");
+        if inbox
+            .as_ref()
+            .is_some_and(|inbox| !inbox.is_empty())
         {
-            Poll::Pending
-        } else {
             Poll::Ready(())
+        } else {
+            Poll::Pending
         }
     }
 
-    /// Advances the turn and restores deferred pumps ahead of later work, preserving their FIFO order.
+    /// Advances the turn and restores deferred I/O loops ahead of later work, preserving their FIFO order.
     pub fn begin_turn(&mut self) {
         self.turn += 1;
         for runnable in self
@@ -218,7 +261,7 @@ impl Scheduler {
     }
 
     /// Runs up to `quota` runnables in `phase`, including same-phase wakeups produced during the drain.
-    /// Deferring a pump already serviced this turn does not spend quota.
+    /// Deferring an I/O loop already run this turn does not spend quota.
     ///
     /// # Panics
     ///
@@ -236,7 +279,7 @@ impl Scheduler {
     /// for _ in 0..3 {
     ///     scheduler
     ///         .spawner()
-    ///         .spawn(&mut scope, "work", phase, false, async {});
+    ///         .spawn(&mut scope, "work", phase, async {});
     /// }
     /// scheduler.begin_turn();
     /// assert_eq!(scheduler.drain(phase, 2), 2);
@@ -251,9 +294,9 @@ impl Scheduler {
                 break;
             };
 
-            // Step 2: only pumps have a turn fence; ordinary wake chains keep running within quota.
+            // Step 2: only I/O loops have a turn fence; ordinary wake chains keep running within quota.
             let metadata = runnable.metadata();
-            if metadata.pump {
+            if metadata.is_io_loop {
                 if metadata
                     .last_run
                     .load(Ordering::Relaxed)
@@ -281,7 +324,10 @@ impl Scheduler {
                 .inbox
                 .lock()
                 .expect("scheduler inbox poisoned");
-            mem::take(&mut *inbox)
+            let Some(inbox) = inbox.as_mut() else {
+                return;
+            };
+            mem::take(inbox)
         };
         for runnable in inbox {
             let home = runnable
@@ -293,16 +339,189 @@ impl Scheduler {
     }
 }
 
+impl Drop for Scheduler {
+    fn drop(&mut self) {
+        let inbox = self
+            .shared
+            .inbox
+            .lock()
+            .expect("scheduler inbox poisoned")
+            .take();
+        // async-task's Runnable::drop cancels the task and drops its future:
+        // https://docs.rs/async-task/4.7.1/async_task/struct.Runnable.html
+        // Close admission first, then release futures outside the lock so destructors can wake or spawn.
+        drop(inbox);
+        self.queues
+            .clear();
+        self.deferred
+            .clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-    use std::future;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::Arc;
     use std::task::{Context, Poll, Waker};
+    use std::{array, future};
 
     use super::*;
     use crate::test_fixtures::WakeCount;
+
+    /// The test and future share a flag to observe destruction independently of polling.
+    struct DropFlag(Rc<Cell<bool>>);
+
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0
+                .set(true);
+        }
+    }
+
+    #[test]
+    fn dropping_scope_after_scheduler_drops_pending_future() {
+        let mut scheduler = Scheduler::new(1);
+        let mut scope = Scope::default();
+        let dropped = Rc::new(Cell::new(false));
+        let flag = DropFlag(Rc::clone(&dropped));
+        scheduler
+            .spawner()
+            .spawn(&mut scope, "pending", Phase::new(0), async move {
+                let _flag = flag;
+                future::pending::<()>().await;
+            });
+        scheduler.begin_turn();
+        assert_eq!(scheduler.drain(Phase::new(0), 8), 1);
+        assert!(!dropped.get());
+
+        drop(scheduler);
+        assert!(!dropped.get(), "the idle task is still owned by its scope");
+        drop(scope);
+        assert!(dropped.get(), "dropping the scope after the scheduler must release the pending future");
+    }
+
+    #[test]
+    fn dropping_scheduler_drops_inbox_phase_queues_and_deferred_futures() {
+        let mut scheduler = Scheduler::new(3);
+        let mut scope = Scope::default();
+        let dropped: [Rc<Cell<bool>>; 4] = array::from_fn(|_| Rc::new(Cell::new(false)));
+        for (index, phase) in [Phase::new(1), Phase::new(2)]
+            .into_iter()
+            .enumerate()
+        {
+            let flag = DropFlag(Rc::clone(&dropped[index]));
+            scheduler
+                .spawner()
+                .spawn(&mut scope, "queued", phase, async move {
+                    let _flag = flag;
+                    future::pending::<()>().await;
+                });
+        }
+        let flag = DropFlag(Rc::clone(&dropped[2]));
+        scheduler
+            .spawner()
+            .spawn_io_loop(&mut scope, "deferred", Phase::new(0), async move {
+                let _flag = flag;
+                future::poll_fn(|context| {
+                    context
+                        .waker()
+                        .wake_by_ref();
+                    Poll::<()>::Pending
+                })
+                .await;
+            });
+        scheduler.begin_turn();
+        assert_eq!(scheduler.drain(Phase::new(0), 8), 1);
+        assert_eq!(scheduler.queues[1].len(), 1);
+        assert_eq!(scheduler.queues[2].len(), 1);
+        assert_eq!(
+            scheduler
+                .deferred
+                .len(),
+            1
+        );
+
+        let flag = DropFlag(Rc::clone(&dropped[3]));
+        scheduler
+            .spawner()
+            .spawn(&mut scope, "inbox", Phase::new(0), async move {
+                let _flag = flag;
+                future::pending::<()>().await;
+            });
+        assert!(
+            dropped
+                .iter()
+                .all(|flag| !flag.get())
+        );
+        drop(scheduler);
+        assert!(
+            dropped
+                .iter()
+                .all(|flag| flag.get())
+        );
+        assert!(scope.is_empty());
+    }
+
+    #[test]
+    fn wake_after_scheduler_drops_releases_pending_future() {
+        let mut scheduler = Scheduler::new(1);
+        let mut scope = Scope::default();
+        let dropped = Rc::new(Cell::new(false));
+        let flag = DropFlag(Rc::clone(&dropped));
+        // The test retains the task's waker after the scheduler releases its queues.
+        let waiter = Rc::new(RefCell::new(None));
+        let task_waiter = Rc::clone(&waiter);
+        scheduler
+            .spawner()
+            .spawn(&mut scope, "pending", Phase::new(0), async move {
+                let _flag = flag;
+                future::poll_fn(move |context| {
+                    *task_waiter.borrow_mut() = Some(
+                        context
+                            .waker()
+                            .clone(),
+                    );
+                    Poll::<()>::Pending
+                })
+                .await;
+            });
+        scheduler.begin_turn();
+        assert_eq!(scheduler.drain(Phase::new(0), 8), 1);
+        drop(scheduler);
+        assert!(!dropped.get());
+
+        let waker = waiter
+            .borrow_mut()
+            .take()
+            .expect("task registered its waker");
+        waker.wake();
+        assert!(dropped.get());
+        assert!(scope.is_empty());
+    }
+
+    #[test]
+    fn spawn_after_scheduler_drops_releases_future_without_polling() {
+        let scheduler = Scheduler::new(1);
+        let spawner = scheduler.spawner();
+        let mut scope = Scope::default();
+        drop(scheduler);
+        for is_io_loop in [false, true] {
+            let dropped = Rc::new(Cell::new(false));
+            let flag = DropFlag(Rc::clone(&dropped));
+            let future = async move {
+                let _flag = flag;
+                panic!("a task admitted after shutdown must never be polled");
+            };
+            if is_io_loop {
+                spawner.spawn_io_loop(&mut scope, "late-io", Phase::new(0), future);
+            } else {
+                spawner.spawn(&mut scope, "late", Phase::new(0), future);
+            }
+            assert!(dropped.get());
+            assert!(scope.is_empty());
+        }
+    }
 
     #[test]
     fn home_phase_is_the_only_phase_that_runs_a_task() {
@@ -313,7 +532,7 @@ mod tests {
         let task_log = Rc::clone(&log);
         scheduler
             .spawner()
-            .spawn(&mut scope, "home", Phase::new(1), false, async move {
+            .spawn(&mut scope, "home", Phase::new(1), async move {
                 task_log
                     .borrow_mut()
                     .push("home");
@@ -344,7 +563,6 @@ mod tests {
                 &mut scope,
                 "b",
                 home,
-                false,
                 future::poll_fn(move |context| {
                     if first_poll {
                         first_poll = false;
@@ -367,7 +585,7 @@ mod tests {
         let task_log = Rc::clone(&log);
         scheduler
             .spawner()
-            .spawn(&mut scope, "a", Phase::new(0), false, async move {
+            .spawn(&mut scope, "a", Phase::new(0), async move {
                 task_log
                     .borrow_mut()
                     .push("a");
@@ -397,21 +615,20 @@ mod tests {
     }
 
     #[test]
-    fn pumps_run_once_per_turn_and_return_to_the_front_in_order() {
+    fn io_loops_run_once_per_turn_and_return_to_the_front_in_order() {
         let mut scheduler = Scheduler::new(2);
         let mut scope = Scope::default();
-        // The test and its pumps share only the order they observed.
+        // The test and its tasks share only the order they observed.
         let log = Rc::new(RefCell::new(Vec::new()));
         let phase = Phase::new(0);
         for name in ["first", "second"] {
             let task_log = Rc::clone(&log);
             scheduler
                 .spawner()
-                .spawn(
+                .spawn_io_loop(
                     &mut scope,
                     name,
                     phase,
-                    true,
                     future::poll_fn(move |context| {
                         task_log
                             .borrow_mut()
@@ -431,7 +648,7 @@ mod tests {
         let task_log = Rc::clone(&log);
         scheduler
             .spawner()
-            .spawn(&mut scope, "later", phase, false, async move {
+            .spawn(&mut scope, "later", phase, async move {
                 task_log
                     .borrow_mut()
                     .push("later");
@@ -456,7 +673,7 @@ mod tests {
             let task_log = Rc::clone(&log);
             scheduler
                 .spawner()
-                .spawn(&mut scope, "work", phase, false, async move {
+                .spawn(&mut scope, "work", phase, async move {
                     task_log
                         .borrow_mut()
                         .push(value);
@@ -471,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn poll_runnable_tracks_inbox_phase_queues_and_deferred_pumps() {
+    fn poll_runnable_tracks_inbox_phase_queues_and_deferred_io_loops() {
         let mut scheduler = Scheduler::new(2);
         let mut scope = Scope::default();
         // Wake implementations need shared ownership because Waker retains their counters.
@@ -493,7 +710,7 @@ mod tests {
 
         scheduler
             .spawner()
-            .spawn(&mut scope, "work", Phase::new(1), false, async {});
+            .spawn(&mut scope, "work", Phase::new(1), async {});
         assert_eq!(old.count(), 0);
         assert_eq!(current.count(), 1);
         assert!(
@@ -517,11 +734,10 @@ mod tests {
 
         scheduler
             .spawner()
-            .spawn(
+            .spawn_io_loop(
                 &mut scope,
-                "pump",
+                "io-loop",
                 Phase::new(0),
-                true,
                 future::poll_fn(|context| {
                     context
                         .waker()
@@ -557,8 +773,8 @@ mod tests {
         let task_children = Rc::clone(&children);
         scheduler
             .spawner()
-            .spawn(&mut scope, "parent", Phase::new(0), false, async move {
-                spawner.spawn(&mut task_children.borrow_mut(), "child", Phase::new(0), false, async {});
+            .spawn(&mut scope, "parent", Phase::new(0), async move {
+                spawner.spawn(&mut task_children.borrow_mut(), "child", Phase::new(0), async {});
             });
         scheduler.begin_turn();
         assert_eq!(scheduler.drain(Phase::new(0), 8), 2);
@@ -575,6 +791,6 @@ mod tests {
         let scheduler = Scheduler::new(1);
         scheduler
             .spawner()
-            .spawn(&mut Scope::default(), "invalid", Phase::new(1), false, async {});
+            .spawn(&mut Scope::default(), "invalid", Phase::new(1), async {});
     }
 }

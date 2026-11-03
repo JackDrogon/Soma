@@ -1,9 +1,8 @@
-//! A control client's stdio: resource-table streams for input and pollable output, or a synchronous sink.
+//! A control client's stdio: resource-table streams for input and output.
 //!
 //! Mirrors the `read_event`/`write_event` pair `control_start()` creates in upstream `control.c`; `-CC`
 //! writes through its input stream, as upstream aliases the two bufferevents.
 
-use std::io::Write;
 use std::mem;
 use std::rc::Rc;
 
@@ -33,37 +32,8 @@ pub enum ControlOutput {
     Input,
     /// stdout could not join the role's reactor; reported on the first start pass.
     Failed,
-    /// A pollable stdout stream.
+    /// The stdout stream, including a regular file, which its I/O loop writes like any other descriptor.
     Stream(Handle<Fd>),
-    /// A descriptor the reactor cannot poll, such as a regular file, written synchronously.
-    Immediate(ImmediateOutput),
-}
-
-/// A synchronously written sink that latches failure for the client's next dispatch.
-pub struct ImmediateOutput {
-    sink: Box<dyn Write>,
-    failed: bool,
-}
-
-impl ImmediateOutput {
-    /// Takes ownership of the sink; dropping the output closes it.
-    pub fn new(sink: Box<dyn Write>) -> Self {
-        Self {
-            sink,
-            failed: false,
-        }
-    }
-
-    /// A failed write may have consumed a prefix; dispatch requests exit rather than retrying here.
-    fn write(&mut self, bytes: &[u8]) {
-        if self
-            .sink
-            .write_all(bytes)
-            .is_err()
-        {
-            self.failed = true;
-        }
-    }
 }
 
 /// Wakes the client's session and output tasks; it lives as long as the client's control state.
@@ -158,20 +128,16 @@ impl ControlStdio {
         self.wake = Some(wake);
     }
 
-    /// Queues framed bytes on the output stream or writes them to the immediate sink; without output they are
-    /// dropped. Like upstream `bufferevent_write()`, queuing does not acknowledge a physical write.
+    /// Queues framed bytes on the output stream; without output they are dropped. Like upstream
+    /// `bufferevent_write()`, queuing does not acknowledge a physical write.
     pub(crate) fn write(&mut self, bytes: &[u8]) {
-        if let ControlOutput::Immediate(output) = &mut self.output {
-            output.write(bytes);
-            return;
-        }
         if let Some(output) = self.output_port() {
             output.write(bytes);
         }
     }
 
     /// Encoded bytes still queued on the output stream (upstream `EVBUFFER_LENGTH(write_event->output)`).
-    /// Immediate and unavailable outputs hold none.
+    /// Missing and failed outputs hold none.
     pub(crate) fn pending_write(&self) -> usize {
         self.output_port()
             .map_or(0, |output| output.pending_write())
@@ -190,18 +156,13 @@ impl ControlStdio {
             ControlOutput::Input => self
                 .input
                 .as_ref(),
-            ControlOutput::Unavailable | ControlOutput::Failed | ControlOutput::Immediate(_) => None,
+            ControlOutput::Unavailable | ControlOutput::Failed => None,
         }
     }
 
     /// Whether output goes through the input stream (`-CC`), so an output failure ends input too.
     pub(crate) fn output_is_input(&self) -> bool {
         matches!(self.output, ControlOutput::Input)
-    }
-
-    /// The immediate sink's latched write failure; streams report failures through their tasks.
-    pub(crate) fn immediate_failed(&self) -> bool {
-        matches!(&self.output, ControlOutput::Immediate(output) if output.failed)
     }
 
     /// Asks for output encoding at the low watermark (upstream `bufferevent_enable(EV_WRITE)`). A pollable

@@ -1,7 +1,11 @@
 use std::cell::{Ref, RefCell, RefMut};
-use std::fs::File;
+use std::future::Future;
+use std::io::{self, Read};
 use std::num::NonZeroU64;
+use std::os::unix::net::UnixStream;
+use std::pin::pin;
 use std::rc::Rc;
+use std::task::{Context, Waker};
 use std::time::Instant;
 
 use bstr::BString;
@@ -13,10 +17,11 @@ use soma_grid::hyperlinks::HyperlinkStore;
 use soma_id::model_key::ClientKey;
 use soma_id::root_id::RootId;
 use soma_log::text_diagnostics::LoggedCharacterTable;
-use soma_runtime::flow::transport_progress::TransportProgress;
-use soma_runtime::flow::write_protocol::ResourceEpoch;
-use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
-use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+use soma_resource::handle::Handle;
+use soma_resource::io::Io;
+use soma_resource::kind::Fd;
+use soma_resource::port::Port;
+use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
 use soma_slots::slot_map::SlotMap;
 use soma_text::width::width_table::WidthTable;
 use soma_timer::deadlines::DispatchOrders;
@@ -39,7 +44,7 @@ pub(crate) struct TtyFixture {
     // The fixed turn time every terminal timer is armed from.
     now: Instant,
     screen: ScreenResources,
-    resources: RefCell<IoResources>,
+    stream: TerminalStream,
     _clients: SlotMap<ClientKey, ()>,
     state: TtyState,
     terminal: RefCell<Box<ClientTerminal>>,
@@ -57,16 +62,9 @@ impl TtyFixture {
         let mut terminal = Box::new(ClientTerminal::new());
         let tty = terminal.tty_mut();
         tty.set_client_identity(root, client);
-        let mut resources = IoResources::default();
-        let descriptor = File::open("/dev/null").expect("open terminal fixture resource");
-        let resource = resources
-            .try_register(UnregisteredResource::fd(descriptor.into()))
-            .unwrap();
-        let source = resources
-            .source(resource)
-            .unwrap();
+        let mut stream = TerminalStream::open();
         tty.native_mut()
-            .register(source, Rc::new(TransportProgress::default()));
+            .register(stream.take_handle());
         Self {
             globals: ConfigGlobals::new(),
             orders: DispatchOrders::default(),
@@ -80,7 +78,7 @@ impl TtyFixture {
                     extended_keys: ExtendedKeys::Off,
                 }
             },
-            resources: RefCell::new(resources),
+            stream,
             _clients: clients,
             state: TtyState::new(),
             terminal: RefCell::new(terminal),
@@ -130,25 +128,11 @@ impl TtyFixture {
             .clone()
     }
 
-    /// Advances the real resource through suspend and resume before terminal takeover.
-    pub(crate) fn resume(&self) -> ResourceEpoch {
-        let resource = self
-            .tty()
-            .native()
-            .resource()
-            .unwrap();
-        let mut resources = self
-            .resources
-            .borrow_mut();
-        resources
-            .begin_quiesce(resource, QuiesceIntent::Suspend)
-            .unwrap();
-        resources
-            .finish_quiesce(resource)
-            .unwrap();
-        resources
-            .resume(resource)
-            .unwrap()
+    /// Hands the TTY's pending output to its stream and returns what reached the terminal.
+    pub(crate) fn output_bytes(&self) -> Vec<u8> {
+        self.with_tty(Tty::submit_output);
+        self.stream
+            .written()
     }
 
     /// The role's terminal state: registered terminal descriptions, the tty log and the shared tparm variables.
@@ -225,5 +209,68 @@ impl TtyFixture {
 impl Default for TtyFixture {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// A terminal stream over one end of a socket pair, written inline so tests need no runtime; the other end receives
+/// what the stream writes.
+pub(crate) struct TerminalStream {
+    handle: Option<Handle<Fd>>,
+    port: Port<Fd>,
+    peer: UnixStream,
+}
+
+impl TerminalStream {
+    /// Opens the stream in a fresh resource table; its handle waits for [`TerminalStream::take_handle`].
+    pub(crate) fn open() -> Self {
+        let (local, peer) = UnixStream::pair().expect("open terminal fixture socket pair");
+        peer.set_nonblocking(true)
+            .expect("make terminal fixture peer nonblocking");
+        let io = Rc::new(Io::default());
+        let handle = io.open::<Fd>(Box::new(BlockingFdStream::new(local.into())));
+        let port = io.port(handle.reference());
+        Self {
+            handle: Some(handle),
+            port,
+            peer,
+        }
+    }
+
+    /// The stream's single owner, for the terminal under test.
+    pub(crate) fn take_handle(&mut self) -> Handle<Fd> {
+        self.handle
+            .take()
+            .expect("terminal fixture handle already taken")
+    }
+
+    /// The stream's operations.
+    pub(crate) fn port(&self) -> Port<Fd> {
+        self.port
+            .clone()
+    }
+
+    /// Runs one round of the stream's read/write loop, which writes its queued output inline, then returns what
+    /// reached the other end.
+    pub(crate) fn written(&self) -> Vec<u8> {
+        let mut io_loop = pin!(
+            self.port()
+                .io_loop()
+        );
+        let round = io_loop
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(round.is_pending(), "the terminal fixture stream ended");
+        let mut bytes = Vec::new();
+        let mut peer = &self.peer;
+        let mut chunk = [0; 4096];
+        loop {
+            match peer.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("terminal fixture peer read: {error}"),
+            }
+        }
+        bytes
     }
 }

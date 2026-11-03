@@ -1408,7 +1408,7 @@ pub(crate) mod tests {
             state.set_prompt_client(Some(client));
             PromptResult::PROMPT_CLOSE
         }
-        static EXECUTOR: Executor = Executor::new(mock::command, mock::continuation, mock::file_event, replace);
+        static EXECUTOR: Executor = Executor::new(mock::command, mock::continuation, replace);
         let core = CommandFixture::with_executor(&EXECUTOR);
         let tree = two_rows(&core);
         let client = Rc::new(Cell::new(None));
@@ -1827,12 +1827,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// A queued tree owner is released when its continuation dispatches, before the queue empties.
+    /// A queued tree owner is released when its task executes, before the queue empties.
     #[test]
     fn draining_global_continuations_releases_tree_owners() {
         use soma_command::queue::queues::cmdq_next;
-        use soma_queue::continuation::Continuation;
-        use soma_queue::queue_item_batch::QueueItemBatch;
         use soma_server::pane_mode;
         use soma_test_harness::local_runtime::run_local as run_role;
 
@@ -1852,22 +1850,18 @@ pub(crate) mod tests {
                     .unwrap(),
             );
             let capture = Rc::clone(tree.interaction());
-            let token = owner
-                .command_borrow()
-                .tree_continuations()
-                .insert(tree);
-            owner
-                .client_borrow()
-                .admission()
-                .append(
-                    None,
-                    QueueItemBatch::continuation(
-                        b"tree-owner",
-                        Continuation::TreeRefresh {
-                            token,
-                        },
-                    ),
-                );
+            let command = owner.command_borrow();
+            command
+                .command_state()
+                .tasks()
+                .append(command, None, b"tree-owner", |cx, _| {
+                    Box::pin(async move {
+                        cx.step(move |command, _| tree.refresh_if_live(command.ui()))
+                            .await;
+
+                        Ok(())
+                    })
+                });
             assert_eq!(Rc::strong_count(&capture), 2);
             let mut driver = IoFixture::start(owner).unwrap();
 

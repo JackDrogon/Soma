@@ -7,9 +7,13 @@
 
 | 位置 | 内容 |
 | ---- | ---- |
-| `table/` | 执行表：`registration.rs` 有序注册命令身份到 handler 的穷举分派；`file_events.rs` 分派命令的文件回调；`mod.rs` 的 `EXECUTOR` 绑定这两者与 interaction 的续接、prompt 交付；`effects/` 只放测试，断言命令效果在队列与交互规则上的体现 |
+| `table/` | 执行表：`registration.rs` 注册命令身份到同步或异步 handler 的穷举分派；`mod.rs` 的 `EXECUTOR` 绑定命令与 interaction 的续接、prompt 交付；`effects/` 只放测试，断言命令效果在队列与交互规则上的体现 |
+| `buffer/load.rs` | async 流程等待文件读取后设置 buffer、检查并发送 selection；请求持有目标 client 的 RAII pin |
+| `buffer/save.rs` | save-buffer 与 show-buffer 的 async 流程：直接打印或等待文件写入，完成错误由命令任务报告 |
+| `flow/run_shell/run_shell.rs` | async 流程依次准备请求、等待领域定时器、启动并等待 job、打印；`-b` 将拥有请求与 RAII pin 的任务独立运行，不存后续工作的 owner |
+| `flow/if_shell.rs` | async 流程在 exec 中选择 `-F` 分支或准备请求并启动 job，等待完成后入队分支；`-b` 独立运行回调，请求按 client、else、if 顺序提交 RAII pin 释放 |
+| `flow/source_file.rs` | async 流程检查嵌套并展开路径、顺序等待文件读取；请求持 RAII client pin，完成任务排在 sourced commands 之后才退出 depth 并打印 causes |
 | `session/`、`client/`、`window/`、`pane/`、`buffer/`、`key/`、`option/`、`environment/`、`mode/`、`prompt/`、`display/`、`flow/`、`server/` | 命令 handler，按聚合分组；一个文件对应上游一个 `cmd-*.c`，同文件的别名命令放在一起 |
-| `jobs.rs` | job 事件按 owner 分派 |
 | `pane_lifecycle.rs` | pane 关闭屏障的每轮 pass，以及排队的 respawn、pipe 请求 |
 
 ## 设计约束

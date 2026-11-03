@@ -1,11 +1,16 @@
 use soma_error::error::Error;
-use soma_id::model_key::{ClientKey, CopyJobKey, SourceFileKey, TreeContinuationKey};
+use soma_id::model_key::{ClientKey, CommandTaskId};
 use soma_key::key_event::KeyEvent;
 
 /// Closed, once-only work reached in queue order, corresponding to tmux's queue callbacks.
-/// Resource-bearing work names an owner in its domain; execution and cancellation release it explicitly.
+/// Resource-bearing work names a command task whose item owns its cancellation lifetime.
 #[must_use]
 pub enum Continuation {
+    /// Runs a command task when its queue position is reached.
+    Task {
+        /// The command task retained until execution or item cancellation.
+        task: CommandTaskId,
+    },
     /// Runs the initial client's configured command after startup configuration has completed.
     DefaultClientCommand,
     /// Reports that a read-only client cannot execute the requested command or binding.
@@ -33,31 +38,11 @@ pub enum Continuation {
         /// The client whose status prompt receives the confirmation.
         client: ClientKey,
     },
-    /// Resumes a tree-mode command after its prompt has been accepted.
-    TreePromptAccept {
-        /// The tree continuation owner consumed on dispatch or cancellation.
-        token: TreeContinuationKey,
-    },
-    /// Refreshes a tree-mode view if its retained target is still live.
-    TreeRefresh {
-        /// The retained tree state consumed on refresh or cancellation.
-        token: TreeContinuationKey,
-    },
     /// Advances the queue without executing a command or producing an effect.
     EmptyCommand,
     /// Reports a stored failure through the queue item's normal error destination.
     ReportError {
         /// The failure retained until this item reaches the head of its queue.
         error: Error,
-    },
-    /// Finishes a sourced command file after its queued commands have executed.
-    SourceFileDone {
-        /// The source-file owner whose depth and retained resources must be released.
-        token: SourceFileKey,
-    },
-    /// Starts a prepared copy-pipe job at its ordered position in the queue.
-    StartCopyJob {
-        /// The prepared job owner consumed on launch or cancellation.
-        token: CopyJobKey,
     },
 }

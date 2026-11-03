@@ -96,28 +96,28 @@ fn cmd_show_messages_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdRes
     }
     if arguments.flag_count(b'J') != 0 {
         let item = ctx.item_id();
-        let (jobs, resources) = ctx
-            .io()
-            .process_io()
-            .jobs_and_resources();
         // Upstream `job_print_summary()`: a blank separator only when jobs exist; absent fd/PID print -1.
-        let lines: Vec<Vec<u8>> = job_summaries(jobs, resources)
-            .enumerate()
-            .map(|(number, job)| {
-                let descriptor = job
-                    .descriptor
-                    .unwrap_or(-1);
-                let pid = job
-                    .pid
-                    .map_or(-1, i64::from);
-                let status = job.status;
-                build_bytes(|message| {
-                    write!(message, "Job {number}: ");
-                    message.bytes(job.command);
-                    write!(message, " [fd={descriptor}, pid={pid}, status={status}]");
-                })
-            })
-            .collect();
+        let lines: Vec<Vec<u8>> = ctx
+            .io()
+            .with_jobs(|jobs| {
+                job_summaries(jobs)
+                    .enumerate()
+                    .map(|(number, job)| {
+                        let descriptor = job
+                            .descriptor
+                            .unwrap_or(-1);
+                        let pid = job
+                            .pid
+                            .map_or(-1, i64::from);
+                        let status = job.status;
+                        build_bytes(|message| {
+                            write!(message, "Job {number}: ");
+                            message.bytes(job.command);
+                            write!(message, " [fd={descriptor}, pid={pid}, status={status}]");
+                        })
+                    })
+                    .collect()
+            });
         if blank != 0 && !lines.is_empty() {
             CommandQueues::new(command_pack)
                 .item(item)

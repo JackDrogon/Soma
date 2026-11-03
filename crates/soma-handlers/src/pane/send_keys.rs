@@ -833,7 +833,7 @@ mod tests {
             );
         }
 
-        /// Installs a small real application socket; queued encoder output is flushed by the ordinary pump.
+        /// Installs a small real application socket; queued encoder output is flushed by the ordinary I/O loop.
         fn application_socket(core: &CommandFixture, pane: PaneKey) -> UnixStream {
             let (writer, reader) = UnixStream::pair().unwrap();
             reader

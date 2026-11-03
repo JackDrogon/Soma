@@ -18,7 +18,6 @@ soma-emulator.workspace = true
 
 soma-queue.workspace = true
 soma-config.workspace = true
-soma-job.workspace = true
 
 soma-sort.workspace = true
 soma-cell.workspace = true
@@ -32,6 +31,7 @@ soma-platform.workspace = true
 
 soma-runtime.workspace = true
 soma-turn.workspace = true
+soma-resource.workspace = true
 soma-timer.workspace = true
 soma-tmux-transport.workspace = true
 soma-tmux-ipc.workspace = true
@@ -53,8 +53,6 @@ soma-pane-io.workspace = true
 soma-grid.workspace = true
 
 soma-language.workspace = true
-
-soma-resource.workspace = true
 
 soma-test-harness.workspace = true
 

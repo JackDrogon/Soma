@@ -1,4 +1,4 @@
-//! The server's listening socket (C `server_create_socket`): the IPC instance that `run_listener` accepts on.
+//! The server's listening socket (C `server_create_socket`): the IPC instance that `ListenerSession` accepts on.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;

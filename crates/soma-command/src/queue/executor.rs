@@ -1,7 +1,10 @@
 //! The bindings the queue runs commands and owner continuations through.
 
-use soma_client::file::client_file::ClientFileEvent;
-use soma_error::error::Result;
+use std::future::Future;
+use std::pin::Pin;
+use std::result;
+
+use soma_error::error::{Error, Result};
 use soma_id::model_key::ClientKey;
 use soma_id::queue_item::{QueueFlow, QueueItemId};
 use soma_language::command::Command;
@@ -13,7 +16,45 @@ use soma_ui::prompt::prompt_input::PromptFire;
 
 use super::cmd_ctx::CmdCtx;
 use crate::command_borrow::CommandBorrow;
-use crate::pending::file_operation::FileOperation;
+use crate::queue::cmd_cx::CmdCx;
+use crate::queue::queue_item_handle::QueueItemHandle;
+
+/// Separates a command's failure from whether its diagnostics have already been delivered.
+#[derive(Debug)]
+pub enum CommandFailure {
+    /// The executor must report this failure once.
+    Report(Error),
+    /// The handler already reported its diagnostics; only the failure result remains.
+    Reported(Error),
+}
+
+impl CommandFailure {
+    /// Applies the handler's reporting policy without changing the queue's failure semantics.
+    pub(super) fn report_if_needed(self, item: QueueItemHandle<'_>) -> Error {
+        match self {
+            Self::Report(error) => {
+                item.report(&error);
+                error
+            }
+            Self::Reported(error) => error,
+        }
+    }
+}
+
+impl From<Error> for CommandFailure {
+    fn from(error: Error) -> Self {
+        Self::Report(error)
+    }
+}
+
+/// An async command's outcome, including responsibility for failure reporting.
+pub type CommandResult = result::Result<(), CommandFailure>;
+
+/// An owned waiting command, with role state borrowed only inside synchronous steps.
+pub type CommandFuture = Pin<Box<dyn Future<Output = CommandResult>>>;
+
+/// Builds a waiting command whose failure says whether the executor must report it.
+pub type CmdAsync = fn(CmdCx) -> CommandFuture;
 
 /// A handler binding kept outside the pure command metadata.
 pub type CmdExec = fn(&Command, &mut CmdCtx<'_, '_>) -> CmdResult;
@@ -28,27 +69,37 @@ pub type CmdResult = Result<QueueFlow>;
 pub struct Executor {
     command: fn(CommandId, &Command, &mut CmdCtx<'_, '_>) -> CmdResult,
     continuation: fn(CommandBorrow<'_>, QueueItemId, Continuation, &mut ServerIo<'_>) -> CmdResult,
-    file_event: fn(&mut FileOperation, CommandBorrow<'_>, ClientFileEvent<'_>) -> usize,
     prompt_input: PromptInputFn,
+    async_command: fn(CommandId) -> Option<CmdAsync>,
 }
 
 /// Interprets one prompt input taken from its owner (tmux `prompt_inputcb`).
 type PromptInputFn = fn(CommandBorrow<'_>, Option<ClientKey>, &mut PromptFire) -> PromptResult;
 
 impl Executor {
-    /// Binds command dispatch, interaction continuation dispatch, command file callbacks and prompt input.
+    /// Binds command dispatch, interaction continuation dispatch and prompt input.
     pub const fn new(
         command: fn(CommandId, &Command, &mut CmdCtx<'_, '_>) -> CmdResult,
         continuation: fn(CommandBorrow<'_>, QueueItemId, Continuation, &mut ServerIo<'_>) -> CmdResult,
-        file_event: fn(&mut FileOperation, CommandBorrow<'_>, ClientFileEvent<'_>) -> usize,
         prompt_input: PromptInputFn,
     ) -> Self {
         Self {
             command,
             continuation,
-            file_event,
             prompt_input,
+            async_command: |_| None,
         }
+    }
+
+    /// Binds commands that wait as async handlers; the sync binding still serves every other command.
+    pub const fn with_async(mut self, async_command: fn(CommandId) -> Option<CmdAsync>) -> Self {
+        self.async_command = async_command;
+        self
+    }
+
+    /// Selects an async handler before falling back to synchronous dispatch.
+    pub(crate) fn async_command(&self, id: CommandId) -> Option<CmdAsync> {
+        (self.async_command)(id)
     }
 
     /// Runs the prompt input callback for one input taken from its owner.
@@ -76,14 +127,20 @@ impl Executor {
     ) -> CmdResult {
         (self.continuation)(command, id, work, io)
     }
+}
 
-    /// Runs the command's callback body for one client file event (tmux `file.c`'s `cb`).
-    pub(crate) fn file_event(
-        &self,
-        operation: &mut FileOperation,
-        command: CommandBorrow<'_>,
-        event: ClientFileEvent<'_>,
-    ) -> usize {
-        (self.file_event)(operation, command, event)
+#[cfg(test)]
+mod tests {
+    use soma_error::error::CommandError;
+
+    use super::*;
+
+    #[test]
+    fn propagated_errors_still_require_one_report() {
+        let result: CommandResult = (|| {
+            Err::<(), Error>(CommandError::TargetCurrentUnavailable.into())?;
+            Ok(())
+        })();
+        assert!(matches!(result, Err(CommandFailure::Report(_))));
     }
 }

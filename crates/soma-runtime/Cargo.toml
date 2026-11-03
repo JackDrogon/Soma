@@ -3,7 +3,7 @@ name = "soma-runtime"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-description = "Soma's Tokio event and resource runtime: resource table, native endpoints, flow control, signals"
+description = "Soma's Tokio adapters: descriptor streams, signals and the role's current-thread runtime"
 readme = "README.md"
 publish = false
 
@@ -18,9 +18,10 @@ usdt-probes = ["dep:usdt"]
 
 [dependencies]
 soma-resource.workspace = true
-soma-slots.workspace = true
 
 tokio.workspace = true
+
+bytes.workspace = true
 
 rustix.workspace = true
 nix.workspace = true

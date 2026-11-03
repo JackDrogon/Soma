@@ -21,10 +21,8 @@ use std::rc::Weak;
 use rustix::io::write;
 use rustix::termios::{OptionalActions, Termios, Winsize};
 use soma_platform::termios::apply_termios;
-use soma_runtime::flow::core_flow_state::IoTaskExit;
-use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
-use soma_runtime::flow::write_protocol::{ResourceEpoch, TerminalCause};
-use soma_runtime::io_resources::io_resources::QuiescingLease;
+use soma_resource::kind::Fd;
+use soma_resource::port::Port;
 use soma_terminfo::tparm::{Param, Variables, expand};
 use tokio::time::{Duration, sleep};
 
@@ -64,28 +62,19 @@ impl RestorePlan {
     }
 }
 
-/// Terminal restoration task owning a quiescing-resource lease and its saved restore plan.
-/// Holds only weak variable data and fallback parameter variables, allowing restoration after
-/// role teardown; it starts after the active transport retires and precedes the final resource barrier.
+/// The task restoring a stopped terminal (the tail of tmux `tty_stop_tty()`), writing straight to its descriptor
+/// while no read/write loop runs. It holds the role's parameter variables weakly with a snapshot to fall back on, so
+/// it never keeps the role alive.
 pub struct TtyRestore {
     live_variables: Weak<Variables>,
     variables: Variables,
-    source: ResourceEpoch,
-    resource: QuiescingLease,
+    port: Port<Fd>,
     plan: RestorePlan,
-    producer: ResourceFlowProducer,
 }
 
 impl TtyRestore {
-    /// Takes the restore lease/plan and snapshots parameter variables without keeping the role alive.
-    /// The epoch and producer must belong to the quiescing resource being restored.
-    pub fn new(
-        tty: &TtyState,
-        source: ResourceEpoch,
-        resource: QuiescingLease,
-        plan: RestorePlan,
-        producer: ResourceFlowProducer,
-    ) -> Self {
+    /// Takes the terminal's stream and restore plan and snapshots the parameter variables.
+    pub fn new(tty: &TtyState, port: Port<Fd>, plan: RestorePlan) -> Self {
         Self {
             live_variables: tty.weak_tparm_variables(),
             // Restoration can outlive the role. After shutdown no other tty can read its writes.
@@ -93,48 +82,40 @@ impl TtyRestore {
                 tty.tparm_variables()
                     .get(),
             ),
-            source,
-            resource,
+            port,
             plan,
-            producer,
         }
     }
 
-    /// Attempts best-effort terminal restoration, then returns a drained fence for task retirement.
-    /// Restoration failures follow tmux's silent early-return policy, not an error-valued task exit.
-    pub async fn run(self) -> IoTaskExit {
+    /// Restores the terminal as far as it can; like tmux, a failure silently ends restoration.
+    pub async fn run(self) {
         self.restore(terminal_size, |fd, termios| apply_termios(fd, OptionalActions::Now, termios))
             .await;
-        let fence = self
-            .producer
-            .write_fence(TerminalCause::Drained);
-        IoTaskExit::new(self.source, fence)
     }
 
-    /// Reads live size and restores termios before expanding CSR and writing ordered reset controls.
-    /// Derived from `tty_stop()`; size/termios failure stops restoration immediately. Control writes
-    /// are bounded best-effort, then nonblocking mode is disabled. Uses live role variables when
-    /// available, otherwise the task's snapshot; the lease remains owned throughout.
+    /// Reads the live size and restores termios before expanding CSR and writing the ordered reset controls, then
+    /// makes the descriptor blocking again. A size or termios failure, or a stream already gone, stops at once. Uses
+    /// the live role variables when available, otherwise the task's snapshot.
     async fn restore(
         &self,
         get_size: impl FnOnce(BorrowedFd<'_>) -> Option<Winsize>,
         set_termios: impl FnOnce(BorrowedFd<'_>, &Termios) -> io::Result<()>,
     ) {
-        let fd = self
-            .resource
-            .as_fd();
         // These two early returns deliberately preserve the fixed tmux order.
-        let Some(winsize) = get_size(fd) else {
+        let Some(Some(winsize)) = self
+            .port
+            .with_fd(get_size)
+        else {
             return;
         };
-        if set_termios(
-            fd,
-            &self
-                .plan
-                .saved_termios,
-        )
-        .is_err()
-        {
+        let saved = &self
+            .plan
+            .saved_termios;
+        if !matches!(
+            self.port
+                .with_fd(|fd| set_termios(fd, saved)),
+            Some(Ok(()))
+        ) {
             return;
         }
 
@@ -151,136 +132,67 @@ impl TtyRestore {
                 expand(variables, format, &[Param::Number(0), Param::Number(i32::from(winsize.ws_row) - 1)])
             });
         if let Some(expanded) = expanded {
-            write_restore(fd, &expanded).await;
+            self.write_raw(&expanded)
+                .await;
         }
         for control in self
             .plan
             .controls()
         {
-            write_restore(fd, control).await;
+            self.write_raw(control)
+                .await;
         }
-        let _ = set_nonblocking(fd, false);
+        let _ = self
+            .port
+            .with_fd(|fd| set_nonblocking(fd, false));
     }
-}
 
-/// Writes a restore sequence with at most five partial-write attempts and 100 us waits on WouldBlock.
-/// Derived from `tty_raw()`; zero progress, other errors or attempt exhaustion silently abandon the tail.
-async fn write_restore(fd: BorrowedFd<'_>, mut bytes: &[u8]) {
-    for _ in 0..TTY_RAW_ATTEMPTS {
-        if bytes.is_empty() {
-            break;
-        }
-        match write(fd, bytes).map_err(io::Error::from) {
-            Ok(0) => break,
-            Ok(written) => bytes = &bytes[written..],
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => sleep(TTY_RAW_RETRY_DELAY).await,
-            Err(_) => break,
+    /// Writes a restore sequence with at most five partial-write attempts and 100 us waits on WouldBlock.
+    /// Port of `tty_raw()`; zero progress, other errors, a stream gone or attempt exhaustion abandon the tail.
+    async fn write_raw(&self, mut bytes: &[u8]) {
+        for _ in 0..TTY_RAW_ATTEMPTS {
+            if bytes.is_empty() {
+                break;
+            }
+            let Some(written) = self
+                .port
+                .with_fd(|fd| write(fd, bytes).map_err(io::Error::from))
+            else {
+                break;
+            };
+            match written {
+                Ok(0) => break,
+                Ok(written) => bytes = &bytes[written..],
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => sleep(TTY_RAW_RETRY_DELAY).await,
+                Err(_) => break,
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::rc::Rc;
     use std::{thread, time};
 
     use rustix::fs::{OFlags, fcntl_getfl};
     use rustix::io::{Errno, read};
-    use rustix::termios::{LocalModes, SpecialCodeIndex, tcgetattr, tcsetattr};
+    use rustix::termios::{LocalModes, SpecialCodeIndex, Termios, tcgetattr, tcsetattr};
     use soma_platform::pty::open_pty;
-    use soma_runtime::flow::data_entry_receiver::data_entry;
-    use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
-    use soma_runtime::io_context::IoContext;
-    use soma_runtime::io_resources::io_resources::{
-        IoResources, IoTaskKind, ObservedTaskExit, TaskMetadata, UnregisteredResource,
-    };
-    use soma_runtime::io_resources::lifecycle::{QuiesceIntent, QuiesceOutcome, ResourceLifecycle, TaskFailure};
-    use soma_runtime::runtime_startup::build_current_thread;
-    use tokio::task::{JoinSet, LocalSet};
+    use soma_resource::handle::Handle;
+    use soma_resource::io::Io;
+    use soma_runtime::stream::tty_stream::TtyStream;
     use tokio::time::timeout;
 
-    use super::{OptionalActions, RestorePlan, TtyRestore, apply_termios, io, set_nonblocking, terminal_size};
+    use super::{
+        Fd, OptionalActions, RestorePlan, TtyRestore, apply_termios, io, set_nonblocking, terminal_size,
+    };
     use crate::test_fixtures::TtyFixture;
 
-    #[test]
-    fn active_tty_panic_retains_root_for_tracked_restore() {
-        let runtime = build_current_thread().expect("failed to build test runtime");
-        let local = LocalSet::new();
-        runtime.block_on(local.run_until(async {
-            let (master, slave) = open_pty(None, None)
-                .expect("failed to create TTY panic PTY")
-                .into_parts();
-            set_nonblocking(slave.as_fd(), true).expect("failed to make TTY panic PTY nonblocking");
-            let saved_termios = tcgetattr(slave.as_fd()).expect("failed to read TTY panic termios");
-            let mut resources = IoResources::default();
-            let resource = resources
-                .try_register(UnregisteredResource::fd(slave))
-                .expect("failed to register TTY descriptor");
-            let source = resources
-                .source(resource)
-                .unwrap();
-
-            let mut tasks = JoinSet::new();
-            let metadata = TaskMetadata::new(source, IoTaskKind::ChunkedWriter);
-            let handle = IoContext::try_spawn_io_task(&mut resources, &mut tasks, metadata, async move {
-                panic!("injected active TTY panic");
-            })
-            .unwrap_or_else(|_| panic!("failed to reserve active TTY task"));
-            let task = handle.id();
-            let join_error = match tasks
-                .join_next_with_id()
-                .await
-                .expect("active TTY task vanished")
-            {
-                Ok(_) => panic!("active TTY panic unexpectedly succeeded"),
-                Err(error) => error,
-            };
-            assert!(join_error.is_panic());
-            resources
-                .observe_task_failure(task, TaskFailure::Panicked)
-                .expect("active TTY panic was not observed");
-
-            assert_eq!(
-                resources
-                    .lifecycle(resource)
-                    .unwrap(),
-                ResourceLifecycle::Quiescing(QuiesceIntent::Close),
-            );
-            let restore_lease = resources
-                .try_lease_quiescing(resource)
-                .expect("panicked active TTY lost its retained root");
-            assert!(
-                restore_lease
-                    .as_fd()
-                    .as_raw_fd()
-                    >= 0
-            );
-            let (data, _receiver) = data_entry();
-            let fixture = TtyFixture::new();
-            let restore = TtyRestore::new(
-                fixture.state(),
-                source,
-                restore_lease,
-                RestorePlan::new(saved_termios, None, Vec::new()),
-                ResourceFlowProducer::new(source, data),
-            );
-            let metadata = TaskMetadata::new(source, IoTaskKind::QuiesceTask);
-            let restore_handle =
-                IoContext::try_spawn_io_task(&mut resources, &mut tasks, metadata, restore.run())
-                    .unwrap_or_else(|_| panic!("failed to reserve restoration after active panic"));
-            let restore_task = restore_handle.id();
-            let (_, exit) = tasks
-                .join_next_with_id()
-                .await
-                .expect("restore task vanished")
-                .expect("restore task failed after active panic");
-            assert!(matches!(resources.observe_task_exit(restore_task, exit), Ok(ObservedTaskExit::Current)));
-            assert!(matches!(resources.finish_quiesce(resource), Ok(QuiesceOutcome::Closed)));
-            drop(master);
-        }));
-    }
-
-    fn restore_fixture(fixture: &TtyFixture) -> (TtyRestore, OwnedFd) {
+    /// A restore of a nonblocking PTY slave held as a terminal stream; the master reads what restoration writes.
+    /// The stream handle must outlive the restore, which only borrows its descriptor.
+    fn restore_fixture(fixture: &TtyFixture) -> (TtyRestore, OwnedFd, Handle<Fd>) {
         let (master, slave) = open_pty(None, None)
             .expect("failed to open restore PTY")
             .into_parts();
@@ -288,38 +200,36 @@ mod tests {
         set_nonblocking(slave.as_fd(), true).expect("failed to make PTY slave nonblocking");
         let saved_termios = tcgetattr(slave.as_fd()).expect("failed to read PTY termios");
 
-        let mut resources = IoResources::default();
-        let resource = resources
-            .try_register(UnregisteredResource::fd(slave))
-            .expect("failed to register restore PTY");
-        let source = resources
-            .source(resource)
-            .expect("restore PTY has no epoch");
-        resources
-            .begin_quiesce(resource, QuiesceIntent::Suspend)
-            .expect("failed to quiesce restore PTY");
-        let lease = resources
-            .try_lease_quiescing(resource)
-            .expect("failed to lease restore PTY");
-        let (data, _receiver) = data_entry();
+        let io = Rc::new(Io::default());
+        let stream = io.open::<Fd>(Box::new(TtyStream::new(slave).expect("failed to register restore PTY")));
         let restore = TtyRestore::new(
             fixture.state(),
-            source,
-            lease,
+            io.port(stream.reference()),
             RestorePlan::new(saved_termios, None, vec![b"restore-control".to_vec()]),
-            ResourceFlowProducer::new(source, data),
         );
-        (restore, master)
+        (restore, master, stream)
+    }
+
+    /// The restored descriptor's file status flags.
+    fn flags(restore: &TtyRestore) -> OFlags {
+        restore
+            .port
+            .with_fd(|fd| fcntl_getfl(fd))
+            .expect("restore stream is gone")
+            .expect("failed to inspect restored descriptor flags")
+    }
+
+    /// The restored descriptor's terminal settings.
+    fn termios(restore: &TtyRestore) -> Termios {
+        restore
+            .port
+            .with_fd(|fd| tcgetattr(fd))
+            .expect("restore stream is gone")
+            .expect("failed to read restored termios")
     }
 
     fn assert_early_return_left_output_and_blocking_untouched(restore: &TtyRestore, master: &OwnedFd) {
-        let flags = fcntl_getfl(
-            restore
-                .resource
-                .as_fd(),
-        )
-        .expect("failed to inspect restored descriptor flags");
-        assert!(flags.contains(OFlags::NONBLOCK), "early return reached blocking restore");
+        assert!(flags(restore).contains(OFlags::NONBLOCK), "early return reached blocking restore");
         let mut bytes = [0; 32];
         assert_eq!(read(master.as_fd(), &mut bytes), Err(Errno::AGAIN), "early return wrote restore controls",);
     }
@@ -333,8 +243,8 @@ mod tests {
         use crate::term::{TermCaps, TtyCode};
 
         /// A restore plan whose CSR reads and writes uppercase variables through real capability expansion.
-        fn variable_restore(fixture: &TtyFixture) -> (TtyRestore, OwnedFd) {
-            let (mut restore, master) = restore_fixture(fixture);
+        fn variable_restore(fixture: &TtyFixture) -> (TtyRestore, OwnedFd, Handle<Fd>) {
+            let (mut restore, master, stream) = restore_fixture(fixture);
             restore.plan = RestorePlan::new(
                 restore
                     .plan
@@ -343,7 +253,7 @@ mod tests {
                 Some(b"%gA%d,%p1%d,%p2%d%{123}%PA".to_vec()),
                 Vec::new(),
             );
-            (restore, master)
+            (restore, master, stream)
         }
 
         /// Collects the short CSR write from a nonblocking PTY without assuming a single read.
@@ -373,7 +283,7 @@ mod tests {
         async fn restore_shares_live_role_variables() {
             // Given
             let fixture = TtyFixture::new();
-            let (restore, master) = variable_restore(&fixture);
+            let (restore, master, _stream) = variable_restore(&fixture);
             let mut term = TermCaps::new(b"live", None);
             term.apply(b"setaf=%p1%PA:setab=%p1%Pa%gA%d", true);
             // When
@@ -419,7 +329,7 @@ mod tests {
                 )
                 .is_empty()
             );
-            let (restore, master) = variable_restore(&fixture);
+            let (restore, master, _stream) = variable_restore(&fixture);
             // When
             drop(fixture);
             // Then
@@ -432,7 +342,7 @@ mod tests {
     async fn successful_restore_keeps_control_order_bytes_and_saved_termios() {
         // Given
         let fixture = TtyFixture::new();
-        let (mut restore, master) = restore_fixture(&fixture);
+        let (mut restore, master, _stream) = restore_fixture(&fixture);
         let saved_termios = restore
             .plan
             .saved_termios
@@ -462,25 +372,8 @@ mod tests {
             }
         }
         assert_eq!(output, expected);
-        assert_eq!(
-            format!(
-                "{:?}",
-                tcgetattr(
-                    restore
-                        .resource
-                        .as_fd()
-                )
-                .expect("restored termios")
-            ),
-            format!("{saved_termios:?}")
-        );
-        let flags = fcntl_getfl(
-            restore
-                .resource
-                .as_fd(),
-        )
-        .expect("restored flags");
-        assert!(!flags.contains(OFlags::NONBLOCK));
+        assert_eq!(format!("{:?}", termios(&restore)), format!("{saved_termios:?}"));
+        assert!(!flags(&restore).contains(OFlags::NONBLOCK));
     }
 
     /// Given saved settings and a changed live terminal, when restored, then modes and control codes revert exactly.
@@ -488,7 +381,7 @@ mod tests {
     async fn saved_settings_replace_changed_modes_and_control_codes() {
         // Given
         let fixture = TtyFixture::new();
-        let (restore, _master) = restore_fixture(&fixture);
+        let (restore, _master, _stream) = restore_fixture(&fixture);
         let saved = restore
             .plan
             .saved_termios
@@ -498,39 +391,26 @@ mod tests {
             .local_modes
             .toggle(LocalModes::ECHO);
         changed.special_codes[SpecialCodeIndex::VERASE] = 0x08;
-        tcsetattr(
-            restore
-                .resource
-                .as_fd(),
-            OptionalActions::Now,
-            &changed,
-        )
-        .unwrap();
-        let altered = tcgetattr(
-            restore
-                .resource
-                .as_fd(),
-        )
-        .unwrap();
+        restore
+            .port
+            .with_fd(|fd| tcsetattr(fd, OptionalActions::Now, &changed))
+            .unwrap()
+            .unwrap();
+        let altered = termios(&restore);
         assert_ne!(format!("{altered:?}"), format!("{saved:?}"), "fixture did not change terminal settings");
         // When
         restore
             .restore(terminal_size, |fd, settings| apply_termios(fd, OptionalActions::Now, settings))
             .await;
         // Then
-        let restored = tcgetattr(
-            restore
-                .resource
-                .as_fd(),
-        )
-        .unwrap();
+        let restored = termios(&restore);
         assert_eq!(format!("{restored:?}"), format!("{saved:?}"), "saved termios was not restored");
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn winsize_failure_returns_before_termios_controls_and_blocking() {
         let fixture = TtyFixture::new();
-        let (restore, master) = restore_fixture(&fixture);
+        let (restore, master, _stream) = restore_fixture(&fixture);
         restore
             .restore(|_| None, |_, _| panic!("winsize failure must skip tcsetattr"))
             .await;
@@ -540,7 +420,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn tcsetattr_failure_returns_before_controls_and_blocking() {
         let fixture = TtyFixture::new();
-        let (restore, master) = restore_fixture(&fixture);
+        let (restore, master, _stream) = restore_fixture(&fixture);
         restore
             .restore(terminal_size, |_, _| Err(io::ErrorKind::InvalidInput.into()))
             .await;

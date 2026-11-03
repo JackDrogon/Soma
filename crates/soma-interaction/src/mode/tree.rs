@@ -2,7 +2,8 @@ use std::cell::RefCell;
 
 use bstr::BString;
 use soma_command::command_borrow::CommandBorrow;
-use soma_command::queue::queues::CommandQueues;
+use soma_command::queue::executor::CommandResult;
+use soma_command::queue::task_cx::TaskCx;
 use soma_config::options::option_owner::OptionOwner;
 use soma_error::error::sink_bytes::built_bytes;
 use soma_format::pane_presentation_access::WINDOW_TREE_DEFAULT_FORMAT;
@@ -84,9 +85,34 @@ pub(crate) fn window_tree_init(
     true
 }
 
-/// Queues the retained original tree only after preceding commands or kills have been submitted.
-fn window_tree_append_refresh(command: CommandBorrow<'_>, tree: &ModeTree, client: Option<ClientKey>) {
-    CommandQueues::new(command).queue_tree_refresh(tree.clone(), client);
+/// Retains the original mode until preceding commands finish, without borrowing its installed state.
+struct QueuedTreeRefresh {
+    tree: ModeTree,
+}
+
+impl QueuedTreeRefresh {
+    /// The live mode and this task share the exact instance, never a later replacement.
+    fn append(command: CommandBorrow<'_>, tree: &ModeTree, client: Option<ClientKey>) {
+        let refresh = Self {
+            tree: tree.clone(),
+        };
+
+        command
+            .command_state()
+            .tasks()
+            .append(command, client, b"window_tree_command_done", |cx, _| Box::pin(refresh.run(cx)));
+    }
+
+    /// Finishes within one state step, so subsequent queue items see the rebuilt view.
+    async fn run(self, cx: TaskCx) -> CommandResult {
+        cx.step(move |command, _| {
+            self.tree
+                .refresh_if_live(command.ui())
+        })
+        .await;
+
+        Ok(())
+    }
 }
 
 /// Submits nonempty input for each tagged row or the current row, resolving each saved index at submission.
@@ -112,7 +138,7 @@ fn window_tree_command_callback(
         },
         true,
     );
-    window_tree_append_refresh(command, tree, client);
+    QueuedTreeRefresh::append(command, tree, client);
     PromptResult::PROMPT_CLOSE
 }
 
@@ -132,7 +158,7 @@ fn window_tree_kill_current_callback(
         .tree();
     window_tree_kill_each(command, &item);
     ServerActions::new(command.server()).renumber_all();
-    window_tree_append_refresh(command, tree, client);
+    QueuedTreeRefresh::append(command, tree, client);
     PromptResult::PROMPT_CLOSE
 }
 
@@ -149,7 +175,7 @@ fn window_tree_kill_tagged_callback(
     }
     tree.each_tagged(|item| window_tree_kill_each(command, &item.tree()), true);
     ServerActions::new(command.server()).renumber_all();
-    window_tree_append_refresh(command, tree, client);
+    QueuedTreeRefresh::append(command, tree, client);
     PromptResult::PROMPT_CLOSE
 }
 
@@ -619,6 +645,8 @@ pub(crate) fn window_tree_mouse(
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use soma_client::client_flags::ClientFlags;
     use soma_config::options;
     use soma_id::model_key;
@@ -628,6 +656,108 @@ mod tests {
     use super::*;
     use crate::test_fixtures;
     use crate::test_fixtures::root::clients::{register_test_client_with_session, session};
+
+    #[test]
+    fn queued_refresh_observes_preceding_commands_without_running_while_the_queue_waits() {
+        use soma_test_harness::local_runtime;
+
+        let scene = RefreshScene::new();
+
+        local_runtime::run_local(|| scene.run()).unwrap();
+    }
+
+    /// A live buffer tree whose filter reads the user option written by the preceding command.
+    struct RefreshScene {
+        core: Rc<test_fixtures::CommandFixture>,
+        tree: ModeTree,
+    }
+
+    impl RefreshScene {
+        fn new() -> Self {
+            use crate::mode::list::input::tests::buffer_tree;
+
+            let core = test_fixtures::test_core();
+            let tree = buffer_tree(&core, &[b"first", b"second"]);
+            let mut state = tree
+                .model()
+                .borrow_mut();
+            state
+                .search_mut()
+                .set_filter(Some(b"#{==:#{buffer_name},#{@queued-buffer}}"));
+            drop(state);
+
+            Self {
+                core,
+                tree,
+            }
+        }
+
+        async fn run(self) {
+            use soma_command::queue::queues::cmdq_next;
+
+            use crate::test_fixtures::IoFixture;
+
+            let command = self
+                .core
+                .command_borrow();
+            let clients = command.clients();
+            let mut driver = IoFixture::start(Rc::clone(&self.core)).unwrap();
+            let head = clients
+                .admission()
+                .append(None, test_fixtures::waiting_command(clients));
+            clients
+                .admission()
+                .append(
+                    None,
+                    test_fixtures::catalogue_command(
+                        clients,
+                        &[b"set-option", b"-g", b"@queued-buffer", b"second"],
+                        None,
+                    ),
+                );
+            let share = Rc::clone(
+                self.tree
+                    .interaction(),
+            );
+            let owners = Rc::strong_count(&share);
+
+            QueuedTreeRefresh::append(command, &self.tree, None);
+            assert_eq!(Rc::strong_count(&share), owners + 1);
+            assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 0);
+            assert_eq!(self.rows(), 2);
+
+            clients
+                .queue()
+                .continue_item(head);
+            assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 2);
+
+            assert_eq!(Rc::strong_count(&share), owners);
+            assert_eq!(self.rows(), 1);
+            assert_eq!(
+                self.tree
+                    .current_name(),
+                BString::from(b"second")
+            );
+            let pane = self
+                .tree
+                .pane_handle()
+                .key()
+                .unwrap();
+            reset_pane(command.server(), pane);
+        }
+
+        fn rows(&self) -> usize {
+            let state = self
+                .tree
+                .model()
+                .borrow();
+
+            state
+                .items()
+                .lines()
+                .len()
+        }
+    }
 
     /// A named session using the real safe creation API, with status and locking disabled.
     fn registered_session(core: &test_fixtures::CommandFixture, name: &[u8]) -> model_key::SessionKey {

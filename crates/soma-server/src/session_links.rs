@@ -1092,28 +1092,18 @@ mod tests {
         mod object_notifications {
             /// C session.c:503–524 and control-notify.c:297–315 report each winlink just made current.
             #[test]
-            fn session_window_notifications_report_each_selected_window_before_dynamic_sinks() {
-                use std::ffi::OsStr;
-                use std::fs::{self, File};
-                use std::os::unix::ffi::OsStrExt;
-
+            fn session_window_notifications_report_each_selected_window() {
                 use soma_client::client_flags::ClientFlags;
                 use soma_control::control_clients::ControlClients;
-                use soma_control::transport::control_stdio::{ControlInput, ControlOutput, ImmediateOutput};
                 use soma_events::events::Events;
                 use soma_events::payload::notification::Notification;
                 use soma_mux::session::sessions::WindowSelection;
-                use soma_test_harness::child_run;
 
                 use crate::event_dispatch::{self, SinkExecutor};
                 use crate::server_borrow::ServerBorrow;
                 use crate::{session_links, test_fixtures as S};
 
                 fn observe(server: ServerBorrow<'_>, event: &Notification) {
-                    ControlClients::new(server.control()).dispatch();
-                    let path = S::observer_value(server, b"@output-path");
-                    let bytes = fs::read(OsStr::from_bytes(&path)).unwrap();
-                    assert_eq!(bytes, S::observer_value(server, b"@expected-output"));
                     S::record_tag(server, event.name());
                 }
                 static SINKS: SinkExecutor = SinkExecutor::new(
@@ -1140,13 +1130,7 @@ mod tests {
                 let observer = fixture
                     .ui()
                     .client_with(b"client-\xff", ClientFlags::CONTROL, Some(session));
-                let root = child_run::new_run_root("session-links-output");
-                let path = root.join("stdout");
-                let output = File::create(&path).unwrap();
-                let sink = ImmediateOutput::new(Box::new(output));
-                ControlClients::new(server.control())
-                    .context(observer)
-                    .start(ControlInput::Missing, ControlOutput::Immediate(sink));
+                let mut output = S::ControlCapture::start(server, observer);
                 ControlClients::new(server.control()).build_events();
                 Events::new(
                     server
@@ -1169,33 +1153,24 @@ mod tests {
                             format!("%session-window-changed {session} {window}\n").into_bytes()
                         })
                     });
-                S::set_observer_value(
-                    server,
-                    b"@output-path",
-                    path.as_os_str()
-                        .as_bytes(),
-                );
-                // C fires synchronously after setting curw, with control first: no earlier sink can change it.
-                // Capturing each selected window also prevents buffered notices from all reporting the final one.
-                // The observer is the hook sink `build_hooks` registered after the control sinks.
-                S::set_observer_value(server, b"@expected-output", &expected[0]);
+                // C fires synchronously after setting curw: each notice names the window selected when it fired,
+                // so buffered notices cannot all report the final one.
                 assert_eq!(
                     session_links::set_current(server, session, Some(next_link)),
                     WindowSelection::Changed
                 );
-                assert_eq!(fs::read(&path).unwrap(), expected[0]);
-                let expected = expected.concat();
-                S::set_observer_value(server, b"@expected-output", &expected);
+                ControlClients::new(server.control()).dispatch();
+                assert_eq!(output.bytes(server), expected[0]);
                 assert_eq!(
                     session_links::set_current(server, session, Some(old_link)),
                     WindowSelection::Changed
                 );
-                assert_eq!(fs::read(&path).unwrap(), expected);
+                ControlClients::new(server.control()).dispatch();
+                assert_eq!(output.bytes(server), expected.concat());
                 assert_eq!(
                     S::tags(server),
                     [b"session-window-changed".to_vec(), b"session-window-changed".to_vec()]
                 );
-                fs::remove_dir_all(root).unwrap();
             }
         }
     }

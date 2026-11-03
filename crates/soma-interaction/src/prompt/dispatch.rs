@@ -568,8 +568,7 @@ mod tests {
                     PromptResult::PROMPT_CONTINUE
                 }
             }
-            static EXECUTOR: Executor =
-                Executor::new(mock::command, mock::continuation, mock::file_event, observe);
+            static EXECUTOR: Executor = Executor::new(mock::command, mock::continuation, observe);
             for first_result in [PromptResult::PROMPT_CONTINUE, PromptResult::PROMPT_CLOSE] {
                 let core = CommandFixture::with_executor(&EXECUTOR);
                 test_fixtures::initialize_options(core.mux_borrow());
@@ -731,8 +730,7 @@ mod tests {
                 );
                 PromptResult::PROMPT_CLOSE
             }
-            static EXECUTOR: Executor =
-                Executor::new(mock::command, mock::continuation, mock::file_event, replace);
+            static EXECUTOR: Executor = Executor::new(mock::command, mock::continuation, replace);
             for (flags, key, expected) in [
                 (PromptFlags::empty(), Key::from_char('\r'), PromptKeyResult::PROMPT_KEY_CLOSE),
                 (PromptFlags::KEY, Key::UP, PromptKeyResult::PROMPT_KEY_CLOSE),
@@ -866,8 +864,7 @@ mod tests {
                     .set_string(b"@called", b"yes", false);
                 PromptResult::PROMPT_CONTINUE
             }
-            static EXECUTOR: Executor =
-                Executor::new(mock::command, mock::continuation, mock::file_event, observe);
+            static EXECUTOR: Executor = Executor::new(mock::command, mock::continuation, observe);
             let core = CommandFixture::with_executor(&EXECUTOR);
             test_fixtures::initialize_options(core.mux_borrow());
             let input = core
@@ -991,8 +988,7 @@ mod tests {
                     .set_string(b"@freed", b"yes", false);
                 PromptResult::PROMPT_CONTINUE
             }
-            static EXECUTOR: Executor =
-                Executor::new(mock::command, mock::continuation, mock::file_event, remove);
+            static EXECUTOR: Executor = Executor::new(mock::command, mock::continuation, remove);
             let core = CommandFixture::with_executor(&EXECUTOR);
             test_fixtures::initialize_options(core.mux_borrow());
             let client = register_test_client(&core, b"remove-prompt");
@@ -1082,8 +1078,7 @@ mod tests {
                 );
                 PromptResult::PROMPT_CLOSE
             }
-            static EXECUTOR: Executor =
-                Executor::new(mock::command, mock::continuation, mock::file_event, drop_owner);
+            static EXECUTOR: Executor = Executor::new(mock::command, mock::continuation, drop_owner);
             let core = CommandFixture::with_executor(&EXECUTOR);
             test_fixtures::initialize_options(core.mux_borrow());
             let client = register_test_client(&core, b"drop-prompt");
@@ -1213,8 +1208,7 @@ mod tests {
                     .set_string(b"@calls", b"x", true);
                 PromptResult::PROMPT_CONTINUE
             }
-            static EXECUTOR: Executor =
-                Executor::new(mock::command, mock::continuation, mock::file_event, observe);
+            static EXECUTOR: Executor = Executor::new(mock::command, mock::continuation, observe);
             let core = CommandFixture::with_executor(&EXECUTOR);
             let ui = core.ui_borrow();
             let client = prompt_client(&core);

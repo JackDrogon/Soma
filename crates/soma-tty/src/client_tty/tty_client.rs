@@ -132,10 +132,10 @@ mod tests {
     use std::os::fd::AsFd;
 
     use soma_config::options::option_def::OptionDef;
-    use soma_runtime::io_resources::lifecycle::QuiesceIntent;
 
     use super::*;
     use crate::client_tty::tty::TtyFlags;
+    use crate::client_tty::tty_native::TtyStop;
     use crate::test_fixtures::TtyFixture;
 
     mod restoration {
@@ -212,7 +212,7 @@ mod tests {
                     .tty()
                     .native()
                     .stop_intent(),
-                Some(QuiesceIntent::Suspend),
+                Some(TtyStop::Suspend),
                 "stop intent"
             );
             let tty_state = fixture.state();
@@ -258,7 +258,7 @@ mod tests {
                     .tty()
                     .native()
                     .stop_intent(),
-                Some(QuiesceIntent::Close),
+                Some(TtyStop::Close),
                 "close intent"
             );
             assert!(

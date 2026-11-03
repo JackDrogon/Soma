@@ -453,7 +453,9 @@ with open("/tmp/work/evidence/producer-completed", "wb") as receipt:
         self.pane_pid = before["pane_pid"]
         self.assert_equal("initial-session-id", before["session_id"], "$0")
         self.assert_equal("initial-pane-id", before["pane_id"], "%0")
-        self.send_shell_line("disable-pane-echo", b"stty -echo; printf 'SOMA_BACKPRESSURE_READY\\n'")
+        # An empty prompt keeps the shell silent after each command, so no pane
+        # output can trail the prestall marker into the slow reader's pipe.
+        self.send_shell_line("disable-pane-echo", b"stty -echo; PS1=''; printf 'SOMA_BACKPRESSURE_READY\\n'")
         self.wait_for("pane ready", lambda: self.capture_contains(READY_MARKER))
 
         process = self.start_control_client()

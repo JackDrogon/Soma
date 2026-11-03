@@ -2,9 +2,7 @@ use std::cell::Cell as FileKeyCell;
 use std::io;
 use std::rc::Rc;
 
-use soma_client::client_borrow::ClientBorrow;
 use soma_client::client_flags::ClientFlags;
-use soma_client::client_view::ClientView;
 use soma_client::file::client_file::ClientFileEvent;
 use soma_client::file::client_files::ClientFiles;
 use soma_error::error::{MuxError, Result};
@@ -15,6 +13,7 @@ use soma_server::pane_input;
 
 use crate::command_borrow::CommandBorrow;
 use crate::pending::file_operation::FileOperation;
+use crate::queue::command_pins::CommandPins;
 use crate::queue::queues::CommandQueues;
 
 /// A borrowed stdin event; completion bytes are drained but never parsed.
@@ -36,11 +35,11 @@ struct PaneInputTarget {
 
 /// A stdin stream's callback-owned pane, queue item and retained client.
 /// Mirrors `struct window_pane_input_data`; pane/item keys are non-owning, while one client pin
-/// is acquired before file callbacks can run and explicitly released at the terminal consumption point.
+/// is acquired before file callbacks can run and returned through the next safe release boundary.
 pub struct PaneInputRequest {
     item: QueueItemId,
     pane: PaneKey,
-    client: ClientKey,
+    pins: CommandPins,
     file: Rc<FileKeyCell<Option<ClientFileKey>>>,
 }
 
@@ -83,22 +82,18 @@ impl PaneInputRequest {
         let request = Self {
             item,
             pane,
-            client,
+            pins: CommandPins::retain(command, Some(client), None, b"window_pane_start_input"),
             file: Rc::clone(&file),
         };
-        // Reads can complete synchronously during shutdown, so the callback must already own its pin.
-        ClientView::new(command.clients(), client).retain();
+
         let operation = FileOperation::PaneInput {
             request,
         };
-        let admission = ClientFiles::new(command.clients()).read(Some(client), b"-", true);
+        let admission =
+            ClientFiles::new(command.clients()).read(Some(client), b"-", /* continuation */ true);
         file.set(operation.admit(command, Some(client), admission));
-        Ok(true)
-    }
 
-    /// Balances the request's client pin at its terminal consumption point, outside file storage borrows.
-    pub(crate) fn release(self, clients: ClientBorrow<'_>) {
-        ClientView::new(clients, self.client).release();
+        Ok(true)
     }
 
     /// Port of `window_pane_input_callback()`; parses data only while the indexed pane and client remain live.
@@ -119,8 +114,13 @@ impl PaneInputRequest {
             } => (result.unwrap_or(&[]), true),
             PaneInputEvent::WriteProgress => return 0,
         };
+
         let file = FileKeyCell::get(&self.file);
         let clients = command.clients();
+        let client = self
+            .pins
+            .client()
+            .expect("stdin request retains its client");
         let cancel = clients.with_registry_and_clients_mut(|models, clients| {
             let target = {
                 // Detached storage is no longer a live input target, even before it is reclaimed.
@@ -133,7 +133,7 @@ impl PaneInputRequest {
                 }
             };
             let client = clients
-                .client_mut(self.client)
+                .client_mut(client)
                 .expect("retained stdin client disappeared");
             if target.request_client_exit {
                 client.set_exit_status(1);
@@ -142,6 +142,7 @@ impl PaneInputRequest {
             let flags = client.flags();
             !target.exists || flags.contains(ClientFlags::DEAD)
         });
+
         if let Some(file) = file
             && cancel
         {
@@ -156,6 +157,7 @@ impl PaneInputRequest {
         } else {
             pane_input::parse_buffer(command.server(), self.pane, buffer);
         }
+
         buffer.len()
     }
 }
@@ -194,6 +196,99 @@ mod tests {
     use super::*;
     use crate::test_fixtures;
     use crate::test_fixtures::{CommandFixture, root};
+
+    /// Both file terminal paths must drop the callback owner without synchronously unpinning its client.
+    enum StreamEnd {
+        Completion,
+        Cancellation,
+    }
+
+    impl StreamEnd {
+        /// `item` is a completed identity: only the pin's release point is under test, and the fixture's queue must
+        /// be empty when it drops.
+        fn exercise(self, item: QueueItemId) {
+            use soma_client::file::client_files::FileAdmission;
+
+            use crate::pending::file_operation;
+            use crate::test_fixtures::root::{PaneFixture, control};
+
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            let command = core.command_borrow();
+            let pane = fixture.pane();
+            let client = control::queued_client(core);
+            let clients = command.clients();
+            let pins = clients
+                .with_clients(|clients| clients.client_pins(client))
+                .unwrap();
+            let files = ClientFiles::new(clients);
+            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+            let admission = files.read(None, path.as_bytes(), /* continuation */ true);
+            let FileAdmission::Admitted {
+                file,
+                ..
+            } = &admission
+            else {
+                panic!("a local stream must be admitted");
+            };
+            let file = *file;
+            let request = PaneInputRequest {
+                item,
+                pane,
+                pins: CommandPins::retain(command, Some(client), None, b"window_pane_start_input"),
+                file: Rc::new(FileKeyCell::new(Some(file))),
+            };
+            FileOperation::PaneInput {
+                request,
+            }
+            .admit(command, None, admission);
+
+            assert!(files.pending_bytes(file) > 0);
+            file_operation::deliver_data(command, file);
+            assert_eq!(files.pending_bytes(file), 0);
+            command
+                .command_state()
+                .apply_releases(command);
+            assert_eq!(
+                clients.with_clients(|clients| clients.client_pins(client)),
+                Some(pins + 1),
+                "streaming keeps the input request's client pinned"
+            );
+
+            if matches!(self, Self::Cancellation) {
+                files.cancel(file);
+            }
+            assert!(file_operation::deliver_completion(command, file));
+            assert!(!file_operation::deliver_completion(command, file));
+            assert_eq!(
+                clients.with_clients(|clients| clients.client_pins(client)),
+                Some(pins + 1),
+                "operation destruction only queues the pin release"
+            );
+
+            command
+                .command_state()
+                .apply_releases(command);
+
+            assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(pins));
+        }
+    }
+
+    #[test]
+    fn streaming_completion_releases_the_request_pin_at_the_next_safe_boundary() {
+        use soma_test_harness::local_runtime;
+
+        let item = test_fixtures::completed_item();
+        local_runtime::run_local(|| async { StreamEnd::Completion.exercise(item) }).unwrap();
+    }
+
+    #[test]
+    fn cancelled_stream_releases_the_request_pin_at_the_next_safe_boundary() {
+        use soma_test_harness::local_runtime;
+
+        let item = test_fixtures::completed_item();
+        local_runtime::run_local(|| async { StreamEnd::Cancellation.exercise(item) }).unwrap();
+    }
 
     /// An unrun global or client command item, without a command parser or peer.
     fn stdin_item(core: &CommandFixture, client: Option<ClientKey>) -> QueueItemId {
@@ -350,6 +445,14 @@ mod tests {
                 assert!(result.unwrap(), "admitted stdin still returns wait on immediate completion");
                 assert_eq!(
                     clients.with_clients(|clients| clients.client_pins(client)),
+                    pins.map(|pins| pins + 1)
+                );
+                core.command_borrow()
+                    .command_state()
+                    .apply_releases(core.command_borrow());
+
+                assert_eq!(
+                    clients.with_clients(|clients| clients.client_pins(client)),
                     pins,
                     "request pin leaked"
                 );
@@ -381,7 +484,7 @@ mod tests {
         fn request_for_item(core: &CommandFixture, pane: PaneKey, item: QueueItemId) -> PaneInputRequest {
             let client = control::queued_client(core);
             let clients = core.client_borrow();
-            let _ = ClientFiles::new(clients).read(Some(client), b"-", false);
+            let _ = ClientFiles::new(clients).read(Some(client), b"-", /* continuation */ false);
             let file = clients
                 .files()
                 .with_registry(|registry| {
@@ -390,11 +493,11 @@ mod tests {
                         .next()
                         .unwrap()
                 });
-            ClientView::new(clients, client).retain();
+
             PaneInputRequest {
                 item,
                 pane,
-                client,
+                pins: CommandPins::retain(core.command_borrow(), Some(client), None, b"window_pane_start_input"),
                 file: Rc::new(FileKeyCell::new(Some(file))),
             }
         }
@@ -452,7 +555,12 @@ mod tests {
                 .client_borrow()
                 .with_clients(|clients| {
                     let client = clients
-                        .client(request.client)
+                        .client(
+                            request
+                                .pins
+                                .client()
+                                .unwrap(),
+                        )
                         .unwrap();
                     (
                         client
@@ -486,7 +594,12 @@ mod tests {
             core.client_borrow()
                 .with_clients_mut(|clients| {
                     clients
-                        .client_mut(request.client)
+                        .client_mut(
+                            request
+                                .pins
+                                .client()
+                                .unwrap(),
+                        )
                         .unwrap()
                         .apply_flags(ClientFlags::DEAD, ClientFlags::empty());
                 });
@@ -505,7 +618,12 @@ mod tests {
                 .client_borrow()
                 .with_clients(|clients| {
                     let client = clients
-                        .client(request.client)
+                        .client(
+                            request
+                                .pins
+                                .client()
+                                .unwrap(),
+                        )
                         .unwrap();
                     (
                         client
@@ -538,7 +656,10 @@ mod tests {
             let core = test_fixtures::test_core();
             let pane = empty_pane(&core);
             let request = request(&core, pane);
-            let client = request.client;
+            let client = request
+                .pins
+                .client()
+                .unwrap();
             let clients = core.client_borrow();
             let pins = clients.with_clients(|clients| {
                 clients
@@ -563,7 +684,12 @@ mod tests {
                     "completion must consume exactly the successful result bytes"
                 );
             }
-            request.release(clients);
+            drop(request);
+            assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(pins));
+            core.command_borrow()
+                .command_state()
+                .apply_releases(core.command_borrow());
+
             assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(pins - 1));
             drain_global_queue(core);
         }
@@ -587,7 +713,12 @@ mod tests {
                 .client_borrow()
                 .with_clients(|clients| {
                     clients
-                        .client(request.client)
+                        .client(
+                            request
+                                .pins
+                                .client()
+                                .unwrap(),
+                        )
                         .unwrap()
                         .flags()
                 });

@@ -41,6 +41,7 @@ soma-log.workspace = true
 soma-platform.workspace = true
 soma-child.workspace = true
 
+soma-resource.workspace = true
 soma-runtime.workspace = true
 soma-timer.workspace = true
 soma-tmux-transport.workspace = true
@@ -62,7 +63,6 @@ smallvec.workspace = true
 soma-grid.workspace = true
 
 soma-turn.workspace = true
-soma-resource.workspace = true
 soma-terminfo.workspace = true
 soma-time.workspace = true
 

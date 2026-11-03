@@ -793,8 +793,7 @@ mod tests {
                 );
                 PromptResult::PROMPT_CLOSE
             }
-            static EXECUTOR: Executor =
-                Executor::new(mock::command, mock::continuation, mock::file_event, replace);
+            static EXECUTOR: Executor = Executor::new(mock::command, mock::continuation, replace);
             let core = CommandFixture::with_executor(&EXECUTOR);
             test_fixtures::initialize_options(core.mux_borrow());
             let pane = prompt_pane(&core);
@@ -1289,8 +1288,7 @@ mod tests {
                 );
                 result
             }
-            static EXECUTOR: Executor =
-                Executor::new(mock::command, mock::continuation, mock::file_event, clear);
+            static EXECUTOR: Executor = Executor::new(mock::command, mock::continuation, clear);
 
             run_role(|| async {
                 let owner = Rc::new(CommandFixture::with_executor(&EXECUTOR));

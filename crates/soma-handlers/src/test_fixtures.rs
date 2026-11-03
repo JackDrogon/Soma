@@ -1,11 +1,13 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::num::NonZeroU64;
 use std::os::fd;
 use std::os::unix::net::UnixStream;
+use std::pin::pin;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::{array, fs, io, str};
+use std::task::{Context, Waker};
+use std::{fs, io, str};
 
 use bstr::BString;
 use jiff::Timestamp;
@@ -16,11 +18,10 @@ use soma_client::client_flags::ClientFlags;
 use soma_client::client_state::ClientState;
 use soma_client::client_view::ClientView;
 use soma_client::file::client_file_owners::ClientFileOwners;
-use soma_client::file::file_transport::{FileEventReceiver, FileEventSender, file_event_channel};
 use soma_client::lifecycle;
 use soma_command::command_borrow::{CommandBorrow, CommandBorrowInit};
 use soma_command::configuration::startup::start_cfg;
-use soma_command::pending::{copy_job, file_operation, run_shell as pending_run_shell, source_file};
+use soma_command::pending::file_operation;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::command_state::CommandState;
 use soma_command::queue::executor::{CmdResult, Executor};
@@ -50,13 +51,11 @@ use soma_format::format_start_state::FormatStartState;
 use soma_format::jobs::format_job_store::FormatJobStore;
 use soma_grid::hyperlinks::HyperlinkStore;
 use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_id::queue_item::{QueueFlow, QueueItemId};
+use soma_id::queue_item::QueueFlow;
 use soma_id::resolved_target::ResolvedTarget;
 use soma_id::root_id;
-use soma_job::job_io::JobIo;
 use soma_job::job_registry::JobRegistry;
 use soma_job::job_requests::JobRequests;
-use soma_job::job_transport::{JobEventReceiver, JobEventSender, job_event_channel};
 use soma_language::arg_string::ArgString;
 use soma_language::arg_value::ArgValue;
 use soma_language::catalogue::registration;
@@ -83,12 +82,7 @@ use soma_queue::wait_state::WaitState;
 use soma_resource::handle::Ref;
 use soma_resource::io::Io;
 use soma_resource::kind::{ByteStream, Fd, Pty};
-use soma_runtime::flow::core_flow_state::IoTaskExit;
-use soma_runtime::flow::data_entry_receiver::{DataEntryReceiver, data_entry};
-use soma_runtime::flow::data_entry_sender::DataEntrySender;
-use soma_runtime::io_context::IoContext;
-use soma_runtime::io_resources::io_resources::IoResources;
-use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
+use soma_resource::port::Port;
 use soma_runtime::stream::fd_stream::FdStream;
 use soma_server::event_dispatch::SinkExecutor;
 use soma_server::server_borrow::ServerBorrow;
@@ -102,26 +96,51 @@ use soma_time::time_locale::TimeLocale;
 use soma_timer::deadlines::DispatchOrders;
 use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peers::Peers;
-use soma_tty::driver::tty_transport::{TtyEventReceiver, TtyEventSender, tty_event_channel};
 use soma_tty::tty_state::TtyState;
 use soma_turn::deferred_frees::DeferredFrees;
 use soma_turn::pending_work::PendingWork;
+use soma_turn::scheduler::{Phase, Scheduler};
 use soma_turn::turn_clock;
 use soma_ui::client_view_store::ClientViewStore;
-use soma_ui::mode::list::tree_continuations;
 use soma_ui::pane_ui_state::PaneUiState;
 use soma_ui::prompt::history::PromptHistory;
 use soma_ui::status::message_log::MessageLog;
 use soma_ui::ui_borrow;
 use soma_ui::ui_timer::UiTimerTable;
 use soma_ui::window_ui_state::WindowUiState;
-use tokio::task::JoinSet;
 use tokio::time;
 
-/// Owns one control client's capture socket and the complete lines already drained from it.
+/// Owns one control client's capture socket, the output stream that writes into it, and the complete lines already
+/// drained from it.
 struct ControlCapture {
     peer: UnixStream,
+    output: Port<Fd>,
     lines: Vec<Vec<u8>>,
+}
+
+impl ControlCapture {
+    /// Writes everything queued on the output, as the role's I/O loop does between turns.
+    fn flush(&self) {
+        let mut io_loop = pin!(
+            self.output
+                .clone()
+                .io_loop()
+        );
+        let mut context = Context::from_waker(Waker::noop());
+        while self
+            .output
+            .pending_write()
+            != 0
+        {
+            assert!(
+                io_loop
+                    .as_mut()
+                    .poll(&mut context)
+                    .is_pending(),
+                "control capture failed"
+            );
+        }
+    }
 }
 
 /// Owns the production stores in the role root's destruction order, without lower-layer fixtures.
@@ -137,7 +156,6 @@ pub(crate) struct CommandFixture {
     clients: ClientState,
     client_views: ClientViewStore,
     monitors: EventMonitorState,
-    run_shells: pending_run_shell::RunShellStore,
     file_operations: file_operation::FileOperations,
     files: ClientFileOwners,
     format_jobs: FormatJobStore,
@@ -168,9 +186,6 @@ pub(crate) struct CommandFixture {
     hyperlink_store: Rc<RefCell<HyperlinkStore>>,
     queue_store: QueueStore,
     command_state: CommandState,
-    source_files: source_file::SourceFiles,
-    copy_jobs: copy_job::CopyJobs,
-    tree_continuations: tree_continuations::TreeContinuations,
     message_log: MessageLog,
     prompt_history: PromptHistory,
     // Capture sockets carry no domain owners and outlive the stores whose output they collect.
@@ -213,7 +228,6 @@ impl CommandFixture {
             clients: ClientState::new(),
             client_views: ClientViewStore::new(),
             monitors: EventMonitorState::new(),
-            run_shells: pending_run_shell::RunShellStore::new(),
             file_operations: Default::default(),
             files: ClientFileOwners::new(),
             format_jobs: FormatJobStore::new(),
@@ -244,9 +258,6 @@ impl CommandFixture {
             characters: Rc::new(LoggedCharacterTable::default()),
             queue_store: QueueStore::new(),
             command_state: CommandState::new(),
-            source_files: Default::default(),
-            copy_jobs: Default::default(),
-            tree_continuations: Default::default(),
             message_log: MessageLog::new(),
             prompt_history: PromptHistory::new(),
             control_output: RefCell::default(),
@@ -260,12 +271,8 @@ impl CommandFixture {
         CommandBorrow::new(CommandBorrowInit {
             server: self.server_borrow(),
             executor: self.executor,
-            run_shells: &self.run_shells,
             file_operations: &self.file_operations,
             command_state: &self.command_state,
-            source_files: &self.source_files,
-            copy_jobs: &self.copy_jobs,
-            tree_continuations: &self.tree_continuations,
         })
     }
 }
@@ -449,22 +456,22 @@ pub(crate) fn install_pipe(
     .expect("fixture pane process");
 }
 
-/// Polls the ordinary pump until the fixture's queued bytes reach its peer.
+/// Polls the ordinary I/O loop until the fixture's queued bytes reach its peer.
 pub(crate) async fn flush_stream<K: ByteStream>(io: &Rc<Io>, stream: Ref<K>) {
     use std::future::{self, Future};
     use std::pin::pin;
     use std::task::Poll;
     use std::time::Duration;
 
-    // The fixture and its pump share the resource table, exactly as the role and its tasks do.
-    let mut pumping = pin!(
+    // The fixture and its I/O loop share the resource table, exactly as the role and its tasks do.
+    let mut io_loop = pin!(
         io.port(stream)
-            .pump()
+            .io_loop()
     );
     time::timeout(
         Duration::from_secs(2),
         future::poll_fn(|cx| {
-            let finished = pumping
+            let finished = io_loop
                 .as_mut()
                 .poll(cx)
                 .is_ready();
@@ -516,11 +523,6 @@ pub(crate) fn indexed_session(
     key
 }
 
-/// The root's shared form of a fresh owner; the fixture has one form.
-pub(crate) fn shared_core() -> CommandOwner {
-    test_core()
-}
-
 /// A local runtime for a test body, as the root's `run_role` gives one to a role.
 use soma_test_harness::local_runtime::run_local as run_role;
 
@@ -529,58 +531,26 @@ use soma_test_harness::local_runtime::run_local as run_role;
 /// turns are the app's, and tests that need them live there.
 struct FixtureIo {
     peers: Peers,
-    resources: IoResources,
-    tasks: JoinSet<IoTaskExit>,
-
-    jobs: JobRegistry,
-    data: DataEntrySender,
-    _data_receiver: DataEntryReceiver,
-    job_events: JobEventSender,
-    _job_receiver: JobEventReceiver,
-    ready: Arc<EndpointReadyQueue>,
-    turn_requested: bool,
-    file_events: FileEventSender,
-    _file_receiver: FileEventReceiver,
-    tty_events: TtyEventSender,
-    _tty_receiver: TtyEventReceiver,
+    // Jobs drop, cancelling their tasks, before the scheduler that queues them.
+    jobs: RefCell<JobRegistry>,
+    /// Runs job tasks when a test drives jobs; command tests never run the peer phase.
+    scheduler: Scheduler,
+    turn_requested: Cell<bool>,
 }
 
 impl FixtureIo {
-    fn new() -> Self {
-        let ready = Arc::new(EndpointReadyQueue::default());
-        let (data, data_receiver) = data_entry();
-        let (job_events, job_receiver) = job_event_channel();
-        let (file_events, file_receiver) = file_event_channel();
-        let (tty_events, tty_receiver) = tty_event_channel();
+    fn new(io: Rc<Io>) -> Self {
+        let scheduler = Scheduler::new(1);
         Self {
-            peers: Peers::new(Arc::clone(&ready)),
-            resources: IoResources::default(),
-            tasks: JoinSet::new(),
-
-            jobs: JobRegistry::default(),
-            data,
-            _data_receiver: data_receiver,
-            job_events,
-            _job_receiver: job_receiver,
-            ready,
-            turn_requested: false,
-            file_events,
-            _file_receiver: file_receiver,
-            tty_events,
-            _tty_receiver: tty_receiver,
+            peers: Peers::new(Rc::clone(&io), scheduler.spawner(), Phase::new(0)),
+            jobs: RefCell::new(JobRegistry::new(io, scheduler.spawner(), Phase::new(0))),
+            scheduler,
+            turn_requested: Cell::new(false),
         }
     }
 
     fn io_context_and_peers(&mut self) -> (ServerIo<'_>, &mut Peers) {
-        let io = IoContext::new(
-            &mut self.resources,
-            &mut self.tasks,
-            &self.data,
-            &self.ready,
-            &mut self.turn_requested,
-        );
-        let process = JobIo::new(io, &mut self.jobs, &self.job_events);
-        (ServerIo::new(process, &self.tty_events, &self.file_events), &mut self.peers)
+        (ServerIo::new(&self.jobs, &self.turn_requested), &mut self.peers)
     }
 }
 
@@ -593,8 +563,15 @@ pub(crate) struct IoFixture {
 impl IoFixture {
     /// Takes the owner, as `RoleDriver::start` takes the root. No task is spawned.
     pub(crate) fn start(owner: CommandOwner) -> io::Result<Self> {
+        // Jobs and the root share the table that receives reaped children's wait statuses.
+        let io = Rc::clone(
+            owner
+                .mux_borrow()
+                .streams()
+                .io(),
+        );
         Ok(Self {
-            io: FixtureIo::new(),
+            io: FixtureIo::new(io),
             owner,
         })
     }
@@ -611,10 +588,10 @@ impl IoFixture {
         let server = self
             .owner
             .server_borrow();
-        let (mut io, peers) = self
+        let (_, peers) = self
             .io
             .io_context_and_peers();
-        let key = lifecycle::create_client_from_fd(server.clients(), fd, peers, io.process_io());
+        let key = lifecycle::create_client_from_fd(server.clients(), fd, peers);
         client_lifecycle::initialize_view(server, key);
         key
     }
@@ -627,92 +604,68 @@ impl IoFixture {
             .has_pending()
     }
 
-    /// Drains real job transports and reaps children in an isolated test process, preserving owner dispatch.
+    /// Runs real job streams and reaps children in an isolated test process, preserving owner dispatch.
     pub(crate) async fn finish_jobs(&mut self) {
         use std::time::Duration;
 
         use rustix::io::Errno;
         use rustix::process::{self, WaitOptions};
         use soma_child::wait_status::WaitStatus;
-        use soma_command::pending::jobs as pending_jobs;
-        use soma_job::job_registry;
-        use soma_runtime::flow::data_entry_receiver::TryDataEntry;
+        use soma_command::format_jobs::FormatJobs;
 
-        use crate::jobs;
+        /// The role's per-turn quota for one phase.
+        const JOB_QUANTUM: usize = 64;
 
         time::timeout(Duration::from_secs(3), async {
             loop {
-                let reaped = match process::wait(WaitOptions::NOHANG) {
+                let core = Rc::clone(&self.owner);
+                let reaped = match process::wait(WaitOptions::NOHANG | WaitOptions::UNTRACED) {
                     // `ECHILD` below means every child is gone, which `reap_child()` does not distinguish.
-                    Ok(Some((pid, status))) if status.exited() || status.signaled() => {
-                        job_registry::job_check_died(
-                            &mut self
-                                .io
-                                .jobs,
-                            pid.as_raw_nonzero()
-                                .get()
-                                .unsigned_abs(),
-                            WaitStatus::from_raw(status.as_raw()),
-                        );
+                    Ok(Some((pid, status))) => {
+                        let pid = pid
+                            .as_raw_nonzero()
+                            .get()
+                            .unsigned_abs();
+                        let status = WaitStatus::from_raw(status.as_raw());
+                        if status.has_ended() {
+                            let mux = core.mux_borrow();
+                            mux.streams()
+                                .io()
+                                .complete_wait(pid, status.raw());
+                        } else if status
+                            .stop_signal()
+                            .is_some()
+                        {
+                            self.io
+                                .jobs
+                                .borrow()
+                                .child_stopped(pid, status);
+                        } else {
+                            panic!("unexpected job child status: {status:?}");
+                        }
                         false
                     }
                     Ok(None) => false,
                     Err(Errno::CHILD) => true,
                     other => panic!("unexpected job child status: {other:?}"),
                 };
-                while let TryDataEntry::Ready(fact) = self
-                    .io
-                    ._data_receiver
-                    .try_recv_entry()
-                {
-                    self.io
-                        .resources
-                        .observe_data(fact)
-                        .unwrap();
-                }
-                while let Some(joined) = self
-                    .io
-                    .tasks
-                    .try_join_next_with_id()
-                {
-                    let (task, exit) = joined.expect("job transport completes without panic");
-                    self.io
-                        .resources
-                        .observe_task_exit(task, exit)
-                        .unwrap();
-                }
-                let core = Rc::clone(&self.owner);
+                // The role's job pass: the job phase runs, then each report is dispatched.
+                self.io
+                    .scheduler
+                    .begin_turn();
+                self.io
+                    .scheduler
+                    .drain(Phase::new(0), JOB_QUANTUM);
                 let command = core.command_borrow();
-                while let Ok(event) = self
-                    .io
-                    ._job_receiver
-                    .try_recv()
-                {
-                    jobs::event(
-                        command,
-                        self.io_context()
-                            .process_io(),
-                        event,
-                    );
-                }
-                for id in self
-                    .io
-                    .jobs
-                    .ids()
-                {
-                    if let Some(released) = jobs::drive(
-                        command,
-                        self.io_context()
-                            .process_io(),
-                        id,
-                    ) {
-                        pending_jobs::release_job(command, released);
-                    }
+                let io = self.io_context();
+                while let Some(report) = io.with_jobs(|jobs| jobs.take_report()) {
+                    FormatJobs::new(command).report(&io, report);
                 }
                 if reaped
                     && self
                         .io
                         .jobs
+                        .borrow()
                         .is_empty()
                 {
                     break;
@@ -1089,27 +1042,37 @@ pub(crate) mod root {
         use std::os::unix::net::UnixStream;
 
         use soma_control::control_clients::ControlClients;
-        use soma_control::transport::control_stdio::{ControlInput, ControlOutput, ImmediateOutput};
+        use soma_control::transport::control_stdio::{ControlInput, ControlOutput};
         use soma_id::model_key::ClientKey;
+        use soma_resource::kind::Fd;
+        use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
 
         use crate::test_fixtures::{CommandFixture, ControlCapture};
 
-        /// Registers a control client whose output is written straight into a socket; `replies` reads it back.
+        /// Registers a control client whose output stream writes into a socket; `replies` writes and reads it back.
         pub(crate) fn queued_client(core: &CommandFixture) -> ClientKey {
             let key = super::clients::register_test_client(core, b"control-ordering");
             let (socket, peer) = UnixStream::pair().unwrap();
             peer.set_nonblocking(true)
                 .unwrap();
-            let output = ControlOutput::Immediate(ImmediateOutput::new(Box::new(socket)));
+            let handle = core
+                .mux_borrow()
+                .streams()
+                .io()
+                .open::<Fd>(Box::new(BlockingFdStream::new(socket.into())));
+            let output = handle
+                .port()
+                .unwrap();
             ControlClients::new(core.control_borrow())
                 .context(key)
-                .start(ControlInput::Missing, output);
+                .start(ControlInput::Missing, ControlOutput::Stream(handle));
             core.control_output
                 .borrow_mut()
                 .insert(
                     key,
                     ControlCapture {
                         peer,
+                        output,
                         lines: Vec::new(),
                     },
                 );
@@ -1129,12 +1092,15 @@ pub(crate) mod root {
             let mut captures = core
                 .control_output
                 .borrow_mut();
+            let capture = captures
+                .get_mut(&client)
+                .expect("control capture socket");
+            capture.flush();
             let ControlCapture {
                 peer,
                 lines,
-            } = captures
-                .get_mut(&client)
-                .expect("control capture socket");
+                ..
+            } = capture;
             let mut bytes = Vec::new();
             match peer.read_to_end(&mut bytes) {
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
@@ -1261,9 +1227,7 @@ pub(crate) fn config_cause_target(server: ServerBorrow<'_>, name: &[u8]) -> (Ses
 /// with, not of state registered earlier on the thread. Tests that need other behavior declare their own
 /// `static` table (or pass the production `table::EXECUTOR`) to `CommandFixture::with_executor`.
 pub(crate) mod mock {
-    use soma_client::file::client_file::ClientFileEvent;
     use soma_command::command_borrow::CommandBorrow;
-    use soma_command::pending::file_operation::FileOperation;
     use soma_command::queue::cmd_ctx::CmdCtx;
     use soma_command::queue::executor::{CmdResult, Executor};
     use soma_id::model_key::ClientKey;
@@ -1277,12 +1241,13 @@ pub(crate) mod mock {
     use soma_ui::prompt::prompt::PromptResult;
     use soma_ui::prompt::prompt_input::PromptFire;
 
-    use crate::table::{file_events, registration};
+    use crate::table::registration;
 
     /// Replaces two command handlers: `kill-server` waits and `wait-for` records into the item's queue state; every
-    /// other command, owner continuation, file event and prompt input runs the production dispatch, as in the
+    /// other command, owner continuation and prompt input runs the production dispatch, as in the
     /// server. Tests of the real `kill-server` or `wait-for` use `production_core`.
-    pub(crate) static EXECUTOR: Executor = Executor::new(command, continuation, file_event, prompt_input);
+    pub(crate) static EXECUTOR: Executor =
+        Executor::new(command, continuation, prompt_input).with_async(registration::async_command);
 
     /// The default table's command behavior, reusable by test tables that override other commands.
     pub(crate) fn command(id: CommandId, command: &Command, context: &mut CmdCtx<'_, '_>) -> CmdResult {
@@ -1317,14 +1282,198 @@ pub(crate) mod mock {
     ) -> PromptResult {
         dispatch::deliver(command, client, fire)
     }
+}
 
-    /// The production file-callback dispatch, for test tables.
-    pub(crate) fn file_event(
-        operation: &mut FileOperation,
-        command: CommandBorrow<'_>,
-        event: ClientFileEvent<'_>,
-    ) -> usize {
-        file_events::dispatch(operation, command, event)
+/// Real queue, task and file stores shared by the buffer file command tests.
+pub(crate) mod buffer_files {
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use std::task::{Context, Poll, Waker};
+
+    use soma_client::client_flags::ClientFlags;
+    use soma_client::client_view::ClientView;
+    use soma_client::file::client_file_registry::FileScope;
+    use soma_client::file::client_files::ClientFiles;
+    use soma_command::parser::entry;
+    use soma_command::pending::file_operation;
+    use soma_command::queue::command_tasks::AdmittedTask;
+    use soma_command::queue::executor::CommandResult;
+    use soma_command::queue::queues::cmdq_next;
+    use soma_id::model_key::{ClientFileKey, ClientKey};
+    use soma_id::queue_item::QueueItemId;
+    use soma_queue::queue_item_batch::cmdq_get_command;
+    use soma_queue::queue_owner::QueueOwner;
+    use soma_test_harness::child_run;
+
+    use crate::test_fixtures;
+    use crate::test_fixtures::root::control;
+    use crate::test_fixtures::{CommandFixture, IoFixture};
+
+    /// Owns one driver and isolated files, with control framing and local file I/O enabled initially.
+    pub(crate) struct BufferFileScene {
+        // The scene and driver share the same role fixture so all stores outlive pending tasks.
+        pub(crate) core: Rc<CommandFixture>,
+        pub(crate) driver: IoFixture,
+        pub(crate) client: ClientKey,
+        pub(crate) directory: PathBuf,
+    }
+
+    impl BufferFileScene {
+        /// Initializes the real async command table and completes the startup queue before each test.
+        pub(crate) fn new() -> Self {
+            let core = test_fixtures::test_core();
+            test_fixtures::initialize_options(core.mux_borrow());
+            let client = control::queued_client(&core);
+            ClientView::new(core.client_borrow(), client).update(|client| {
+                client.apply_flags(ClientFlags::CONTROL | ClientFlags::ATTACHED, ClientFlags::empty());
+            });
+            let mut driver = IoFixture::start(Rc::clone(&core)).unwrap();
+            test_fixtures::finish_loading(core.command_borrow(), &mut driver.io_context());
+            Self {
+                core,
+                driver,
+                client,
+                directory: child_run::new_run_root("buffer-files-async"),
+            }
+        }
+
+        /// Writes raw filename and data bytes under this scene's disposable run root.
+        pub(crate) fn write(&self, name: &[u8], bytes: &[u8]) -> PathBuf {
+            let path = self
+                .directory
+                .join(OsStr::from_bytes(name));
+            fs::write(&path, bytes).unwrap();
+            path
+        }
+
+        /// Returns the first item, not append's last-item result, for cancellation assertions.
+        pub(crate) fn enqueue(&self, text: &[u8]) -> QueueItemId {
+            let command = self
+                .core
+                .command_borrow();
+            let list = entry::parse(command, text, None).unwrap();
+            command
+                .clients()
+                .admission()
+                .append(Some(self.client), cmdq_get_command(list, None));
+            command
+                .clients()
+                .queue()
+                .with_queue(QueueOwner::Client(self.client), |queue| {
+                    *queue
+                        .items()
+                        .front()
+                        .unwrap()
+                })
+        }
+
+        /// Runs the ordinary queue without implicitly servicing its admitted command tasks.
+        pub(crate) fn drain(&mut self) -> u32 {
+            cmdq_next(
+                self.core
+                    .command_borrow(),
+                Some(self.client),
+                &mut self
+                    .driver
+                    .io_context(),
+            )
+        }
+
+        /// Takes a real admitted task so the test controls terminal delivery and the subsequent poll.
+        pub(crate) fn admitted(&self) -> AdmittedTask {
+            self.core
+                .command_borrow()
+                .command_state()
+                .tasks()
+                .take_admitted()
+                .expect("buffer command waits")
+        }
+
+        /// Polls with role borrows exactly as a command session does.
+        pub(crate) fn poll(&mut self, task: &mut AdmittedTask) -> Poll<CommandResult> {
+            task.task
+                .poll_in(
+                    self.core
+                        .command_borrow(),
+                    &mut self
+                        .driver
+                        .io_context(),
+                    &mut Context::from_waker(Waker::noop()),
+                )
+        }
+
+        /// Applies the ready result through the task store's sole reporting and queue-continuation boundary.
+        pub(crate) fn finish(&mut self, mut task: AdmittedTask) {
+            let Poll::Ready(result) = self.poll(&mut task) else {
+                panic!("file completion has not arrived")
+            };
+            let command = self
+                .core
+                .command_borrow();
+            command
+                .command_state()
+                .tasks()
+                .finish(
+                    command,
+                    &mut self
+                        .driver
+                        .io_context(),
+                    task.id,
+                    result,
+                );
+        }
+
+        /// Finds the one pending buffer transfer, excluding persistent control output streams.
+        pub(crate) fn file(&self, scope: FileScope) -> ClientFileKey {
+            let keys = ClientFiles::new(
+                self.core
+                    .client_borrow(),
+            )
+            .keys(scope);
+            assert_eq!(keys.len(), 1);
+            keys[0]
+        }
+
+        /// Delivers one local file's deferred terminal event without running command tasks.
+        pub(crate) fn deliver_local(&self) {
+            assert!(file_operation::deliver_completion(
+                self.core
+                    .command_borrow(),
+                self.file(FileScope::Role)
+            ));
+        }
+
+        /// Reads control output after flushing the scene's own queued peer frames.
+        pub(crate) fn replies(&self) -> Vec<Vec<u8>> {
+            control::replies(&self.core, self.client)
+        }
+
+        /// Applies deferred request destruction at the production safe boundary.
+        pub(crate) fn apply_releases(&self) {
+            let command = self
+                .core
+                .command_borrow();
+            command
+                .command_state()
+                .apply_releases(command);
+        }
+
+        /// Observes the separate selection, file and queue keep-alives.
+        pub(crate) fn pins(&self, client: ClientKey) -> usize {
+            self.core
+                .client_borrow()
+                .with_clients(|clients| clients.client_pins(client))
+                .unwrap()
+        }
+    }
+
+    impl Drop for BufferFileScene {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.directory).unwrap();
+        }
     }
 }
 
@@ -1474,15 +1623,7 @@ pub(crate) fn live_snapshot(target: &FindState, registry: &ModelRegistry) -> Opt
 /// test.
 pub(crate) fn release_command_item(command: CommandBorrow<'_>, mut item: Box<QueueItem>) {
     assert!(
-        !matches!(
-            item.kind(),
-            QueueItemKind::Continuation(Some(
-                Continuation::TreePromptAccept { .. }
-                    | Continuation::TreeRefresh { .. }
-                    | Continuation::SourceFileDone { .. }
-                    | Continuation::StartCopyJob { .. }
-            ))
-        ),
+        !matches!(item.kind(), QueueItemKind::Continuation(Some(Continuation::Task { .. }))),
         "a test released an item with unrun owner work"
     );
     let clients = command.clients();
@@ -1493,24 +1634,6 @@ pub(crate) fn release_command_item(command: CommandBorrow<'_>, mut item: Box<Que
     {
         ClientView::new(clients, pin.client()).release_pin(pin);
     }
-}
-
-/// A real identity whose callback has completed, for stale-item and value-collection tests.
-pub(crate) fn completed_item() -> QueueItemId {
-    let [item] = completed_items();
-    item
-}
-
-/// Allocates all collection-test identities with one role driver, then completes their callbacks.
-pub(crate) fn completed_items<const N: usize>() -> [QueueItemId; N] {
-    let core = test_core();
-    let items = array::from_fn(|_| {
-        core.client_borrow()
-            .admission()
-            .append(None, empty_command(core.client_borrow()))
-    });
-    drain_global_queue(core);
-    items
 }
 
 /// A registered window with the inherited defaults needed by production pane construction.
@@ -1647,11 +1770,15 @@ fn register_client(
     let entered = runtime
         .as_ref()
         .map(|runtime| runtime.enter());
-    let mut io = FixtureIo::new();
+    let mut io = FixtureIo::new(Rc::clone(
+        core.mux_borrow()
+            .streams()
+            .io(),
+    ));
     let (socket, _peer) = UnixStream::pair().unwrap();
     let key = {
-        let (mut io, peers) = io.io_context_and_peers();
-        lifecycle::create_client_from_fd(core.client_borrow(), socket.into(), peers, io.process_io())
+        let (_, peers) = io.io_context_and_peers();
+        lifecycle::create_client_from_fd(core.client_borrow(), socket.into(), peers)
     };
     client_lifecycle::initialize_view(core.server_borrow(), key);
     let identify = ClientIdentify::new(core.client_borrow(), key);

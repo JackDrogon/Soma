@@ -1,4 +1,5 @@
-use soma_runtime::identity::{IoEpoch, ResourceId};
+use soma_resource::handle::Ref;
+use soma_resource::kind::Fd;
 use soma_timer::deadlines::{DueDeadline, TimerKind};
 use soma_timer::timer_table::{TimerTable, Timers};
 
@@ -20,14 +21,10 @@ impl TtyTimer {
     pub const ALL: [Self; 4] = [Self::Key, Self::Start, Self::Clipboard, Self::Block];
 }
 
-/// One terminal resource incarnation, independent of later descriptor reuse.
+/// The terminal a timer belongs to: its stream, which a later terminal never reuses, so a stale deadline finds
+/// no live terminal.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct TtyTimerOwner {
-    /// Runtime resource identity used to find the live terminal.
-    pub resource: ResourceId,
-    /// I/O generation that rejects deadlines from an earlier terminal incarnation.
-    pub epoch: IoEpoch,
-}
+pub struct TtyTimerOwner(pub Ref<Fd>);
 
 impl TimerKind for TtyTimer {
     type Owner = TtyTimerOwner;

@@ -482,7 +482,7 @@ mod tests {
             Ok(QueueFlow::Normal)
         }
         pub(super) static EXECUTOR: Executor =
-            Executor::new(command, continuations::dispatch, mock::file_event, dispatch::deliver);
+            Executor::new(command, continuations::dispatch, dispatch::deliver);
 
         /// Enters display-panes through a queued command with a pinned target client, then resets it.
         fn with_prepared_mode(command: &[u8], run: impl FnOnce(&CommandFixture, &mut ModeCtx<'_>, ClientKey)) {

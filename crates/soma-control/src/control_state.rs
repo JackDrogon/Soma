@@ -815,13 +815,13 @@ impl ControlState {
     }
 
     /// Counts encoded bytes still queued on the output stream, not source
-    /// bytes in pane blocks. Immediate output has no queue.
+    /// bytes in pane blocks.
     pub(super) fn write_queue_bytes(&self) -> usize {
         self.stdio
             .pending_write()
     }
 
-    /// Sends borrowed protocol bytes unchanged to the output; immediate failures are reported on dispatch.
+    /// Queues borrowed protocol bytes unchanged on the output; its task reports a write failure.
     pub(super) fn queue_bytes(&mut self, bytes: &[u8]) {
         self.stdio
             .write(bytes);

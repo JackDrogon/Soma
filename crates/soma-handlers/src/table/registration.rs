@@ -1,7 +1,23 @@
 use soma_command::queue::cmd_ctx::CmdCtx;
-use soma_command::queue::executor::CmdResult;
+use soma_command::queue::executor::{CmdAsync, CmdResult};
 use soma_language::command::Command;
 use soma_language::command_id::CommandId;
+
+use crate::buffer::{load, save};
+use crate::flow::run_shell::run_shell;
+use crate::flow::{if_shell, source_file};
+
+/// Selects handlers whose waits are owned by the command task's scope.
+pub(crate) fn async_command(id: CommandId) -> Option<CmdAsync> {
+    match id {
+        CommandId::IfShell => Some(if_shell::IF_SHELL),
+        CommandId::LoadBuffer => Some(load::LOAD_BUFFER),
+        CommandId::RunShell => Some(run_shell::RUN_SHELL),
+        CommandId::SaveBuffer | CommandId::ShowBuffer => Some(save::SAVE_BUFFER),
+        CommandId::SourceFile => Some(source_file::SOURCE_FILE),
+        _ => None,
+    }
+}
 
 // Execution binds identities only; spelling, grammar and listing order belong to the language catalogue.
 macro_rules! command_dispatch {
@@ -16,7 +32,14 @@ macro_rules! command_dispatch {
             if let Some(exec) = probe::handler(command.entry()) {
                 return exec(command, ctx);
             }
-            match id { $(CommandId::$id => $exec(command, ctx),)* }
+            match id {
+                $(CommandId::$id => $exec(command, ctx),)*
+                CommandId::IfShell => unreachable!("if-shell is dispatched through its async binding"),
+                CommandId::LoadBuffer => unreachable!("load-buffer is dispatched through its async binding"),
+                CommandId::RunShell => unreachable!("run-shell is dispatched through its async binding"),
+                CommandId::SaveBuffer | CommandId::ShowBuffer => unreachable!("save-buffer and show-buffer are dispatched through their async binding"),
+                CommandId::SourceFile => unreachable!("source-file is dispatched through its async binding"),
+            }
         }
     };
 }
@@ -44,7 +67,6 @@ command_dispatch! {
     DisplayPanes => crate::mode::choose_tree::CMD_CHOOSE_TREE_EXEC;
     FindWindow => crate::window::find::CMD_FIND_WINDOW_EXEC;
     HasSession => crate::session::new::CMD_NEW_SESSION_EXEC;
-    IfShell => crate::flow::if_shell::CMD_IF_SHELL_EXEC;
     JoinPane => crate::pane::join::CMD_JOIN_PANE_EXEC;
     KillPane => crate::pane::kill::CMD_KILL_PANE_EXEC;
     KillServer => crate::server::kill::CMD_KILL_SERVER_EXEC;
@@ -60,7 +82,6 @@ command_dispatch! {
     ListPanes => crate::pane::list::CMD_LIST_PANES_EXEC;
     ListSessions => crate::session::list::CMD_LIST_SESSIONS_EXEC;
     ListWindows => crate::window::list::CMD_LIST_WINDOWS_EXEC;
-    LoadBuffer => crate::buffer::load::CMD_LOAD_BUFFER_EXEC;
     LockClient => crate::client::lock::CMD_LOCK_SERVER_EXEC;
     LockServer => crate::client::lock::CMD_LOCK_SERVER_EXEC;
     LockSession => crate::client::lock::CMD_LOCK_SERVER_EXEC;
@@ -83,8 +104,6 @@ command_dispatch! {
     RespawnPane => crate::pane::respawn::CMD_RESPAWN_PANE_EXEC;
     RespawnWindow => crate::window::respawn::CMD_RESPAWN_WINDOW_EXEC;
     RotateWindow => crate::window::rotate::CMD_ROTATE_WINDOW_EXEC;
-    RunShell => crate::flow::run_shell::run_shell::CMD_RUN_SHELL_EXEC;
-    SaveBuffer => crate::buffer::save::CMD_SAVE_BUFFER_EXEC;
     SelectLayout => crate::window::layout::CMD_SELECT_LAYOUT_EXEC;
     SelectPane => crate::pane::select::CMD_SELECT_PANE_EXEC;
     SelectWindow => crate::window::select::CMD_SELECT_WINDOW_EXEC;
@@ -96,14 +115,12 @@ command_dispatch! {
     SetHook => crate::option::set::CMD_SET_OPTION_EXEC;
     SetOption => crate::option::set::CMD_SET_OPTION_EXEC;
     SetWindowOption => crate::option::set::CMD_SET_OPTION_EXEC;
-    ShowBuffer => crate::buffer::save::CMD_SAVE_BUFFER_EXEC;
     ShowEnvironment => crate::environment::show::CMD_SHOW_ENVIRONMENT_EXEC;
     ShowHooks => crate::option::show::CMD_SHOW_OPTIONS_EXEC;
     ShowMessages => crate::server::messages::CMD_SHOW_MESSAGES_EXEC;
     ShowOptions => crate::option::show::CMD_SHOW_OPTIONS_EXEC;
     ShowPromptHistory => crate::prompt::history::CMD_SHOW_PROMPT_HISTORY_EXEC;
     ShowWindowOptions => crate::option::show::CMD_SHOW_OPTIONS_EXEC;
-    SourceFile => crate::flow::source_file::CMD_SOURCE_FILE_EXEC;
     SplitWindow => crate::pane::split::CMD_SPLIT_WINDOW_EXEC;
     StartServer => crate::server::kill::CMD_KILL_SERVER_EXEC;
     SuspendClient => crate::client::detach::CMD_DETACH_CLIENT_EXEC;

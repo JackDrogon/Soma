@@ -15,9 +15,14 @@ bench = false
 
 [dependencies]
 soma-runtime.workspace = true
+soma-turn.workspace = true
+soma-resource.workspace = true
 soma-tmux-ipc.workspace = true
 
 tokio.workspace = true
+tokio-util.workspace = true
+
+bytes.workspace = true
 
 rustix.workspace = true
 

@@ -3,14 +3,15 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
 use std::io::{Read, Seek};
 use std::num::NonZeroU64;
 use std::ops::Deref;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::pin::pin;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::task::{Context, Waker};
 use std::time::Instant as StdInstant;
 use std::{fs, io, str, thread};
 
@@ -23,7 +24,6 @@ use soma_client::client_flags::ClientFlags;
 use soma_client::client_state::ClientState;
 use soma_client::client_view::ClientView;
 use soma_client::file::client_file_owners::ClientFileOwners;
-use soma_client::file::file_transport::{FileEventReceiver, FileEventSender, file_event_channel};
 use soma_client::{client_messages, lifecycle};
 use soma_config::config_globals::ConfigGlobals;
 use soma_config::config_state::ConfigState;
@@ -59,10 +59,8 @@ use soma_id::model_key;
 use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
 use soma_id::queue_item::QueueItemId;
 use soma_id::root_id::RootId;
-use soma_job::job_io::JobIo;
 use soma_job::job_registry::JobRegistry;
 use soma_job::job_requests::JobRequests;
-use soma_job::job_transport::{JobEventReceiver, JobEventSender, job_event_channel};
 use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_mux::deferred_free::{DeferredFree, DeferredFreeQueue};
 use soma_mux::emulator_settings;
@@ -83,13 +81,9 @@ use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
 use soma_resource::handle::{Handle, Ref};
 use soma_resource::io::Io;
-use soma_resource::kind::Pty;
-use soma_runtime::flow::core_flow_state::IoTaskExit;
-use soma_runtime::flow::data_entry_receiver::{DataEntryReceiver, data_entry};
-use soma_runtime::flow::data_entry_sender::DataEntrySender;
-use soma_runtime::io_context::IoContext;
-use soma_runtime::io_resources::io_resources::IoResources;
-use soma_runtime::native_endpoint::endpoint_ready_queue::EndpointReadyQueue;
+use soma_resource::kind::{Fd, Pty};
+use soma_resource::port::Port;
+use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
 use soma_runtime::stream::pty_stream::PtyStream;
 use soma_runtime::{runtime_startup, witness};
 use soma_test_harness::child_run;
@@ -97,13 +91,14 @@ use soma_text::width::width_table::WidthTable;
 use soma_time::time_locale::TimeLocale;
 use soma_timer::deadlines::DispatchOrders;
 use soma_timer::turn_time::TurnTime;
-use soma_tmux_transport::peers::{PeerId, PeerWrite, Peers};
+use soma_tmux_transport::peer_session::PeerEvent;
+use soma_tmux_transport::peers::{PeerId, Peers};
 use soma_tty::driver::terminal_modes;
-use soma_tty::driver::tty_transport::{TtyEventReceiver, TtyEventSender, tty_event_channel};
 use soma_tty::term::TermCaps;
 use soma_tty::tty_state::TtyState;
 use soma_turn::deferred_frees::DeferredFrees;
 use soma_turn::pending_work::PendingWork;
+use soma_turn::scheduler::{Phase, Scheduler};
 use soma_turn::turn_clock::TurnClock;
 use soma_ui::client_view_store::ClientViewStore;
 use soma_ui::pane_ui_state::PaneUiState;
@@ -114,7 +109,6 @@ use soma_ui::ui_timer::UiTimerTable;
 use soma_ui::window_ui_state::WindowUiState;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
-use tokio::task::JoinSet;
 use tokio::time::{self, Duration};
 
 use crate::event_dispatch::SinkExecutor;
@@ -126,6 +120,91 @@ use crate::{
     pane_create, pane_input, session_lifecycle, session_links, terminal_viewport,
     window_lifecycle as server_window_lifecycle,
 };
+
+/// A control client's stdout: an unlinked regular file served by a real stream in the fixture's resource table.
+///
+/// Between turns the role's I/O loop writes queued output and its output task encodes pane output at the low
+/// watermark; [`Self::bytes`] does both before reading back.
+pub(crate) struct ControlCapture {
+    client: ClientKey,
+    file: File,
+    output: Port<Fd>,
+}
+
+impl ControlCapture {
+    /// Starts control mode for `client` with this capture as stdout.
+    pub(crate) fn start(server: ServerBorrow<'_>, client: ClientKey) -> Self {
+        use soma_control::transport::control_stdio::{ControlInput, ControlOutput};
+
+        let root = child_run::new_run_root("server-control");
+        let path = root.join("stdout");
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        fs::remove_file(path).unwrap();
+        let stream = BlockingFdStream::new(OwnedFd::from(
+            file.try_clone()
+                .unwrap(),
+        ));
+        let handle = server
+            .mux()
+            .streams()
+            .io()
+            .open::<Fd>(Box::new(stream));
+        let output = handle
+            .port()
+            .unwrap();
+        ControlClients::new(server.control())
+            .context(client)
+            .start(ControlInput::Missing, ControlOutput::Stream(handle));
+        Self {
+            client,
+            file,
+            output,
+        }
+    }
+
+    /// Writes and encodes until the client has nothing left to send, then returns all bytes it has been sent.
+    pub(crate) fn bytes(&mut self, server: ServerBorrow<'_>) -> Vec<u8> {
+        let mut io_loop = pin!(
+            self.output
+                .clone()
+                .io_loop()
+        );
+        let mut context = Context::from_waker(Waker::noop());
+        loop {
+            while self
+                .output
+                .pending_write()
+                != 0
+            {
+                assert!(
+                    io_loop
+                        .as_mut()
+                        .poll(&mut context)
+                        .is_pending(),
+                    "control capture failed"
+                );
+            }
+            let control = ControlClients::new(server.control()).context(self.client);
+            if !control.take_encode_request() {
+                break;
+            }
+            control.encode_at_low_watermark();
+        }
+        self.file
+            .rewind()
+            .unwrap();
+        let mut bytes = Vec::new();
+        self.file
+            .read_to_end(&mut bytes)
+            .unwrap();
+        bytes
+    }
+}
 
 /// Production stores in the role root's destruction order, without lower-layer test fixtures.
 /// Scenes are built with the real server use cases; the I/O half is the separate [`ServerIoFixture`].
@@ -171,7 +250,7 @@ pub(crate) struct ServerFixture {
     queue: QueueStore,
     message_log: MessageLog,
     history: PromptHistory,
-    control_outputs: RefCell<Vec<(ClientKey, File)>>,
+    control_outputs: RefCell<Vec<(ClientKey, ControlCapture)>>,
     sinks: &'static SinkExecutor,
 }
 
@@ -209,21 +288,11 @@ impl<'a> Deref for UiFixture<'a> {
 /// Separate from [`ServerFixture`] so a test holds the server bundle and the I/O view at once.
 pub(crate) struct ServerIoFixture {
     peers: Peers,
-    resources: IoResources,
-    tasks: JoinSet<IoTaskExit>,
-
-    jobs: JobRegistry,
-    data: DataEntrySender,
-    _data_receiver: DataEntryReceiver,
-    job_events: JobEventSender,
-    _job_receiver: JobEventReceiver,
-    ready: Arc<EndpointReadyQueue>,
-    turn_requested: bool,
-    file_events: FileEventSender,
-    _file_receiver: FileEventReceiver,
-    tty_events: TtyEventSender,
-    // Retain the receiving half so the terminal event route stays open.
-    _tty_receiver: TtyEventReceiver,
+    // Jobs drop, cancelling their tasks, before the scheduler that queues them.
+    jobs: RefCell<JobRegistry>,
+    /// Runs the peers' socket I/O loops and sessions, as the role driver's peer phase does.
+    scheduler: Scheduler,
+    turn_requested: Cell<bool>,
 }
 
 impl DeferredFreeQueue for ServerFixture {
@@ -239,6 +308,47 @@ impl ServerFixture {
         Self::with_sinks(&event_dispatch::SINKS)
     }
 
+    /// Identifies a registered client the way a client process with a terminal does (`MSG_IDENTIFY_STDIN` carrying
+    /// `stdin`, then `MSG_IDENTIFY_DONE`), with the steps the connection's DONE runs in its order: commit the identity,
+    /// install the terminal, resize, mark TERMINAL, client-created, paste expiry. Requires an entered runtime.
+    ///
+    /// # Panics
+    /// Panics unless the client identifies as a terminal client with `EXIT` set: the connection then starts no
+    /// configuration, which is the command layer's.
+    pub(crate) fn identify_terminal(&self, key: ClientKey, stdin: OwnedFd) {
+        use soma_client::client_messages::{ClientIdentify, IdentifiedClient};
+        use soma_client::client_view::ClientView;
+        use soma_events::payload::notification::Notification;
+
+        let server = self.borrow();
+        let clients = server.clients();
+        ClientIdentify::new(clients, key).stdin(Some(witness::descriptor::Descriptor::owned(stdin)));
+        let view = ClientView::new(clients, key);
+        let IdentifiedClient::Terminal(stdin) = ClientIdentify::new(clients, key).finish() else {
+            panic!("the fixture identifies terminal clients only");
+        };
+        let terminal =
+            client_messages::install_identified_terminal(&view, stdin).expect("fixture terminal opens");
+        if let Some(terminal) = terminal {
+            server_client_terminal::resize(server, key);
+            terminal.finish(&view);
+        }
+        if view.read(|client| {
+            client
+                .flags()
+                .intersects(ClientFlags::CONTROL | ClientFlags::TERMINAL)
+        }) {
+            event_dispatch::fire(
+                server,
+                Notification::ClientCreated(client_requests::client_notification(server, key)),
+            );
+        }
+        assert!(
+            !client_messages::finish_identified_client(&view),
+            "an identified fixture client without EXIT would start configuration"
+        );
+    }
+
     /// Fresh stores whose notifications reach recipients through `sinks`: a test observes or reenters at a
     /// dispatch point by registering a real recipient and binding its kind to the test's own function.
     pub(crate) fn with_sinks(sinks: &'static SinkExecutor) -> Self {
@@ -248,7 +358,7 @@ impl ServerFixture {
             hook_monitors: HookMonitorRegistry::default(),
             windows: WindowUiState::new(),
             process: PaneProcessState::new(),
-            // The fixture owns the table shared by its pane handles and their pumps.
+            // The fixture owns the table shared by its pane handles and their I/O loops.
             streams: PaneStreamState::new(Rc::new(Io::default())),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
@@ -317,33 +427,11 @@ impl ServerFixture {
         flags: ClientFlags,
         session: Option<SessionKey>,
     ) -> ClientKey {
-        use soma_control::transport::control_stdio::{ControlInput, ControlOutput, ImmediateOutput};
-
         let key = register_client(self.borrow(), name, flags, session);
-        let root = child_run::new_run_root("server-control");
-        let path = root.join("stdout");
-        let output = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .unwrap();
-        fs::remove_file(path).unwrap();
-        // A regular file is written as soon as output is queued, as the role does for an unpollable stdout.
-        let sink = ImmediateOutput::new(Box::new(
-            output
-                .try_clone()
-                .unwrap(),
-        ));
-        ControlClients::new(
-            self.borrow()
-                .control(),
-        )
-        .context(key)
-        .start(ControlInput::Missing, ControlOutput::Immediate(sink));
+        let capture = ControlCapture::start(self.borrow(), key);
         self.control_outputs
             .borrow_mut()
-            .push((key, output));
+            .push((key, capture));
         key
     }
 
@@ -361,13 +449,7 @@ impl ServerFixture {
             .iter_mut()
             .find(|(client, _)| *client == key)
             .unwrap();
-        output
-            .rewind()
-            .unwrap();
-        let mut bytes = Vec::new();
-        output
-            .read_to_end(&mut bytes)
-            .unwrap();
+        let bytes = output.bytes(self.borrow());
         if bytes.is_empty() {
             return Vec::new();
         }
@@ -442,29 +524,14 @@ impl Default for ServerFixture {
 }
 
 impl ServerIoFixture {
-    /// An empty peer table and process I/O with a fresh terminal event route. No tasks are spawned.
+    /// An empty peer table and process I/O. No tasks are spawned.
     pub(crate) fn new() -> Self {
-        let ready = Arc::new(EndpointReadyQueue::default());
-        let (data, data_receiver) = data_entry();
-        let (job_events, job_receiver) = job_event_channel();
-        let (file_events, file_receiver) = file_event_channel();
-        let (tty_events, tty_receiver) = tty_event_channel();
+        let scheduler = Scheduler::new(1);
         Self {
-            peers: Peers::new(Arc::clone(&ready)),
-            resources: IoResources::default(),
-            tasks: JoinSet::new(),
-
-            jobs: JobRegistry::default(),
-            data,
-            _data_receiver: data_receiver,
-            job_events,
-            _job_receiver: job_receiver,
-            ready,
-            turn_requested: false,
-            file_events,
-            _file_receiver: file_receiver,
-            tty_events,
-            _tty_receiver: tty_receiver,
+            peers: Peers::new(Rc::new(Io::default()), scheduler.spawner(), PEER_PHASE),
+            jobs: RefCell::new(JobRegistry::new(Rc::new(Io::default()), scheduler.spawner(), PEER_PHASE)),
+            scheduler,
+            turn_requested: Cell::new(false),
         }
     }
 
@@ -476,74 +543,21 @@ impl ServerIoFixture {
 
     /// The server I/O view and the peer table at once, as the role driver splits them.
     pub(crate) fn io_context_and_peers(&mut self) -> (ServerIo<'_>, &mut Peers) {
-        let io = IoContext::new(
-            &mut self.resources,
-            &mut self.tasks,
-            &self.data,
-            &self.ready,
-            &mut self.turn_requested,
-        );
-        let process = JobIo::new(io, &mut self.jobs, &self.job_events);
-        (ServerIo::new(process, &self.tty_events, &self.file_events), &mut self.peers)
+        (ServerIo::new(&self.jobs, &self.turn_requested), &mut self.peers)
     }
 
     /// Adopts a connected client socket the way the server adopts its starting client: the client layer's creation
     /// with its peer, then the server's presentation setup. Requires an entered runtime.
     pub(crate) fn connect(&mut self, server: &ServerFixture, fd: OwnedFd) -> ClientKey {
-        let (mut io, peers) = self.io_context_and_peers();
         let key = lifecycle::create_client_from_fd(
             server
                 .borrow()
                 .clients(),
             fd,
-            peers,
-            io.process_io(),
+            &mut self.peers,
         );
         client_lifecycle::initialize_view(server.borrow(), key);
         key
-    }
-
-    /// Identifies a registered client the way a client process with a terminal does (`MSG_IDENTIFY_STDIN` carrying
-    /// `stdin`, then `MSG_IDENTIFY_DONE`), with the steps the connection's DONE runs in its order: commit the identity,
-    /// install the terminal, resize, mark TERMINAL, client-created, paste expiry. Requires an entered runtime.
-    ///
-    /// # Panics
-    /// Panics unless the client identifies as a terminal client with `EXIT` set: the connection then starts no
-    /// configuration, which is the command layer's.
-    pub(crate) fn identify_terminal(&mut self, server: &ServerFixture, key: ClientKey, stdin: OwnedFd) {
-        use soma_client::client_messages::{ClientIdentify, IdentifiedClient};
-        use soma_client::client_view::ClientView;
-        use soma_events::payload::notification::Notification;
-
-        let server = server.borrow();
-        let clients = server.clients();
-        ClientIdentify::new(clients, key).stdin(Some(witness::descriptor::Descriptor::owned(stdin)));
-        let view = ClientView::new(clients, key);
-        let IdentifiedClient::Terminal(stdin) = ClientIdentify::new(clients, key).finish() else {
-            panic!("the fixture identifies terminal clients only");
-        };
-        let mut io = self.io_context();
-        let io = io.io();
-        let terminal =
-            client_messages::install_identified_terminal(&view, stdin, io).expect("fixture terminal opens");
-        if let Some(terminal) = terminal {
-            server_client_terminal::resize(server, key, io.resources());
-            terminal.finish(&view);
-        }
-        if view.read(|client| {
-            client
-                .flags()
-                .intersects(ClientFlags::CONTROL | ClientFlags::TERMINAL)
-        }) {
-            event_dispatch::fire(
-                server,
-                Notification::ClientCreated(client_requests::client_notification(server, key)),
-            );
-        }
-        assert!(
-            !client_messages::finish_identified_client(&view),
-            "an identified fixture client without EXIT would start configuration"
-        );
     }
 
     /// Writes only this peer's accepted output, as the role driver's `flush_peer` does for one peer.
@@ -562,41 +576,34 @@ impl ServerIoFixture {
             if !peer.has_pending_output() {
                 return Ok(());
             }
-            for _ in 0..self
-                .ready
-                .len()
-            {
-                let _ = self
-                    .ready
-                    .pop();
-            }
-            if matches!(
-                self.peers
-                    .write_peer(id)?,
-                PeerWrite::End
-            ) {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "fixture peer ended"));
-            }
-            if !self
-                .peers
-                .peer(id)
-                .unwrap()
-                .has_pending_output()
-            {
-                return Ok(());
-            }
-            time::timeout_at(
-                deadline,
+            // One turn of the peer phase; inbound reads are not dispatched here, only an end of this peer is.
+            time::timeout_at(deadline, async {
                 poll_fn(|context| {
-                    self.ready
-                        .poll_ready(context)
-                }),
-            )
+                    self.scheduler
+                        .poll_runnable(context)
+                })
+                .await;
+                self.scheduler
+                    .begin_turn();
+                self.scheduler
+                    .drain(PEER_PHASE, 64);
+            })
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "fixture outbound flush timed out"))?;
+            while let Some((ended, event)) = self
+                .peers
+                .pop_ready()
+            {
+                if ended == id && event == PeerEvent::Ended {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "fixture peer ended"));
+                }
+            }
         }
     }
 }
+
+/// The phase the fixture's peer sockets run in; it schedules nothing else.
+const PEER_PHASE: Phase = Phase::new(0);
 
 impl Default for ServerIoFixture {
     fn default() -> Self {
@@ -1228,76 +1235,49 @@ impl LayoutArguments for NoLayoutArguments {
 
 /// The root `client_tty` fixtures over server inputs, with the same shared terminal transport registration.
 pub(crate) mod client_tty {
-    use std::fs::File;
-    use std::io::{self, Read};
-    use std::os::unix::net::UnixStream;
-    use std::rc::Rc;
-    use std::time::Duration;
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Waker};
 
+    use rustix::fs::{MemfdFlags, SeekFrom, memfd_create, seek};
+    use rustix::io::pread;
     use soma_client::client_borrow::ClientBorrow;
     use soma_client::client_flags::ClientFlags;
     use soma_id::model_key::ClientKey;
-    use soma_runtime::flow::data_entry_receiver::data_entry;
-    use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
-    use soma_runtime::flow::transport_progress::TransportProgress;
-    use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
-    use soma_test_harness::local_runtime::run_local;
-    use soma_tty::client_terminal::ClientTerminal;
+    use soma_resource::handle::Handle;
+    use soma_resource::kind::Fd;
+    use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
     use soma_tty::client_tty::tty::Tty;
-    use soma_tty::client_tty::tty_driver::{TtyDriver, TtyTransport};
-    use soma_tty::driver::tty_transport::{tty_event_channel, tty_output_channel};
     use soma_tty::tty_timer::TtyTimerOwner;
-    use tokio::sync::watch;
-    use tokio::{task, time};
 
     use crate::test_fixtures::{ServerFixture, register_client};
 
     /// The root `client_tty::Fixture`, with a server fixture replacing the root owner.
     pub(crate) struct Fixture {
         fixture: ServerFixture,
-        terminal: ClientTerminal,
         client: ClientKey,
-        _resources: IoResources,
     }
 
     impl Fixture {
-        /// Builds the root fixture's registered client and standalone terminal on a fresh server fixture.
+        /// Builds the root fixture's registered client, its terminal holding a transcript stream.
         pub(crate) fn new() -> Self {
             let fixture = ServerFixture::new();
             let key = register_client(fixture.borrow(), b"tty-deadline-test", ClientFlags::empty(), None);
-            let mut resources = IoResources::default();
-            let descriptor = File::open("/dev/null").unwrap();
-            let resource = resources
-                .try_register(UnregisteredResource::fd(descriptor.into()))
-                .unwrap();
-            let source = resources
-                .source(resource)
-                .unwrap();
-            let mut terminal = ClientTerminal::new();
             let clients = fixture
                 .borrow()
                 .clients();
-            terminal
-                .tty_mut()
-                .set_client_identity(clients.root(), key);
-            let progress = Rc::new(TransportProgress::default());
-            terminal
-                .tty_mut()
-                .native_mut()
-                .register(source, Rc::clone(&progress));
+            let stream = transcript_stream(clients);
             clients.with_clients_mut(|clients| {
                 clients
                     .client_mut(key)
                     .unwrap()
                     .tty_mut()
                     .native_mut()
-                    .register(source, progress);
+                    .register(stream);
             });
             Self {
                 fixture,
-                terminal,
                 client: key,
-                _resources: resources,
             }
         }
 
@@ -1328,11 +1308,11 @@ pub(crate) mod client_tty {
 
         /// The terminal deadline owner, as in the root fixture.
         pub(crate) fn owner(&self) -> TtyTimerOwner {
-            self.terminal
-                .tty()
-                .native()
-                .deadline_owner()
-                .expect("test TTY has no resource epoch")
+            self.with_registered_tty(|tty| {
+                tty.native()
+                    .deadline_owner()
+                    .expect("test TTY has no stream")
+            })
         }
     }
 
@@ -1342,85 +1322,63 @@ pub(crate) mod client_tty {
         }
     }
 
-    /// The root `client_tty::tty_bytes`: flushes queued output outside the registry borrow.
+    /// A terminal stream over an in-memory file, written inline: everything written stays readable at its offset.
+    pub(crate) fn transcript_stream(clients: ClientBorrow<'_>) -> Handle<Fd> {
+        let file = memfd_create("tty-transcript", MemfdFlags::CLOEXEC).expect("create terminal transcript");
+        clients
+            .mux()
+            .streams()
+            .io()
+            .open::<Fd>(Box::new(BlockingFdStream::new(file)))
+    }
+
+    /// The root `client_tty::tty_bytes`: hands the client's output to its terminal stream, giving the terminal a
+    /// transcript stream if it has none, runs one round of the stream's read/write loop, which writes inline, and
+    /// returns what it wrote.
     pub(crate) fn tty_bytes(clients: ClientBorrow<'_>, key: ClientKey) -> Vec<u8> {
-        let with_tty = |submit: &mut dyn FnMut(&mut Tty)| {
+        let with_tty = |use_tty: &mut dyn FnMut(&mut Tty)| {
             clients.with_clients_mut(|clients| {
                 let client = clients
                     .client_mut(key)
                     .expect("TTY output client");
-                submit(client.tty_mut())
+                use_tty(client.tty_mut())
             });
         };
-        let mut length = 0;
-        with_tty(&mut |tty| length = tty.output_len());
-        if length == 0 {
-            return Vec::new();
-        }
-        run_local(|| async {
-            let (socket, mut peer) = UnixStream::pair().unwrap();
-            peer.set_nonblocking(true)
-                .unwrap();
-            let mut resources = IoResources::default();
-            let resource = resources
-                .try_register(UnregisteredResource::fd(socket.into()))
-                .unwrap();
-            let source = resources
-                .source(resource)
-                .unwrap();
-            let lease = resources
-                .try_lease_pollable(resource)
-                .unwrap();
-            let (sender, receiver) = tty_output_channel();
-            let progress = Rc::new(TransportProgress::default());
-            let (cancel, cancelled) = watch::channel(false);
-            let (events, _events_received) = tty_event_channel();
-            let (data, _data_received) = data_entry();
-            with_tty(&mut |tty| {
-                TtyDriver::commit_start(
-                    tty,
-                    clients.tty_timers(),
-                    source,
-                    sender.clone(),
-                    Rc::clone(&progress),
-                    cancel.clone(),
-                    false,
-                );
-                tty.submit_output();
-            });
-            let transport = TtyTransport::new(
-                source,
-                lease,
-                receiver,
-                events,
-                cancelled,
-                progress,
-                ResourceFlowProducer::new(source, data),
-            );
-            let task = task::spawn_local(transport.run());
-            let bytes = time::timeout(Duration::from_secs(2), async {
-                let mut bytes = Vec::new();
-                while bytes.len() < length {
-                    let mut buffer = [0; 4096];
-                    match peer.read(&mut buffer) {
-                        Ok(0) => panic!("terminal output closed before draining"),
-                        Ok(count) => bytes.extend_from_slice(&buffer[..count]),
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => task::yield_now().await,
-                        Err(error) => panic!("terminal output read failed: {error}"),
-                    }
-                }
-                bytes
-            })
-            .await
-            .unwrap();
-            cancel.send_replace(true);
-            time::timeout(Duration::from_secs(2), task)
-                .await
-                .unwrap()
-                .unwrap();
-            bytes
-        })
-        .unwrap()
+        let mut port = None;
+        with_tty(&mut |tty| {
+            if tty
+                .native()
+                .port()
+                .is_none()
+            {
+                tty.native_mut()
+                    .register(transcript_stream(clients));
+            }
+            tty.submit_output();
+            port = tty
+                .native()
+                .port();
+        });
+        let port = port.expect("TTY output client has a stream");
+        let written_end = || {
+            port.with_fd(|fd| seek(fd, SeekFrom::Current(0)))
+                .expect("transcript stream is open")
+                .expect("transcript offset")
+        };
+        let start = written_end();
+        let round = pin!(
+            port.clone()
+                .io_loop()
+        )
+        .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(round.is_pending(), "transcript stream ended");
+        let mut bytes = vec![0; usize::try_from(written_end() - start).expect("transcript fits in memory")];
+        let read = port
+            .with_fd(|fd| pread(fd, &mut bytes, start))
+            .expect("transcript stream is open")
+            .expect("read transcript");
+        assert_eq!(read, bytes.len(), "transcript read was short");
+        bytes
     }
 }
 
@@ -1643,8 +1601,8 @@ pub(crate) fn register_client(
     let mut io = ServerIoFixture::new();
     let (socket, _peer) = UnixStream::pair().unwrap();
     let key = {
-        let (mut io, peers) = io.io_context_and_peers();
-        lifecycle::create_client_from_fd(server.clients(), socket.into(), peers, io.process_io())
+        let (_, peers) = io.io_context_and_peers();
+        lifecycle::create_client_from_fd(server.clients(), socket.into(), peers)
     };
     client_lifecycle::initialize_view(server, key);
     let identify = ClientIdentify::new(server.clients(), key);
@@ -1708,26 +1666,26 @@ pub(crate) fn open_pty(streams: &PaneStreamState, descriptor: OwnedFd) -> Handle
         .open::<Pty>(Box::new(stream))
 }
 
-/// Polls the production pump until every queued reply has reached the stream.
+/// Polls the production I/O loop until every queued reply has reached the stream.
 pub(crate) async fn flush_pty(streams: &PaneStreamState, pty: Ref<Pty>) {
     use std::future::Future;
     use std::pin::pin;
     use std::task::Poll;
 
-    // The fixture and this pump share the same table for the duration of the flush.
-    let mut pumping = pin!(
+    // The fixture and this I/O loop share the same table for the duration of the flush.
+    let mut io_loop = pin!(
         streams
             .io()
             .port(pty)
-            .pump()
+            .io_loop()
     );
     poll_fn(|cx| {
         assert!(
-            pumping
+            io_loop
                 .as_mut()
                 .poll(cx)
                 .is_pending(),
-            "reply pump stopped before flushing"
+            "reply I/O loop stopped before flushing"
         );
         if streams
             .io()
@@ -1743,7 +1701,7 @@ pub(crate) async fn flush_pty(streams: &PaneStreamState, pty: Ref<Pty>) {
     .await;
 }
 
-/// Drives the reply reactor separately so synchronous parser tests can flush their non-Send pump in place.
+/// Drives the reply reactor separately so synchronous parser tests can flush their non-Send I/O loop in place.
 fn drain_pty(runtime: &Runtime, streams: &PaneStreamState, pty: Ref<Pty>, peer: &mut File) -> Vec<u8> {
     use std::future::Future;
     use std::pin::pin;

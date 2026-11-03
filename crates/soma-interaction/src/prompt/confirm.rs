@@ -178,8 +178,7 @@ mod tests {
                     .set_string(&option, b"accepted", false);
                 Ok(QueueFlow::Normal)
             }
-            static EXECUTOR: Executor =
-                Executor::new(command, continuations::dispatch, mock::file_event, dispatch::deliver);
+            static EXECUTOR: Executor = Executor::new(command, continuations::dispatch, dispatch::deliver);
 
             fn confirm_core() -> Rc<CommandFixture> {
                 use crate::test_fixtures;

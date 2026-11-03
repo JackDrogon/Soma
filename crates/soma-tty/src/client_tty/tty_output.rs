@@ -1,10 +1,9 @@
 use std::collections::VecDeque;
 
-use soma_runtime::flow::transport_progress::TransportProgress;
+use soma_resource::kind::Fd;
+use soma_resource::port::Port;
 
-use crate::driver::tty_transport::{TtyOutputChunk, TtyOutputSender};
-
-/// Ordered bytes still held by the terminal, and output discarded while it is blocked.
+/// Ordered bytes the terminal has not handed to its stream yet, and output discarded while it is blocked.
 #[derive(Default)]
 pub(crate) struct TtyOutput {
     backlog: VecDeque<Vec<u8>>,
@@ -13,9 +12,10 @@ pub(crate) struct TtyOutput {
 }
 
 impl TtyOutput {
-    /// Outstanding bytes across terminal-owned backlog and the supplied transport's unwritten output.
-    pub(super) fn len(&self, progress: Option<&TransportProgress>) -> usize {
-        self.backlog_bytes + progress.map_or(0, TransportProgress::outstanding)
+    /// Output not yet on the terminal (upstream `EVBUFFER_LENGTH(tty->out)`): the backlog plus what the stream still
+    /// has queued.
+    pub(super) fn len(&self, stream: Option<&Port<Fd>>) -> usize {
+        self.backlog_bytes + stream.map_or(0, Port::pending_write)
     }
 
     /// Bytes rejected while blocked since the discard counter was last reset.
@@ -57,32 +57,19 @@ impl TtyOutput {
                 .sum(),
         );
     }
-    /// Transfers queued chunks in order to a live transport, recording each accepted sequence.
-    /// Missing transport state, a full/closed channel or exhausted progress sequence leaves the
-    /// unsent backlog intact; this call does not wait or write directly to the terminal fd.
-    pub(super) fn submit(&mut self, output: Option<&TtyOutputSender>, progress: Option<&TransportProgress>) {
-        let (Some(output), Some(progress)) = (output, progress) else {
+    /// Hands the backlog, in order, to the terminal's stream, whose read/write loop writes it while the terminal is
+    /// started. Without a stream the backlog stays.
+    pub(super) fn submit(&mut self, stream: Option<&Port<Fd>>) {
+        let Some(stream) = stream else {
             return;
         };
-        loop {
-            let Ok(permit) = output.try_reserve() else {
-                break;
-            };
-            let Some(bytes) = self
-                .backlog
-                .pop_front()
-            else {
-                break;
-            };
-            let length = bytes.len();
-            let Some(sequence) = progress.submit(length) else {
-                self.backlog
-                    .push_front(bytes);
-                break;
-            };
-            self.backlog_bytes -= length;
-            permit.send(TtyOutputChunk::new(sequence, bytes));
+        for bytes in self
+            .backlog
+            .drain(..)
+        {
+            stream.write(&bytes);
         }
+        self.backlog_bytes = 0;
     }
 
     /// Queues output without accessing the containing client or re-entering its registry.
@@ -113,8 +100,6 @@ pub(super) fn is_printable(byte: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use soma_colour::colour::{Colour, ThemeColour};
     use soma_colour::theme::ClientTheme;
 
@@ -122,38 +107,27 @@ mod tests {
     use crate::client_tty::tty::Tty;
     use crate::client_tty::tty_output_context::TtyOutputContext;
     use crate::client_tty::tty_output_options::TtyOutputOptions;
-    use crate::driver::tty_transport::tty_output_channel;
     use crate::term::TtyCode;
-    use crate::test_fixtures::TtyFixture;
+    use crate::test_fixtures::{TerminalStream, TtyFixture};
 
     mod queue_growth {
         use super::*;
 
-        /// Given queued binary output, when the chunk grows, then submission preserves every fragment.
+        /// Given queued binary output, when the backlog grows, then submission keeps every fragment in order.
         #[test]
         fn growing_a_chunk_preserves_binary_fragments_and_accounting() {
             // Given
+            let terminal = TerminalStream::open();
             let mut output = TtyOutput::default();
-            let (sender, mut receiver) = tty_output_channel();
-            let progress = Rc::new(TransportProgress::default());
             let fragment = b"\xff\0\x1b[0m";
             // When
             for _ in 0..1024 {
                 assert!(output.queue(fragment, false));
             }
-            output.submit(Some(&sender), Some(&progress));
-            let chunk = receiver
-                .try_recv()
-                .unwrap();
+            output.submit(Some(&terminal.port()));
             // Then
-            assert_eq!(chunk.bytes(), fragment.repeat(1024), "queued fragments changed");
-            assert_eq!(output.len(Some(&progress)), fragment.len() * 1024, "submitted bytes were lost");
-            assert!(
-                receiver
-                    .try_recv()
-                    .is_err(),
-                "growth split the pending chunk"
-            );
+            assert_eq!(output.len(Some(&terminal.port())), fragment.len() * 1024, "submitted bytes were lost");
+            assert_eq!(terminal.written(), fragment.repeat(1024), "queued fragments changed");
         }
     }
 
@@ -166,39 +140,39 @@ mod tests {
         fn byte_and_capability_output_need_only_the_projected_fields() {
             // Given
             let fixture = TtyFixture::new();
+            let mut terminal = TerminalStream::open();
             let mut tty = Tty::new();
             let mut term = Box::new(TermCaps::new(b"test", None));
             term.apply(b"bold=bold", false);
             tty.install_term(term);
-            let (sender, mut receiver) = tty_output_channel();
-            let progress = Rc::new(TransportProgress::default());
             tty.native_mut()
-                .connect_output(sender, progress);
+                .register(terminal.take_handle());
+            byte_and_capability_output(&fixture, &mut tty);
+            // Then
+            tty.submit_output();
+            assert_eq!(terminal.written(), b"bold\0\xff", "output bytes changed");
+        }
+
+        /// Writes one capability and two raw bytes, checking the client's write and discard accounting.
+        fn byte_and_capability_output(fixture: &TtyFixture, tty: &mut Tty) {
             let mut written = 0;
             let mut discarded = 0;
             let colours = [Colour::Default; ThemeColour::COUNT];
-            let mut out = TtyOutputContext::new(
-                fixture.state(),
-                b"bytes-\xff",
-                true,
-                ClientTheme::THEME_UNKNOWN,
-                &colours,
-                (&mut written, &mut discarded),
-                TtyOutputOptions::resolve(false),
-            );
-            // When
-            tty.put_code(&mut out, TtyCode::TTYC_BOLD);
-            tty.put_text(&mut out, b"\0\xff", 1);
-            // Then
-            tty.submit_output();
-            assert_eq!(
-                receiver
-                    .try_recv()
-                    .unwrap()
-                    .bytes(),
-                b"bold\0\xff",
-                "output bytes changed"
-            );
+            // The context borrows the counters only for these writes.
+            {
+                let mut out = TtyOutputContext::new(
+                    fixture.state(),
+                    b"bytes-\xff",
+                    true,
+                    ClientTheme::THEME_UNKNOWN,
+                    &colours,
+                    (&mut written, &mut discarded),
+                    TtyOutputOptions::resolve(false),
+                );
+                // When
+                tty.put_code(&mut out, TtyCode::TTYC_BOLD);
+                tty.put_text(&mut out, b"\0\xff", 1);
+            }
             assert_eq!((written, discarded), (6, 0), "projected accounting changed");
         }
     }
@@ -227,78 +201,41 @@ mod tests {
         assert_eq!(output.discarded(), 9);
         assert_eq!(output.len(None), 12);
 
-        output.submit(None, None);
+        output.submit(None);
         assert_eq!(
             output
                 .backlog
                 .front()
                 .unwrap(),
-            b"first\0second"
+            b"first\0second",
+            "without a stream the backlog stays"
         );
         assert_eq!(output.len(None), 12);
     }
 
+    /// Submitted output keeps counting until the terminal takes it; the stream's queue is part of the length.
     #[test]
-    fn submission_preserves_chunk_order_and_outstanding_bytes() {
-        let mut pending = TtyOutput::default();
-        let (output, mut receiver) = tty_output_channel();
-        let progress = Rc::new(TransportProgress::default());
-        pending.backlog = VecDeque::from([b"first".to_vec(), b"second".to_vec()]);
-        pending.backlog_bytes = 11;
+    fn submission_preserves_order_and_counts_until_written() {
+        // Given
+        let terminal = TerminalStream::open();
+        let mut pending = TtyOutput {
+            backlog: VecDeque::from([b"first".to_vec(), b"second".to_vec()]),
+            backlog_bytes: 11,
+            ..TtyOutput::default()
+        };
 
-        pending.submit(Some(&output), Some(&progress));
-        let first = receiver
-            .try_recv()
-            .unwrap();
-        let second = receiver
-            .try_recv()
-            .unwrap();
-        assert_eq!(first.bytes(), b"first");
-        assert_eq!(second.bytes(), b"second");
+        // When
+        pending.submit(Some(&terminal.port()));
+
+        // Then
         assert!(
             pending
                 .backlog
                 .is_empty()
         );
-        assert_eq!(pending.backlog_bytes, 0);
-        assert_eq!(pending.len(Some(&progress)), 11);
-        assert!(
-            progress.record_physical(
-                first.sequence(),
-                first
-                    .bytes()
-                    .len()
-            )
-        );
-        assert_eq!(pending.len(Some(&progress)), 6);
-        assert!(
-            progress.record_physical(
-                second.sequence(),
-                second
-                    .bytes()
-                    .len()
-            )
-        );
-        assert_eq!(pending.len(Some(&progress)), 0);
-    }
-
-    #[test]
-    fn closed_output_channel_keeps_unsubmitted_bytes() {
-        let mut pending = TtyOutput::default();
-        let (output, receiver) = tty_output_channel();
-        let progress = Rc::new(TransportProgress::default());
-        drop(receiver);
-        assert!(pending.queue(b"pending", false));
-        pending.submit(Some(&output), Some(&progress));
-        assert_eq!(pending.len(Some(&progress)), 7);
-        assert_eq!(progress.outstanding(), 0);
-        assert_eq!(
-            pending
-                .backlog
-                .front()
-                .unwrap(),
-            b"pending"
-        );
+        assert_eq!(pending.len(Some(&terminal.port())), 11);
+        assert_eq!(terminal.written(), b"firstsecond");
+        assert_eq!(pending.len(Some(&terminal.port())), 0);
     }
 
     #[test]

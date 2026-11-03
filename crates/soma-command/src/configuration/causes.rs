@@ -28,7 +28,7 @@ fn cfg_notify_cause(command: CommandBorrow<'_>, client: ClientKey, cause: &BStr)
 
 /// Port of `cfg_print_causes()`: drains diagnostics to a live queue item's client in encounter order.
 /// Control clients receive `%config-error` notifications; other origins use command output.
-pub(crate) fn cfg_print_causes_by_id(command: CommandBorrow<'_>, item: QueueItemId) {
+pub fn cfg_print_causes_by_id(command: CommandBorrow<'_>, item: QueueItemId) {
     // Step 1: route by the item's client, not the first active client.
     let clients = command.clients();
     let queues = CommandQueues::new(command);

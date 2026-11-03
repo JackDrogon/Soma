@@ -21,11 +21,9 @@ use soma_mux::window::appearance::ScrollbarPosition;
 use soma_mux::window::visible::{window_position_is_visible, window_visible_ranges};
 use soma_platform::defaults;
 use soma_platform::termios::apply_termios;
-use soma_runtime::io_resources::io_resources::IoResources;
 use soma_tty::client_tty::tty::TtyFlags;
 use soma_tty::client_tty::tty_client::{TTY_QUERY_TIMEOUT, request_time};
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
-use soma_tty::client_tty::tty_driver;
 use soma_tty::driver::terminal_modes::terminal_size;
 use soma_tty::keys::key_trie::KeyTrie;
 use soma_tty::term::{TermCaps, TermDiscoveryInput, entries_for_terminal, tty_term_create};
@@ -239,7 +237,7 @@ pub(crate) fn start_timer_expired(server: ServerBorrow<'_>, key: ClientKey) {
 /// Applies raw terminal settings, queues startup output, then arms the query timeout.
 /// Port of `tty_start_tty()`. No saved settings means no startup; descriptor/termios errors
 /// are tolerated, and output dispatch occurs outside the descriptor and registry borrows.
-pub(crate) fn start(server: ServerBorrow<'_>, key: ClientKey, resources: &IoResources) {
+pub(crate) fn start(server: ServerBorrow<'_>, key: ClientKey) {
     let clients = server.clients();
     let formats = server.formats();
     let client = ClientView::new(clients, key);
@@ -252,7 +250,9 @@ pub(crate) fn start(server: ServerBorrow<'_>, key: ClientKey, resources: &IoReso
     });
     let Some(mut termios) = saved_termios else {
         client.update(|client| {
-            tty_driver::TtyDriver::take_start_requests(client.tty_mut());
+            client
+                .tty_mut()
+                .cancel_pending_requests()
         });
         return;
     };
@@ -288,7 +288,7 @@ pub(crate) fn start(server: ServerBorrow<'_>, key: ClientKey, resources: &IoReso
         );
     termios.special_codes[SpecialCodeIndex::VMIN] = 1;
     termios.special_codes[SpecialCodeIndex::VTIME] = 0;
-    let _ = with_fd(server, key, resources, |fd| {
+    let _ = with_fd(server, key, |fd| {
         if apply_termios(fd, OptionalActions::Now, &termios).is_ok() {
             let _ = tcflush(fd, QueueSelector::OFlush);
         }
@@ -315,41 +315,29 @@ pub(crate) fn start(server: ServerBorrow<'_>, key: ClientKey, resources: &IoReso
     });
 }
 
-/// Borrows the registered resource's descriptor only for `use_fd`, without a client borrow.
-/// Returns `None` when the client has no fd/resource or its resource no longer has a descriptor.
-fn with_fd<R>(
-    server: ServerBorrow<'_>,
-    key: ClientKey,
-    resources: &IoResources,
-    use_fd: impl FnOnce(BorrowedFd<'_>) -> R,
-) -> Option<R> {
-    let (has_fd, resource) = ClientView::new(server.clients(), key).read(|client| {
-        (
-            client
-                .fd()
-                .is_some(),
-            client
-                .tty()
-                .native()
-                .resource(),
-        )
-    });
-    if !has_fd {
-        return None;
-    }
-    let descriptor = resources
-        .descriptor(resource?)
-        .ok()?;
-    Some(use_fd(descriptor))
+/// Borrows the terminal stream's descriptor only for `use_fd`, without a client borrow.
+/// Returns `None` when the client has no terminal descriptor or its stream is gone.
+fn with_fd<R>(server: ServerBorrow<'_>, key: ClientKey, use_fd: impl FnOnce(BorrowedFd<'_>) -> R) -> Option<R> {
+    let port = ClientView::new(server.clients(), key).read(|client| {
+        client
+            .fd()
+            .and(
+                client
+                    .tty()
+                    .native()
+                    .port(),
+            )
+    })?;
+    port.with_fd(use_fd)
 }
 
 /// Reads terminal geometry and dispatches its cell/pixel snapshot after releasing the fd borrow.
 /// Port of `tty_resize()`. Missing/failed size reads use 80x24 with unknown cell pixels;
 /// successful zero dimensions use the same per-axis fallback and may request pixel sizes.
-pub fn resize(server: ServerBorrow<'_>, key: ClientKey, resources: &IoResources) {
+pub fn resize(server: ServerBorrow<'_>, key: ClientKey) {
     let clients = server.clients();
     // Step 1: resolve geometry while the descriptor is borrowed.
-    let reported = with_fd(server, key, resources, terminal_size).flatten();
+    let reported = with_fd(server, key, terminal_size).flatten();
     let (size, cell_pixels) = match reported {
         Some(size) => {
             let (width, xpixel) = match u32::from(size.ws_col) {
@@ -2216,9 +2204,8 @@ mod tests {
     }
 
     use soma_config::options::option_def::OptionDef;
-    use soma_runtime::io_resources::lifecycle::{QuiesceIntent, QuiesceOutcome};
     use soma_tty::client_tty::tty::Tty;
-    use soma_tty::client_tty::tty_driver::TtyDriver;
+    use soma_tty::client_tty::tty_native::TtyStop;
 
     use super::*;
     use crate::test_fixtures::client_tty::{Fixture, tty_bytes};
@@ -2476,7 +2463,7 @@ mod tests {
             assert_eq!(
                 tty.native()
                     .stop_intent(),
-                Some(QuiesceIntent::Close)
+                Some(TtyStop::Close)
             );
             assert!(
                 tty.flags()
@@ -2523,7 +2510,6 @@ mod tests {
                 .fixture()
                 .borrow(),
             fixture.client_key(),
-            &IoResources::default(),
         );
         // Then
         fixture.with_registered_tty(|tty| {
@@ -2679,7 +2665,6 @@ mod tests {
                     .fixture()
                     .borrow(),
                 fixture.client_key(),
-                &IoResources::default(),
             );
             output_bytes(&fixture);
 
@@ -2690,7 +2675,7 @@ mod tests {
                 fixture.client_key(),
             );
             update(&fixture, |tty| {
-                TtyDriver::finish_stop(tty, &QuiesceOutcome::Suspended);
+                assert_eq!(tty.advance_stop(), Some(TtyStop::Suspend));
                 tty.request_start();
             });
             start(
@@ -2698,7 +2683,6 @@ mod tests {
                     .fixture()
                     .borrow(),
                 fixture.client_key(),
-                &IoResources::default(),
             );
             let bytes = output_bytes(&fixture);
             assert!(
@@ -2732,7 +2716,6 @@ mod tests {
                     .fixture()
                     .borrow(),
                 fixture.client_key(),
-                &IoResources::default(),
             );
             assert_eq!(read(&fixture, Tty::output_len), 0);
             prepare_start(&fixture, true);
@@ -2741,7 +2724,6 @@ mod tests {
                     .fixture()
                     .borrow(),
                 fixture.client_key(),
-                &IoResources::default(),
             );
             let bytes = output_bytes(&fixture);
             assert!(
@@ -2786,14 +2768,13 @@ mod tests {
                         .borrow(),
                     fixture.client_key(),
                 );
-                update(&fixture, |tty| TtyDriver::finish_stop(tty, &QuiesceOutcome::Suspended));
+                update(&fixture, |tty| assert_eq!(tty.advance_stop(), Some(TtyStop::Close)));
                 prepare_start(&fixture, true);
                 start(
                     fixture
                         .fixture()
                         .borrow(),
                     fixture.client_key(),
-                    &IoResources::default(),
                 );
                 let bytes = output_bytes(&fixture);
                 assert!(
@@ -2898,14 +2879,9 @@ mod tests {
     }
 
     mod notifications {
-        use std::fs::{File, OpenOptions};
-        use std::io::{Read, Seek, SeekFrom};
-
         use soma_client::client_flags::ClientFlags;
         use soma_control::control_clients::ControlClients;
-        use soma_control::transport::control_stdio::{ControlInput, ControlOutput, ImmediateOutput};
         use soma_id::model_key::{ClientKey, SessionKey};
-        use soma_test_harness::child_run;
 
         use crate::test_fixtures as S;
 
@@ -2914,44 +2890,22 @@ mod tests {
             fixture: &S::ServerFixture,
             flags: ClientFlags,
             session: Option<SessionKey>,
-        ) -> (ClientKey, File) {
+        ) -> (ClientKey, S::ControlCapture) {
             let key = fixture
                 .ui()
                 .client_with(b"client-\xff", flags, session);
-            let root = child_run::new_run_root("clipboard-control");
-            let output = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(root.join("stdout"))
-                .unwrap();
-            let sink = ImmediateOutput::new(Box::new(
-                output
-                    .try_clone()
-                    .unwrap(),
-            ));
-            ControlClients::new(
-                fixture
-                    .borrow()
-                    .control(),
-            )
-            .context(key)
-            .start(ControlInput::Missing, ControlOutput::Immediate(sink));
-            (key, output)
+            (key, S::ControlCapture::start(fixture.borrow(), key))
         }
 
         /// A terminal reply with get-clipboard=both preserves capture, ordinary query storage and wire order.
         #[test]
         fn clipboard_reply_capture_preserves_buffers_control_order_and_pane_bytes() {
-            use std::rc::Rc;
-
-            use soma_runtime::flow::transport_progress::TransportProgress;
-            use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
             use soma_runtime::runtime_startup;
             use soma_tty::client_tty::tty::TtyFlags;
 
             use crate::client_terminal;
             use crate::test_fixtures::PaneFixture;
+            use crate::test_fixtures::client_tty::transcript_stream;
 
             let runtime = runtime_startup::build_current_thread().unwrap();
             let _entered = runtime.enter();
@@ -2979,17 +2933,7 @@ mod tests {
                 .borrow_mut()
                 .set_number(b"set-clipboard", 2);
             S::refresh_settings(server);
-            let mut resources = IoResources::default();
-            let resource = resources
-                .try_register(UnregisteredResource::fd(
-                    File::open("/dev/null")
-                        .unwrap()
-                        .into(),
-                ))
-                .unwrap();
-            let source = resources
-                .source(resource)
-                .unwrap();
+            let stream = transcript_stream(inputs);
             inputs.with_clients_mut(|clients| {
                 let tty = clients
                     .client_mut(terminal)
@@ -2999,7 +2943,7 @@ mod tests {
                 tty.term_mut()
                     .apply(b"Ms=M%p1%s;%p2%s;", false);
                 tty.native_mut()
-                    .register(source, Rc::new(TransportProgress::default()));
+                    .register(stream);
             });
             server
                 .buffer_use_case()
@@ -3036,13 +2980,7 @@ mod tests {
             assert_eq!(buffers[0].name(), b"buffer2");
             assert_eq!(buffers[0].data(), b"\0\xff");
             ControlClients::new(server.control()).dispatch();
-            output
-                .seek(SeekFrom::Start(0))
-                .unwrap();
-            let mut bytes = Vec::new();
-            output
-                .read_to_end(&mut bytes)
-                .unwrap();
+            let bytes = output.bytes(server);
             let lines = bytes
                 .strip_suffix(b"\n")
                 .unwrap();

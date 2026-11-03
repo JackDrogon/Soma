@@ -1,16 +1,18 @@
 //! Private UI scenarios assembled from production stores and constructors.
 
 use std::cell::{Cell, RefCell};
-use std::fs::File;
-use std::io::{self, Read};
+use std::future::Future;
 use std::num::NonZeroU64;
 use std::os::unix::net::UnixStream;
+use std::pin::pin;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::task::{Context, Waker};
+use std::time::Instant;
 
 use bstr::BString;
 use jiff::Timestamp;
+use rustix::fs::{MemfdFlags, SeekFrom, memfd_create, seek};
+use rustix::io::pread;
 use soma_buffer::paste_store::BufferState;
 use soma_cell::cell;
 use soma_cell::geometry::{Point, Size};
@@ -65,10 +67,7 @@ use soma_grid::hyperlinks::HyperlinkStore;
 use soma_id::mode_instance::ModeInstance;
 use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
 use soma_id::root_id::RootId;
-use soma_job::job_io::JobIo;
-use soma_job::job_registry::JobRegistry;
 use soma_job::job_requests::JobRequests;
-use soma_job::job_transport::job_event_channel;
 use soma_language::cmd_list::CmdList;
 use soma_mux::deferred_free::{DeferredFree, DeferredFreeQueue};
 use soma_mux::emulator_settings::{default_emulator_settings, resolve_emulator_settings};
@@ -92,30 +91,22 @@ use soma_platform::account::HomeDirectory;
 use soma_queue::prepared_command::PreparedCommand;
 use soma_queue::queue_store::QueueStore;
 use soma_resource::io::Io;
-use soma_runtime::flow::data_entry_receiver::data_entry;
-use soma_runtime::flow::resource_flow_producer::ResourceFlowProducer;
-use soma_runtime::flow::transport_progress::TransportProgress;
-use soma_runtime::io_context::IoContext;
-use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+use soma_resource::kind::Fd;
 use soma_runtime::runtime_startup;
+use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
 use soma_slots::slot_map::SlotMap;
-use soma_test_harness::local_runtime;
 use soma_time::time_locale::TimeLocale;
 use soma_timer::deadlines::DispatchOrders;
 use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peers::Peers;
 use soma_tty::client_terminal::ClientTerminal;
-use soma_tty::client_tty::tty_driver::{TtyDriver, TtyTransport};
 use soma_tty::client_tty::tty_viewport::{TtyViewport, ViewportInput};
-use soma_tty::driver::tty_transport::{tty_event_channel, tty_output_channel};
 use soma_tty::term::{TermCaps, TermDiscoveryInput, tty_term_create};
 use soma_tty::tty_state::TtyState;
 use soma_turn::deferred_frees::DeferredFrees;
 use soma_turn::pending_work::PendingWork;
+use soma_turn::scheduler::{Phase, Scheduler};
 use soma_turn::turn_clock::TurnClock;
-use tokio::sync::watch;
-use tokio::task::JoinSet;
-use tokio::{task, time};
 
 use crate::client_view_store::ClientViewStore;
 use crate::mode::id::ModeId;
@@ -156,7 +147,6 @@ pub(crate) struct UiFixture {
     monitors: EventMonitorState,
     dispatch: EventDispatchState,
     hook_monitors: HookMonitorRegistry,
-    resources: RefCell<IoResources>,
     // After the lower stores, as the root drops pane and client presentation after their models.
     panes: PaneUiState,
     views: ClientViewStore,
@@ -198,7 +188,6 @@ impl UiFixture {
             monitors: EventMonitorState::new(),
             dispatch: EventDispatchState::new(),
             hook_monitors: HookMonitorRegistry::default(),
-            resources: RefCell::default(),
             panes: PaneUiState::new(),
             views: ClientViewStore::new(),
             history: PromptHistory::new(),
@@ -319,115 +308,78 @@ impl UiFixture {
             .at(owner)
     }
 
-    fn register_terminal(&self, key: ClientKey) {
-        let mut resources = self
-            .resources
-            .borrow_mut();
-        let descriptor = File::open("/dev/null").unwrap();
-        let resource = resources
-            .try_register(UnregisteredResource::fd(descriptor.into()))
-            .unwrap();
-        let source = resources
-            .source(resource)
-            .unwrap();
-        self.borrow()
-            .clients()
-            .with_clients_mut(|clients| {
-                clients
-                    .client_mut(key)
-                    .unwrap()
-                    .tty_mut()
-                    .native_mut()
-                    .register(source, Rc::new(TransportProgress::default()));
-            });
-    }
-
-    /// Drains queued bytes through the real terminal transport, outside the client store borrow.
-    pub(crate) fn terminal_bytes(&self, key: ClientKey) -> Vec<u8> {
+    /// Gives the client's terminal an in-memory transcript stream, written inline; everything written stays readable
+    /// at its offset.
+    pub(crate) fn register_terminal(&self, key: ClientKey) {
         let clients = self
             .borrow()
             .clients();
-        let length = clients.with_clients(|clients| {
+        let file = memfd_create("tty-transcript", MemfdFlags::CLOEXEC).unwrap();
+        let stream = clients
+            .mux()
+            .streams()
+            .io()
+            .open::<Fd>(Box::new(BlockingFdStream::new(file)));
+        clients.with_clients_mut(|clients| {
             clients
-                .client(key)
+                .client_mut(key)
                 .unwrap()
-                .tty()
-                .output_len()
+                .tty_mut()
+                .native_mut()
+                .register(stream);
         });
-        if length == 0 {
-            return Vec::new();
+    }
+
+    /// Hands the client's terminal output to its transcript stream, registering one if the terminal has none, runs
+    /// one round of the stream's read/write loop, which writes inline, and returns what it wrote.
+    pub(crate) fn terminal_bytes(&self, key: ClientKey) -> Vec<u8> {
+        let has_stream = self
+            .borrow()
+            .clients()
+            .with_clients(|registry| {
+                registry
+                    .client(key)
+                    .unwrap()
+                    .tty()
+                    .native()
+                    .port()
+                    .is_some()
+            });
+        if !has_stream {
+            self.register_terminal(key);
         }
-        local_runtime::run_local(|| async {
-            let (socket, mut peer) = UnixStream::pair().unwrap();
-            peer.set_nonblocking(true)
-                .unwrap();
-            let mut resources = IoResources::default();
-            let resource = resources
-                .try_register(UnregisteredResource::fd(socket.into()))
-                .unwrap();
-            let source = resources
-                .source(resource)
-                .unwrap();
-            let lease = resources
-                .try_lease_pollable(resource)
-                .unwrap();
-            let (sender, receiver) = tty_output_channel();
-            let progress = Rc::new(TransportProgress::default());
-            let (cancel, cancelled) = watch::channel(false);
-            let (events, _events_received) = tty_event_channel();
-            let (data, _data_received) = data_entry();
-            let timers = clients.tty_timers();
-            clients.with_clients_mut(|clients| {
-                let tty = clients
+        let port = self
+            .borrow()
+            .clients()
+            .with_clients_mut(|registry| {
+                let tty = registry
                     .client_mut(key)
                     .unwrap()
                     .tty_mut();
-                TtyDriver::commit_start(
-                    tty,
-                    timers,
-                    source,
-                    sender,
-                    Rc::clone(&progress),
-                    cancel.clone(),
-                    false,
-                );
                 tty.submit_output();
+                tty.native()
+                    .port()
+                    .expect("fixture terminal has a transcript stream")
             });
-            let task = task::spawn_local(
-                TtyTransport::new(
-                    source,
-                    lease,
-                    receiver,
-                    events,
-                    cancelled,
-                    progress,
-                    ResourceFlowProducer::new(source, data),
-                )
-                .run(),
-            );
-            let bytes = time::timeout(Duration::from_secs(2), async {
-                let mut bytes = Vec::new();
-                while bytes.len() < length {
-                    let mut buffer = [0; 4096];
-                    match peer.read(&mut buffer) {
-                        Ok(0) => panic!("terminal output closed before draining"),
-                        Ok(count) => bytes.extend_from_slice(&buffer[..count]),
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => task::yield_now().await,
-                        Err(error) => panic!("terminal output read failed: {error}"),
-                    }
-                }
-                bytes
-            })
-            .await
-            .unwrap();
-            cancel.send_replace(true);
-            time::timeout(Duration::from_secs(2), task)
-                .await
+        let written_end = || {
+            port.with_fd(|fd| seek(fd, SeekFrom::Current(0)))
                 .unwrap()
-                .unwrap();
-            bytes
-        })
-        .unwrap()
+                .unwrap()
+        };
+        let start = written_end();
+        let round = pin!(
+            port.clone()
+                .io_loop()
+        )
+        .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(round.is_pending(), "transcript stream ended");
+        let mut bytes = vec![0; usize::try_from(written_end() - start).unwrap()];
+        let read = port
+            .with_fd(|fd| pread(fd, &mut bytes, start))
+            .unwrap()
+            .unwrap();
+        assert_eq!(read, bytes.len(), "transcript read was short");
+        bytes
     }
 
     /// The root `split_window` fixture: a mux window with two panes of sparse IDs 3/7 created with their ui
@@ -1187,20 +1139,11 @@ pub(crate) fn register_client(
 ) -> ClientKey {
     let runtime = runtime_startup::build_current_thread().unwrap();
     let _entered = runtime.enter();
-    let ready = Arc::default();
-    let mut peers = Peers::new(Arc::clone(&ready));
-    let mut resources = IoResources::default();
-    let mut tasks = JoinSet::new();
-    let (data, _receiver) = data_entry();
-    let (events, _events_receiver) = job_event_channel();
-    let mut requested = false;
-    let io = IoContext::new(&mut resources, &mut tasks, &data, &ready, &mut requested);
-
-    let mut jobs = JobRegistry::default();
-    let mut io = JobIo::new(io, &mut jobs, &events);
+    let scheduler = Scheduler::new(1);
+    let mut peers = Peers::new(Rc::new(Io::default()), scheduler.spawner(), Phase::new(0));
     let (socket, _peer) = UnixStream::pair().unwrap();
     let clients = ui.clients();
-    let key = create_client_from_fd(clients, socket.into(), &mut peers, &mut io);
+    let key = create_client_from_fd(clients, socket.into(), &mut peers);
     let identify = ClientIdentify::new(clients, key);
     identify.ttyname(name);
     identify.finish();

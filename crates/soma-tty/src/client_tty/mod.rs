@@ -9,9 +9,7 @@ mod tty_command;
 /// Defines synchronous output requests and prepares screen commands for per-client dispatch.
 pub mod tty_command_context;
 mod tty_cursor;
-/// Drives native terminal I/O and the terminal-owned steps of startup and shutdown.
-pub mod tty_driver;
-/// Defines the terminal transport states mirrored alongside the role's resource table.
+/// The terminal stream's lifecycle states, stop intents and the tasks each state needs.
 pub mod tty_native;
 mod tty_output;
 /// Projects disjoint client output fields and collects effects for deferred application.

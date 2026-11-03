@@ -1,15 +1,16 @@
+use std::collections::VecDeque;
+use std::os::fd::{AsFd, OwnedFd};
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 use std::{io, mem};
 
 use bytes::BytesMut;
-use tokio_util::io as poll_io;
 
 use crate::handle::CloseMode;
 use crate::port::Read;
 use crate::stream::Stream;
 
-// Matches soma_runtime::io_terminal::READ_QUANTUM; that copy leaves with NativeEndpoint.
+// One read takes at most this much, so a fast stream cannot fill the entry in a single turn.
 pub(crate) const READ_QUANTUM: usize = 16 * 1024;
 
 /// The single read wish survives cancellation until its completion is taken.
@@ -24,6 +25,14 @@ pub(crate) enum ReadState {
     Done(Read),
 }
 
+/// A descriptor that arrived with one read, which a frame decoded from that read's bytes may claim.
+pub(crate) struct Received {
+    /// Absolute input positions `[start, end)` of the read that brought the descriptor.
+    pub(crate) start: u64,
+    pub(crate) end: u64,
+    pub(crate) fd: OwnedFd,
+}
+
 /// Stream ownership and operation state, borrowed only within synchronous calls or one poll.
 #[derive(Default)]
 pub(crate) struct Entry {
@@ -33,8 +42,12 @@ pub(crate) struct Entry {
     pub(crate) log: BytesMut,
     /// Absolute position of the first retained byte.
     pub(crate) base: u64,
+    /// Descriptors received with input, oldest first; see [`Received`].
+    pub(crate) fds_in: VecDeque<Received>,
     /// Output not yet accepted by the stream.
     pub(crate) outbox: BytesMut,
+    /// Descriptors queued with output, each at the absolute output position of the byte it travels with.
+    pub(crate) fds_out: VecDeque<(u64, OwnedFd)>,
     /// Disabled writes leave output queued until the owner enables them again.
     pub(crate) writable: bool,
     /// Lifetime write progress lets each observer measure from its own first poll.
@@ -49,15 +62,15 @@ pub(crate) struct Entry {
     pub(crate) failure: Option<(io::ErrorKind, Option<i32>)>,
     /// Each waiter owns a low watermark and a wake registration.
     pub(crate) drain_waiters: Vec<(usize, Waker)>,
-    /// New intent schedules the pump without running it inline.
-    pub(crate) pump_waker: Option<Waker>,
+    /// New intent schedules the I/O loop without running it inline.
+    pub(crate) io_loop_waker: Option<Waker>,
     /// Once requested, a close rejects new output.
     pub(crate) close: Option<CloseMode>,
     /// A completed shutdown must not be polled again while awaiting input EOF.
     pub(crate) write_shutdown: bool,
     /// A graceful close has released the stream.
     pub(crate) finished: bool,
-    /// A cancelled closer delegates final entry removal to the pump.
+    /// A cancelled closer delegates final entry removal to the I/O loop.
     pub(crate) owner_dropped: bool,
     /// The closer waits for stream release, not just an empty outbox.
     pub(crate) close_waker: Option<Waker>,
@@ -81,10 +94,10 @@ impl Entry {
             })
     }
 
-    /// New intent only schedules work; the executor decides when the pump runs.
-    pub(crate) fn wake_pump(&mut self) {
+    /// New intent only schedules work; the executor decides when the I/O loop runs.
+    pub(crate) fn wake_io_loop(&mut self) {
         if let Some(waker) = self
-            .pump_waker
+            .io_loop_waker
             .take()
         {
             waker.wake();
@@ -130,17 +143,17 @@ impl Entry {
         self.wake_waiters();
     }
 
-    /// A failure stops the pump but leaves stream ownership with the handle until close or drop.
+    /// A failure stops the I/O loop but leaves stream ownership with the handle until close or drop.
     pub(crate) fn fail(&mut self, error: io::Error) {
         self.failure = Some((error.kind(), error.raw_os_error()));
         self.wake_waiters();
     }
 
-    /// Services intent in write/close/read order for the stream's pump, which holds no borrow across an await.
+    /// Services intent in write/close/read order for the stream's I/O loop, which holds no borrow across an await.
     ///
     /// Each call performs at most one write and one read. `Ready` reports a finished graceful close or a failure.
     pub(crate) fn service(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        use bytes::BufMut;
+        use bytes::Buf;
         use tokio::io::AsyncWrite;
 
         // Step 1: short writes leave their suffix queued for a later service.
@@ -153,9 +166,37 @@ impl Entry {
                 .stream
                 .as_mut()
                 .expect("service requires a live stream");
-            match poll_io::poll_write_buf(Pin::new(stream), cx, &mut self.outbox) {
+            // A descriptor travels with the first byte of its write, so one write stops before the next descriptor.
+            let head = self.written_total;
+            let carries_fd = self
+                .fds_out
+                .front()
+                .is_some_and(|(at, _)| *at == head);
+            let next_fd = self
+                .fds_out
+                .iter()
+                .map(|(at, _)| *at)
+                .find(|at| *at > head);
+            let len = next_fd.map_or(
+                self.outbox
+                    .len(),
+                |at| (at - head) as usize,
+            );
+            let fd = carries_fd.then(|| {
+                self.fds_out[0]
+                    .1
+                    .as_fd()
+            });
+            match Pin::new(stream.as_mut()).poll_write_fd(cx, &self.outbox[..len], fd) {
                 Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
                 Poll::Ready(Ok(bytes)) => {
+                    // The peer now holds its own copy, so ours closes here.
+                    if carries_fd {
+                        self.fds_out
+                            .pop_front();
+                    }
+                    self.outbox
+                        .advance(bytes);
                     self.written_total += bytes as u64;
                     if self
                         .outbox
@@ -213,13 +254,27 @@ impl Entry {
                 .expect("service requires a live stream");
             self.log
                 .reserve(READ_QUANTUM);
-            let mut limited = (&mut self.log).limit(READ_QUANTUM);
-            match poll_io::poll_read_buf(Pin::new(stream), cx, &mut limited) {
+            let start = self.base
+                + self
+                    .log
+                    .len() as u64;
+            let mut fds = Vec::new();
+            match Pin::new(stream.as_mut()).poll_read_fds(cx, &mut self.log, READ_QUANTUM, &mut fds) {
                 Poll::Ready(Ok(0)) => {
                     self.eof = true;
                     self.complete_read(Read::Eof);
                 }
                 Poll::Ready(Ok(bytes)) => {
+                    let end = start + bytes as u64;
+                    self.fds_in
+                        .extend(
+                            fds.into_iter()
+                                .map(|fd| Received {
+                                    start,
+                                    end,
+                                    fd,
+                                }),
+                        );
                     self.complete_read(Read::Data(bytes));
                     if self.write_shutdown {
                         cx.waker()
@@ -274,6 +329,6 @@ impl Entry {
 impl Drop for Entry {
     fn drop(&mut self) {
         self.wake_waiters();
-        self.wake_pump();
+        self.wake_io_loop();
     }
 }

@@ -10,7 +10,7 @@ prompt 策略在 `soma-command`，进入/退出模式与关闭 prompt 的编排�
 | ---- | ---- |
 | `ui_borrow.rs` | ui 生产代码的唯一借用包 `UiBorrow`，也是写屏、mode、prompt 借用的唯一组装点 |
 | `mode/` | 模式框架（描述符、`ModeKind`、`ModeCtx`、mode 栈 `Modes`、`ModeState`）与各模式的状态和 VIEW 回调 |
-| `mode/list/` | 列表模式的公共框架：`TreeMode` 回调契约、`ModeTree` 与无回调的 `TreeModel`、绘制、帮助与续接仓库 |
+| `mode/list/` | 列表模式的公共框架：`TreeMode` 回调契约、`ModeTree` 与无回调的 `TreeModel`、绘制与帮助；有序工作由 interaction 的队列任务持有原模式 share |
 | `mode/{copy,tree,buffer,client,customize,panes,clock}/`、`mode/switch.rs` | 各模式的状态、行与 VIEW 生命周期 |
 | `prompt/` | 命令 prompt：共享身份、续接数据、输入编排、绘制投影、历史与选项 |
 | `status/` | 状态栏与它的视图、消息日志、状态 prompt 规格 |

@@ -1,6 +1,9 @@
 use bstr::{BStr, BString};
 use soma_buffer::paste_store::{BufferMutation, BufferNotice};
 use soma_command::command_borrow::CommandBorrow;
+use soma_command::queue::command_pins::CommandPins;
+use soma_command::queue::executor::CommandResult;
+use soma_command::queue::task_cx::TaskCx;
 use soma_config::option_choices::ModeKeys;
 use soma_config::options::option_owner::OptionOwner;
 use soma_emulator::pane_screens;
@@ -8,9 +11,12 @@ use soma_error::error;
 use soma_events::payload::notification::Notification;
 use soma_events::payload::notification_data::NotificationData;
 use soma_id::model_key::SessionKey;
+use soma_job::job::{JobFlags, JobNotifications};
 use soma_key::mouse::MouseEvent;
 use soma_mux::mux_effects as soma_mux_mux_effects;
 use soma_mux::window::panes::Panes;
+use soma_server::job_launch::JobSpec;
+use soma_server::server_io::ServerIo;
 use soma_server::{event_dispatch, mux_effects, pane_mode};
 use soma_text::strtonum;
 use soma_ui::mode::copy::copy_cursor::{CopyCursorMove, CopyMotion, window_copy_update_cursor_ctx};
@@ -967,13 +973,54 @@ fn queue_copy_job(
     shell_command: BString,
     bytes: Vec<u8>,
 ) {
-    let batch = command
-        .copy_jobs()
-        .prepare(command, session, shell_command, bytes);
+    let request = CopyPipeJob {
+        pins: CommandPins::retain(command, None, session, b"copy job"),
+        session,
+        shell_command,
+        bytes,
+    };
+
     command
-        .clients()
-        .admission()
-        .append(None, batch);
+        .command_state()
+        .tasks()
+        .append(command, None, b"window_copy_job_start", |cx, _| Box::pin(request.run(cx)));
+}
+
+/// Owns the copy payload and admission-time session pin only until queued startup, not job completion.
+struct CopyPipeJob {
+    pins: CommandPins,
+    session: Option<SessionKey>,
+    shell_command: BString,
+    bytes: Vec<u8>,
+}
+
+impl CopyPipeJob {
+    /// Executes startup in one state step only after the queue reaches this task.
+    async fn run(self, cx: TaskCx) -> CommandResult {
+        cx.step(move |command, io| self.start(command, io))
+            .await;
+
+        Ok(())
+    }
+
+    /// Copy-pipe deliberately ignores launch failure; either outcome drops its retained inputs.
+    fn start(self, command: CommandBorrow<'_>, io: &mut ServerIo<'_>) {
+        let job = io.run_job(
+            command.server(),
+            JobSpec {
+                session: self.session,
+                flags: JobFlags::NOWAIT,
+                ..JobSpec::new(&self.shell_command)
+            },
+            JobNotifications::default(),
+        );
+
+        if let Some(job) = job {
+            io.with_jobs(|jobs| jobs.write(job, &self.bytes));
+        }
+
+        drop(self.pins);
+    }
 }
 
 /// Commits copy-mode storage in phases so deletion observers still see the expected old buffer.
@@ -1020,31 +1067,68 @@ mod tests {
     mod jobs {
         use std::rc::Rc;
 
+        use soma_command::queue::cmd_ctx::CmdCtx;
+        use soma_command::queue::executor::{CmdResult, Executor};
         use soma_command::queue::queues::cmdq_next;
         use soma_job::job_registry;
+        use soma_language::command::Command;
+        use soma_language::command_id::CommandId;
         use soma_mux::deferred_free::DeferredFree;
         use soma_mux::session::sessions::Sessions;
+        use soma_queue::queue_owner::QueueOwner;
+        use soma_queue::queue_state::QueueState;
         use soma_test_harness::local_runtime;
 
         use super::*;
         use crate::test_fixtures;
-        use crate::test_fixtures::{CommandFixture, IoFixture};
+        use crate::test_fixtures::{CommandFixture, IoFixture, mock};
+
+        /// The command ahead of copy startup must observe no already-started job.
+        fn observe_head(id: CommandId, command: &Command, context: &mut CmdCtx<'_, '_>) -> CmdResult {
+            if id == CommandId::WaitFor {
+                assert!(
+                    context
+                        .io()
+                        .with_jobs(|jobs| jobs.is_empty())
+                );
+            }
+
+            mock::command(id, command, context)
+        }
+
+        static EXECUTOR: Executor = Executor::new(observe_head, mock::continuation, mock::prompt_input);
 
         /// Dropping the fixture's pin exposes exactly when the queued copy job returns its own pin.
         fn exercise_start(with_session: bool, reject_start: bool) {
             local_runtime::run_local(|| async {
-                let owner = Rc::new(CommandFixture::new());
+                let owner = Rc::new(CommandFixture::with_executor(&EXECUTOR));
                 let core = Rc::clone(&owner);
                 let root = Rc::downgrade(&core);
                 test_fixtures::initialize_options(core.mux_borrow());
                 let session = test_fixtures::indexed_session(core.mux_borrow(), b"copy", 0, 0);
                 let sessions = Sessions::new(core.mux_borrow());
                 let mut driver = IoFixture::start(owner).unwrap();
+                let command = core.command_borrow();
+                let clients = command.clients();
+                let trace = Rc::new(QueueState::default());
+                let head = clients
+                    .admission()
+                    .append(None, test_fixtures::waiting_command(clients));
+                clients
+                    .admission()
+                    .append(None, test_fixtures::tracing_command(clients, Rc::clone(&trace), "head"));
+
                 queue_copy_job(
                     core.command_borrow(),
                     with_session.then_some(session),
                     BString::from(b"/bin/cat"),
                     b"copy\0\xff\n".to_vec(),
+                );
+
+                assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 0);
+                assert!(
+                    test_fixtures::queue_trace(&trace).is_empty(),
+                    "earlier waiting items block the copy task"
                 );
                 // Remove only the fixture pin: a copy owner must keep the session alive until start.
                 sessions.unpin(session, b"fixture");
@@ -1057,20 +1141,31 @@ mod tests {
                 assert!(
                     driver
                         .io_context()
-                        .process_io()
-                        .jobs()
-                        .is_empty(),
+                        .with_jobs(|jobs| jobs.is_empty()),
                     "copy job started before its queue callback"
                 );
                 if reject_start {
-                    job_registry::job_kill_all(
-                        driver
-                            .io_context()
-                            .process_io()
-                            .jobs_mut(),
+                    driver
+                        .io_context()
+                        .with_jobs(job_registry::job_kill_all);
+                }
+
+                clients
+                    .queue()
+                    .continue_item(head);
+                assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 2);
+                assert_eq!(test_fixtures::queue_trace(&trace), ["head"]);
+                if with_session {
+                    assert!(
+                        sessions
+                            .take_reclaimable_session(session)
+                            .is_none()
                     );
                 }
-                assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
+                command
+                    .command_state()
+                    .apply_releases(command);
+
                 let mut cutoff = core.deferred_free_turn_cutoff(64);
                 assert_eq!(
                     core.pop_deferred_free(&mut cutoff),
@@ -1083,24 +1178,22 @@ mod tests {
                         .is_some()
                 );
                 {
-                    let mut context = driver.io_context();
-                    let io = context.process_io();
-                    assert_eq!(
-                        io.jobs()
-                            .ids()
-                            .len(),
-                        usize::from(!reject_start)
-                    );
-                    assert_eq!(job_registry::job_still_running(io.jobs()), 0, "copy job lost NOWAIT");
+                    driver
+                        .io_context()
+                        .with_jobs(|jobs| {
+                            assert_eq!(
+                                jobs.ids()
+                                    .len(),
+                                usize::from(!reject_start)
+                            );
+                            assert_eq!(job_registry::job_still_running(jobs), 0, "copy job lost NOWAIT");
+                        });
                 }
                 // No await has driven transport/reaping: releasing the pin precedes job completion.
                 assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
-                job_registry::job_kill_all(
-                    driver
-                        .io_context()
-                        .process_io()
-                        .jobs_mut(),
-                );
+                driver
+                    .io_context()
+                    .with_jobs(job_registry::job_kill_all);
                 driver
                     .finish_jobs()
                     .await;
@@ -1122,7 +1215,7 @@ mod tests {
         fn successful_start_releases_the_pin_before_job_completion() {
             test_fixtures::in_job_sandbox(
                 "mode::copy::copy_ctx::tests::jobs::successful_start_releases_the_pin_before_job_completion",
-                || exercise_start(true, false),
+                || exercise_start(/* with_session */ true, /* reject_start */ false),
             );
         }
 
@@ -1130,7 +1223,7 @@ mod tests {
         fn rejected_start_releases_the_pin_and_completes_the_callback() {
             test_fixtures::in_job_sandbox(
                 "mode::copy::copy_ctx::tests::jobs::rejected_start_releases_the_pin_and_completes_the_callback",
-                || exercise_start(true, true),
+                || exercise_start(/* with_session */ true, /* reject_start */ true),
             );
         }
 
@@ -1138,7 +1231,7 @@ mod tests {
         fn sessionless_starts_never_pin_an_unrelated_session() {
             test_fixtures::in_job_sandbox(
                 "mode::copy::copy_ctx::tests::jobs::sessionless_starts_never_pin_an_unrelated_session",
-                || exercise_start(false, false),
+                || exercise_start(/* with_session */ false, /* reject_start */ false),
             );
         }
 
@@ -1146,7 +1239,67 @@ mod tests {
         fn sessionless_rejected_starts_never_pin_an_unrelated_session() {
             test_fixtures::in_job_sandbox(
                 "mode::copy::copy_ctx::tests::jobs::sessionless_rejected_starts_never_pin_an_unrelated_session",
-                || exercise_start(false, true),
+                || exercise_start(/* with_session */ false, /* reject_start */ true),
+            );
+        }
+
+        #[test]
+        fn a_detached_copy_item_does_not_keep_its_root_or_touch_a_replacement_session() {
+            let core = test_fixtures::shared_core();
+            let root = Rc::downgrade(&core);
+            let command = core.command_borrow();
+            let session = test_fixtures::indexed_session(command.mux(), b"copy-cancel", 0, 0);
+            let sessions = Sessions::new(command.mux());
+
+            queue_copy_job(command, Some(session), BString::from(b"cat"), b"bytes\0\xff".to_vec());
+            sessions.unpin(session, b"fixture");
+            assert!(
+                sessions
+                    .take_reclaimable_session(session)
+                    .is_none()
+            );
+            assert_eq!(root.strong_count(), 1, "the task must not retain a role root");
+
+            let queue = command
+                .clients()
+                .queue();
+            let item = queue
+                .with_queue(QueueOwner::Global, |queue| {
+                    queue
+                        .items()
+                        .front()
+                        .copied()
+                })
+                .unwrap();
+            queue.with_queue(QueueOwner::Global, |queue| queue.remove(item));
+            let removed = queue.remove_item(item);
+            drop(core);
+
+            assert!(
+                root.upgrade()
+                    .is_none(),
+                "a removed item and its task must not retain the root"
+            );
+
+            let replacement = test_fixtures::shared_core();
+            let session = test_fixtures::indexed_session(replacement.mux_borrow(), b"replacement", 0, 0);
+            drop(removed);
+            replacement
+                .command_borrow()
+                .command_state()
+                .apply_releases(replacement.command_borrow());
+
+            let sessions = Sessions::new(replacement.mux_borrow());
+            assert!(
+                sessions
+                    .take_reclaimable_session(session)
+                    .is_none()
+            );
+            sessions.unpin(session, b"fixture");
+            assert!(
+                sessions
+                    .take_reclaimable_session(session)
+                    .is_some()
             );
         }
     }

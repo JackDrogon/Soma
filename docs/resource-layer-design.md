@@ -29,7 +29,7 @@ flowchart TB
     RULES["规则：同步，不做 IO"]
     OPS["操作：read、write、close、wait"]
     TABLE["资源表：日志、写队列、等待者"]
-    PUMP["泵：读写任意流"]
+    PUMP["读写循环：读写任意流"]
     RT["soma-runtime：PTY、fd、socket 的流"]
     TOKIO["Tokio、tokio-util、bytes"]
     FE --> RE
@@ -42,7 +42,7 @@ flowchart TB
 ```
 
 各层的内容：前端是协议适配（tmux 的命令语言与 cmdq、control mode、imsg client 协议；以后的 HTTP/SSE、WebSocket）；反应是 async 任务，
-由 soma-turn 按阶段调度；规则是 mux、pane-io 记账、emulator、format、control 编码这些同步代码；操作、资源表和泵在 soma-resource；
+由 soma-turn 按阶段调度；规则是 mux、pane-io 记账、emulator、format、control 编码这些同步代码；操作、资源表和读写循环在 soma-resource；
 soma-runtime 提供 `PtyStream`、`FdStream`、`PeerSocket`、信号与 `role_main`。
 
 八个概念，资源侧四个、调度侧四个：
@@ -50,7 +50,7 @@ soma-runtime 提供 `PtyStream`、`FdStream`、`PeerSocket`、信号与 `role_ma
 | | 概念 | 一句话 |
 |---|---|---|
 | 资源侧 | 流 Stream | 任何 `AsyncRead + AsyncWrite`：Tokio 自带的类型，或 Soma 包在 fd 外面的小适配器 |
-| | 泵 Pump | 每个流一个通用任务，替所有者执行读写：读进入口日志、把写队列写出去 |
+| | 读写循环 Pump | 每个流一个通用任务，替所有者执行读写：读进入口日志、把写队列写出去 |
 | | 句柄 Handle / 引用 Ref | `Handle<K>` 是唯一所有者，丢弃即关闭；`Ref<K>` 可复制，资源关闭或换代后自动失效 |
 | | 操作 Operation | 发起后 `.await` 等完成：`read`、`flushed`、`close`、`wait`、`accept`；`write` 只入队、立即返回 |
 | 调度侧 | 任务 Task | 一段 async 代码；两个 `.await` 之间的同步代码是一个原子步骤 |
@@ -71,7 +71,7 @@ soma-runtime 提供 `PtyStream`、`FdStream`、`PeerSocket`、信号与 `role_ma
 sequenceDiagram
     autonumber
     participant K as Tokio
-    participant P as PTY 泵
+    participant P as PTY 读写循环
     participant T as 资源表
     participant O as pane 会话
     participant M as client 维护
@@ -85,7 +85,7 @@ sequenceDiagram
     M->>O: 开读闸，唤醒
     Note over P,O: 下一回合 endpoint 阶段
     O->>T: 发起 read
-    T->>P: 唤醒泵，接着读
+    T->>P: 唤醒读写循环，接着读
 ```
 
 `pane_output` 是同步规则：pipe 转发、control 输出、parser 解析，次序与现在相同。
@@ -284,7 +284,7 @@ flowchart LR
     TESTABLE["可测"] --> DOUBLES["标准 trait 的测试替身，规则是纯函数"]
     SPLIT["流程切碎"] --> ONEFN["一条命令一个 async fn"]
     REENTRY["重入"] --> ENQUEUE["唤醒只入队"]
-    DRIVERS["驱动不统一"] --> ONEPUMP["一种泵、一张资源表"]
+    DRIVERS["驱动不统一"] --> ONEPUMP["一种读写循环、一张资源表"]
     PROTO["多协议"] --> STDIO["标准读写与编解码 trait，tmux 是前端之一"]
     THREADS["多线程"] --> INGRESS["次序在入口确定，Bytes 块、Send waker"]
 ```
@@ -299,7 +299,7 @@ flowchart TB
     FRONT["tmux 前端 crate"]
     RUNTIME["soma-runtime：流、信号、等待"]
     DOMAIN["领域 crate"]
-    RESOURCE["soma-resource：句柄、操作、表、泵"]
+    RESOURCE["soma-resource：句柄、操作、表、读写循环"]
     TURN["soma-turn：任务、阶段、作用域"]
     TOKIO["tokio、tokio-util、bytes"]
     ATASK["async-task"]
@@ -316,7 +316,7 @@ flowchart TB
 
 | crate | 状态 | 内容 | 依赖 |
 |---|---|---|---|
-| `soma-resource` | 新 | 句柄与种类、资源表（入口日志、写队列、等待者）、操作、泵 | tokio 的 IO trait、tokio-util（`io`、`codec`）、bytes |
+| `soma-resource` | 新 | 句柄与种类、资源表（入口日志、写队列、等待者）、操作、读写循环 | tokio 的 IO trait、tokio-util（`io`、`codec`）、bytes |
 | `soma-turn` | 新 | 调度器、阶段、作用域、条件；`DeferredFrees` 从 runtime 移入（RAII 守卫要用） | std、`async-task` |
 | `soma-runtime` | 改 | `PtyStream`、`FdStream`、`PeerSocket` 等适配器，信号唤醒，runtime 启动 | 上面两个、tokio |
 | 领域 crate | 改依赖 | 不再依赖 `soma-runtime` | `soma-resource`、`soma-turn` |
@@ -341,10 +341,9 @@ pub struct Ref<K> { id: ResourceId, epoch: IoEpoch, kind: PhantomData<fn() -> K>
 // Kinds name what the resource is to the OS, never who owns it.
 pub enum Pty {}  pub enum Fd {}  pub enum Socket {}  pub enum File {}  pub enum Tty {}  pub enum Listener {}  pub enum Child {}
 
-// Capabilities decide which operations a kind accepts.
+// Capabilities decide which operations a kind accepts; descriptor passing is `Port<Socket>`'s alone.
 pub trait ByteStream {}             // Pty, Fd, Socket, File, Tty
-pub trait CarriesFds: ByteStream {} // Socket
-pub trait PtyControl: ByteStream {} // Pty
+pub trait FdControl: ByteStream {}  // Pty, Socket: lends the fd for synchronous controls (TIOCSWINSZ, half-close)
 ```
 
 图 4-1：谁拥有、谁引用
@@ -355,7 +354,7 @@ flowchart TB
     SEND["send-keys：PTY 的 Ref"]
     SESS["pane 会话：PTY 的 Ref"]
     ENTRY["资源表项：PtyStream、日志、写队列、等待者"]
-    PUMPT["泵任务：每次 poll 借用表项里的流"]
+    PUMPT["读写循环：每轮借用表项的流"]
     REC -->|拥有| ENTRY
     SEND -->|write| ENTRY
     SESS -->|read| ENTRY
@@ -379,7 +378,7 @@ impl<K> Handle<K> { pub fn port(&self) -> Option<Port<K>>; }               // ow
 |---|---|---|
 | `Handle<K>` | 领域记录（pane、client 的 control 状态） | 唯一所有者：`close`、`detach`，丢弃即关闭 |
 | `Ref<K>` | 需要记住「是哪条流」的地方 | 可复制的名字，不持有表，不会成环 |
-| `Port<K>` | 泵与会话任务；同步调用方临时取一个 | `read`、`write`、`decode`、`drained`、`with_unread`……以及 `pump` |
+| `Port<K>` | 读写循环与会话任务；同步调用方临时取一个 | `read`、`write`、`decode`、`drained`、`with_unread`……以及 `io_loop` |
 | `Io` | 根与 `Port` 共享 | 只管表本身：`open`、`port`、`payload` |
 
 例如 control 的输入会话只拿一个 `Port<Fd>`，不再同时传 `io` 和 `r`：
@@ -387,7 +386,7 @@ impl<K> Handle<K> { pub fn port(&self) -> Option<Port<K>>; }               // ow
 ```rust
 let line = input.read().await?;            // was: io.read(r).await?
 while let Some(line) = input.decode(&mut lines)? { /* ... */ }
-spawner.spawn(tasks, "control-input-pump", ENDPOINT, true, input.clone().pump());
+spawner.spawn_io_loop(tasks, "control-input-io", ENDPOINT, input.clone().io_loop());
 ```
 
 - 种类按 OS 性质命名，资源层不出现领域词。pane 的 pipe 和 job 的流都是 `Handle<Fd>`，区别只在它们存在哪个记录里。
@@ -413,15 +412,15 @@ stateDiagram-v2
 
 | 迁移 | 含义 |
 |---|---|
-| `open` | 建表项（流放进表项）、启动泵 |
+| `open` | 建表项（流放进表项）、启动读写循环 |
 | `Drain` | `close(Drain)`：写完再关 |
 | `ShutdownWrite` | `close(ShutdownWrite)`：写完后只关写方向，读到 EOF 或所有者关闭时再进入 Closing |
 | `Discard` | `close(Discard)` 或丢弃 `Handle`：丢弃待写字节，当场删除表项 |
 | IO 错误 | 不可恢复的错误，等所有者关闭 |
-| 删除表项 | 表项里的流随之丢弃，fd 当场关闭，唤醒全部等待者；泵下次运行时发现表项已不在，自行结束 |
+| 删除表项 | 表项里的流随之丢弃，fd 当场关闭，唤醒全部等待者；读写循环下次运行时发现表项已不在，自行结束 |
 
-流放在表项里、而不是由泵任务独占，是为了让关闭与上游同时：上游 `window_pane_destroy` 同步关 fd，今天的关闭屏障也在同一回合
-完成。如果流在泵任务里，`Discard` 要等泵任务下一次被调度才能丢弃流，关闭就晚了一个回合。同步的 ioctl（`TIOCSWINSZ`、
+流放在表项里、而不是由读写循环任务独占，是为了让关闭与上游同时：上游 `window_pane_destroy` 同步关 fd，今天的关闭屏障也在同一回合
+完成。如果流在读写循环任务里，`Discard` 要等读写循环任务下一次被调度才能丢弃流，关闭就晚了一个回合。同步的 ioctl（`TIOCSWINSZ`、
 `FIONREAD`）也直接借用表项里的流。
 
 ### 4.2 流：标准接口
@@ -430,9 +429,9 @@ stateDiagram-v2
 |---|---|---|
 | pane PTY | `PtyStream`（runtime） | `AsyncFd<OwnedFd>` 上实现 `AsyncRead + AsyncWrite`；PTY 主端在从端最后关闭时报 `EIO`，视为 EOF；另有 `resize`（`TIOCSWINSZ`）与 `pending_input`（`FIONREAD`） |
 | pipe-pane、job 的流、control 的 stdin/stdout、attached TTY | `FdStream`（runtime） | 同样基于 `AsyncFd`；TTY 另有 termios 的保存与恢复 |
-| client 连接 | `PeerSocket`（runtime） | Tokio `UnixStream` 实现字节读写；`recvmsg`/`sendmsg` 经 `try_io` 收发 SCM_RIGHTS，fd 进出资源表项的 fd 队列 |
-| listener | Tokio `UnixListener` | `accept` 产出 `PeerSocket` |
-| client 文件流（`load-buffer -` 等） | Tokio `fs::File` | 不可 poll 的普通文件由 Tokio 的阻塞线程池执行，不再在回合里同步写 |
+| client 连接 | `PeerSocket`（runtime） | 与 `FdStream` 共用 `AsyncFd` 注册，自己做 `recvmsg`/`sendmsg`：每次读最多留一个随附 fd（与上游的控制缓冲相同，多余的关闭），写时 fd 只随它所在字节的第一次写出；fd 进出资源表项的 fd 队列 |
+| listener | Tokio `UnixListener`，由 `ListenerSession`（soma-tmux-transport）持有 | **不进资源表**：它不是字节流，只有一个使用者。接受任务在 peer 阶段循环 `accept`，把连接放进单槽移交，role 每回合 `take` 一个（与上游 `server_accept` 一次一个相同），取走后才接受下一个；EMFILE/ENFILE 退避 1 秒，其余错误交给 role `fatal`。丢弃 session 即取消任务、关闭 socket，不需要单独的退役或静默 |
+| 普通文件与 null/full/zero 设备（client 文件流、重定向到文件的 control stdin/stdout） | `BlockingFdStream`（runtime） | epoll 拒收这些描述符；它们总是就绪，读写在系统调用里同步完成，**会阻塞调用线程**。上游在 Linux 上关掉 epoll、用 `poll(2)`，同样在事件循环里同步写，写错误当场进写回调。`fd::open_stream` 按 `FdClass`（`Pollable`/`Blocking`）在它和 `FdStream` 之间选 |
 
 图 4-3：接入新协议就是在标准接口上再套一层
 
@@ -441,11 +440,11 @@ flowchart TB
     PTY["PtyStream"]
     FD["FdStream"]
     SOCK["PeerSocket"]
-    FILE["tokio fs File"]
+    FILE["BlockingFdStream"]
     TCP["TcpStream"]
     TLS["tokio-rustls"]
     IF["AsyncRead + AsyncWrite"]
-    PUMPX["泵"]
+    PUMPX["读写循环"]
     WS["tokio-tungstenite"]
     HTTP["hyper"]
     PTY --> IF
@@ -459,7 +458,7 @@ flowchart TB
     IF --> HTTP
 ```
 
-上面一排是现在的流，`TcpStream` 与 `tokio-rustls`（TLS）是以后的前端；资源层不用改。tmux 语义的流（入口日志、写队列、读闸）交给泵，
+上面一排是现在的流，`TcpStream` 与 `tokio-rustls`（TLS）是以后的前端；资源层不用改。tmux 语义的流（入口日志、写队列、读闸）交给读写循环，
 请求/响应式的新协议直接交给生态库自己的驱动：WebSocket 用 `tokio-tungstenite`，HTTP 与 SSE 用 `hyper`。
 
 图 4-4：类图：句柄、种类与能力
@@ -479,23 +478,21 @@ classDiagram
     class ByteStream {
         <<interface>>
     }
-    class CarriesFds {
+    class FdControl {
         <<interface>>
-        +write_with_fds()
-    }
-    class PtyControl {
-        <<interface>>
-        +resize()
+        +with_fd()
     }
     class Pty
     class Fd
-    class Socket
+    class Socket {
+        +next_frame()
+        +write_with_fds()
+    }
     class Tty
     Handle *-- Ref : 持有
-    CarriesFds --|> ByteStream
-    PtyControl --|> ByteStream
-    Pty ..|> PtyControl
-    Socket ..|> CarriesFds
+    FdControl --|> ByteStream
+    Pty ..|> FdControl
+    Socket ..|> FdControl
     Fd ..|> ByteStream
     Tty ..|> ByteStream
 ```
@@ -503,19 +500,31 @@ classDiagram
 `Handle<K>` 与 `Ref<K>` 的 `K` 就是下面这些种类；种类实现哪些能力接口，决定了对它能调用哪些操作。`File` 与 `Fd` 一样只是
 `ByteStream`；`Listener`、`Child` 不是字节流，只能 `accept`、`wait`。
 
-### 4.3 泵：一个通用的读写任务
+### 4.3 读写循环：一个通用的读写任务
 
-泵是资源层的任务，对任意实现了 `AsyncRead + AsyncWrite + Unpin` 的流都适用。流放在资源表项里（见图 4-2 下的说明），泵每次 poll
-借用它，按表项里的意图做事，算法就是现在 `NativeEndpoint::service`（`soma-runtime/src/native_endpoint/native_endpoint.rs:1007-1108`）：
-每次服务先做一次写，再做一次读。
+读写循环是资源层的任务，对任意实现了 `AsyncRead + AsyncWrite + Unpin` 的流都适用。流放在资源表项里（见图 4-2 下的说明），
+读写循环每轮借用它，按表项里的意图做事，算法就是现在 `NativeEndpoint::service`（`soma-runtime/src/native_endpoint/native_endpoint.rs:1007-1108`）：
+每轮先做一次写，再做一次读。
 
-泵是 `Port::pump(self)`，它把一次服务交给表项自己的状态机 `Entry::service`：表项的状态和推进它的规则在同一个类型里。
+读写循环是 `Port::io_loop(self)`，代码就是一个显式循环：服务一轮，再等下一次唤醒。一轮交给表项自己的状态机
+`Entry::service`：表项的状态和推进它的规则在同一个类型里。
 
 ```rust
 /// One per stream, running in the stream's home phase; the task owns its port.
-impl<K: ByteStream> Port<K> { pub async fn pump(self); }
+impl<K: ByteStream> Port<K> {
+    pub async fn io_loop(self) {
+        loop {
+            // Step 1: one round; it registers stream readiness with this task's waker.
+            if future::poll_fn(|cx| Poll::Ready(self.serve_round(cx))).await.is_break() {
+                return;
+            }
+            // Step 2: sleep until new intent, stream readiness or the round's own leftover work wakes the task.
+            self.wait_for_wake().await;
+        }
+    }
+}
 
-/// One service of the entry's intent; the pump calls it once per poll.
+/// One round of the entry's intent; the I/O loop runs it once per wake.
 impl Entry {
     fn service(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let stream = &mut self.stream;
@@ -543,7 +552,9 @@ impl Entry {
 }
 ```
 
-`pump` 每次 poll 借用一次表项、调一次 `service`；表项已删就返回，`service` 报完成或失败时分别调 `finish`、`fail`。
+`serve_round` 借用一次表项、调一次 `service`，返回 `ControlFlow`：表项已删、流已释放或已失败就 `Break`；`service`
+报完成或失败时分别调 `finish`、`fail` 后 `Break`；否则 `Continue`。`wait_for_wake` 把自己登记为表项的唤醒者，第一次 poll
+必定挂起，所以每次 poll 恰好服务一轮，调度器「读写循环每回合至多一轮」的规则（§9）由此成立。
 
 - `poll_read_buf` 与 `poll_write_buf` 是 tokio-util 的标准函数（<https://docs.rs/tokio-util/latest/tokio_util/io/fn.poll_read_buf.html>），日志和写队列都是
   `BytesMut`。
@@ -551,7 +562,7 @@ impl Entry {
 - 每次读最多 `READ_QUANTUM` 16 KiB（`soma-runtime/src/io_terminal.rs:42`）。
 - `Socket` 用带 fd 的变体：读后把收到的 fd 移进表项的 fd 队列；写时在挂了 fd 的位置用 `sendmsg` 一起发，fd 只随第一次成功发送附带。
 
-图 4-5：类图：资源表、表项、泵与流（`Stream` 代表 `AsyncRead + AsyncWrite` 两个 trait）
+图 4-5：类图：资源表、表项、读写循环与流（`Stream` 代表 `AsyncRead + AsyncWrite` 两个 trait）
 
 ```mermaid
 classDiagram
@@ -568,7 +579,7 @@ classDiagram
         +write(bytes)
         +drained(low)
         +decode(codec)
-        +pump()
+        +io_loop()
     }
     class Entry {
         -Stream stream
@@ -595,20 +606,23 @@ classDiagram
     PeerSocket ..|> Stream
 ```
 
-图 4-6：活动图：泵的一次服务（被唤醒、并且回合走到它的家阶段时开始）
+图 4-6：活动图：读写循环（每次唤醒、并且回合走到它的家阶段时服务一轮）
 
 ```mermaid
 flowchart TB
     START((开始))
+    GONE{"表项已删、流已释放或已失败？"}
     W{"写队列非空？"}
     PW["poll_write_buf 写一次"]
     R{"有人在等 read？"}
     PR["poll_read_buf 读 16 KiB"]
     DONE["完成操作，唤醒等待者"]
     C{"已请求关闭且写完？"}
-    EXIT(((返回：删除表项，关 fd)))
-    YIELD(["Pending：等就绪或新意图"])
-    START --> W
+    EXIT(((返回：释放流，必要时删除表项)))
+    YIELD(["等待唤醒：就绪、新意图或本轮剩余的工作"])
+    START --> GONE
+    GONE -->|是| EXIT
+    GONE -->|否| W
     W -->|是| PW
     W -->|否| R
     PW --> R
@@ -618,6 +632,7 @@ flowchart TB
     DONE --> C
     C -->|是| EXIT
     C -->|否| YIELD
+    YIELD --> GONE
 ```
 
 部分写保留剩余字节；读到的字节追加进入口日志。
@@ -629,6 +644,7 @@ flowchart TB
 ```rust
 impl<K: ByteStream> Port<K> {
     pub async fn read(&self) -> io::Result<Read>;                         // Data(n) | Eof
+    pub fn withdraw_read(&self);                                          // disable EV_READ: drop the wish
     pub fn write(&self, bytes: &[u8]);                                    // enqueue, never waits
     pub async fn drained(&self, low: usize) -> io::Result<()>;            // queue <= low
     pub async fn flushed(&self) -> io::Result<()>;                        // drained(0)
@@ -637,17 +653,24 @@ impl<K: ByteStream> Port<K> {
     pub fn with_unread<R>(&self, from: Offset, f: impl FnOnce(&[u8]) -> R) -> R;
     pub fn consume(&self, upto: Offset);
     pub fn decode<D: Decoder>(&self, codec: &mut D) -> Result<Option<D::Item>, D::Error>;
-    pub async fn pump(self);
+    pub async fn io_loop(self);
 }
-impl<K: PtyControl> Port<K> {
-    pub fn with_fd<R>(&self, f: impl FnOnce(BorrowedFd<'_>) -> R) -> Option<R>;  // TIOCSWINSZ, FIONREAD
+impl<K: FdControl> Port<K> {
+    pub fn with_fd<R>(&self, f: impl FnOnce(BorrowedFd<'_>) -> R) -> Option<R>;  // TIOCSWINSZ, FIONREAD, SHUT_WR
 }
 impl Port<Socket> {
-    pub fn next_frame<D: Decoder>(&self, codec: &mut D) -> Result<Option<(D::Item, FdQueue)>, D::Error>;
-    pub fn write_with_fds(&self, bytes: &[u8], fds: Vec<OwnedFd>);
+    // The frame claims the fd received with the read that holds its claim point (an imsg header's end).
+    pub fn next_frame<D: Decoder>(&self, codec: &mut D) -> Result<Option<D::Item>, D::Error>
+    where D::Item: DescriptorFrame;
+    pub fn write_with_fds(&self, bytes: &[u8], fds: Vec<(usize, OwnedFd)>);  // fd travels with bytes[offset]
+}
+pub trait DescriptorFrame {
+    fn descriptor_claim(&self) -> Option<usize>;   // bytes from the frame start to its claim point
+    fn attach(&mut self, fd: OwnedFd);
 }
 impl Port<Child>    { pub async fn wait(&self) -> WaitStatus; }
-impl Port<Listener> { pub async fn accept(&self) -> io::Result<Handle<Socket>>; }
+// The listener is not a table entry (§4.2): `ListenerSession` owns it and hands over one `AcceptedConnection`
+// at a time through `take()`; `Peers::add_peer` then opens the socket in the table.
 impl<K: ByteStream> Handle<K> {
     pub async fn close(self, mode: CloseMode) -> CloseOutcome;               // consumes the owner
     pub fn detach<S: Stream>(self) -> Option<S>;                             // take the stream back out of the table
@@ -656,12 +679,15 @@ impl<K: ByteStream> Handle<K> {
 
 | 操作 | 何时完成 | 取消（丢弃 future） |
 |---|---|---|
-| `read` | 泵完成一次读，数据已在入口日志。同一资源同时最多一个 `read`；**没有挂着的 `read` 泵就不读**，这就是上游 EV_READ 开关 | 安全：已读的数据在日志里，没读的还在内核里 |
-| `write` | 立即返回（入队）；泵在可写时写出 | — |
+| `read` | 读写循环完成一次读，数据已在入口日志。同一资源同时最多一个 `read`；**没有挂着的 `read` 读写循环就不读**，这就是上游 EV_READ 开关 | 安全：已读的数据在日志里，没读的还在内核里；读意图保留，到下一次 `read` 取走结果 |
+| `withdraw_read` | 同步撤回挂着的读意图（上游关 `EV_READ`）：不再读，内核里的字节留给别的读者。永久停读的会话（control discard、bad peer）必须撤回，只丢弃 `read` future 不够 | — |
+| `write` | 立即返回（入队）；读写循环在可写时写出 | — |
 | `drained`、`flushed` | 写队列降到给定的低水位以下；`flushed` 是低水位为 0 的特例（上游 `bufferevent_setwatermark` 的写低水位） | 安全 |
 | `detach` | 同步：从表项取回流，删除表项；以后对同一个 fd 再 `open` 得到新 epoch（client 挂起时的 TTY） | — |
 | `close` | `Discard` 当场删除表项、关 fd、丢弃待写；`Drain` 写完再关；`ShutdownWrite` 只关写方向；表项删除、fd 关闭后完成 | 关闭照常进行（`close` 已拿走所有者） |
-| `with_fd` | 同步借用表项里流的 fd，给上游同步执行的 ioctl 用（`TIOCSWINSZ`、`FIONREAD`）；规则留在调用方 | — |
+| `with_fd` | 同步借用表项里流的 fd，给上游同步执行的系统调用用（`TIOCSWINSZ`、`FIONREAD`、peer 的 half-close）；规则留在调用方 | — |
+| `next_frame` | 同步：从入口日志解出一帧，并配上它的 fd。fd 按读次序排队、标记所属那次读的字节范围；帧的认领点（imsg 是帧头末尾）落在哪次读里，就取那次读带来的 fd；解码越过整次读而无人认领的 fd 关闭。这与上游 `ibuf_read_process` 把一次 `recvmsg` 的 fd 交给本批第一个带 `IMSGF_HASFD` 的帧头相同 | — |
+| `write_with_fds` | 立即返回（入队）；fd 按绝对写出位置排队，一次写只到下一个 fd 之前，fd 随它所在字节的第一次成功写出后关闭 | — |
 | `wait` | 子进程被回收 | 安全 |
 | `accept` | 有新连接 | 安全 |
 
@@ -698,14 +724,14 @@ run-shell 等 job 时 `wait` 子进程；detach 恢复 TTY 时 `flushed` 再 `cl
 sequenceDiagram
     participant O as 所有者任务
     participant T as 资源表项
-    participant P as 泵
+    participant P as 读写循环
     participant K as Tokio
     O->>T: read：登记意图与 waker
-    T->>P: 唤醒泵
+    T->>P: 唤醒读写循环
     O-->>O: Pending，让出
     P->>K: poll_read_buf
     K-->>P: Pending，挂上 waker
-    K->>P: 可读，唤醒泵
+    K->>P: 可读，唤醒读写循环
     P->>K: poll_read_buf
     K-->>P: 读到 n 字节进日志
     P->>T: 完成读，唤醒所有者
@@ -718,36 +744,42 @@ sequenceDiagram
 - **消费接口与缓冲类型无关**：消费者只用 `with_unread`、`consume` 和自己的偏移。同线程时零拷贝；以后跨线程可以把日志切成 `Bytes`
   共享块交出去（`BytesMut::split_to().freeze()`），调用方不变。
 
-### 4.5 编解码在前端：tokio-util 的 `Decoder`/`Encoder`
+### 4.5 编解码在前端：tokio-util 的 `Decoder`
 
-图 4-9：imsg 帧与 fd 的配对
+图 4-9：imsg 帧与 fd 的配对（每次读带来的 fd 记下那次读的字节范围）
 
 ```mermaid
 flowchart TB
-    SOCKET["PeerSocket：recvmsg"]
+    SOCKET["PeerSocket：recvmsg，最多留一个 fd"]
     LOG["入口日志：BytesMut"]
-    FDQ["fd 队列：按到达次序"]
-    DEC["ImsgCodec 解码"]
-    FRAME["一帧：头、载荷、fd"]
-    DISPATCH["peer 会话：同步派发"]
+    FDQ["fd 队列：fd 加它那次读的范围"]
+    DEC["ImsgCodec 解出整帧"]
+    PAIR["next_frame：帧头末尾落在哪次读，就取那次的 fd"]
+    FRAME["PeerMessage：头、载荷、fd"]
+    DISPATCH["driver 的 peer 阶段：同步派发"]
     SOCKET -->|字节| LOG
     SOCKET -->|SCM_RIGHTS| FDQ
     LOG --> DEC
-    DEC --> FRAME
-    FDQ -->|帧头带 fd 时取一个| FRAME
+    DEC --> PAIR
+    FDQ --> PAIR
+    PAIR --> FRAME
     FRAME --> DISPATCH
 ```
 
+例：一次读 `[0,6)` 带来 fd X，内容是「无 fd 帧 a」和「带 fd 帧 b」；下一次读 `[6,7)` 带来 fd Y，只有帧 c 的头的 1 字节；
+再一次读 `[7,9)` 没有 fd，补齐 c。b 的帧头末尾在 `[0,6)` 里，拿到 X；c 的帧头末尾在 `[7,9)` 里，那次读没有 fd，c 不拿到 fd，
+Y 关闭。上游 `ibuf_read_process` 对 c 也是这样：解析 c 的帧头时，Y 所在的那批读已经处理完了。
+
 ```rust
-/// tmux imsg framing; the fd travels beside the bytes and is paired by the caller.
+/// tmux imsg framing over the retained input; the fd is paired by `Port<Socket>::next_frame`.
 impl Decoder for ImsgCodec {
-    type Item = PeerMessage;
-    type Error = ProtocolError;
-    fn decode(&mut self, src: &mut BytesMut) -> Result<Option<PeerMessage>, ProtocolError>;
+    type Item = PeerMessage;       // implements DescriptorFrame: claims at WIRE_HEADER_LEN when IMSGF_HASFD
+    type Error = io::Error;        // InvalidData for a malformed length; upstream ends the peer
+    fn decode(&mut self, src: &mut BytesMut) -> io::Result<Option<PeerMessage>>;
 }
-impl Encoder<PeerMessage> for ImsgCodec {
-    type Error = ProtocolError;
-    fn encode(&mut self, message: PeerMessage, dst: &mut BytesMut) -> Result<(), ProtocolError>;
+impl ImsgCodec {
+    /// Appends one frame; the sender's stage records the fd at the frame's offset (imsg_compose).
+    fn encode(header: FrameHeader, payload: &[u8], descriptor: bool, dst: &mut BytesMut);
 }
 ```
 
@@ -760,29 +792,33 @@ classDiagram
         <<interface>>
         +decode(src) Item
     }
-    class Encoder {
+    class DescriptorFrame {
         <<interface>>
-        +encode(item, dst)
+        +descriptor_claim() usize
+        +attach(fd)
     }
     class ImsgCodec {
         +decode(src) PeerMessage
-        +encode(message, dst)
+        +encode(header, payload, dst)
     }
+    class PeerMessage
     class AnyDelimiterCodec {
         +decode(src) Bytes
     }
     ImsgCodec ..|> Decoder
-    ImsgCodec ..|> Encoder
+    PeerMessage ..|> DescriptorFrame
+    ImsgCodec ..> PeerMessage : 产出
     AnyDelimiterCodec ..|> Decoder
 ```
 
-`Io` 的 `decode` 与 `next_frame` 接受任意 `Decoder`，在入口日志上原地解码。
+`Port` 的 `decode` 与 `next_frame` 接受任意 `Decoder`，在入口日志上原地解码；`next_frame` 另要求帧实现 `DescriptorFrame`。
+编码不经过 `Encoder` trait：一帧的字节与它的 fd 要一起进写队列，`Encoder` 只管字节。
 
 - imsg 编解码在 `soma-tmux-transport`；先读进缓冲，再循环逐条取出派发，与上游 `proc.c:87-107` 的 `imsgbuf_read` 加 `imsgbuf_get` 形状一致。
 - control mode 的命令行用 tokio-util 的 `AnyDelimiterCodec`（按 `\n` 切，产出 `Bytes`，不要求 UTF-8，`new_with_max_length` 限制
   行长，<https://docs.rs/tokio-util/latest/tokio_util/codec/struct.AnyDelimiterCodec.html>）。`LinesCodec` 要求 UTF-8，不能用。
 - pane 输出是原始字节，没有编解码，多个消费者按各自偏移借用同一段日志。
-- 以后的请求/响应式协议（HTTP、WebSocket）直接把流交给生态库自己的驱动（图 4-3 下排），不经过泵。
+- 以后的请求/响应式协议（HTTP、WebSocket）直接把流交给生态库自己的驱动（图 4-3 下排），不经过读写循环。
 
 ### 4.6 与 Proactor 的对应
 
@@ -792,7 +828,7 @@ of a Reactor, such as select, epoll or kqueue」（<https://www.boost.org/doc/li
 | Proactor 角色 | Soma |
 |---|---|
 | 异步操作 | `read`、`flushed`、`close`、`wait`、`accept` |
-| 操作处理器 | 泵（以及回收子进程的信号阶段） |
+| 操作处理器 | 读写循环（以及回收子进程的信号阶段） |
 | 完成事件队列 | 各阶段的任务队列 |
 | 事件分离器 | `role_main` 里唯一的 Tokio 级 await |
 | Proactor（分派完成） | 回合：按阶段运行被唤醒的任务 |
@@ -905,11 +941,11 @@ flowchart TB
 | 阶段 | 做什么 |
 |---|---|
 | 信号 | 计数派发；SIGCHLD 时回收子进程，完成 `wait` |
-| peer | socket 的泵、peer 会话、listener |
+| peer | socket 的读写循环、peer 会话、listener |
 | 延迟回收 | `DeferredFrees` |
-| tty | attached TTY 的泵与会话 |
-| job | job 流的泵、输出收集 |
-| endpoint | pane PTY、pipe、control stdio 的泵与会话 |
+| tty | attached TTY 的读写循环与会话 |
+| job | job 流的读写循环、输出收集 |
+| endpoint | pane PTY、pipe、control stdio 的读写循环与会话 |
 | pane 生命周期 | 销毁、respawn 流程 |
 | format 启动、client 文件 | 各自的任务 |
 | 命令队列 | `cmdq_next`：同步执行命令，会等待的命令第一次 poll 在 `%begin`/`%end` 块内 |
@@ -927,7 +963,7 @@ flowchart TB
     PRODUCE["做本阶段的同步工作"]
     SORT["收件箱按家阶段分拣"]
     HAS{"有任务且配额未用完？"}
-    PUMPQ{"本回合服务过的泵？"}
+    PUMPQ{"本回合服务过的读写循环？"}
     DEFER["留到下一回合"]
     RUN["运行到下一个 await"]
     EDGE["回合结束：写暂存区并入写队列"]
@@ -950,11 +986,11 @@ flowchart TB
 
 **家阶段规则**（图 5-5、图 5-6）：
 
-- 每个任务 spawn 时就定了家阶段：泵与它的流同阶段；pane 和 pipe 会话在 endpoint 阶段；peer 会话在 peer 阶段；会等待的命令在命令队列阶段。
+- 每个任务 spawn 时就定了家阶段：读写循环与它的流同阶段；pane 和 pipe 会话在 endpoint 阶段；peer 会话在 peer 阶段；会等待的命令在命令队列阶段。
 - 不论被谁唤醒（Tokio 的就绪，或回合里同步代码触发的条件），任务都进家阶段的队列，回合走到那一阶段才运行。家阶段在本回合已经过去，
   就在下一回合；任何唤醒都会请求一个回合，driver 不会睡死。
-- 泵每回合最多服务一次，这就是现在的「同一个 endpoint 一回合只服务一次」（`driver.rs:873-876`）；本回合已服务过的泵再被唤醒，
-  留到下一回合。其他任务在本阶段被唤醒就按先进先出接着运行，所以「所有者发起 `read` → 泵读 → 所有者处理」能在同一阶段完成，
+- 读写循环每回合最多服务一次，这就是现在的「同一个 endpoint 一回合只服务一次」（`driver.rs:873-876`）；本回合已服务过的读写循环再被唤醒，
+  留到下一回合。其他任务在本阶段被唤醒就按先进先出接着运行，所以「所有者发起 `read` → 读写循环读 → 所有者处理」能在同一阶段完成，
   与现在「服务一次就回调 owner」的吞吐相同。互相唤醒的任务由阶段配额兜底。
 - 每阶段配额 64（`driver.rs:96-101`），没跑完的留到下一回合。
 
@@ -964,19 +1000,19 @@ flowchart TB
 sequenceDiagram
     participant K as Tokio
     participant Q as endpoint 队列
-    participant P as PTY 泵
+    participant P as PTY 读写循环
     participant O as pane 会话
     Note over K,O: 回合之间，driver 在等待
-    K->>Q: 可读，泵入队
+    K->>Q: 可读，读写循环入队
     Note over Q,O: endpoint 阶段
-    Q->>P: 运行泵，读进日志
+    Q->>P: 运行读写循环，读进日志
     P->>Q: 唤醒会话，排在后面
     Q->>O: 运行会话，关读闸
     Note over O: 维护阶段开读闸，会话入队
     Note over Q,O: 下一回合 endpoint 阶段
     Q->>O: 会话发起 read
-    O->>Q: 唤醒泵
-    Q->>P: 泵本回合未服务，读
+    O->>Q: 唤醒读写循环
+    Q->>P: 读写循环本回合未服务，读
     P->>Q: 唤醒会话
     Q->>O: 会话处理
 ```
@@ -987,7 +1023,7 @@ sequenceDiagram
 
 | 生命线 | 回合 N：endpoint | 回合 N：命令队列、定时器 | 回合 N：client 维护 | 回合 N+1：endpoint | 回合 N+1：client 维护 |
 |---|---|---|---|---|---|
-| PTY 的泵 | 读一次 | 空闲：没有挂着的 read | 空闲 | 读一次 | 空闲 |
+| PTY 的读写循环 | 读一次 | 空闲：没有挂着的 read | 空闲 | 读一次 | 空闲 |
 | pane 会话 | 处理 → 等读闸 | 等读闸 | 被唤醒，进 endpoint 队列 | 发起 read → 处理 → 等读闸 | 被唤醒 |
 | 读闸 | 开 → 关 | 关 | 关 → 开 | 开 → 关 | 关 → 开 |
 | 入口日志 | 追加 n 字节 | 不变 | 裁掉已读前缀 | 追加 n 字节 | 裁掉已读前缀 |
@@ -1008,9 +1044,9 @@ flowchart TB
     PEERS["peer 与 listener"]
     ITEM["run-shell 任务"]
     CTRL["control 会话"]
-    TTY["TTY 泵与会话"]
-    PP["PTY 泵与会话"]
-    PIPE["pipe 泵与转发"]
+    TTY["TTY 读写与会话"]
+    PP["PTY 读写与会话"]
+    PIPE["pipe 读写与转发"]
     SERVER --> CA
     SERVER --> PANE
     SERVER --> PEERS
@@ -1046,6 +1082,12 @@ sequenceDiagram
 run-shell 停在 `job.finished().await`；守卫是 client pin 与 job 的 `Handle`，析构时只把 pin 释放和 job 关闭请求推进 `DeferredFrees`，
 回合边界再执行，不在析构里重入核心。
 
+**实施时修正（2026-11-03，LIA-606，以固定 C 为准）**：上面两图把「client 断开」画成关闭作用域、丢弃 run-shell 任务，这与上游不符。
+C 的 `server_client_lost`（`server-client.c:374-450`）清 prompt、让文件完成为 EINTR、清 wait-for，但不取消 run-shell 的定时器或
+shell job；run-shell 在启动时保留 client 引用，到请求释放才归还（`cmd-run-shell.c:158-177,300-314`）。所以命令任务的作用域跟随
+**队列 item 的存储生命周期**，不是连接作用域的子作用域：断连按原领域路径终止 prompt、文件与 wait-for，已执行的 run-shell、
+if-shell 照常跑完；item 真正被移除、工作被取消或角色关闭时才关闭它的作用域。守卫与 `DeferredFrees` 的释放方式不变。
+
 ### 5.4 条件
 
 ```rust
@@ -1058,7 +1100,7 @@ impl Condition {
 }
 ```
 
-用在不属于 IO 的等待：pane 读闸、wait-for 通道、prompt 回答、control client 追上进度。
+用在不属于 IO 的等待：pane 读闸、control client 追上进度。wait-for 通道与 prompt 回答不用它：两者保留按 item 停放的 WAIT（6.2）。
 
 图 5-9：pane 读闸（`server_client_check_pane_buffer`，`soma-server/src/server_actions.rs:300-330`）
 
@@ -1110,7 +1152,7 @@ domains never read the clock」）。领域现有的定时器表（`soma-timer`�
 
 ```rust
 /// Per-task facts the scheduler needs; async-task stores them beside the future.
-struct TaskMeta { name: &'static str, home: Phase, pump: bool, last_run: AtomicU64 }
+struct TaskMeta { name: &'static str, home: Phase, is_io_loop: bool, last_run: AtomicU64 }
 
 pub struct Scheduler {
     inbox: Arc<Mutex<VecDeque<Runnable<TaskMeta>>>>,   // filled by wakers, from Tokio or from sync code
@@ -1119,12 +1161,24 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    pub fn spawn<F>(&self, scope: &Scope, name: &'static str, home: Phase, pump: bool, future: F)
+    /// An ordinary task: it runs whenever woken, within its phase's quota.
+    pub fn spawn<F>(&self, scope: &Scope, name: &'static str, home: Phase, future: F)
+    where F: Future<Output = ()> + 'static {
+        self.spawn_task(scope, name, home, false, future);
+    }
+
+    /// A stream's read/write loop: like `spawn`, but it runs at most once per turn.
+    pub fn spawn_io_loop<F>(&self, scope: &Scope, name: &'static str, home: Phase, future: F)
+    where F: Future<Output = ()> + 'static {
+        self.spawn_task(scope, name, home, true, future);
+    }
+
+    fn spawn_task<F>(&self, scope: &Scope, name: &'static str, home: Phase, is_io_loop: bool, future: F)
     where F: Future<Output = ()> + 'static {
         let inbox = Arc::clone(&self.inbox);
         let role = self.role_waker.clone();
         let (runnable, task) = async_task::Builder::new()
-            .metadata(TaskMeta { name, home, pump, last_run: AtomicU64::new(0) })
+            .metadata(TaskMeta { name, home, is_io_loop, last_run: AtomicU64::new(0) })
             .spawn_local(move |_| future, move |runnable| {
                 inbox.lock().expect("scheduler inbox").push_back(runnable);
                 role.wake_by_ref();                            // any wake requests a turn
@@ -1133,14 +1187,14 @@ impl Scheduler {
         scope.adopt(name, task);                               // dropping the Task cancels the future
     }
 
-    /// Runs this phase's runnable tasks FIFO within the quota; a pump is serviced at most once per turn.
+    /// Runs this phase's runnable tasks FIFO within the quota; an I/O loop runs at most once per turn.
     pub fn drain(&mut self, phase: Phase, turn: u64, quota: usize) {
         self.sort_inbox();                                     // every runnable goes to its home queue
         let mut budget = quota;
         while budget > 0 {
             let Some(runnable) = self.queues[phase].pop_front() else { break };
             let meta = runnable.metadata();
-            if meta.pump && meta.last_run.swap(turn, Relaxed) == turn {
+            if meta.is_io_loop && meta.last_run.swap(turn, Relaxed) == turn {
                 self.next_turn.push(runnable);                 // one service per resource per turn, as today
                 continue;
             }
@@ -1171,24 +1225,24 @@ pub fn notify(cond: CondRef) {
 }
 ```
 
-**`read`**：所有者登记意图并唤醒泵，泵完成后把结果放回表项，再唤醒所有者。
+**`read`**：所有者登记意图并唤醒读写循环，读写循环完成后把结果放回表项，再唤醒所有者。
 
 ```rust
 impl<K: ByteStream> Port<K> {
     pub fn read(&self) -> impl Future<Output = io::Result<Read>> + use<K> {
         let port = self.clone();                               // the future owns its port, so it is 'static
         poll_fn(move |cx| port.with_entry_mut(|entry| {
-            if let Some(result) = entry.take_read_result() {   // the pump finished one read
+            if let Some(result) = entry.take_read_result() {   // the I/O loop finished one read
                 return Ready(result);
             }
-            entry.want_read(cx.waker());                       // first poll also wakes the pump
+            entry.want_read(cx.waker());                       // first poll also wakes the I/O loop
             Pending
         }).unwrap_or(Ready(Err(NotConnected.into()))))         // stale stream
     }
 }
 ```
 
-取消的语义从这段代码就能看出来：future 被丢弃时读意图还挂在表项上，泵可能再读一次，读到的字节进入日志，下一次 `read` 立刻返回它们，
+取消的语义从这段代码就能看出来：future 被丢弃时读意图还挂在表项上，读写循环可能再读一次，读到的字节进入日志，下一次 `read` 立刻返回它们，
 不丢数据。
 
 图 5-11：类图：调度侧
@@ -1200,14 +1254,15 @@ classDiagram
         -VecDeque inbox
         -VecDeque queues
         -Vec next_turn
-        +spawn(scope, name, home, pump, future)
+        +spawn(scope, name, home, future)
+        +spawn_io_loop(scope, name, home, future)
         +drain(phase, turn, quota)
     }
     class Runnable
     class TaskMeta {
         -str name
         -Phase home
-        -bool pump
+        -bool is_io_loop
         -u64 last_run
     }
     class Phase {
@@ -1249,37 +1304,54 @@ async fn pane_session(cx: PaneCx) -> io::Result<()> {
     }
 }
 
-/// One client connection: upstream proc_event_cb (proc.c:87-107).
-async fn peer_session(cx: PeerCx) -> io::Result<()> {
-    let mut codec = ImsgCodec::default();
-    while cx.io().read(cx.sock).await? != Read::Eof {
-        while let Some((message, fds)) = cx.io().next_frame(cx.sock, &mut codec)? {
-            dispatch(cx.app(), message, fds);                      // replies are staged, sent at the turn edge
+/// One client connection's reads (soma-tmux-transport `PeerSession`): upstream proc_event_cb (proc.c:87-107).
+/// Frame dispatch needs the whole driver (peer table, process, job I/O), so the session only reads and reports;
+/// the driver's peer phase decodes and dispatches in the same turn, then lets the session read again.
+async fn run(self) {
+    while let Some(read) = self.read_unless_bad().await {
+        if !matches!(read, Ok(Read::Data(_))) {
+            return self.ready.push(self.id, PeerEvent::Ended);    // EOF or failure: a NULL dispatch
         }
+        self.ready.push(self.id, PeerEvent::Readable);
+        self.gate.until_dispatched().await;                       // upstream re-arms EV_READ after dispatch
     }
-    Ok(())
+    self.socket.withdraw_read();                                  // PEER_BAD: read nothing more
+    let _ = self.socket.flushed().await;                          // end once queued frames are written
+    self.ready.push(self.id, PeerEvent::Ended);
+}
+
+/// The driver's peer phase: socket I/O loops and sessions run, then each report is serviced synchronously.
+fn dispatch_peer_turn(&mut self) {
+    self.drain_phase(PEER);
+    for (id, event) in self.peers.pop_ready().take(PEER_DISPATCH_QUANTUM) {
+        service_peer(id, event, self);   // every complete frame, then a bad peer with nothing queued ends now
+    }
 }
 ```
 
-图 6-1：peer 的一次服务（读 → 逐帧派发 → 退役 → 写；本次派发新排的帧下一轮发）
+图 6-1：peer 的一次服务（读 → 逐帧派发 → 写；本次派发新排的帧下一回合发）
 
 ```mermaid
 sequenceDiagram
-    participant P as socket 泵
+    participant P as socket 读写循环
     participant S as peer 会话
-    participant A as 派发
-    participant X as 写暂存区
+    participant D as driver peer 阶段
+    participant X as 发送暂存区
+    Note over P: peer 阶段：先写出已并入的帧
     P->>S: read 完成
+    S->>D: 上报 Readable
     loop 每一帧
-        S->>A: dispatch
-        A->>X: 回包放进暂存区
+        D->>D: next_frame 加同步派发
+        D->>X: 回包 encode 进暂存区
     end
-    Note over S: 退役已结束的 peer
-    Note over X: 回合结束：并入写队列，唤醒泵
-    Note over P: 下一回合 peer 阶段：写出回包
+    D->>S: dispatched：再读
+    Note over X: 回合边界 drain_outbox：并入写队列，唤醒读写循环
+    Note over P: 下一回合 peer 阶段：写出回包与维护阶段排的 MSG_EXIT
 ```
 
-派发是同步的；回包 encode 后先放进暂存区。回合结束时并入写队列，等同现在的 `drain_outbox`。
+派发是同步的；`PeerSender` 把回包 encode 进本 peer 的暂存区，回合边界的 `drain_outbox` 再并入 socket 的写队列。派发让 peer
+变坏且暂存区与写队列都空时，在同一次服务里结束它（上游 `proc_event_cb` 末尾的 `PEER_BAD && queuelen == 0`）；有待写帧时，
+由会话在写完后上报 `Ended`。
 
 control 会话（用 `AnyDelimiterCodec` 按行取命令交给 cmdq）、pipe 转发、attached TTY 的输入都是同样的形状：一个循环，读、调用同步规则、再读。
 
@@ -1367,11 +1439,24 @@ sequenceDiagram
 item 进入等待后，同一个队列里后面的命令停在这里；返回时 item 继续，后面的命令接着执行。打印与报告状态都在命令队列阶段，
 即任务的家阶段。
 
-- 只有会等待的命令写成 async fn，大约十几个：run-shell、if-shell、source-file、load-buffer、save-buffer、wait-for、confirm-before、
-  command-prompt、display-panes、display-menu、pipe-pane 等，迁移时逐个核对。其余一百多个命令保持同步 `fn`。
+- 只有跨等待持有拥有型状态的命令写成 async fn：run-shell、if-shell、source-file、load-buffer、save-buffer/show-buffer。display-panes
+  与 display-menu 在基线里返回 NORMAL（`cmd-choose-tree.c:156-162`、`cmd-display-menu.c:359-366`），不是等待者。其余命令保持同步 `fn`。
+- display-popup 与 split-window `-W` 在 pane 的等待表里只记 item 身份（C 的 pane 等待者），pane 退出时续接，保持同步。
+  display-message `-I` 与 split 的输入是流式的 pane 输入文件操作，保持回调，但它持有的 client 引用改成 RAII 守卫。
+- pipe-pane 与 respawn 是「执行尚未完成」：pane 关闭屏障之后才知道结果，首个结果决定写 `%end` 还是 `%error`，所以不能走
+  「首次 Pending 即写 `%end`」的 async 规则，保留队列的延后完成路径。它们的 window/session 引用属于 mux，释放次序（先放 window，
+  可能触发销毁通知，再 unpin session）是行为，保持在提交点同步释放。
+- wait-for、confirm-before、command-prompt 保留按 item 停放的 WAIT（实施时改定，2026-11-03）。它们跨等待只记 item 身份，记在领域
+  自己的状态里（wait channel 的 waiter/locker 队列、prompt 数据），与 C 的 `cmdq_item` 指针一一对应，没有 pin、后续工作表或手写
+  release，改成 future 没有可删的东西。反而会改时序：`wait-for -S` 在队列排空中途 `continue_item`，排在后面的 client 同一次排空就
+  继续（C `cmdq_continue` 加 `server_loop` 逐 client `cmdq_next`）；future 被唤醒要到下一回合的命令队列阶段才完成。
 - 执行表沿用现有的穷举注册（`soma-handlers/src/table/registration.rs`）：`Sync(fn)` 或 `Async(fn(CmdCx) -> LocalBoxFuture<..>)`，只有会
   等待的命令在执行时分配一次 future。
-- `CmdCx` 自己持有角色根、item 和参数，因为 future 要跨回合存活。
+- `CmdCx` 持有 item 与参数的拥有型快照，不持角色根（实施时改定，2026-11-03）：app 的命令任务包装每次被调度时临时借出
+  `CommandBorrow` 与 `ServerIo`，命令用 `cx.step(|command, io| …).await` 做一个同步状态步骤；根只在这一次 poll 里存在。
+  理由与备选见 `_ref/progress/resource-layer/brief/lia606-plan.md`。
+- 首次 Pending 已写 `%end`；future 之后返回 `Err` 只在块外报告，不再写 `%error`、不裁剪同组命令（上游 `cmdq_continue` 只清等待位，
+  裁组只发生在初始 exec 返回 ERROR，`cmd-queue.c:418-423,744-770`）。
 
 图 6-3：状态图：命令队列里的一个 item
 
@@ -1523,12 +1608,12 @@ sequenceDiagram
     participant H as kill-pane
     participant F as destroy_pane
     participant S as pane 作用域
-    participant P as PTY、pipe 泵
+    participant P as PTY、pipe 读写循环
     participant M as mux、server
     H->>F: spawn
     F->>S: 关闭作用域
     F->>P: close Discard ×2
-    P-->>F: 泵结束，fd 关闭
+    P-->>F: 读写循环结束，fd 关闭
     F->>M: reclaim_pane
 ```
 
@@ -1546,10 +1631,10 @@ sequenceDiagram
     participant Q as 命令队列
     participant H as send-keys
     participant T as PTY 表项
-    participant P as PTY 泵
+    participant P as PTY 读写循环
     Q->>H: fire，%begin
     H->>T: write：入队即返回
-    T->>P: 唤醒泵
+    T->>P: 唤醒读写循环
     H-->>Q: Ready Ok，%end
     Note over P: 下一回合 endpoint 阶段
     P->>P: 写出；写满就等可写
@@ -1591,8 +1676,8 @@ sequenceDiagram
     Y->>Y: 读按键、写重画
 ```
 
-listener 会话在 peer 阶段等 `accept`；每个连接一个 peer 会话，挂在新 client 的作用域下。identify 帧里 stdin 的 fd 经 SCM_RIGHTS 到达，
-在解帧时配对（图 4-9）。attach 时用这个 fd 打开 TTY 流，TTY 会话与它的泵也挂在 client 作用域下，detach 或断开时一起关闭。
+listener 会话（`ListenerSession`）在 peer 阶段等 `accept`，role 每回合取走一个连接交给 `Peers::add_peer`；每个连接一个 peer 会话，挂在新 client 的作用域下。identify 帧里 stdin 的 fd 经 SCM_RIGHTS 到达，
+在解帧时配对（图 4-9）。attach 时用这个 fd 打开 TTY 流，TTY 会话与它的读写循环也挂在 client 作用域下，detach 或断开时一起关闭。
 
 ## 8. 从现状到第三版
 
@@ -1603,23 +1688,23 @@ listener 会话在 peer 阶段等 `accept`；每个连接一个 peer 会话，�
 
 | 现在 | 第三版 |
 |---|---|
-| `NativeEndpoint`（状态 + `AsyncFd` + 就绪注册） | 资源表项 + 泵 + `PtyStream`/`FdStream` |
+| `NativeEndpoint`（状态 + `AsyncFd` + 就绪注册） | 资源表项 + 读写循环 + `PtyStream`/`FdStream` |
 | `set_read_enabled` | 有没有挂着的 `read` |
 | `ingress: Vec<u8>`、`Outgoing` 写游标 | `BytesMut` 的入口日志与写队列 |
 | `EndpointReadyQueue` ×2、4 对专用 channel 与 `pending_*` 槽、`DataEntry` | 各阶段的任务队列 |
 | `EndpointOwner`、`JobOwners`、文件 owner 的路由 | 删除：等待操作的任务本身就是路由 |
-| `Continuation` 里 owner 类的变体、续体仓库、手写 release | 一条命令一个 async fn；pin 是 RAII 守卫 |
+| `Continuation` 里 owner 类的变体、后续工作表、手写 release | 一条命令一个 async fn；pin 是 RAII 守卫 |
 | `PaneCloseSet` 的推进、control 的第二份关闭屏障 | `destroy_pane` 这样的流程 |
-| `PeerLink` 的缓冲与就绪队列、自写的帧编解码 | `PeerSocket` + 泵 + tokio-util `Decoder`/`Encoder` |
+| `PeerLink` 的缓冲与就绪队列、自写的帧编解码 | `PeerSocket` + 读写循环 + tokio-util `Decoder`/`Encoder` |
 | `PeerSender` 的 std mpsc outbox | 写暂存区，回合边界并入写队列 |
 | `ControlEndpoint`（`Rc<RefCell<NativeEndpoint>>`） | 一个 `Handle<Fd>` |
 | control 自己切行 | `AnyDelimiterCodec` |
 | `flow/` 的序号与终止栅栏、`JoinSet<IoTaskExit>` | 删除 |
-| 不可 poll 文件的同步 `fd_write` | `tokio::fs::File` |
+| 不可 poll 文件的同步 `fd_write`、control 的 `ImmediateOutput` | `BlockingFdStream` 加通用读写循环 |
 | `IoResources`、`ResourceLifecycle` | 并入资源表的生命周期 |
 | `soma-timer` 表、`SignalReceivers` | 保留，作为定时器阶段和信号阶段的来源 |
 | `DeferredFrees` | 移到 soma-turn，RAII 守卫的释放走它 |
-| census、witness、USDT trace | 钩子挂在资源表、泵和调度器的固定点，cfg 孪生不变 |
+| census、witness、USDT trace | 钩子挂在资源表、读写循环和调度器的固定点，cfg 孪生不变 |
 | `buffer::Buffer`（control 退出等待、server 的 `client_print`） | 不属于资源层，随 control、server 断开 runtime 依赖搬到不依赖 runtime 的工具 crate |
 
 ### 8.2 结构的变化
@@ -1669,9 +1754,9 @@ flowchart TB
 | `NativeEndpoint`、`EndpointReadyQueue` | pane-io、mux、control、server、handlers、command、interaction、format | `Handle<K>`/`Ref<K>` 加 `Io` 的操作（soma-resource） |
 | `IoResources`、`IoContext`、`ResourceLifecycle` | 几乎所有上层 crate | `Io`（资源表）；生命周期并入表项 |
 | `flow`（写确认、终止栅栏、`DataEntry`） | client、job、tty、tmux-transport、server 等 | 删除：操作完成就是 `.await` 返回 |
-| `channel` | client、job、tty、tmux-transport | 删除：泵直接写资源表项 |
+| `channel` | client、job、tty、tmux-transport | 删除：读写循环直接写资源表项 |
 | `PendingWork`、`TurnClock`、`TurnQueue`、`DeferredFrees` | 大多数上层 crate | soma-turn 的调度器与 `DeferredFrees` |
-| `census`、`witness`、`trace` | 诊断 | 钩子挂在资源表、泵、调度器的固定点，cfg 孪生不变 |
+| `census`、`witness`、`trace` | 诊断 | 钩子挂在资源表、读写循环、调度器的固定点，cfg 孪生不变 |
 
 soma-child 只在 `usdt-probes` 特性下用 runtime 的 `trace`，soma-resource-probe 读 census；这两条诊断依赖在「地基」一步按 trace 与
 census 的新位置一起处理。
@@ -1739,7 +1824,7 @@ classDiagram
     Io "1" *-- "*" Entry
 ```
 
-对照两张图（泵怎样读写表项见图 4-5）：领域记录里的字段从「传输对象」变成「句柄」；读开关、写开关、就绪队列、租约都不在领域可见的类型上了；
+对照两张图（读写循环怎样读写表项见图 4-5）：领域记录里的字段从「传输对象」变成「句柄」；读开关、写开关、就绪队列、租约都不在领域可见的类型上了；
 `-CC` 的共享从 `Rc<RefCell<NativeEndpoint>>` 变成同一个 `Handle`；driver 不再需要 `EndpointOwner` 把事件路由回领域。
 
 **唤醒源**：今天 driver 轮询 11 个唤醒源（图 1-1），每加一类资源就要多一个 channel、一行 poll、一个派发函数和一个配额。第三版只等三样：
@@ -1748,7 +1833,7 @@ classDiagram
 
 ```mermaid
 flowchart TB
-    PUMPS["全部泵"]
+    PUMPS["全部读写循环"]
     CONDS["条件 notify"]
     TIMERQ["任务的定时等待"]
     INBOX["调度器收件箱"]
@@ -1763,10 +1848,10 @@ flowchart TB
     TIMER --> WAITN
 ```
 
-泵包括 `PtyStream`、`FdStream`、`PeerSocket`、`tokio::fs::File`、`UnixListener` 上的；条件包括读闸、wait-for、prompt；任务的定时等待
+读写循环包括 `PtyStream`、`FdStream`、`PeerSocket`、`BlockingFdStream` 上的；条件包括读闸与 control 追赶；任务的定时等待
 在定时器阶段按次序唤醒。
 
-新加一类资源不改 driver：它的泵和会话任务被唤醒时自然进收件箱。
+新加一类资源不改 driver：它的读写循环和会话任务被唤醒时自然进收件箱。
 
 ### 8.3 状态的变化
 
@@ -1799,7 +1884,7 @@ stateDiagram-v2
 第三版里一个流只有一条生命周期（图 4-2），表项里的几个字段表达所有者的意图：
 
 ```rust
-/// One resource-table entry: everything a stream's owner and its pump share.
+/// One resource-table entry: everything a stream's owner and its I/O loop share.
 struct Entry {
     life: Life,                             // Open | Draining | HalfClosed | Closing | Failed | Closed (figure 4-2)
     log: BytesMut,                          // ingress log; each consumer keeps its own offset
@@ -1807,7 +1892,7 @@ struct Entry {
     reader: Option<Waker>,                  // a pending read: the only "read enabled" there is
     read_result: Option<io::Result<Read>>,  // handed to the reader on its next poll
     drain_waiters: Vec<(usize, Waker)>,     // woken once the queue is at or below their mark
-    close: Option<CloseMode>,               // the owner asked to close; the pump finishes it
+    close: Option<CloseMode>,               // the owner asked to close; the I/O loop finishes it
 }
 ```
 
@@ -1816,7 +1901,7 @@ struct Entry {
 | `read_enabled` | `reader.is_some()` | 「读」只有一个发起者：会话任务；没有第二个地方能开或关 |
 | `write_enabled`、`writable_requested` | `!outbox.is_empty()`；control 的「可写时再编码」改成 `drained(stdout, CONTROL_BUFFER_LOW).await` | 上游这里是写方向的低水位（`control.c:1022` 的 `bufferevent_setwatermark`），用一个操作直接表达 |
 | `terminal` | `life` 的 `Failed`/`Closed`，读结果里的 `Eof` | 终止原因只锁存一处 |
-| `Pending{fd}` | 不存在 | `open` 同步建表项并 spawn 泵，没有「已建未准入」的中间态 |
+| `Pending{fd}` | 不存在 | `open` 同步建表项并 spawn 读写循环，没有「已建未准入」的中间态 |
 | `Closing{source}`、租约、`poll_close_set` 的重试 | 不存在 | 流只在表项里，没有租约；删除表项即丢弃流、关闭 fd，关闭不会失败，也就不用重试 |
 | `Suspended`（client 挂起时的 TTY，`soma-tty/src/client_tty/tty.rs:569-572`） | `handle.detach()` 取回流与 fd；恢复时用同一个 fd 再 `open` | 新的 `open` 天然是新 epoch，旧 `Ref` 自动失效 |
 | `ControlLifecycle`、`PaneCloseSet` 的进度位 | 流程函数里执行到哪一行 | 进度就是 future 的状态，编译器生成，不用手写 |
@@ -1998,11 +2083,11 @@ fn stop(&self) {
 
 ### 8.6 例子：peer 的一次服务
 
-现在：driver 对每个就绪的 peer 按上游 `proc_event_cb` 的次序做一次服务；为了「回包和它引出的 `MSG_EXIT` 一次写出」，要在读的前后各搬一次
-outbox，再比较读之前是否已经在写。
+迁移前：driver 对每个就绪的 peer 按上游 `proc_event_cb` 的次序做一次服务；为了「回包和它引出的 `MSG_EXIT` 一次写出」，要在读的前后各
+搬一次 outbox，再比较读之前是否已经在写。
 
 ```rust
-// soma-app/src/driver.rs:1940-1984 (abridged)
+// soma-app/src/driver.rs before the peer migration (abridged)
 pub(crate) fn service_peer(id: PeerId, driver: &mut RoleDriver) {
     // Frames sent before this service are waiting to write, as `proc_send` arms EV_WRITE when it queues them.
     driver.peers_mut().drain_outbox();
@@ -2024,43 +2109,48 @@ pub(crate) fn service_peer(id: PeerId, driver: &mut RoleDriver) {
 }
 ```
 
-第三版：读与派发是会话任务（6.1），写由泵完成；回包先进暂存区，回合边界统一并入写队列。
+现在（peer 迁移后）：socket 的读写是读写循环，读的节奏是会话任务（6.1）；会话上报后，driver 在同一回合的 peer 阶段解帧并同步派发。回包
+先进本 peer 的暂存区，回合边界统一并入写队列。
 
 ```rust
-// peer_session (6.1): read, then dispatch every complete frame; replies are staged
-while cx.io().read(cx.sock).await? != Read::Eof {
-    while let Some((message, fds)) = cx.io().next_frame(cx.sock, &mut codec)? {
-        dispatch(cx.app(), message, fds);
+// soma-app/src/driver.rs: one session report's share of the peer phase
+pub(crate) fn service_peer(id: PeerId, event: PeerEvent, driver: &mut RoleDriver) {
+    if event == PeerEvent::Ended || !dispatch_frames(id, driver) {
+        return end_peer(id, driver);                         // EOF, failure, malformed frame, or a drained bad peer
     }
+    // A dispatch that made the peer bad without queueing a reply ends it now (upstream PEER_BAD && queuelen == 0).
+    if peer.is_bad() && !peer.has_pending_output() {
+        return end_peer(id, driver);
+    }
+    driver.peers_mut().dispatched(id);                       // the session may read again
 }
 
-// turn edge, once per turn: replies from dispatch and from maintenance join the write queues together
-for (sock, frames) in staging.drain() {
-    sock.write_with_fds(&frames.bytes, frames.fds);         // sock: Port<Socket>; the pump writes them in the next peer phase
-}
-
-// a bad peer stops reading and ends once its output has drained (upstream PEER_BAD)
-async fn end_bad_peer(cx: PeerCx, sock: Handle<Socket>) {
-    cx.close_scope(Scope::Peer(cx.peer));
-    sock.close(cx.io(), CloseMode::Drain).await;
-    lose_client(cx);
+// soma-tmux-transport: the turn edge moves every peer's staged frames onto its socket's write queue
+pub fn drain_outbox(&mut self) {
+    for peer in &self.peers {
+        peer.stage.flush(&peer.port());                      // write_with_fds; the I/O loop writes in the next peer phase
+    }
 }
 ```
 
 | 变化 | 为什么 |
 |---|---|
 | 两次 `drain_outbox` 与 `was_writing` 判断消失 | 回包统一在回合边界并入写队列；维护阶段排的 `MSG_EXIT` 也在同一个边界并入，「回包与 `MSG_EXIT` 一次写出」不靠逐个 peer 比较状态 |
-| `PeerLink` 的接收缓冲、帧解析、`sendmsg` 聚合消失 | 泵的带 fd 变体做 `recvmsg`/`sendmsg`，`ImsgCodec` 解帧；peer 与 pane、control 用同一个泵 |
-| bad peer 的「写完再结束」变成 `close(Drain)` | 上游 `PEER_BAD` 的语义就是排空后结束，正好是一种关闭模式 |
+| `PeerLink` 的接收缓冲、帧解析、`sendmsg` 聚合、就绪队列消失 | 读写循环调用 `PeerSocket` 的 `recvmsg`/`sendmsg`，`ImsgCodec` 解帧；peer 与 pane、control 用同一个读写循环 |
+| `PeerSender` 的 mpsc outbox 换成每个 peer 一个暂存区 | 发送能力只在本线程用，`Rc` 共享即可；暂存区直接 encode，回合边界整块并入写队列 |
+| bad peer 的「写完再结束」由会话完成 | 会话撤回读意图后等 `flushed`，再上报 `Ended`；没有待写帧时由服务当场结束，与上游同一回调结束一致 |
 | 已在写的 peer，本次派发的回包晚一个回合写出 | 字节次序不变，只是写的批次与时刻变了；列入第 9 节的对照表，用对比测试确认 client 侧看不出差别 |
+
+dispatch 仍需要 driver 独占的 peer 表、进程和 job I/O（`connection::dispatch`、`client_dispatch`、identify 的 TTY 安装），所以帧
+派发留在 driver 的 peer 阶段，会话只负责读的节奏；这些所有者在「其余资源」和「收尾」两步离开 driver 后，派发才能移进会话。
 
 图 8-7：定时图：回包与它引出的 `MSG_EXIT` 何时写出（横向是时间，每行一种情形）
 
 | 情形 | 回合 N：peer 阶段 | 回合 N：client 维护 | 回合 N+1：peer 阶段 |
 |---|---|---|---|
-| 现在，peer 原本没在写 | 读 → 派发，回包留着 | 排进 `MSG_EXIT` | 回包和 `MSG_EXIT` 一次写出 |
-| 现在，peer 原本在写 | 读 → 派发 → 一次写出旧回包与本次回包 | 排进 `MSG_EXIT` | 写出 `MSG_EXIT` |
-| 第三版 | 写出旧回包 → 读 → 派发，回包进暂存区 | `MSG_EXIT` 进暂存区，回合结束并入写队列 | 本次回包和 `MSG_EXIT` 一次写出 |
+| 迁移前，peer 原本没在写 | 读 → 派发，回包留着 | 排进 `MSG_EXIT` | 回包和 `MSG_EXIT` 一次写出 |
+| 迁移前，peer 原本在写 | 读 → 派发 → 一次写出旧回包与本次回包 | 排进 `MSG_EXIT` | 写出 `MSG_EXIT` |
+| 现在 | 写出旧回包 → 读 → 派发，回包进暂存区 | `MSG_EXIT` 进暂存区，回合结束并入写队列 | 本次回包和 `MSG_EXIT` 一次写出 |
 
 ### 8.7 例子：前台 run-shell
 
@@ -2178,7 +2268,7 @@ while let Some((pid, status)) = reap_any_child() {        // waitpid(-1, WNOHANG
 | `JobState` 与 `child_reaped`、`terminal` 两个标志消失 | 两件事谁先到都一样，`join` 直接表达「都到齐」，不用把四种组合编码成状态 |
 | `drive_job` 每回合轮询消失 | 两个 future 都完成时任务才被唤醒；没有事发生就没有代码运行 |
 | `complete_in_flight` 消失 | 它防的是交付途中被重入地再次驱动；唤醒只入队，不会重入 |
-| 等传输任务 join 消失 | job 的流在资源表项里，由泵服务，没有单独的传输任务要 join |
+| 等传输任务 join 消失 | job 的流在资源表项里，由读写循环服务，没有单独的传输任务要 join |
 
 ### 8.9 例子：pane 的关闭、respawn 与 pipe-pane
 
@@ -2310,7 +2400,7 @@ pub(crate) async fn wait_for_progress(&mut self) -> io::Result<()> {
 ```rust
 async fn wait_for_progress(&mut self) -> io::Result<()> {
     poll_fn(|cx| {
-        if self.scheduler.has_runnable() {                  // a pump, a condition, a timer or a join woke a task
+        if self.scheduler.has_runnable() {                  // an I/O loop, a condition, a timer or a join woke a task
             return Ready(Ok(()));
         }
         self.scheduler.set_role_waker(cx.waker());          // the next wake requests a turn
@@ -2325,7 +2415,7 @@ async fn wait_for_progress(&mut self) -> io::Result<()> {
 | 变化 | 为什么 |
 |---|---|
 | 五个旁路检查消失 | 它们都是「同步代码留下了工作」；第三版留下工作的方式是唤醒一个任务，收件箱非空就是同一个意思 |
-| 九个 channel 与就绪队列的 poll 消失 | 泵、条件、定时器、任务结束都通过 waker 进收件箱；资源种类再多，driver 也只看收件箱 |
+| 九个 channel 与就绪队列的 poll 消失 | 读写循环、条件、定时器、任务结束都通过 waker 进收件箱；资源种类再多，driver 也只看收件箱 |
 | 信号与领域定时器保留 | 它们不是任务：信号要在信号阶段计数派发，领域定时器表有自己的「(到期时刻, 次序)」规则 |
 
 ## 9. 必须保持的语义（tmux 前端）
@@ -2346,8 +2436,8 @@ async fn wait_for_progress(&mut self) -> io::Result<()> {
 |---|---|---|---|
 | run-shell 完成时的打印 | job 阶段（`dispatch_jobs` 里的 `run_shell::complete`） | 命令队列阶段（任务的家） | 同一回合内、队列排空之前，预期不可见；用对比测试确认 |
 | run-shell 启动 job | 定时器回调里立即启动 | 定时器到期后的下一个命令队列阶段 | 同上 |
-| 不可 poll 文件的写 | 回合内同步写 | Tokio 阻塞线程池，写完再唤醒 | 写完成的时刻变晚，完成次序不变 |
-| 已在写的 peer，本次派发排的回包 | 与这次服务的写一起写出（同一回合） | 回合边界并入写队列，下一回合泵写出 | 字节次序不变，写的批次变；用对比测试确认 client 侧不可见 |
+| 不可 poll 文件的写 | client 文件在回合内同步写；control stdout 的普通文件在入队时同步写 | `BlockingFdStream` 由读写循环在阶段内同步写 | 与上游一样排队后由事件循环写出；写错误仍在同一次写里报告。control 对固定 C tmux 的 stdin/stdout 重定向到文件对照一致 |
+| 已在写的 peer，本次派发排的回包 | 与这次服务的写一起写出（同一回合） | 回合边界并入写队列，下一回合读写循环写出 | 字节次序不变，写的批次变；peer 迁移时 `tests/diff` 的 smoke 与 cmd 对照对固定 C tmux 输出一致，上游回归 216 项通过 |
 
 ## 10. 容错
 
@@ -2359,7 +2449,7 @@ async fn wait_for_progress(&mut self) -> io::Result<()> {
 | 慢消费者 | 不发起下一次 `read`；control `%pause`、tty 丢弃后重画是领域策略 | 无损背压 |
 | 取消（client 断开、kill-server、pane 销毁） | 关闭作用域；「两个 `.await` 之间是原子的」保证每个 `.await` 前状态一致；成对的动作用守卫表达 | 任何 `.await` 处取消都安全 |
 | 等不到的操作（任务卡住） | 随作用域关闭取消；census 列出它在等什么 | 可以观察，不会永久泄漏 |
-| 饥饿 | 每阶段配额；泵每回合最多服务一次 | 不卡住 |
+| 饥饿 | 每阶段配额；读写循环每回合最多服务一次 | 不卡住 |
 | 重入 | 唤醒只入队 | 不存在 |
 | bug（不变量被破坏） | `expect` 后 panic，角色退出 | 不吞错误 |
 | 资源泄漏 | witness/census 计数；测试断言作用域关闭后计数归零 | 不泄漏，且可验证 |
@@ -2388,7 +2478,7 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    IP["IO 分片 ×N：泵与流"]
+    IP["IO 分片 ×N：读写循环与流"]
     IN["核心：收件阶段定次序"]
     PH["核心：各阶段"]
     PARSE["计算分片：按 pane 解析"]
@@ -2462,10 +2552,10 @@ tmux 前端包括 cmdq、control、imsg。应用操作以后按需抽取：建 s
 
 | 模式 | 用在哪 | 为什么合适 |
 |---|---|---|
-| Proactor（接口）加 Reactor（实现） | 操作与泵 | 写代码的人只见完成，就绪留在泵里（同 Boost.Asio） |
+| Proactor（接口）加 Reactor（实现） | 操作与读写循环 | 写代码的人只见完成，就绪留在读写循环里（同 Boost.Asio） |
 | Adapter | `PtyStream`、`FdStream`、`PeerSocket` | 把 fd 适配成标准的 `AsyncRead`/`AsyncWrite` |
 | Pipes and Filters | TLS、WebSocket、HTTP 层层套在流上 | 生态库就是这样组合的（图 4-3） |
-| Strategy | `Decoder`/`Encoder` | 同一个泵和日志，换编解码就换协议 |
+| Strategy | `Decoder`/`Encoder` | 同一个读写循环和日志，换编解码就换协议 |
 | 函数式核心、命令式外壳 | 领域规则与任务 | 规则不碰 IO，可以纯测 |
 | 监视器 / 条件变量 | `Condition` | 先查谓词再等，不丢唤醒 |
 | 协作式确定性调度、按类分队列 | 阶段 | FoundationDB Flow、Glommio task queue；固定次序满足「次序确定」 |
@@ -2500,16 +2590,16 @@ tmux 前端包括 cmdq、control、imsg。应用操作以后按需抽取：建 s
 | 原则 | 结论 | 说明 |
 |---|---|---|
 | S 单一职责 | 满足 | fd 接入 → runtime；IO 语义 → 资源；次序 → 调度；tmux 流程 → 前端与反应；模型 → 领域 |
-| O 开闭 | 满足，阶段刻意封闭 | 新流、新协议、新等待命令都不改调度器和泵；阶段集合是语义，加阶段必须是有意的决定 |
-| L 里氏替换 | 满足 | 任何 `AsyncRead + AsyncWrite` 都能交给泵；`duplex` 与真实 fd 对泵来说没有区别 |
-| I 接口隔离 | 满足 | 能力拆成 `ByteStream`、`CarriesFds`、`PtyControl`；操作按能力出现 |
+| O 开闭 | 满足，阶段刻意封闭 | 新流、新协议、新等待命令都不改调度器和读写循环；阶段集合是语义，加阶段必须是有意的决定 |
+| L 里氏替换 | 满足 | 任何 `AsyncRead + AsyncWrite` 都能交给读写循环；`duplex` 与真实 fd 对读写循环来说没有区别 |
+| I 接口隔离 | 满足 | 能力拆成 `ByteStream`、`FdControl`，带 fd 的读写只在 `Port<Socket>` 上；操作按能力出现 |
 | D 依赖倒置 | 满足 | 领域与前端依赖 soma-resource、soma-turn；fd 只在 runtime |
 
 ## 13. 不采用的做法
 
 | 做法 | 原因 |
 |---|---|
-| 每资源一个任务加 channel、逐块拷贝（Zellij、rmux 式） | 每条消息一次拷贝，次序要跨任务另证；Tokio native 计划 §2.7 已实测更慢。本稿的泵与所有者同阶段、零拷贝，没有 channel |
+| 每资源一个任务加 channel、逐块拷贝（Zellij、rmux 式） | 每条消息一次拷贝，次序要跨任务另证；Tokio native 计划 §2.7 已实测更慢。本稿的读写循环与所有者同阶段、零拷贝，没有 channel |
 | `Arc<Mutex>` 共享状态（WezTerm、rmux、quinn、h2 式） | 有锁，次序不确定，违背「次序确定」「单一所有者」 |
 | 有损环、断开慢消费者（rmux `Gap`、Zellij 5000 条后断开） | 违背「无损背压」 |
 | tower `Service` 进核心 | 请求/响应模型，不适合完成驱动；以后的请求/响应前端可以在前端内部用 |
@@ -2519,7 +2609,7 @@ tmux 前端包括 cmdq、control、imsg。应用操作以后按需抽取：建 s
 | `async-trait` crate | 每次调用装箱 |
 | 第二版：事件推给 owner，经 owner 表路由 | 流程被切碎，需要路由表 |
 | 第二版：`set_read` 开关读许可 | Reactor 味道；改为「有没有挂着的 `read`」 |
-| 第二版：显式续体加等待登记 | 一条命令散在多处；一个 async fn 从头读到尾 |
+| 第二版：显式的后续工作加等待登记 | 一条命令散在多处；一个 async fn 从头读到尾 |
 | 第二版：自定传输接口与编解码 | 用户在「标准 trait」决策里选了标准 trait，为 TLS、WS、SSE、HTTP 铺路 |
 
 ## 14. 同步 IO 的处置
@@ -2527,7 +2617,7 @@ tmux 前端包括 cmdq、control、imsg。应用操作以后按需抽取：建 s
 | 类别 | 例子 | 处置 |
 |---|---|---|
 | 资源 fd 上的 ioctl | `TIOCSWINSZ`、`FIONREAD`、attached TTY 的 termios | 资源操作，fd 不出资源层 |
-| 流式 fd 的读写 | client 文件流、client 运行期间写 stdout | 变成资源；不可 poll 的普通文件用 `tokio::fs::File` |
+| 流式 fd 的读写 | client 文件流、client 运行期间写 stdout | 变成资源；不可 poll 的普通文件用 `BlockingFdStream`（阻塞核心线程，与上游相同，见第 18 节） |
 | 有界本地普通文件 | 配置、prompt 历史、编辑器临时文件、`/proc`、hostname、glob | 保留同步（上游同样同步，体量有界），登记例外 |
 | 诊断输出 | 日志文件、TTY 调试日志、probe 记录 | 保留同步，登记例外 |
 | runtime 之外 | 启动、锁、daemon fork、usage/version、退出尾段的 stdout | 保留，登记例外 |
@@ -2541,7 +2631,7 @@ tmux 前端包括 cmdq、control、imsg。应用操作以后按需抽取：建 s
 | 新依赖 `tokio-util`、`bytes`、`async-task`、`tokio-test`（只作 dev），tokio 加 `io-util`、`fs` 特性 | 都是 Tokio 生态里成熟的标准件；用户已在「标准 trait」决策里选定 |
 | 新 crate `soma-resource`、`soma-turn` | 划分见第 3 节 |
 | 两条约定要改：`crates/soma-command/AGENTS.md` 的「不存闭包」；任务捕获 `Arc` 根 | 写明理由；根本来就是 `Arc` |
-| pane 输出多一次任务调度（泵 → 所有者） | 按 Tokio native 计划 §2.7 的方法实测吞吐与延迟，有回退就把泵与 pane 会话合成一个任务 |
+| pane 输出多一次任务调度（读写循环 → 所有者） | 按 Tokio native 计划 §2.7 的方法实测吞吐与延迟，有回退就把读写循环与 pane 会话合成一个任务 |
 | 次序等价 | 阶段沿用现有次序；第 9 节列出的变化逐项与 C tmux 对比 |
 | 取消安全要靠纪律 | 「两个 `.await` 之间是原子的」写进 `crates/AGENTS.md`；代码审查；测试在每个 `.await` 处注入取消 |
 | 迁移期新旧并存 | 每迁完一类就删掉对应的旧机制 |
@@ -2577,15 +2667,24 @@ flowchart TB
 | 步骤 | 内容 | 删除 |
 |---|---|---|
 | 地基 | 新建 `soma-turn`，把 runtime 的回合工具 `PendingWork`、`TurnQueue`、`TurnClock`、`DeferredFrees` 整体移入；lint `await_holding_refcell_ref` 设为 deny | runtime 里的这四个文件 |
-| pane | `soma-turn` 加调度器、作用域、条件；新建 `soma-resource`（句柄、资源表、操作、泵，用 `duplex`/`tokio-test` 做确定性测试）；runtime 提供 `PtyStream`、`FdStream`；pane PTY、pipe 改成泵加会话任务，关闭改成 `destroy_pane` 这样的流程；mux、pane-io 不再依赖 runtime | `PaneCloseSet` 的推进、`EndpointOwner` 的 pane 与 pipe 变体 |
-| control | control stdio 改成泵加会话任务，关闭改成 `stop_control` 流程；control 不再依赖 runtime | control 的关闭屏障、`ControlEndpoint`、control 自己的切行、`EndpointOwner` |
-| peer | peer 迁到 `PeerSocket`、泵与会话任务，imsg 改成 `ImsgCodec` | `PeerLink` 的缓冲与编解码、peer 就绪队列、`PeerSender` outbox |
-| 其余资源 | job、client 文件流（`tokio::fs`）、attached TTY、listener 迁到资源表 | 4 对专用 channel、`DataEntry`、`flow/`、`EndpointReadyQueue` |
+| pane | `soma-turn` 加调度器、作用域、条件；新建 `soma-resource`（句柄、资源表、操作、读写循环，用 `duplex`/`tokio-test` 做确定性测试）；runtime 提供 `PtyStream`、`FdStream`；pane PTY、pipe 改成读写循环加会话任务，关闭改成 `destroy_pane` 这样的流程；mux、pane-io 不再依赖 runtime | `PaneCloseSet` 的推进、`EndpointOwner` 的 pane 与 pipe 变体 |
+| control | control stdio 改成读写循环加会话任务，关闭改成 `stop_control` 流程；control 不再依赖 runtime | control 的关闭屏障、`ControlEndpoint`、control 自己的切行、`EndpointOwner` |
+| peer | peer 迁到 `PeerSocket`、读写循环与会话任务，imsg 改成 `ImsgCodec` | `PeerLink` 的缓冲与编解码、peer 就绪队列、`PeerSender` outbox |
+| 其余资源 | job 流（`FdStream`/`PtyStream`，读者与写者会话在 job 阶段）、client 文件流（`BlockingFdStream` 或 `FdStream`，文件阶段）、attached TTY 迁到资源表；listener 改成 `ListenerSession`（§4.2，不进资源表） | 4 对专用 channel、`DataEntry`、`flow/`、`EndpointReadyQueue` |
 | 子进程等待 | 子进程的 `wait`；`job.finished()` 写成 `join` | `drive_job` 的轮询判断 |
-| 会等待的命令 | 会等待的命令逐个改成 async fn，run-shell 先改；pin 改成 RAII 守卫；任务的定时等待走定时器表 | `Continuation` 里 owner 类的变体、续体仓库、`JobOwners`、手写 release |
+| 会等待的命令 | 会等待的命令逐个改成 async fn，run-shell 先改；pin 改成 RAII 守卫；任务的定时等待走定时器表 | `Continuation` 里 owner 类的变体、后续工作表、`JobOwners`、手写 release |
 | 收尾 | 回合整理成阶段表（图 5-3）；同步 IO 规则落地（第 14 节） | — |
 
 涉及热路径的「pane」「peer」两步另测吞吐与延迟，无回退才保留。
+
+「其余资源」一步落地后（2026-11-03），soma-runtime 只剩流适配器、信号、runtime 构建、字节缓冲与诊断（witness、census、trace），
+资源表与读写循环全部在 soma-resource，任务全部在 soma-turn 的调度器里。资源 census 随之只报有真实来源的计数：存活任务、
+资源表项、描述符、反应堆注册与 payload（`docs/resource-witness-report.md`）。
+
+「子进程等待」一步落地时（2026-11-03）改定：`Port<Child>` 实现为 `soma_resource::child_wait::ChildWait`，由
+`Io::expect_child(pid)` 在启动时登记、信号阶段 `Io::complete_wait(pid, status)` 交付。子进程不是字节流，放进流表项会让表项一半
+字段无意义，所以它在资源表里有自己的小表。job 的 `finished()` 是 `job-finish` 任务里 `join(reader, reaper)`，到齐后报告
+`Finished`，角色的 job pass 按报告派发，不再逐 job 轮询。
 
 ## 17. 决策
 
@@ -2594,15 +2693,15 @@ flowchart TB
 | 资源层 1/4：job、文件流、TTY 也在回合内融合服务 | 已定：A 默认全部融合 |
 | 资源层 2/4：imsg 解码放在协议 crate | 已定：A 协议 crate 解码 |
 | 资源层 3/4：传输与编解码用标准 trait | 已定：B，落实在第 4 节 |
-| 资源层 4/4：核心反应统一成按阶段调度的完成式任务 | 已定：A 统一成任务（取代原「命令的块外续体要不要改写成 async」） |
+| 资源层 4/4：核心反应统一成按阶段调度的完成式任务 | 已定：A 统一成任务（取代原「命令在块外的后续工作要不要改写成 async」） |
 
 agent 自定（2026-11-02，用户可改）：
 
 - crate 划分：`soma-resource`、`soma-turn`、`soma-runtime` 三个概念各一个 crate（第 3 节）。
 - `Handle<K>`/`Ref<K>` 加种类标记与能力 trait；所有者唯一，丢弃即关闭。
 - 缓冲归资源，用 `BytesMut`；消费接口与缓冲类型无关。
-- 泵是通用任务，对任意 `AsyncRead + AsyncWrite` 工作；任务只在家阶段运行。
-- 不可 poll 的文件流用 `tokio::fs::File`（按「标准 trait」决策的备注多用 Tokio）。
+- 读写循环是通用任务，对任意 `AsyncRead + AsyncWrite` 工作；任务只在家阶段运行。
+- 不可 poll 的文件流用 `BlockingFdStream`，不用 `tokio::fs::File`（2026-11-02 实施 LIA-604 时改定）：后者把写错误推迟到下一次调用才报告，与上游写回调的时机不同；代价与重评条件见第 18 节。
 - 子进程不用 `tokio::process`：Soma 自己 fork（PTY、socket、pipe 三种启动），并用 `waitpid(-1)` 集中回收，与上游一致；Tokio 的子进程回收会和它抢退出状态。
 - 诊断沿用 cfg 孪生钩子，不做 `Layer` 栈。
 - `DeferredFrees` 移到 `soma-turn`；pin 改成 RAII 守卫。
@@ -2616,18 +2715,18 @@ agent 自定（2026-11-02，用户可改）：
 | 取舍 | 选了 | 放弃 | 得到 | 代价 | 何时重新评估 |
 |---|---|---|---|---|---|
 | 核心的并发方式 | 单写者核心 + 固定阶段 | 多线程共享状态（`Arc<Mutex>`） | 次序确定、可记录重放、模型不用锁 | 核心只用一个线程，计算要外移才能并行 | 核心线程的 CPU 成为瓶颈时，先把解析和渲染外移到计算分片（11.1），不给模型加锁 |
-| 反应的写法 | 完成式 async 任务 | 事件加显式续体 | 一条命令、一个会话、一个流程各是一个函数；没有路由表，没有重入 | 新依赖 `async-task`；取消安全靠纪律；future 的大小要盯 | 「pane」一步做完后，调度开销或取消问题实测难以控制时 |
+| 反应的写法 | 完成式 async 任务 | 事件加显式的后续工作 | 一条命令、一个会话、一个流程各是一个函数；没有路由表，没有重入 | 新依赖 `async-task`；取消安全靠纪律；future 的大小要盯 | 「pane」一步做完后，调度开销或取消问题实测难以控制时 |
 | 任务在哪个阶段运行 | 家阶段：只看任务是谁 | 按唤醒来源决定阶段 | 次序不取决于谁唤醒了它，读代码就知道它何时运行 | 有的唤醒要等到下一回合 | 对比测试发现用户可见的次序差异时 |
-| 流放在哪里 | 资源表项里，泵每次 poll 借用 | 由泵任务独占 | `Discard` 关闭当场关 fd，与上游 `window_pane_destroy` 同时；同步 ioctl 直接借用；`detach` 同步取回流 | 表项要擦除流的类型（`Box<dyn Stream>`） | — |
-| 泵与会话 | 分成两个任务 | 每种流写一个合在一起的任务 | 一个通用泵服务全部流，会话只写协议逻辑 | pane 输出多一次任务调度 | 吞吐或延迟实测回退时，把泵与 pane 会话合成一个任务（第 15 节） |
+| 流放在哪里 | 资源表项里，读写循环每次 poll 借用 | 由读写循环任务独占 | `Discard` 关闭当场关 fd，与上游 `window_pane_destroy` 同时；同步 ioctl 直接借用；`detach` 同步取回流 | 表项要擦除流的类型（`Box<dyn Stream>`） | — |
+| 读写循环与会话 | 分成两个任务 | 每种流写一个合在一起的任务 | 一个通用读写循环服务全部流，会话只写协议逻辑 | pane 输出多一次任务调度 | 吞吐或延迟实测回退时，把读写循环与 pane 会话合成一个任务（第 15 节） |
 | 流与编解码的接口 | `AsyncRead`/`AsyncWrite`、`Decoder`/`Encoder` | Soma 自定的传输接口 | TLS、WebSocket、SSE、HTTP 直接套用生态库；测试替身现成 | io_uring 要另配适配器；接口形状随 Tokio | 要接 io_uring，或 Tokio 换大版本时 |
 | 缓冲类型 | `BytesMut`/`Bytes` | `Vec<u8>` | 切出 `Bytes` 跨线程共享不拷贝；与 tokio-util 直接配合 | 新依赖 `bytes`；扩容策略与 `Vec` 不同 | 内存实测超出现有上界时 |
 | 写队列 | 无界，`write` 只入队 | 有界，写满就等 | `write` 永不等待，与 tmux 的 evbuffer 一致；背压策略在领域（`%pause`、tty 丢弃后重画） | 领域不执行策略，队列就会一直涨 | 出现没有背压策略的新写者（例如新前端）时，由它自己设上限 |
 | tmux 流的分帧 | 读进日志，再用 `Decoder` 解 | `Framed` 包住流 | pane 日志多消费者共享；imsg 帧与 fd 配对 | 多一层「先读后解」的薄胶水 | 新协议是单消费者时，直接用 `Framed` 或生态库（图 4-3） |
 | 资源的所有权 | `Handle` 唯一所有，丢弃即关闭 | 引用计数或显式 `close` | 不泄漏由类型保证 | `Drop` 不能 await，只能把关闭请求推进 `DeferredFrees` | Rust 有了 async drop 时 |
-| 公平 | 泵每回合最多服务一次，每阶段配额 64 | 每个任务每回合最多运行一次；或一直跑到没有可运行的任务 | 与现在「一个 endpoint 一回合只服务一次」一致；所有者在同一阶段处理刚读到的数据，不多等一个回合 | 互相唤醒的任务会用掉配额，剩下的留到下一回合 | 回合数增多带来可测的延迟时，调配额，不取消这条规则 |
+| 公平 | 读写循环每回合最多服务一次，每阶段配额 64 | 每个任务每回合最多运行一次；或一直跑到没有可运行的任务 | 与现在「一个 endpoint 一回合只服务一次」一致；所有者在同一阶段处理刚读到的数据，不多等一个回合 | 互相唤醒的任务会用掉配额，剩下的留到下一回合 | 回合数增多带来可测的延迟时，调配额，不取消这条规则 |
 | 任务的定时等待 | 走领域定时器表（`cx.timer`） | `tokio::time::sleep_until` | 同刻到期按「(到期时刻, 次序)」唤醒；延迟为 0 也要等到定时器阶段，与上游 `event_active` 一致 | 定时器表要能唤醒任务，不只回调 | — |
-| 不可 poll 的文件 | `tokio::fs::File`（阻塞线程池） | 在回合里同步写 | 慢文件不卡住回合 | 写完成的时刻变晚（第 9 节）；多一个阻塞线程池 | 对比测试发现 client 侧可见差异时 |
+| 不可 poll 的文件 | `BlockingFdStream`：读写循环在阶段内同步读写 | `tokio::fs::File`（阻塞线程池） | 与上游 `poll(2)` 事件循环同时机：写错误在同一次写里报告，`MSG_WRITE_DONE` 的 errno 与 C 一致；不多一个线程池 | 慢磁盘或网络文件系统会卡住核心线程 | 核心改成多线程时：worker 会 poll 到它，必须改用阻塞线程池（类名里的 Blocking 就是这个提醒） |
 | 子进程 | 自己 fork，`waitpid(-1)` 集中回收 | `tokio::process` | 与上游一致；PTY、socket、pipe 三种启动都支持 | SIGCHLD 的处理自己写 | 不再需要 PTY 启动或 `waitpid(-1)` 的语义时 |
 | 阶段集合 | 封闭，写在 soma-app 的阶段表里 | 可注册、插件式的阶段 | 次序是可审查的语义，一张表看完 | 加阶段要改 soma-app | 第二个前端需要自己的阶段时，作为有意的决定加 |
 | 资源层的边界 | 只到字节与 fd，不懂帧 | 资源层带编解码 | 资源层与协议无关，新协议不改它 | 前端要自己调用 `decode`/`next_frame` | — |

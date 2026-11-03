@@ -84,7 +84,7 @@ assert report.get("cleanup_ok") is True, report.get("cleanup_ok")
 assert report.get("binary_sha256") == binary_hash, report.get("binary_sha256")
 assert report.get("driver_exit_status") == exit_status, report.get("driver_exit_status")
 assert [record["phase"] for record in report.get("shutdown") or []] == [
-    "before", "joined", "after"
+    "before", "after"
 ], report.get("shutdown")
 ' "$SANDBOX_RUN_ROOT/evidence/report.json" \
     "$SANDBOX_RUN_ROOT/evidence/binary.sha256" \

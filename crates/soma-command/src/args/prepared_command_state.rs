@@ -249,7 +249,6 @@ pub(crate) mod tests {
                 _ => mock::command(id, command, context),
             },
             mock::continuation,
-            mock::file_event,
             mock::prompt_input,
         );
 

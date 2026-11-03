@@ -57,18 +57,16 @@ Soma 的 trace contract v2 固定为 provider `soma`，probe name 使用下表�
 
 | optional probe | arguments |
 | --- | --- |
-| `transport-poll-start` | `slot: u32, generation: u32, epoch: u64` |
-| `transport-poll-done` | `slot: u32, generation: u32, epoch: u64, ready: u8`（0 Pending / 1 Ready） |
 | `pane-output-consumed` | `slot: u32, generation: u32, epoch: u64` |
 
-`transport-poll-*` 包围 `JobTransport::drive()` future 的每次实际 poll，沿用 executor 提供的 waker，不增加
-额外 poll 或 yield；poll 序号由 BPF collector 维护。只有 job 类传输（`run-shell`、`if-shell`、popup 等）
-是 `JobTransport` 任务；pane PTY、pipe-pane、control stdio 与 IPC peer socket 由角色 core 在同步派发里
-直接服务，不经过这组 probe，因此不能用它们关联 pane PTY 的读取。`pane-output-consumed` 位于匹配 pane
-owner 的 `Output` event 已被 endpoint 观察之后、pane read turn 之前，表示 core ingestion，不表示 parser
-已完成。三项只传 resource identity/epoch 与 readiness 标量，不传 fd、字节、argv、字符串或其他 payload。
-普通 feature-off 构建不包含这些调用路径；增加可选 location 不要求为未变的六项 collector v2 子集改
-contract version 或加入兼容 shim。
+`pane-output-consumed` 位于 pane 输出会话把一批读入交给 owner（`pane_output`）、转发给 pipe 之前，表示
+core ingestion，不表示 parser 已完成。参数是 pane PTY 在资源表里的 slot 与 generation；资源表项的
+generation 就是流的 epoch，所以第三个参数与第二个相同。它只传标量，不传 fd、字节、argv、字符串或其他
+payload。普通 feature-off 构建不包含这条调用路径；增加或删除可选 location 不要求为未变的六项 collector v2
+子集改 contract version 或加入兼容 shim。
+
+原来的 `transport-poll-start`/`transport-poll-done` 包围受监管的 job 传输任务的每次 poll；job 流迁到资源表的
+读写循环后（LIA-604）这个任务不存在了，两项随唯一的调用点一起删除，不留永不触发的 location。
 
 ### 选择组与启动回执
 

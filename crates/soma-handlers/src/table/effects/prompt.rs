@@ -14,7 +14,7 @@ use soma_language::command_id::CommandId;
 
 use crate::test_fixtures::{self, CommandFixture, mock, recorded_runs};
 
-static EXECUTOR: Executor = Executor::new(command, mock::continuation, mock::file_event, mock::prompt_input);
+static EXECUTOR: Executor = Executor::new(command, mock::continuation, mock::prompt_input);
 
 /// Witnesses tail ordering at the injected command boundary while real prompt handlers still execute.
 fn command(id: CommandId, command: &Command, context: &mut CmdCtx<'_, '_>) -> CmdResult {

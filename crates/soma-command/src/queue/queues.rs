@@ -30,7 +30,6 @@ use soma_queue::queue_owner::QueueOwner;
 use soma_queue::queue_state::{QueueState, QueueStateFlags};
 use soma_server::queue_reports;
 use soma_server::server_io::ServerIo;
-use soma_ui::mode::list::mode_tree::ModeTree;
 use soma_ui::overlay::menu_commands::MenuCommandEvent;
 
 use super::executor::CmdResult;
@@ -357,42 +356,6 @@ impl<'a> CommandQueues<'a> {
         self.parse_and_append(text, client, state)
     }
 
-    /// Reads the queue client's identity at execution before invoking the tree-owned business leaf.
-    pub fn queue_tree_prompt_accept(&self, tree: ModeTree, client: ClientKey) {
-        let command = self.command;
-        let token = command
-            .tree_continuations()
-            .insert(tree);
-        let batch = QueueItemBatch::continuation(
-            b"mode_tree_prompt_accept",
-            Continuation::TreePromptAccept {
-                token,
-            },
-        );
-        command
-            .clients()
-            .admission()
-            .append(Some(client), batch);
-    }
-
-    /// Defers the original exact-mode live query until preceding commands have run.
-    pub fn queue_tree_refresh(&self, tree: ModeTree, client: Option<ClientKey>) {
-        let command = self.command;
-        let token = command
-            .tree_continuations()
-            .insert(tree);
-        let batch = QueueItemBatch::continuation(
-            b"window_tree_command_done",
-            Continuation::TreeRefresh {
-                token,
-            },
-        );
-        command
-            .clients()
-            .admission()
-            .append(client, batch);
-    }
-
     /// Binds a queue item's identity to the command inputs that own it.
     pub fn item(&self, id: QueueItemId) -> QueueItemHandle<'a> {
         QueueItemHandle::new(self.command, id)
@@ -566,39 +529,36 @@ impl<'a> CommandQueues<'a> {
         }
         commands.continue_item(item);
         cmdq_next(command, queue_client, io);
-        io.io()
-            .request_core_turn();
+        io.request_core_turn();
         if let Some(pin) = drain_pin {
             ClientView::new(clients, pin.client()).release_pin(pin);
         }
         true
     }
 
-    /// Explicitly cancels unqueued resource work; dropping a token alone cannot reach its repository.
+    /// Returns pins from an unused batch through the same boundary as removed queue items.
     pub(crate) fn discard_batch(&self, batch: QueueItemBatch) {
         for item in batch.into_inner() {
             self.release_removed([*item]);
         }
     }
 
-    /// Releases token owners after unlinking and ending storage borrows, before list/state disposal.
+    /// Cancels item tasks after unlinking and ending storage borrows, before pin/list/state disposal.
     pub(crate) fn release_removed(&self, items: impl IntoIterator<Item = QueueItem>) {
         let clients = self
             .command
             .clients();
         for mut item in items {
+            self.command
+                .command_state()
+                .tasks()
+                .cancel_item(item.id());
             let (deferred, queued) = item.take_pins();
             for pin in [deferred, queued]
                 .into_iter()
                 .flatten()
             {
                 ClientView::new(clients, pin.client()).release_pin(pin);
-            }
-            if let QueueItemKind::Continuation(work) = item.kind_mut()
-                && let Some(work) = work.take()
-            {
-                // Only work owned by a command-side repository holds anything to release.
-                super::continuations::cancel(self.command, work);
             }
             drop(item);
         }
@@ -1462,7 +1422,6 @@ pub(crate) mod tests {
                     Ok(QueueFlow::Normal)
                 },
                 mock::continuation,
-                mock::file_event,
                 mock::prompt_input,
             );
             static SINKS: SinkExecutor = SinkExecutor::new(
@@ -1715,8 +1674,7 @@ pub(crate) mod tests {
 
         const EVENT: &str = "pane-killing-hook-test";
 
-        static EXECUTOR: Executor =
-            Executor::new(execute, mock::continuation, mock::file_event, mock::prompt_input);
+        static EXECUTOR: Executor = Executor::new(execute, mock::continuation, mock::prompt_input);
         static SINKS: SinkExecutor = SinkExecutor::new(
             event_dispatch::control,
             event_dispatch::hook_event,
@@ -2243,144 +2201,6 @@ pub(crate) mod tests {
         .unwrap();
     }
 
-    mod copy_jobs {
-        use std::rc::Rc;
-
-        use bstr::BString;
-        use soma_config::options::option_store::OptionStore;
-        use soma_config::options::schema::OptionScope;
-        use soma_id::model_key::SessionKey;
-        use soma_mux::deferred_free::DeferredFree;
-        use soma_mux::session::sessions::{SessionInit, Sessions};
-        use soma_queue::queue_item::QueueItem;
-        use soma_queue::queue_owner::QueueOwner;
-
-        use crate::queue::queues::CommandQueues;
-        use crate::test_fixtures::{CommandFixture, shared_core};
-
-        fn copy_session(core: &CommandFixture, name: &[u8]) -> SessionKey {
-            Sessions::new(core.mux_borrow()).register_session(SessionInit {
-                prefix: None,
-                name: Some(name),
-                cwd: None,
-                environment: Box::default(),
-                options: Box::new(OptionStore::new(Some(OptionScope::SESSION))),
-                termios: None,
-            })
-        }
-
-        fn take_pending(core: &CommandFixture) -> Box<QueueItem> {
-            let commands = core
-                .client_borrow()
-                .queue();
-            let id = commands.with_queue(QueueOwner::Global, |queue| {
-                queue
-                    .items_mut()
-                    .pop_front()
-                    .unwrap()
-            });
-            commands.remove_item(id)
-        }
-
-        #[test]
-        fn disposing_a_pending_copy_continuation_releases_its_session_pin_synchronously() {
-            let core = shared_core();
-            let root = Rc::downgrade(&core);
-            let session = copy_session(&core, b"copy");
-            {
-                let mux = core.mux_borrow();
-                let command = core.command_borrow();
-                let batch = command
-                    .copy_jobs()
-                    .prepare(command, Some(session), BString::from(b"cat"), b"bytes\0\xff".to_vec());
-                core.client_borrow()
-                    .admission()
-                    .append(None, batch);
-                let sessions = Sessions::new(mux);
-                sessions.unpin(session, b"test owner");
-                assert!(
-                    sessions
-                        .take_reclaimable_session(session)
-                        .is_none()
-                );
-                assert_eq!(root.strong_count(), 1, "pending callback retained a strong root");
-
-                let pending = take_pending(&core);
-                let mut cutoff = core.deferred_free_turn_cutoff(64);
-                assert_eq!(core.pop_deferred_free(&mut cutoff), None);
-                assert!(
-                    sessions
-                        .take_reclaimable_session(session)
-                        .is_none()
-                );
-                CommandQueues::new(command).release_removed([*pending]);
-                let mut cutoff = core.deferred_free_turn_cutoff(64);
-                assert_eq!(core.pop_deferred_free(&mut cutoff), Some(DeferredFree::Session(session)));
-                assert!(
-                    sessions
-                        .take_reclaimable_session(session)
-                        .is_some()
-                );
-            }
-            drop(core);
-            assert!(
-                root.upgrade()
-                    .is_none()
-            );
-        }
-
-        #[test]
-        fn a_detached_pending_copy_token_does_not_keep_its_original_root_alive() {
-            let core = shared_core();
-            let root = Rc::downgrade(&core);
-            let session = copy_session(&core, b"copy");
-            let batch = core
-                .command_borrow()
-                .copy_jobs()
-                .prepare(core.command_borrow(), Some(session), BString::from(b"cat"), Vec::new());
-            core.client_borrow()
-                .admission()
-                .append(None, batch);
-            let pending = take_pending(&core);
-            let sessions = Sessions::new(core.mux_borrow());
-            sessions.unpin(session, b"test owner");
-            assert!(
-                sessions
-                    .take_reclaimable_session(session)
-                    .is_none()
-            );
-            drop(core);
-            assert!(
-                root.upgrade()
-                    .is_none()
-            );
-
-            // A replacement root may issue the same key; cleanup must never touch it.
-            let replacement = shared_core();
-            let replacement_session = copy_session(&replacement, b"replacement");
-            assert_eq!(replacement_session, session);
-            drop(pending);
-            let mut cutoff = replacement.deferred_free_turn_cutoff(64);
-            assert_eq!(replacement.pop_deferred_free(&mut cutoff), None);
-            let sessions = Sessions::new(replacement.mux_borrow());
-            assert!(
-                sessions
-                    .take_reclaimable_session(session)
-                    .is_none()
-            );
-            sessions.unpin(session, b"replacement owner");
-            assert!(
-                sessions
-                    .take_reclaimable_session(session)
-                    .is_some()
-            );
-            assert!(
-                root.upgrade()
-                    .is_none()
-            );
-        }
-    }
-
     /// DIFF.md: each call returns its own name, where C formatted every name into
     /// one static buffer that a later call overwrote.
     #[test]
@@ -2432,7 +2252,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn dead_client_drain_releases_its_tree_token_owner_after_dispatch() {
+    fn dead_client_drain_releases_its_queued_tree_after_dispatch() {
         use soma_test_harness::local_runtime;
 
         use crate::test_fixtures;
@@ -2443,7 +2263,18 @@ pub(crate) mod tests {
             let client = clients::register_test_client(&core, b"dead-tree");
             let tree = closed_tree(&core);
             let share = Rc::clone(tree.interaction());
-            CommandQueues::new(core.command_borrow()).queue_tree_refresh(tree, Some(client));
+            let command = core.command_borrow();
+            command
+                .command_state()
+                .tasks()
+                .append(command, Some(client), b"tree-refresh", |cx, _| {
+                    Box::pin(async move {
+                        cx.step(move |command, _| tree.refresh_if_live(command.ui()))
+                            .await;
+
+                        Ok(())
+                    })
+                });
             core.client_borrow()
                 .with_clients_mut(|clients| {
                     clients
@@ -2468,29 +2299,38 @@ pub(crate) mod tests {
         .unwrap();
     }
 
-    /// An unqueued token batch releases its retained tree share at explicit cancellation.
+    /// Removing a queued task releases its retained tree without executing a refresh.
     #[test]
-    fn discarded_continuation_releases_its_tree_owner() {
+    fn removed_task_releases_its_tree_owner() {
         use crate::test_fixtures;
         let core = test_fixtures::test_core();
         let tree = closed_tree(&core);
         let capture = Rc::clone(tree.interaction());
-        let token = core
-            .command_borrow()
-            .tree_continuations()
-            .insert(tree);
-        let batch = QueueItemBatch::continuation(
-            b"discarded",
-            Continuation::TreeRefresh {
-                token,
-            },
-        );
-        assert_eq!(Rc::strong_count(&capture), 2);
+        let queued_tree = tree.clone();
+        let command = core.command_borrow();
+        let item = command
+            .command_state()
+            .tasks()
+            .append(command, None, b"discarded", |cx, _| {
+                Box::pin(async move {
+                    cx.step(move |command, _| queued_tree.refresh_if_live(command.ui()))
+                        .await;
+
+                    Ok(())
+                })
+            });
+        assert_eq!(Rc::strong_count(&capture), 3);
 
         // When
-        CommandQueues::new(core.command_borrow()).discard_batch(batch);
+        let queue = command
+            .clients()
+            .queue();
+        queue.with_queue(QueueOwner::Global, |queue| queue.remove(item));
+        CommandQueues::new(command).release_removed([*queue.remove_item(item)]);
 
         // Then
+        assert_eq!(Rc::strong_count(&capture), 2, "cancellation returns to the original tree's ownership");
+        drop(tree);
         assert_eq!(Rc::strong_count(&capture), 1);
     }
 
@@ -2543,8 +2383,7 @@ pub(crate) mod tests {
                 }
                 mock::command(id, command, context)
             }
-            static EXECUTOR: Executor =
-                Executor::new(observe_tail, mock::continuation, mock::file_event, mock::prompt_input);
+            static EXECUTOR: Executor = Executor::new(observe_tail, mock::continuation, mock::prompt_input);
             run_role(|| async {
                 let owner = Rc::new(CommandFixture::with_executor(&EXECUTOR));
                 let root = owner.shared_state();
@@ -2555,25 +2394,22 @@ pub(crate) mod tests {
                 let trace = Rc::new(QueueState::default());
                 let tree = closed_tree(core);
                 let share = Rc::clone(tree.interaction());
-                let token = command
-                    .tree_continuations()
-                    .insert(tree);
-                let pending = clients
-                    .admission()
-                    .append(
-                        None,
-                        QueueItemBatch::continuation(
-                            b"tree-owner",
-                            Continuation::TreeRefresh {
-                                token,
-                            },
-                        ),
-                    );
+                let pending = command
+                    .command_state()
+                    .tasks()
+                    .append(command, None, b"tree-owner", |cx, _| {
+                        Box::pin(async move {
+                            cx.step(move |command, _| tree.refresh_if_live(command.ui()))
+                                .await;
+
+                            Ok(())
+                        })
+                    });
                 let commands = clients.queue();
                 let pending_owner = commands.with_item(pending, |item| Rc::downgrade(item.state()));
                 commands.with_queue(QueueOwner::Global, |queue| assert_eq!(queue.start_next(), Some(pending)));
                 let work = continuations::take(command, pending);
-                assert_eq!(Rc::strong_count(&share), 2, "take must retain the token owner until execution");
+                assert_eq!(Rc::strong_count(&share), 2, "take must retain the task owner until execution");
                 commands.with_item_mut(pending, |item| {
                     assert!(matches!(item.kind(), QueueItemKind::Continuation(None)));
                     assert_eq!(item.lifecycle(), ItemLifecycle::Pending);
@@ -2624,8 +2460,7 @@ pub(crate) mod tests {
             .unwrap();
         }
 
-        static EXECUTOR: Executor =
-            Executor::new(execute, mock::continuation, mock::file_event, mock::prompt_input);
+        static EXECUTOR: Executor = Executor::new(execute, mock::continuation, mock::prompt_input);
         static SINKS: SinkExecutor = SinkExecutor::new(
             event_dispatch::control,
             event_dispatch::hook_event,
@@ -3004,9 +2839,9 @@ pub(crate) mod tests {
             .unwrap();
         }
 
-        /// Shutdown drops owners wholesale; detached queue tokens cannot touch a replacement repository.
+        /// Shutdown drops task owners wholesale; detached items cannot touch a replacement repository.
         #[test]
-        fn cancelled_token_owners_drop_at_shutdown_without_releasing_a_replacement_clients_pins() {
+        fn cancelled_task_owners_drop_at_shutdown_without_releasing_a_replacement_clients_pins() {
             use std::mem;
 
             use crate::test_fixtures;
@@ -3029,22 +2864,21 @@ pub(crate) mod tests {
                 let capture_owner = Rc::downgrade(&capture);
                 drop(capture);
                 let batch = cmdq_get_command(list, Some(state));
-                let token = core
-                    .command_borrow()
-                    .tree_continuations()
-                    .insert(tree);
-                let callback = QueueItemBatch::continuation(
-                    b"cancelled-tree",
-                    Continuation::TreeRefresh {
-                        token,
-                    },
-                );
                 core.client_borrow()
                     .admission()
                     .append(Some(client), batch);
-                core.client_borrow()
-                    .admission()
-                    .append(Some(client), callback);
+                let command = core.command_borrow();
+                command
+                    .command_state()
+                    .tasks()
+                    .append(command, Some(client), b"cancelled-tree", |cx, _| {
+                        Box::pin(async move {
+                            cx.step(move |command, _| tree.refresh_if_live(command.ui()))
+                                .await;
+
+                            Ok(())
+                        })
+                    });
                 assert_eq!(
                     core.client_borrow()
                         .with_clients(|clients| clients.client_pins(client)),
@@ -3066,7 +2900,7 @@ pub(crate) mod tests {
                     .unwrap();
                 drop(driver);
                 drop(root);
-                assert_eq!(capture_owner.strong_count(), 0, "shutdown drops the token repository wholesale");
+                assert_eq!(capture_owner.strong_count(), 0, "shutdown drops queued task ownership wholesale");
                 assert!(
                     original_root
                         .upgrade()

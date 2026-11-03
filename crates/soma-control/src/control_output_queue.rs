@@ -601,7 +601,7 @@ mod tests {
         let runtime = runtime_startup::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let (stream, _peer) = UnixStream::pair().expect("failed to create control output");
-        // No pump runs, so the queued bytes stay in the table as an unwritten backlog.
+        // No I/O loop runs, so the queued bytes stay in the table as an unwritten backlog.
         let io = Rc::new(Io::default());
         let output = io.open::<Fd>(Box::new(FdStream::new(stream.into()).unwrap()));
         io.port(output.reference())

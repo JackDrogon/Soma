@@ -316,7 +316,7 @@ mod dispatch_witnesses {
             _application: UnixStream,
         }
 
-        /// Reuses the attached target and keeps its stream alive without pumping away pending bytes.
+        /// Reuses the attached target and keeps its stream alive without writing out pending bytes.
         fn with_dispatch(test: impl FnOnce(&mut DispatchFixture)) {
             let runtime = runtime_startup::build_current_thread().unwrap();
             let _entered = runtime.enter();

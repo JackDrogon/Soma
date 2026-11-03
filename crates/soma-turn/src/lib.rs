@@ -21,7 +21,7 @@
 //! let order = Rc::new(RefCell::new(Vec::new()));
 //! for (phase, name) in [(Phase::new(1), "later"), (Phase::new(0), "first")] {
 //!     let task_order = Rc::clone(&order);
-//!     spawner.spawn(&mut scope, name, phase, false, async move {
+//!     spawner.spawn(&mut scope, name, phase, async move {
 //!         task_order
 //!             .borrow_mut()
 //!             .push(name);
@@ -40,10 +40,14 @@ pub mod condition;
 pub mod deferred_frees;
 /// The role's single pending-work fence and waker, shared by every queue that asks for another turn.
 pub mod pending_work;
+/// Weak guard senders hand release facts to the role at a safe turn boundary.
+pub mod release_queue;
 /// Thread-local tasks admitted through a shared spawner and drained in their home phases.
 pub mod scheduler;
 /// Cancellation ownership for groups of scheduled tasks.
 pub mod scope;
+/// Diagnostic counts of task futures that still exist on the current role thread.
+pub mod task_census;
 /// Unix seconds sampled once at the start of a server turn.
 pub mod turn_clock;
 /// A FIFO drained in turn-bounded batches: items pushed during a turn wait for the next one.

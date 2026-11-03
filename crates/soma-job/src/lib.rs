@@ -1,5 +1,7 @@
-//! Background commands: run a shell command, stream its output to an owner with backpressure, and report when it
-//! ends. Starting the child is `soma-child`'s; this crate owns the job table and transports.
+//! Background commands: run a shell command, keep its output for an owner, and report when it ends. Starting the
+//! child is `soma-child`'s; this crate owns the job table, and each job's stream lives in the role's resource table.
+
+#![feature(future_join)]
 
 // The job spawn contracts arm the allocation trap, which needs the fork-aware allocator as this test binary's.
 #[cfg(test)]
@@ -11,16 +13,16 @@ mod test_allocator {
 
 /// Background-job state, policy flags and notification subscriptions.
 pub mod job;
-/// Short-lived joint borrows of runtime facilities and job owners.
-pub mod job_io;
-/// Job admission, child start and supervised transport startup.
+/// Per-job completion futures and their output or cancellation result.
+pub mod job_completion;
+/// Job admission and child start, opening the job's stream.
 pub mod job_launch;
-/// Role-owned job storage, event handling and completion through transport quiescence.
+/// Role-owned job storage, session reports and completion.
 pub mod job_registry;
 /// Requests raised outside job borrows, applied at the role's next turn.
 pub mod job_requests;
-/// Bounded job progress routes and transport control messages.
-pub mod job_transport;
+/// A job stream's reader and writer, and what they report to the role.
+pub mod job_session;
 /// Job I/O fixture backing and a signal-driven job driver for this crate's tests.
 #[cfg(test)]
 mod test_fixtures;

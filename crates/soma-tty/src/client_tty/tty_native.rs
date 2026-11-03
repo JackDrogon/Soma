@@ -1,25 +1,53 @@
-use soma_runtime::io_resources::lifecycle::QuiesceIntent;
+use soma_resource::kind::Fd;
+use soma_resource::port::Port;
 
-/// Terminal transport lifecycle mirrored alongside the role's resource table.
-/// Quiescing waits for active-task retirement, then restoration, before suspend/close can complete.
+use crate::driver::tty_restore::RestorePlan;
+
+/// Why a started terminal stops: tmux's `tty_stop_tty()` alone keeps it for a later start, `tty_close()` ends it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TtyStop {
+    /// Restore the terminal and keep its stream for a later start (detach to the shell, lock, suspend).
+    Suspend,
+    /// Restore the terminal, then close its stream.
+    Close,
+}
+
+/// What starting a requested terminal did this turn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TtyStart {
+    /// No start was requested, or the terminal is not stopped.
+    NotRequested,
+    /// The terminal is nonblocking and Active; its serving tasks start in the role's TTY pass.
+    Started,
+    /// Its descriptor could not be made nonblocking; the terminal is now closing.
+    Failed,
+}
+
+/// Tasks a terminal needs started for its current lifecycle state.
+pub enum TtyTaskRequest {
+    /// A started terminal: its read/write loop, the reader feeding key input and the writer acknowledging redraws.
+    Serve(Port<Fd>),
+    /// A stopping terminal: one task restoring it with the plan captured when it stopped.
+    Restore(Port<Fd>, RestorePlan),
+}
+
+/// Where a client's terminal stream stands between identification and close.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TtyNativeLifecycle {
-    /// No terminal resource has been registered with the role yet.
+    /// No terminal stream has been identified yet.
     #[default]
     Unregistered,
-    /// A registered terminal is waiting for its first transport startup.
+    /// An identified terminal is waiting for its first start.
     Idle,
-    /// The admitted transport task owns the active terminal I/O lease.
+    /// The terminal is started: its read/write loop and sessions serve it.
     Active,
-    /// Transport retirement and restoration must finish before the requested stop completes.
-    Quiescing {
-        /// Whether the pending barrier retains the resource for resume or closes it.
-        intent: QuiesceIntent,
-        /// Whether restoration was admitted or skipped because no active modes needed restoring.
-        restore_started: bool,
+    /// Its serving tasks are gone and the terminal is being restored before the stop completes.
+    Restoring {
+        /// Whether the stream is kept for a later start or closed.
+        intent: TtyStop,
     },
-    /// Terminal restoration completed and the retained resource is available for resume.
+    /// Restored and kept for a later start.
     Suspended,
-    /// The close barrier completed and the terminal resource is retired.
+    /// Restored and closed.
     Closed,
 }

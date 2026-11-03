@@ -14,10 +14,7 @@ use soma_client::client_borrow::ClientBorrow;
 use soma_client::client_state::ClientState;
 use soma_client::file::client_file_owners::ClientFileOwners;
 use soma_command::command_borrow;
-use soma_command::pending::copy_job::CopyJobs;
 use soma_command::pending::file_operation::FileOperations;
-use soma_command::pending::run_shell::RunShellStore;
-use soma_command::pending::source_file::SourceFiles;
 use soma_command::queue::command_state::CommandState;
 use soma_command::queue::executor::Executor;
 use soma_config::config_globals::ConfigGlobals;
@@ -40,7 +37,7 @@ use soma_grid::hyperlinks::HyperlinkStore;
 use soma_handlers::table;
 use soma_id::model_key::ClientFileKey;
 use soma_id::root_id::RootId;
-use soma_job::job_registry::JobRequest;
+use soma_job::job_registry::{JobRegistry, JobRequest};
 use soma_job::job_requests::JobRequests;
 use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_mux::deferred_free::{DeferredFree, DeferredFreeQueue};
@@ -56,6 +53,7 @@ use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
 use soma_resource::io::Io;
 use soma_server::event_dispatch::SinkExecutor;
+use soma_server::server_io::ServerIo;
 use soma_server::server_state::ServerState;
 use soma_server::{event_dispatch, server_borrow};
 use soma_text::width::width_table::WidthTable;
@@ -68,7 +66,6 @@ use soma_turn::pending_work::PendingWork;
 use soma_turn::scheduler::Spawner;
 use soma_turn::turn_clock::TurnClock;
 use soma_ui::client_view_store::ClientViewStore;
-use soma_ui::mode::list::tree_continuations::TreeContinuations;
 use soma_ui::pane_ui_state::PaneUiState;
 use soma_ui::prompt::history::PromptHistory;
 use soma_ui::status::message_log::MessageLog;
@@ -77,6 +74,7 @@ use soma_ui::ui_timer::UiTimerTable;
 use soma_ui::window_ui_state::WindowUiState;
 
 use crate::control_probe::ControlProbes;
+use crate::phases::JOB;
 use crate::role::client::client_role::ClientRole;
 use crate::role_timers;
 use crate::role_timers::{ROLE_TIMER_TABLES, RoleCutoffs, RoleDue, RoleTimerTable};
@@ -87,7 +85,7 @@ use crate::role_timers::{ROLE_TIMER_TABLES, RoleCutoffs, RoleDue, RoleTimerTable
 /// role-global state such as the options and environment in upstream `tmux.c`.
 /// `CoreOwner` shares it through `Arc`, but its cells and `Rc` values keep it on the role thread.
 /// The driver waits outside domain borrows, then dispatches ordinary synchronous calls against
-/// this root. Pane and control streams share its resource table, while other transport roots live in the
+/// this root. All streams share its resource table; jobs live here while peers live in the
 /// driver's I/O state. Registry borrows must end before reentrant
 /// callbacks or owner destruction; queued frees are reclaimed at turn boundaries.
 pub(crate) struct CoreState {
@@ -102,6 +100,9 @@ pub(crate) struct CoreState {
     spawner: OnceCell<Spawner>,
     // Probe requests copied out of control input; they name clients and streams but own neither.
     control_probes: ControlProbes,
+    // Jobs (their stream handles and task scopes) drop first among owners, as when the driver's I/O state held them
+    // ahead of the root.
+    jobs: OnceCell<RefCell<JobRegistry>>,
     // Declared before model stores so residual menu cancellation still sees window/pane owners.
     // Preserve the pre-split observable order: menu cancellation before pane teardown.
     window_ui: WindowUiState,
@@ -112,7 +113,7 @@ pub(crate) struct CoreState {
     // Requests hold only job identities, so their drop position moves no callback destruction.
     job_requests: JobRequests,
     // Preserve the former ModelRegistry field drop order:
-    // mux owners -> pane presentation -> clients -> monitors -> run-shell -> files -> format jobs.
+    // mux owners -> pane presentation -> clients -> monitors -> files -> format jobs.
     mux: MuxState,
     // Screen handles follow model owners; weak parser cleanup cannot upgrade a dying root.
     screens: PaneScreenStore,
@@ -125,8 +126,6 @@ pub(crate) struct CoreState {
     // Presentation follows client terminal/input destruction, including whole-root disposal.
     client_views: ClientViewStore,
     monitors: EventMonitorState,
-    // Delayed requests still drop after monitor owners and before file owners, not with queue state.
-    run_shells: RunShellStore,
     // Captured business owners precede file records, matching terminal callback destruction.
     file_operations: FileOperations,
     files: ClientFileOwners,
@@ -141,6 +140,7 @@ pub(crate) struct CoreState {
     format_start: FormatStartState,
     pending_work: PendingWork,
     next_mode_instance: Cell<u64>,
+    turn_requested: Cell<bool>,
     // Pure timer records without drop effects, beside the mode identities that own most of them.
     ui_timers: UiTimerTable,
     server: ServerState,
@@ -166,13 +166,9 @@ pub(crate) struct CoreState {
     characters: Rc<LoggedCharacterTable>,
     style_hyperlinks: StyleHyperlinkStore,
     hyperlink_store: Rc<RefCell<HyperlinkStore>>,
-    // Preserve queue items -> list groups (inside QueueStore) -> if-shell completions -> continuation owners.
+    // Queue items and list groups drop before the command tasks that own their captured work.
     queue_store: QueueStore,
     command_state: CommandState,
-    // Former queue captures stay after item storage and before history. Shutdown only drops owners.
-    source_files: SourceFiles,
-    copy_jobs: CopyJobs,
-    tree_continuations: TreeContinuations,
     // Owned message bytes only; nothing captures it, so its drop position is free.
     message_log: MessageLog,
     // Keep history last, after all presentation and command owners have released their captures.
@@ -193,12 +189,8 @@ impl CoreState {
         command_borrow::CommandBorrow::new(command_borrow::CommandBorrowInit {
             server: self.server_borrow(),
             executor: self.executor,
-            run_shells: &self.run_shells,
             file_operations: &self.file_operations,
             command_state: &self.command_state,
-            source_files: &self.source_files,
-            copy_jobs: &self.copy_jobs,
-            tree_continuations: &self.tree_continuations,
         })
     }
 
@@ -211,6 +203,22 @@ impl CoreState {
             &self.server,
             self.sinks,
         )
+    }
+
+    /// Lends the role's jobs and turn request without taking a cell borrow or retaining the root.
+    pub(crate) fn server_io(&self) -> ServerIo<'_> {
+        ServerIo::new(
+            self.jobs
+                .get()
+                .expect("role driver has not installed its scheduler"),
+            &self.turn_requested,
+        )
+    }
+
+    /// Consumes the explicit request that lets the driver bypass its next wait.
+    pub(super) fn take_core_turn_request(&self) -> bool {
+        self.turn_requested
+            .replace(false)
     }
 
     /// Lends presentation stores and lower-context packs without borrowing cells or sampling policy.
@@ -277,6 +285,7 @@ impl CoreState {
             hook_monitors: hooks::hook_monitor_registry::HookMonitorRegistry::default(),
             spawner: OnceCell::new(),
             control_probes: ControlProbes::default(),
+            jobs: OnceCell::new(),
             window_ui: WindowUiState::new(),
             process: PaneProcessState::new(),
             streams: PaneStreamState::new(io),
@@ -288,7 +297,6 @@ impl CoreState {
             clients: ClientState::new(),
             client_views: ClientViewStore::new(),
             monitors: EventMonitorState::new(),
-            run_shells: RunShellStore::new(),
             file_operations: FileOperations::default(),
             files: ClientFileOwners::new(),
             format_jobs: FormatJobStore::new(),
@@ -298,6 +306,7 @@ impl CoreState {
             format_start: FormatStartState::new(),
             pending_work: PendingWork::default(),
             next_mode_instance: Cell::new(1),
+            turn_requested: Cell::new(false),
             ui_timers: UiTimerTable::default(),
             server: ServerState::new(),
             turn_clock: TurnClock::default(),
@@ -319,9 +328,6 @@ impl CoreState {
             hyperlink_store,
             queue_store: QueueStore::new(),
             command_state: CommandState::new(),
-            source_files: SourceFiles::default(),
-            copy_jobs: CopyJobs::default(),
-            tree_continuations: TreeContinuations::default(),
             message_log: MessageLog::new(),
             prompt_history: PromptHistory::new(),
         }
@@ -381,13 +387,25 @@ impl CoreState {
         self.handle
     }
 
-    /// Installs the driver's task admission handle before any pane sessions start.
-    pub(super) fn install_spawner(&self, spawner: Spawner) {
+    /// Installs task admission and the role's job registry before any sessions start.
+    pub(super) fn install_scheduler(&self, spawner: Spawner) {
+        // Jobs share the role's stream table so all stream buffers have one owner and census.
+        let io = Rc::clone(
+            self.streams
+                .io(),
+        );
+        let jobs = JobRegistry::new(io, spawner.clone(), JOB);
         assert!(
             self.spawner
                 .set(spawner)
                 .is_ok(),
             "role spawner is already installed"
+        );
+        assert!(
+            self.jobs
+                .set(RefCell::new(jobs))
+                .is_ok(),
+            "role jobs are already installed"
         );
     }
 
@@ -521,6 +539,9 @@ impl CoreState {
 
     /// Every timer table of the role, in [`RoleCutoffs`] order.
     fn timer_tables(&self) -> [&dyn RoleTimerTable; ROLE_TIMER_TABLES] {
+        let command = self
+            .command_borrow()
+            .command_timers();
         [
             self.server
                 .timers()
@@ -539,11 +560,11 @@ impl CoreState {
                 .records(),
             self.ui_timers
                 .records(),
-            self.run_shells
-                .timers()
-                .records(),
             self.tty
                 .timers()
+                .records(),
+            command
+                .table()
                 .records(),
         ]
     }
@@ -699,12 +720,11 @@ mod tests {
     use std::task::{Context, Wake, Waker};
 
     use soma_client::client_timer::ClientTimer;
-    use soma_command::pending::run_shell_timer::RunShellTimer;
     use soma_emulator::emulator_timer::{EmulatorTimer, EmulatorTimerOwner, InputDeadlineOwner, ParserTimer};
     use soma_events::monitor::monitor_timer::MonitorTimer;
     use soma_format::format_tree::{FormatFlags, FormatTree};
     use soma_format::jobs::cache_identity::FormatTag;
-    use soma_id::model_key::{ClientKey, MonitorKey, PaneKey, RunShellKey, SessionKey, WindowKey};
+    use soma_id::model_key::{ClientKey, MonitorKey, PaneKey, SessionKey, WindowKey};
     use soma_mux::mux_timer::{MuxTimer, MuxTimerOwner};
     use soma_pane_io::pane_io::PaneIo;
     use soma_pane_process::pane_process::PaneProcess;
@@ -1553,25 +1573,21 @@ mod tests {
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
 
-        use soma_runtime::io_resources::io_resources::{IoResources, UnregisteredResource};
+        use soma_resource::kind::Fd;
         use soma_runtime::runtime_startup;
+        use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
         use soma_tty::tty_timer::{TtyTimer, TtyTimerOwner};
 
         let runtime = runtime_startup::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let owner = Box::new(CoreState::new());
         let (socket, _peer) = UnixStream::pair().unwrap();
-        let mut resources = IoResources::default();
-        let resource = resources
-            .try_register(UnregisteredResource::fd(socket.into()))
-            .unwrap();
-        let source = resources
-            .source(resource)
-            .unwrap();
-        let terminal = TtyTimerOwner {
-            resource: source.resource(),
-            epoch: source.epoch(),
-        };
+        let stream = owner
+            .mux_borrow()
+            .streams()
+            .io()
+            .open::<Fd>(Box::new(BlockingFdStream::new(socket.into())));
+        let terminal = TtyTimerOwner(stream.reference());
         let server = owner
             .server_borrow()
             .timers();
@@ -1594,16 +1610,14 @@ mod tests {
         let rank_7 = server.new_order();
         let rank_8 = server.new_order();
         let rank_9 = server.new_order();
-        let rank_10 = server.new_order();
+        let command = owner
+            .command_borrow()
+            .command_timers();
+        let _command_wait = command.sleep(command.new_order(), later);
         owner
             .mux_borrow()
             .timers()
             .arm(MuxTimerOwner::AlertQueue, MuxTimer::AlertsDispatch, rank_6, later);
-        let run_shell: RunShellKey = issued_key(1, 1);
-        owner
-            .command_borrow()
-            .run_shell_timers()
-            .arm(run_shell, RunShellTimer::Start, rank_10, later);
         let window: WindowKey = issued_key(1, 1);
         owner
             .ui_borrow()
@@ -1642,8 +1656,8 @@ mod tests {
                 RoleDue::Client(due) => format!("Client{:?}", due.kind),
                 RoleDue::Monitor(due) => format!("Monitor{:?}", due.kind),
                 RoleDue::Ui(due) => format!("Ui{:?}", due.kind),
-                RoleDue::RunShell(due) => format!("RunShell{:?}", due.kind),
                 RoleDue::Tty(due) => format!("Tty{:?}", due.kind),
+                RoleDue::Command(due) => format!("Command{:?}", due.kind),
             });
             if popped.len() == 1 {
                 clients.arm(client(2), ClientTimer::Status, clients.new_order(), now);
@@ -1661,7 +1675,7 @@ mod tests {
                 "AlertsDispatch",
                 "MonitorSubscriptions",
                 "UiWindowOffset",
-                "RunShellStart"
+                "CommandWake"
             ]
         );
 
