@@ -340,6 +340,35 @@ class VerifySnapshotTest(unittest.TestCase):
         self.assertEqual(complete.returncode, 0, diagnostic + complete.stdout)
         self.assertIn("VERIFY PASS", complete.stdout)
 
+    def test_a_run_root_serves_one_invocation_at_a_time(self) -> None:
+        harness_root, project = self.make_project()
+        run_root = project / "_ref/tmp/verify-staged"
+        staged = ("--run-root", str(run_root))
+        diagnostic = f"harness: {harness_root}"
+
+        first, _ = self.run_verify(project, args=("--only", "static,check", *staged))
+        self.assertEqual(first.returncode, 0, diagnostic + first.stdout)
+        self.assertFalse((run_root / "verify.lock").exists())
+
+        # A report started while another invocation's stages are still writing must not judge them.
+        owner = subprocess.Popen(["/bin/sleep", "30"])
+        try:
+            (run_root / "verify.lock").mkdir()
+            (run_root / "verify.lock/pid").write_text(f"{owner.pid}\n")
+            busy, _ = self.run_verify(project, args=("--report", *staged))
+        finally:
+            owner.kill()
+            owner.wait()
+        self.assertEqual(busy.returncode, 2, diagnostic + busy.stdout + busy.stderr)
+        self.assertIn(f"verify {owner.pid} is still using", busy.stderr)
+        self.assertNotIn("VERIFY", busy.stdout)
+
+        # Once the owner is gone its lock is stale: the next invocation takes it over and releases it on exit.
+        stale, _ = self.run_verify(project, args=("--report", *staged))
+        self.assertIn("removing stale lock", stale.stderr)
+        self.assertIn("MISSING", stale.stdout)
+        self.assertFalse((run_root / "verify.lock").exists())
+
     def test_reused_run_root_refuses_a_changed_build(self) -> None:
         harness_root, project = self.make_project()
         run_root = project / "_ref/tmp/verify-staged"

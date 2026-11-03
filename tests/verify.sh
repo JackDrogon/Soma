@@ -205,6 +205,21 @@ else
         "$SCOPE" "$JOBS" "$SOURCE" "$BASELINE" "$BUILD_BINARY" "$BINARY" \
         >"$RUN_ROOT/config.txt"
 fi
+# One invocation per run root at a time: a second one would rebuild the snapshot while the first reads it, or report
+# stages whose results are still being written. The lock is a directory owned by this shell's PID (not an flock,
+# which every stage child would inherit and a lingering child would keep); a lock whose owner is gone is stale.
+LOCK_DIR="$RUN_ROOT/verify.lock"
+if ! mkdir -- "$LOCK_DIR" 2>/dev/null; then
+    lock_owner=$(cat -- "$LOCK_DIR/pid" 2>/dev/null) || lock_owner=
+    if [[ -n $lock_owner ]] && kill -0 "$lock_owner" 2>/dev/null; then
+        die "verify $lock_owner is still using $RUN_ROOT; run the stages of one run root one after another"
+    fi
+    printf 'TRACE stage=lock removing stale lock owner=%s\n' "${lock_owner:-unknown}" >&2
+    rm -rf -- "$LOCK_DIR"
+    mkdir -- "$LOCK_DIR" || die "cannot take the run root lock: $LOCK_DIR"
+fi
+printf '%s\n' "$$" >"$LOCK_DIR/pid" || die "cannot record the run root lock owner: $LOCK_DIR"
+trap 'rm -rf -- "$LOCK_DIR"' EXIT
 # A descriptor on each filesystem this invocation writes to, opened before the first stage: syncfs on
 # it reports any writeback error since (tests/lib/check-writeback.py), which a successful write() never
 # does. target/ may be a symlink into a separate build filesystem; the descriptor follows it.
