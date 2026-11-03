@@ -12,7 +12,7 @@ source "$ROOT/tests/lib/sandbox.sh"
 # The pane emitter the --load scenes share with workload.py.
 emitter="$SCRIPT_DIR/pane_workload.py"
 
-usage='usage: profile-cli-roundtrip.sh --binary PATH --mode stat|sys|record|faults|wake|bt --count N --output NEW_DIR
+usage='usage: profile-cli-roundtrip.sh --binary PATH --mode stat|split|sys|record|insn|faults|wake|bt --count N --output NEW_DIR
        [--command display|show] [--load none|control|throughput] [--delay SECONDS]
        [--ld-library-path PATHS]   (for the fixed C tmux, which links ncurses/libevent)
 --load control reproduces the slow-control scene: the pane emits 8 MiB in 64 KiB
@@ -31,7 +31,7 @@ while (( $# )); do
     esac
     shift 2
 done
-[[ -n $binary && $mode =~ ^(stat|sys|record|faults|wake|bt)$ && $count =~ ^[1-9][0-9]*$ && $output == /* ]] \
+[[ -n $binary && $mode =~ ^(stat|split|sys|record|insn|faults|wake|bt)$ && $count =~ ^[1-9][0-9]*$ && $output == /* ]] \
     || { printf '%s\n' "$usage" >&2; exit 2; }
 [[ $command =~ ^(display|show)$ && $load =~ ^(none|control|throughput)$ && $delay =~ ^[0-9]+(\.[0-9]+)?$ ]] \
     || { printf '%s\n' "$usage" >&2; exit 2; }
@@ -184,6 +184,12 @@ start_perf() {  # role pid
         sudo -n "$PERF" stat -D -1 --control "fifo:$ctl,$ack" \
             -e task-clock,cycles,instructions,context-switches,cpu-migrations,page-faults \
             -p "$pid" -o "$output/$role.stat" &
+    elif [[ $mode == split ]]; then
+        # Instructions and cycles split by privilege level, four counters so nothing multiplexes: tells whether a
+        # difference in `stat` is the role's own code or the kernel work it asks for.
+        sudo -n "$PERF" stat -D -1 --control "fifo:$ctl,$ack" \
+            -e instructions:u,instructions:k,cycles:u,cycles:k \
+            -p "$pid" -o "$output/$role.stat" &
     elif [[ $mode == sys ]]; then
         sudo -n "$PERF" stat -D -1 --control "fifo:$ctl,$ack" -e 'raw_syscalls:sys_enter' \
             -e 'syscalls:sys_enter_recvmsg,syscalls:sys_enter_sendmsg,syscalls:sys_enter_epoll_wait' \
@@ -197,6 +203,13 @@ start_perf() {  # role pid
         # Every 8-byte write (eventfd wakeups) with a DWARF call graph.
         sudo -n "$PERF" record -D -1 --control "fifo:$ctl,$ack" -e syscalls:sys_enter_write \
             --filter 'count == 8' -c 1 -g --call-graph dwarf,16384 \
+            -p "$pid" -o "$output/$role.perf.data" 2>"$output/$role.record.stderr" &
+    elif [[ $mode == insn ]]; then
+        # Every 400009th user instruction with a frame-pointer call graph (profiling builds keep frame pointers):
+        # attributes work rather than time, so two builds' instruction counts compare function by function. The
+        # period keeps a ~8 G instructions/s server under a 31000/s kernel.perf_event_max_sample_rate; a shorter one
+        # is throttled and silently loses samples (`perf report --stats` shows THROTTLE events).
+        sudo -n "$PERF" record -D -1 --control "fifo:$ctl,$ack" -e instructions:u -c 400009 -g --call-graph fp \
             -p "$pid" -o "$output/$role.perf.data" 2>"$output/$role.record.stderr" &
     elif [[ $mode == faults ]]; then
         # Every user page fault with its data address, to attribute faults to mappings.

@@ -22,7 +22,7 @@
 
 - Linux x86_64；`/usr/bin/bwrap`、`/usr/bin/prlimit`、`/usr/bin/timeout`、`/usr/bin/python3`，
   locale `C.UTF-8` 可用。
-- `profile-cli-roundtrip.sh` 另需 `perf`（`stat|sys|record|faults|wake` 模式）或 `bpftrace`
+- `profile-cli-roundtrip.sh` 另需 `perf`（`stat|split|sys|record|insn|faults|wake` 模式）或 `bpftrace`
   （`bt` 模式），并能 `sudo -n` 无交互执行它们。
 - 固定 C tmux 参照链接 ncurses/libevent，必须显式传库路径（见下文），runner 不会从宿主隐式继承 `LD_LIBRARY_PATH`。
 
@@ -107,6 +107,14 @@ tests/perf/summarize-stat.py old=_ref/tmp/cli-stat-{1,2,3,4}-old new=_ref/tmp/cl
 # 16 MiB 吞吐负载下的 server 计数。
 timeout 200 bash tests/perf/profile-cli-roundtrip.sh --binary "$BIN" --mode stat --count 1 \
   --load throughput --output "$PWD/_ref/tmp/tput-stat-1"
+# 同一负载，指令与周期按用户态 / 内核态分开计数：先判断差异是角色自己的代码还是它请求的内核工作。
+timeout 200 bash tests/perf/profile-cli-roundtrip.sh --binary "$BIN" --mode split --count 1 \
+  --load throughput --output "$PWD/_ref/tmp/tput-split-1"
+# 按工作量（用户态指令，周期 400009，帧指针调用图）采样，用 profiling 构建；两个构建可以逐函数比较样本数。
+# 周期更短会被 kernel.perf_event_max_sample_rate 限速而静默丢样（`perf report --stats` 里有 THROTTLE）。
+# binary 在 sandbox 里映射为 /tmp/work/bin/tmux，report 时用 --symfs 指向一个放了同一 binary 的目录。
+timeout 200 bash tests/perf/profile-cli-roundtrip.sh --binary "$PROFILING_BIN" --mode insn --count 1 \
+  --load throughput --output "$PWD/_ref/tmp/tput-insn-1"
 # 固定 C tmux 追加 --ld-library-path（值同上）；bpftrace 程序经 BT_PROG 传入。
 BT_PROG="$(cat tests/perf/bpf/cli-segments.bt)" timeout 200 bash tests/perf/profile-cli-roundtrip.sh \
   --binary "$BIN" --mode bt --count 50 --output "$PWD/_ref/tmp/cli-bt-1"
