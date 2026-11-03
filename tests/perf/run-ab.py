@@ -5,9 +5,9 @@ Both binaries are frozen as read-only snapshots in the output directory and run
 through workload.py, one bwrap-isolated invocation per record. Every
 configuration gets one warmup pair plus --records measured pairs, and pairs
 alternate which side runs first (A,B then B,A) across the whole schedule. Each
-pair starts only after a quiet window without Cargo/rustc/full-regress or
-another measurement. run.json ends as `captured` or `failed`; every run that is
-not captured exits nonzero.
+pair starts only after a preflight finds no Cargo/rustc/full-regress or another
+measurement, and each record is checked again when it ends. run.json ends as
+`captured` or `failed`; every run that is not captured exits nonzero.
 """
 
 import argparse
@@ -40,7 +40,6 @@ TOOL_PATHS = (
 )
 PYTHON = Path("/usr/bin/python3")
 RECORD_TIMEOUT_SECONDS = 175.0
-QUIET_SECONDS = 5.0
 RESOURCE_LIMIT_ARGV = (
     "/usr/bin/prlimit",
     "--core=0",
@@ -134,29 +133,24 @@ def conflicting_processes(records):
     ]
 
 
-def quiet_preflight(output, seconds):
-    """Require no conflicting process at both ends of a `seconds` observation window."""
-    before = process_snapshot()
-    loadavg_before = list(os.getloadavg())
-    write_json(output / "processes-before.json", before)
-    started = utc_now()
-    time.sleep(seconds)
-    after = process_snapshot()
-    write_json(output / "processes-after.json", after)
+def preflight(output):
+    """Refuse to start a pair while a conflicting process runs.
+
+    One snapshot is enough, without waiting: each record is checked again when it ends, and a record returns only
+    after its sandbox and every process in it have exited, so nothing from the previous pair is left to settle.
+    """
+    processes = process_snapshot()
+    write_json(output / "processes-before.json", processes)
     result = {
-        "seconds": seconds,
-        "started_utc": started,
-        "finished_utc": utc_now(),
-        "loadavg_before": loadavg_before,
-        "loadavg_after": list(os.getloadavg()),
-        "conflicts_before": conflicting_processes(before),
-        "conflicts_after": conflicting_processes(after),
+        "checked_utc": utc_now(),
+        "loadavg": list(os.getloadavg()),
+        "conflicts": conflicting_processes(processes),
     }
-    result["passed"] = not result["conflicts_before"] and not result["conflicts_after"]
-    write_json(output / "quiet-window.json", result)
+    result["passed"] = not result["conflicts"]
+    write_json(output / "preflight.json", result)
     if not result["passed"]:
         # 75 (EX_TEMPFAIL): the host was busy, retry later into a new output.
-        raise RunFailure("quiet-window preflight found Cargo/full-regress activity", 75)
+        raise RunFailure("preflight found Cargo/full-regress activity", 75)
 
 
 def terminate_process_group(process):
@@ -472,13 +466,13 @@ def prepare_output(path):
 
 
 def capture_pair(children, output, builds, tools, pair):
-    """Quiet gate, then both records of `pair` in its order; each record is validated at once."""
+    """Preflight gate, then both records of `pair` in its order; each record is validated at once."""
     validate_identities(builds, tools)
     pair_dir = output / "pairs" / f"pair-{pair['pair_index']:03d}"
     pair_dir.mkdir(parents=True)
-    quiet_preflight(pair_dir, QUIET_SECONDS)
+    preflight(pair_dir)
     gate_ns = time.monotonic_ns()
-    write_json(pair_dir / "gate-receipt.json", {"id": pair_dir.name, "finished_monotonic_ns": gate_ns, "seconds": QUIET_SECONDS})
+    write_json(pair_dir / "gate-receipt.json", {"id": pair_dir.name, "finished_monotonic_ns": gate_ns})
     for position, side in enumerate(pair["order"], 1):
         dispatch = {
             **pair,
@@ -528,7 +522,6 @@ def run(args):
             "configurations": [list(item) for item in CONFIGURATION_SETS[args.configuration_set]],
             "warmup_records_per_configuration": 1,
             "measured_records_per_configuration": args.records,
-            "quiet_seconds_per_pair": QUIET_SECONDS,
             "record_timeout_seconds": RECORD_TIMEOUT_SECONDS,
             "schedule": plan,
             "expected_pairs": len(plan),

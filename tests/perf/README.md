@@ -53,7 +53,8 @@ tests/perf/summarize-throughput.py "$OUTPUT"
 在同一台空闲主机上比较两个相同 profile 的冻结 binary；不要与构建或其他测量并行运行。
 完整检查依次采集 `ab-throughput`、`ab-latency`、`aa-throughput`、`aa-latency`，默认每配置 5 条 measured 记录，
 另有 warmup。A/A 的两侧使用同一个 A binary 和同一个 library path，label 为 `a`、`a-again`。
-一次完整检查需要数分钟；输出根目录的父目录必须存在，根目录本身可以已存在。
+一次完整检查约 5 分钟（throughput 两段各约 50 秒，latency 两段各约 95 秒），每段都能放进单条 240 秒以内的命令；
+输出根目录的父目录必须存在，根目录本身可以已存在。
 
 ```bash
 # 一个命令采集并报告；退出 1 表示至少一项回退。

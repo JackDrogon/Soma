@@ -105,8 +105,8 @@ class FakeCapture:
         }
 
 
-def quiet_pass(output, seconds):
-    RUNNER.write_json(output / "quiet-window.json", {"seconds": seconds, "passed": True})
+def preflight_pass(output):
+    RUNNER.write_json(output / "preflight.json", {"conflicts": [], "passed": True})
 
 
 class RunAbTests(unittest.TestCase):
@@ -133,12 +133,12 @@ class RunAbTests(unittest.TestCase):
             *extra,
         ]  # fmt: skip
 
-    def run_main(self, capture, argv, quiet=quiet_pass, snapshot=(), conflicts=()):
+    def run_main(self, capture, argv, gate=preflight_pass, snapshot=(), conflicts=()):
         sandbox = mock.patch.object(RUNNER, "build_sandbox_argv", return_value=[])
         with (
             mock.patch.object(RUNNER, "ChildController", return_value=capture),
             sandbox as sandbox_mock,
-            mock.patch.object(RUNNER, "quiet_preflight", side_effect=quiet),
+            mock.patch.object(RUNNER, "preflight", side_effect=gate),
             mock.patch.object(RUNNER, "process_snapshot", return_value=list(snapshot)),
             mock.patch.object(RUNNER, "conflicting_processes", return_value=list(conflicts)),
             contextlib.redirect_stderr(io.StringIO()) as stderr,
@@ -255,23 +255,25 @@ class RunAbTests(unittest.TestCase):
 
     # Failure propagation.
 
-    def test_quiet_gate_failure_exits_nonzero_and_marks_the_run_failed(self):
+    def test_preflight_failure_exits_nonzero_and_marks_the_run_failed(self):
         cargo = {"pid": 7, "comm": "cargo", "cmdline": "cargo build --release"}
         capture = FakeCapture()
-        with mock.patch.object(RUNNER.time, "sleep"):
+        with mock.patch.object(RUNNER.time, "sleep") as sleep:
             status = self.run_main(
                 capture,
                 self.argv("busy", "slow-control"),
-                quiet=RUNNER.quiet_preflight,
+                gate=RUNNER.preflight,
                 snapshot=[cargo],
                 conflicts=[cargo],
             )
         self.assertEqual(status, 75)
-        self.assertIn("quiet-window preflight", self.stderr)
+        self.assertIn("preflight found Cargo/full-regress activity", self.stderr)
         self.assertEqual(len(capture.calls), 2)
         self.assertEqual(self.run_json("busy")["status"], "failed")
-        gate = json.loads((self.fixture / "busy/pairs/pair-001/quiet-window.json").read_text(encoding="utf-8"))
+        gate = json.loads((self.fixture / "busy/pairs/pair-001/preflight.json").read_text(encoding="utf-8"))
         self.assertFalse(gate["passed"])
+        self.assertEqual(gate["conflicts"], [cargo])
+        sleep.assert_not_called()
         self.assertTrue((self.fixture / "busy/failure.json").is_file())
 
     def test_conflict_patterns_catch_builds_and_other_measurements(self):

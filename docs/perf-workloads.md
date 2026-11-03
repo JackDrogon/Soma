@@ -13,9 +13,11 @@
 - 每个配置 1 条 warmup + 5 条 measured 记录（`--records` 可减少 measured 数，只用于 QA）；
   warmup 不进入 summary。
 - `prlimit --core=0 --as=8589934592 --nofile=4096`，单条记录 175 秒上限，超时即整轮失败。
-- 每个 pair 前有 5 秒 quiet window：窗口两端都不得出现 `cargo`、`rustc`、`tests/verify.sh`、
+- 每个 pair 开始前做一次预检：进程快照里不得出现 `cargo`、`rustc`、`tests/verify.sh`、
   `upstream/run-regress.sh`、`just verify` 或其他测量 driver；每条记录结束后再检查一次，
-  发现冲突则该记录作废、整轮失败。
+  发现冲突则该记录作废、整轮失败。预检不等待：记录要等它的 sandbox 及其中所有进程退出后才返回，
+  上一 pair 没有残留进程。2026-11-03 之前每个 pair 前先等 5 秒再拍第二次快照，占一次回归检查一半以上的时间，
+  而历次运行的快照里从未出现上一 pair 的残留进程，于是去掉。
 - P95 是 nearest-rank（`workload.percentile`），在一侧全部 measured 操作合并后计算。
 - 证据写盘在计时窗口之外：命令完成/回收或观察到 PTY marker/尺寸先于延后的 evidence 落盘
   （`timing_boundary_revision = explicit-workload-ready-before-latency-v2`）。
@@ -38,7 +40,7 @@
 
 `idle` 与 `lifecycle` 保留在 driver 中，但目前没有配置集调度它们。
 
-三个配置集（每集约 3 分钟，5 条 measured 记录时）：
+三个配置集（5 条 measured 记录时，throughput 约 50 秒、latency 约 95 秒）：
 
 | `--set` | 配置 | 用途 |
 | --- | --- | --- |
@@ -62,7 +64,7 @@ metadata 采集（`-V`、环境），再按配置逐 pair 运行。pair 的先�
 OUTPUT/run.json                 schema soma-perf-ab-v1；status collecting|captured|failed
 OUTPUT/failure.json             仅失败时：异常类型、消息与 traceback
 OUTPUT/bin/{A,B}/tmux           只读快照
-OUTPUT/pairs/pair-NNN/          quiet window 进程快照、gate receipt、pair-complete
+OUTPUT/pairs/pair-NNN/          预检进程快照与 preflight.json、gate receipt、pair-complete
 OUTPUT/{A,B}/invocations/       每次调用的 argv、stdout/stderr、receipt、事后进程快照
 OUTPUT/{A,B}/evidence/          driver 写的 environment.json、measurement-policy.json、
                                 <scene>/<configuration>-{warmup,record-NN}/sample.json 等
@@ -73,7 +75,7 @@ OUTPUT/{A,B}/evidence/          driver 写的 environment.json、measurement-pol
 以及工具文件身份。`sample.json` 的字段名与历史记录一致，旧证据仍可对照；其中
 `dispatch.variant` 沿用 driver 词汇：A 为 `baseline`，B 为 `candidate`。
 
-退出码：`0` 仅当 `run.json` 为 `captured`；`75` 为 quiet window 或记录后发现冲突进程
+退出码：`0` 仅当 `run.json` 为 `captured`；`75` 为预检或记录后发现冲突进程
 （主机忙，稍后换新目录重跑）；`1` 为记录失败或校验不通过；`2` 为参数、输出目录、
 binary 或身份问题；`130`/`128+信号` 为中断。任何未 `captured` 的运行都返回非零。
 在 shell 中包装时，必须在命令结束后**立即**保存 `$?`：写成
@@ -145,6 +147,6 @@ profiling 构建的数字不能冒充普通 release 的对比结果。
 
 ## 确定性测试
 
-`test_run_ab.py` 与 `test_summarize.py` 用假 driver 与合成目录覆盖参数校验、交替顺序、quiet window 失败时的非零退出与
+`test_run_ab.py` 与 `test_summarize.py` 用假 driver 与合成目录覆盖参数校验、交替顺序、预检失败时的非零退出与
 `run.json` 失败标记、记录后冲突作废、子进程失败不重试、快照身份变化、prlimit/sandbox argv、
 超时与中断的子进程回收，以及三个 summarizer 的计算与拒绝条件；不启动 tmux server，也不需要 bwrap。
