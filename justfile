@@ -91,6 +91,12 @@ bench-parser *args:
 check-parser-bench *args:
     cargo check --locked --bench parser {{ args }}
 
+# A full check takes several minutes; split regress-check.py run with --part ab-throughput etc., then report.
+[group('perf')]
+perf-regress a b out:
+    python3 -B tests/perf/regress-check.py run --a "{{a}}" --b "{{b}}" --output "{{out}}"
+    python3 -B tests/perf/regress-check.py report "{{out}}"
+
 # ═════════════════════════════════════════════════════════════════════
 #  Quality
 # ═════════════════════════════════════════════════════════════════════

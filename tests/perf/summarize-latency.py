@@ -10,17 +10,15 @@ Usage: summarize-latency.py RUN_ROOT
 """
 
 import sys
-from statistics import fmean as mean
 
-from ab_run import has_configuration, header, load_run, paired_metrics
-from workload import percentile
-
-ENDPOINTS = (
-    ("latency", "output-resize-input-timer", "input_latency_ms"),
-    ("latency", "output-resize-input-timer", "resize_latency_ms"),
-    ("latency", "output-resize-input-timer", "timer_latency_ms"),
-    ("slow-consumers", "pipe", "other_client_latency_ms"),
-    ("slow-consumers", "control", "other_client_latency_ms"),
+from ab_run import (
+    LATENCY_ENDPOINTS,
+    has_configuration,
+    header,
+    latency_statistics,
+    load_run,
+    paired_metrics,
+    paired_wins,
 )
 
 
@@ -31,17 +29,23 @@ def main(argv=None):
     run_root = argv[0]
     run = load_run(run_root)
     # Every configuration set has at least one of these endpoints.
-    endpoints = [endpoint for endpoint in ENDPOINTS if has_configuration(run, *endpoint[:2])]
+    endpoints = [
+        endpoint
+        for endpoint in LATENCY_ENDPOINTS
+        if has_configuration(run, *endpoint[:2])
+    ]
 
     print(header(run))
-    print(f"{'endpoint':44s} {'A avg':>8s} {'B avg':>8s} {'Δavg%':>7s} {'A p95':>8s} {'B p95':>8s} {'Δp95%':>7s}  A faster")
+    print(
+        f"{'endpoint':44s} {'A avg':>8s} {'B avg':>8s} {'Δavg%':>7s} {'A p95':>8s} {'B p95':>8s} {'Δp95%':>7s}  A faster"
+    )
     for scene, configuration, metric in endpoints:
         a_records, b_records = paired_metrics(run_root, scene, configuration)
-        a_all = [value for record in a_records for value in record[metric]]
-        b_all = [value for record in b_records for value in record[metric]]
-        a_avg, b_avg = mean(a_all), mean(b_all)
-        a_p95, b_p95 = percentile(a_all, 95), percentile(b_all, 95)
-        a_wins = sum(mean(a[metric]) < mean(b[metric]) for a, b in zip(a_records, b_records))
+        a_stats = latency_statistics(a_records, metric)
+        b_stats = latency_statistics(b_records, metric)
+        a_avg, b_avg = a_stats["avg"], b_stats["avg"]
+        a_p95, b_p95 = a_stats["p95"], b_stats["p95"]
+        a_wins, _ = paired_wins(a_records, b_records, metric, statistic="avg")
         print(
             f"{configuration + '/' + metric:44s} {a_avg:8.3f} {b_avg:8.3f} {100 * (b_avg / a_avg - 1):+7.2f}"
             f" {a_p95:8.3f} {b_p95:8.3f} {100 * (b_p95 / a_p95 - 1):+7.2f}  {a_wins}/{len(a_records)}"

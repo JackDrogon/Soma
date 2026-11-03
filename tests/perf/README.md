@@ -9,13 +9,14 @@
 | `run-ab.py` | 交替 A/B runner：冻结两个 binary 的只读快照，按配置集逐 pair 调度 `workload.py`，写 `run.json`。 |
 | `workload.py` | 单条记录的测量 driver（在 bwrap 内运行）：全部场景、参数与计时边界。 |
 | `pane_workload.py` | pane 内的确定性负载：`emit`（定量输出）、`interactive`（持续输出并回显输入）、`consume`（慢速 pipe 消费者）。 |
-| `ab_run.py` | 两个 A/B summarizer 共用的 `run.json` 完整性检查与记录读取。 |
+| `ab_run.py` | A/B summarizer 与回归检查共用的完整性检查、记录读取和指标计算。 |
 | `summarize-latency.py` | 延迟端点的 A/B 对比。 |
 | `summarize-throughput.py` | 吞吐、server CPU、峰值 RSS 与 slow pipe 延迟的 A/B 对比。 |
+| `regress-check.py` | 四部分 A/B、A/A 采集与带 noise 判定的回归报告。 |
 | `profile-cli-roundtrip.sh` | 在一个私有 server 上跑 N 次短命 CLI 往返（可叠加负载），用 perf 或 bpftrace 只观测测量窗口。 |
 | `summarize-stat.py` | 把 `profile-cli-roundtrip.sh --mode stat` 的输出换算成每次 CLI 的 server/client 计数。 |
 | `bpf/*.bt` | `profile-cli-roundtrip.sh --mode bt` 使用的 bpftrace 程序。 |
-| `test_run_ab.py`、`test_summarize.py` | 确定性单元测试；不启动 server、不需要 bwrap。 |
+| `test_run_ab.py`、`test_summarize.py`、`test_regress_check.py` | 确定性单元测试；不启动 server、不需要 bwrap。 |
 
 ## 前提
 
@@ -47,6 +48,50 @@ tests/perf/summarize-latency.py "$OUTPUT"
 tests/perf/summarize-throughput.py "$OUTPUT"
 ```
 
+## 回归检查
+
+在同一台空闲主机上比较两个相同 profile 的冻结 binary；不要与构建或其他测量并行运行。
+完整检查依次采集 `ab-throughput`、`ab-latency`、`aa-throughput`、`aa-latency`，默认每配置 5 条 measured 记录，
+另有 warmup。A/A 的两侧使用同一个 A binary 和同一个 library path，label 为 `a`、`a-again`。
+一次完整检查需要数分钟；输出根目录的父目录必须存在，根目录本身可以已存在。
+
+```bash
+# 一个命令采集并报告；退出 1 表示至少一项回退。
+just perf-regress "$OLD_BINARY" "$NEW_BINARY" "$PWD/_ref/tmp/perf-regress-1"
+
+# 也可分段采集到同一个根目录；--part 可一次指定多个，也可重复使用。
+R="$PWD/_ref/tmp/perf-regress-split-1"
+python3 -B tests/perf/regress-check.py run --a "$OLD_BINARY" --b "$NEW_BINARY" --output "$R" \
+  --part ab-throughput
+python3 -B tests/perf/regress-check.py run --a "$OLD_BINARY" --b "$NEW_BINARY" --output "$R" \
+  --part ab-latency
+python3 -B tests/perf/regress-check.py run --a "$OLD_BINARY" --b "$NEW_BINARY" --output "$R" \
+  --part aa-throughput aa-latency
+python3 -B tests/perf/regress-check.py report "$R"
+```
+
+需要动态库时，给 `run` 显式传 `--a-ld-library-path "$A_LIBS"` 和 `--b-ld-library-path "$B_LIBS"`；
+`--records N`（1..5）传递给每个部分，只用于 QA 的少量记录。分段时保持 binary、library path、records、主机和 governor 一致。
+已 `captured` 的部分会跳过，不会改写；存在但未完成、失败或缺少 `run.json` 的部分会报错，需换新输出根目录，
+不能覆盖失败证据。`report` 拒绝缺少部分或记录不完整的输入。
+
+报告首先打印四部分的 binary label/hash、records 与 governor，再按 endpoint/statistic 输出一张表：
+
+- throughput 的 `single-pane`、`four-panes`：聚合 MB/s（总 bytes / 总 duration）与每条记录平均 server CPU seconds。
+- throughput 的 slow pipe，以及 latency 集的全部端点：合并全部 measured 操作后的 avg、nearest-rank p95，单位 ms；
+  slow pipe 在两个配置集里分别列出，不混合两次采集。
+- `A`、`B` 是该统计量的值；`Δ% = (B/A - 1) × 100`，MB/s 取相反数，因此 **正数始终表示 B 更差**。
+  例如 100 MB/s → 90 MB/s 是 `+10%`，10 ms → 9 ms 是 `-10%`。A 为零、B 非零时变化显示为 `inf`。
+- `A-better k/n` 是严格优于 B 的 paired record 数；CPU 比秒数、吞吐比速率，延迟按本行的 avg 或 p95 比较。
+  相等不算任一侧获胜。
+- `noise%` 是 A/A 中同一 endpoint、同一 statistic 的 `Δ%` 绝对值。
+- `Δ% > noise%` 且 A 至少赢 `n-1` 对时为「回退」；`-Δ% > noise%` 且 B 至少赢 `n-1` 对时为「改进」；
+  其他情况（包括恰好等于 noise）均为「噪声内」。任一行回退时退出 1，否则退出 0；采集错误直接返回非零。
+
+**限制**：一次 A/A 只是一份 noise sample，不是稳定的噪声分布或显著性检验；少量 records 无法证明微小变化。
+「噪声内」不等于性能完全相同；不同主机、governor 或构建条件下的记录不能作此对比。
+RSS 不在本报告的判定指标内，仍可用 `summarize-throughput.py` 单独查看。
+
 ## CLI 往返剖析
 
 ```bash
@@ -72,6 +117,7 @@ BT_PROG="$(cat tests/perf/bpf/cli-segments.bt)" timeout 200 bash tests/perf/prof
 ```bash
 python3 tests/perf/test_run_ab.py
 python3 tests/perf/test_summarize.py
+python3 tests/perf/test_regress_check.py
 ```
 
 ## 延伸阅读

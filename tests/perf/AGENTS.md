@@ -7,11 +7,12 @@
 
 | 位置 | 内容 |
 | ---- | ---- |
-| `run-ab.py`、`ab_run.py` | A/B 调度与 `run.json`；`run.json` 的完整性检查与记录读取 |
+| `run-ab.py`、`ab_run.py` | A/B 调度与 `run.json`；完整性检查、记录读取与共享指标计算 |
 | `workload.py`、`pane_workload.py` | 场景、参数与计时边界；pane 内的确定性负载 |
 | `summarize-latency.py`、`summarize-throughput.py` | A/B 对比输出 |
+| `regress-check.py` | 四部分 A/B、A/A 采集与带 noise 判定的回归报告 |
 | `profile-cli-roundtrip.sh`、`summarize-stat.py`、`bpf/` | CLI 往返剖析、计数换算与 bpftrace 程序 |
-| `test_run_ab.py`、`test_summarize.py` | 确定性单测，不做实际测量 |
+| `test_run_ab.py`、`test_summarize.py`、`test_regress_check.py` | 确定性单测，不做实际测量 |
 
 ## 约束
 
