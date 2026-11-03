@@ -12,7 +12,7 @@
 | `client_terminal.rs` | 每个 client 的终端状态：identify 报告的身份、feature 与拥有的 `Tty` |
 | `term.rs`、`features.rs`、`acs.rs` | capability 发现与覆盖、终端特性、ACS 表 |
 | `keys/`、`terminal_key_input.rs` | 终端输入解码：key trie、静态 key 表、解析结果；拥有型输入 |
-| `driver/` | 终端恢复（`TtyRestore`：经 `Port::with_fd` 按序写出恢复字节并还原 termios）、termios 与尺寸 |
+| `driver/` | 终端恢复（`TtyRestore`：只经 `Port<Tty>` 读取尺寸、还原属性、按序直写恢复字节并恢复阻塞模式） |
 | `tty_state.rs`、`term_id.rs` | 角色本地 tty 状态：终端身份列表、调试日志、共享 tparm 变量 |
 | `tty_timer.rs` | client 终端的定时器（按键、启动、剪贴板与阻塞），在 tty 自己的表里 |
 
@@ -25,5 +25,5 @@
 - 输入解码显式借宽度表与字符表，绘制快照只持字符表，与源 grid 共享字符身份。
 - `soma-terminfo` 是 client 侧的数据查找，不是 ncurses 依赖，也不在 server 侧查库。
 - 终端流在角色资源表里；`Tty` 只持流的句柄与生命周期状态，读写循环与读写会话由 app 的 `TtySession` 在 `TTY` 阶段运行，
-  启动与停止由 server 的 `TtyLifecycle` 每回合推进。tty 不 spawn 任务，也不碰 fd，除了恢复步骤里经 `Port::with_fd` 的系统调用。
+  启动与停止由 server 的 `TtyLifecycle` 每回合推进。tty 不 spawn 任务，也不碰资源 fd；所有流控制经 `Port<Tty>`。
 - 交互兼容性要用真实 PTY 验证，单元测试不够。

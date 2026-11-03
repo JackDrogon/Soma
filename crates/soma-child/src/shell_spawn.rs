@@ -23,9 +23,9 @@ use soma_log::log_bytes::LogBytes;
 use soma_platform::close_from;
 use soma_platform::pty::open_pty;
 use soma_platform::shell::shell_argv0;
-#[cfg(feature = "usdt-probes")]
-use soma_runtime::trace;
 use soma_text::c_string::c_string_bytes;
+#[cfg(feature = "usdt-probes")]
+use soma_usdt::trace;
 
 use crate::exec::_exit;
 use crate::exec_signal_state::ExecSignalState;

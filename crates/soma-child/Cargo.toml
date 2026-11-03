@@ -11,7 +11,7 @@ path = "src/lib.rs"
 bench = false
 
 [features]
-usdt-probes = ["dep:soma-runtime", "soma-runtime/usdt-probes"]
+usdt-probes = ["soma-usdt/usdt-probes"]
 
 [dependencies]
 soma-environ.workspace = true
@@ -19,15 +19,14 @@ soma-error.workspace = true
 soma-log.workspace = true
 soma-platform.workspace = true
 
-soma-runtime = { workspace = true, optional = true }
+soma-runtime.workspace = true
 soma-text.workspace = true
+soma-usdt = { workspace = true, optional = true }
 
 rustix.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
-soma-runtime.workspace = true
-
 soma-test-harness.workspace = true
 
 [lints]

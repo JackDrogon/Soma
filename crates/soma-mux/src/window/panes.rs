@@ -1304,7 +1304,7 @@ mod tests {
     }
 
     mod lifecycle {
-        use soma_platform::osdep_linux::has_pending_data as pane_descriptor_has_data;
+        use soma_runtime::terminal::has_pending_data as pane_descriptor_has_data;
 
         use super::*;
         use crate::model_registry::ModelRegistry;

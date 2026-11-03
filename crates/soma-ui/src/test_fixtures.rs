@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::num::NonZeroU64;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::pin::pin;
 use std::rc::{Rc, Weak};
@@ -90,8 +91,10 @@ use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
 use soma_queue::prepared_command::PreparedCommand;
 use soma_queue::queue_store::QueueStore;
+use soma_resource::handle::Ref as ResourceRef;
 use soma_resource::io::Io;
-use soma_resource::kind::Fd;
+use soma_resource::kind::Tty;
+use soma_runtime::fd::ReactorOpener;
 use soma_runtime::runtime_startup;
 use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
 use soma_slots::slot_map::SlotMap;
@@ -154,6 +157,7 @@ pub(crate) struct UiFixture {
     message_log: MessageLog,
     next_mode_instance: Cell<u64>,
     timers: UiTimerTable,
+    terminal_transcripts: RefCell<Vec<(ResourceRef<Tty>, OwnedFd)>>,
 }
 
 impl DeferredFreeQueue for UiFixture {
@@ -194,6 +198,7 @@ impl UiFixture {
             message_log: MessageLog::new(),
             next_mode_instance: Cell::new(1),
             timers: UiTimerTable::default(),
+            terminal_transcripts: RefCell::new(Vec::new()),
         }
     }
 
@@ -315,11 +320,18 @@ impl UiFixture {
             .borrow()
             .clients();
         let file = memfd_create("tty-transcript", MemfdFlags::CLOEXEC).unwrap();
+        let descriptor = file
+            .try_clone()
+            .unwrap();
         let stream = clients
             .mux()
             .streams()
             .io()
-            .open::<Fd>(Box::new(BlockingFdStream::new(file)));
+            .open::<Tty>(Box::new(BlockingFdStream::new(file)));
+        self.terminal_transcripts
+            .borrow_mut()
+            .push((stream.reference(), descriptor));
+
         clients.with_clients_mut(|clients| {
             clients
                 .client_mut(key)
@@ -361,24 +373,27 @@ impl UiFixture {
                     .port()
                     .expect("fixture terminal has a transcript stream")
             });
-        let written_end = || {
-            port.with_fd(|fd| seek(fd, SeekFrom::Current(0)))
-                .unwrap()
-                .unwrap()
-        };
+        let transcripts = self
+            .terminal_transcripts
+            .borrow();
+        let (_, descriptor) = transcripts
+            .iter()
+            .find(|(source, _)| *source == port.reference())
+            .expect("fixture owns the transcript descriptor");
+        let written_end = || seek(descriptor, SeekFrom::Current(0)).unwrap();
         let start = written_end();
+
         let round = pin!(
             port.clone()
                 .io_loop()
         )
         .poll(&mut Context::from_waker(Waker::noop()));
         assert!(round.is_pending(), "transcript stream ended");
+
         let mut bytes = vec![0; usize::try_from(written_end() - start).unwrap()];
-        let read = port
-            .with_fd(|fd| pread(fd, &mut bytes, start))
-            .unwrap()
-            .unwrap();
+        let read = pread(descriptor, &mut bytes, start).unwrap();
         assert_eq!(read, bytes.len(), "transcript read was short");
+
         bytes
     }
 
@@ -1140,7 +1155,7 @@ pub(crate) fn register_client(
     let runtime = runtime_startup::build_current_thread().unwrap();
     let _entered = runtime.enter();
     let scheduler = Scheduler::new(1);
-    let mut peers = Peers::new(Rc::new(Io::default()), scheduler.spawner(), Phase::new(0));
+    let mut peers = Peers::new(Rc::new(Io::new(&ReactorOpener)), scheduler.spawner(), Phase::new(0));
     let (socket, _peer) = UnixStream::pair().unwrap();
     let clients = ui.clients();
     let key = create_client_from_fd(clients, socket.into(), &mut peers);
@@ -1293,7 +1308,7 @@ impl EmulatorFixture {
             clock: TurnClock::default(),
             turn_time: TurnTime::new(Instant::now()),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(Rc::new(Io::default())),
+            streams: PaneStreamState::new(Rc::new(Io::new(&ReactorOpener))),
             buffers: BufferState::default(),
         }
     }

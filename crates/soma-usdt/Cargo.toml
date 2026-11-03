@@ -1,0 +1,20 @@
+[package]
+name = "soma-usdt"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "USDT probes: scalar events for external tracers; never payloads"
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[features]
+usdt-probes = ["dep:usdt"]
+
+[dependencies]
+usdt = { workspace = true, optional = true }
+
+[lints]
+workspace = true

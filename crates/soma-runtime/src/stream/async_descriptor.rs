@@ -4,14 +4,13 @@ use std::task::{Context, Poll, ready};
 
 use rustix::fs::{self, OFlags};
 use rustix::io as rustix_io;
+use soma_resource_probe::witness::descriptor::Descriptor;
 use tokio::io::unix::AsyncFd;
 use tokio::io::{Interest, ReadBuf};
 
-use crate::witness::descriptor::Descriptor;
-
-/// The shared nonblocking descriptor registration used by the stream adapters.
+/// The shared descriptor registration used by stream and listener adapters.
 #[derive(Debug)]
-pub(super) struct AsyncDescriptor {
+pub(crate) struct AsyncDescriptor {
     registration: AsyncFd<Descriptor<OwnedFd>>,
 }
 
@@ -20,18 +19,20 @@ impl AsyncDescriptor {
     pub(super) fn new(fd: OwnedFd) -> io::Result<Self> {
         let flags = fs::fcntl_getfl(&fd)?;
         fs::fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
-        Self::register(fd)
+
+        Self::register(fd, Interest::READABLE | Interest::WRITABLE)
     }
 
     /// Registers ownership with the current role runtime, leaving the descriptor's blocking mode to its owner.
-    pub(super) fn register(fd: OwnedFd) -> io::Result<Self> {
+    pub(crate) fn register(fd: OwnedFd, interest: Interest) -> io::Result<Self> {
         let descriptor = Descriptor::registered(fd);
+
         #[allow(unsafe_code, reason = "Tokio's only non-deprecated AsyncFd constructor is unsafe (I/O safety)")]
         // SAFETY: `Descriptor<OwnedFd>` owns the fd and `AsyncFd` owns it until drop.
         // `Descriptor::as_raw_fd` always returns that same owned fd.
         let registration =
-            unsafe { AsyncFd::register_with_interest(descriptor, Interest::READABLE | Interest::WRITABLE) }
-                .map_err(io::Error::from)?;
+            unsafe { AsyncFd::register_with_interest(descriptor, interest) }.map_err(io::Error::from)?;
+
         Ok(Self {
             registration,
         })
@@ -91,7 +92,7 @@ impl AsyncDescriptor {
     ///
     /// `drained` says whether a successful result proved the descriptor drained or filled; the next call then waits
     /// for a new readiness edge instead of spending a turn to learn about `EAGAIN`.
-    pub(super) fn poll_call<T>(
+    pub(crate) fn poll_call<T>(
         &self,
         cx: &mut Context<'_>,
         interest: Interest,

@@ -14,7 +14,6 @@ bench = false
 soma-cell.workspace = true
 soma-id.workspace = true
 soma-log.workspace = true
-soma-platform.workspace = true
 
 soma-turn.workspace = true
 soma-resource.workspace = true

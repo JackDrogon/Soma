@@ -1,4 +1,5 @@
-mod async_descriptor;
+/// The single audited reactor-registration boundary shared by stream and listener adapters.
+pub(crate) mod async_descriptor;
 /// Thread-blocking byte-stream adapter for a regular file or memory device, which the reactor cannot wait on.
 pub mod blocking_fd_stream;
 /// Tokio byte-stream adapter for a plain descriptor.

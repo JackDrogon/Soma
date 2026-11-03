@@ -9,6 +9,7 @@ use soma_resource::stream::Stream;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::stream::async_descriptor::AsyncDescriptor;
+use crate::terminal;
 
 /// A nonblocking descriptor adapted to Tokio's byte-stream traits.
 ///
@@ -89,18 +90,31 @@ impl AsyncWrite for FdStream {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match net::shutdown(
-            self.descriptor
-                .fd(),
-            Shutdown::Write,
-        ) {
-            Ok(()) | Err(Errno::NOTSOCK) => Poll::Ready(Ok(())),
-            Err(error) => Poll::Ready(Err(error.into())),
+        match self.shutdown_write() {
+            Ok(()) => Poll::Ready(Ok(())),
+            Err(error) if error.raw_os_error() == Some(Errno::NOTSOCK.raw_os_error()) => Poll::Ready(Ok(())),
+            Err(error) => Poll::Ready(Err(error)),
         }
     }
 }
 
 impl Stream for FdStream {
+    fn has_pending_data(&self) -> io::Result<bool> {
+        Ok(terminal::has_pending_data(
+            self.descriptor
+                .fd(),
+        ))
+    }
+
+    fn shutdown_write(&self) -> io::Result<()> {
+        net::shutdown(
+            self.descriptor
+                .fd(),
+            Shutdown::Write,
+        )
+        .map_err(io::Error::from)
+    }
+
     fn fd(&self) -> Option<BorrowedFd<'_>> {
         Some(
             self.descriptor
@@ -126,6 +140,44 @@ mod tests {
     use super::*;
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+    #[test]
+    fn immediate_half_close_preserves_reads_and_pending_input() -> io::Result<()> {
+        local_runtime::run_local(|| async {
+            let (socket, mut peer) = UnixStream::pair()?;
+            peer.set_read_timeout(Some(TEST_TIMEOUT))?;
+            let mut stream = FdStream::new(socket.into())?;
+            assert!(!stream.has_pending_data()?);
+
+            stream.shutdown_write()?;
+            let mut bytes = [0; 5];
+            assert_eq!(peer.read(&mut bytes)?, 0);
+
+            peer.write_all(b"after")?;
+
+            assert!(stream.has_pending_data()?);
+            time::timeout(TEST_TIMEOUT, stream.read_exact(&mut bytes)).await??;
+
+            assert_eq!(&bytes, b"after");
+            assert!(!stream.has_pending_data()?);
+            Ok(())
+        })?
+    }
+
+    #[test]
+    fn immediate_half_close_keeps_the_error_for_a_pipe() -> io::Result<()> {
+        local_runtime::run_local(|| async {
+            let (_reader, writer) = pipe::pipe()?;
+            let stream = FdStream::new(writer)?;
+
+            let error = stream
+                .shutdown_write()
+                .unwrap_err();
+
+            assert_eq!(error.raw_os_error(), Some(Errno::NOTSOCK.raw_os_error()));
+            Ok(())
+        })?
+    }
 
     #[test]
     fn reads_writes_and_observes_peer_eof() -> io::Result<()> {

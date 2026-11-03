@@ -3,10 +3,12 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use rustix::termios;
 use soma_resource::stream::Stream;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::stream::async_descriptor::AsyncDescriptor;
+use crate::terminal;
 
 /// A PTY master adapted to Tokio's byte-stream traits, treating slave-close EIO as EOF.
 ///
@@ -60,6 +62,38 @@ impl AsyncWrite for PtyStream {
 }
 
 impl Stream for PtyStream {
+    fn set_terminal_size(&self, cells: (u32, u32), cell_pixels: (u32, u32)) -> io::Result<()> {
+        terminal::set_terminal_size(
+            self.descriptor
+                .fd(),
+            cells,
+            cell_pixels,
+        )
+    }
+
+    fn has_pending_data(&self) -> io::Result<bool> {
+        Ok(terminal::has_pending_data(
+            self.descriptor
+                .fd(),
+        ))
+    }
+
+    fn foreground_process_group(&self) -> io::Result<u32> {
+        Ok(termios::tcgetpgrp(
+            self.descriptor
+                .fd(),
+        )?
+        .as_raw_pid() as u32)
+    }
+
+    fn session_leader(&self) -> io::Result<u32> {
+        Ok(termios::tcgetsid(
+            self.descriptor
+                .fd(),
+        )?
+        .as_raw_pid() as u32)
+    }
+
     fn fd(&self) -> Option<BorrowedFd<'_>> {
         Some(
             self.descriptor
@@ -70,11 +104,12 @@ impl Stream for PtyStream {
 
 #[cfg(test)]
 mod tests {
-    use std::env;
     use std::fs::File;
     use std::io::Write;
     use std::os::fd::AsRawFd;
-    use std::time::Duration;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+    use std::{env, thread};
 
     use soma_test_harness::{child_test, local_runtime};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -85,6 +120,78 @@ mod tests {
 
     const PTY_CHILD_ENV: &str = "SOMA_PTY_STREAM_CHILD";
     const PTY_CHILD_TEST: &str = "stream::pty_stream::tests::pty_io_child";
+
+    /// Keeps the controlling-terminal owner alive until the queries finish, including on assertion failure.
+    struct Foreground(Child);
+
+    impl Drop for Foreground {
+        fn drop(&mut self) {
+            let _ = self
+                .0
+                .kill();
+            let _ = self
+                .0
+                .wait();
+        }
+    }
+
+    #[test]
+    fn terminal_controls_use_the_owned_master() -> io::Result<()> {
+        const CHILD_ENV: &str = "SOMA_PTY_CONTROLS_CHILD";
+        if env::var_os(CHILD_ENV).is_none() {
+            child_test::run_isolated_child(
+                CHILD_ENV,
+                "stream::pty_stream::tests::terminal_controls_use_the_owned_master",
+            );
+            return Ok(());
+        }
+
+        local_runtime::run_local(|| async {
+            let (master, slave) = test_fixtures::open_pty()?;
+            let stream = PtyStream::new(master)?;
+
+            stream.set_terminal_size((65537, 65538), (65537, 32769))?;
+            let size = termios::tcgetwinsize(&slave)?;
+
+            assert_eq!((size.ws_col, size.ws_row, size.ws_xpixel, size.ws_ypixel), (1, 2, 1, 2));
+            assert!(!stream.has_pending_data()?);
+            assert!(
+                stream
+                    .foreground_process_group()
+                    .is_err()
+            );
+            assert!(
+                stream
+                    .session_leader()
+                    .is_err()
+            );
+
+            let child = Command::new("/usr/bin/setsid")
+                .args(["--ctty", "/bin/cat", "-u"])
+                .stdin(Stdio::from(slave.try_clone()?))
+                .stdout(Stdio::from(slave.try_clone()?))
+                .stderr(Stdio::from(slave))
+                .spawn()?;
+            let foreground = Foreground(child);
+            let expected = foreground
+                .0
+                .id();
+            let deadline = Instant::now() + Duration::from_secs(2);
+
+            while stream
+                .foreground_process_group()
+                .ok()
+                != Some(expected)
+            {
+                assert!(Instant::now() < deadline, "child did not acquire its controlling terminal");
+                thread::yield_now();
+            }
+
+            assert_eq!(stream.foreground_process_group()?, expected);
+            assert_eq!(stream.session_leader()?, expected);
+            Ok(())
+        })?
+    }
 
     #[test]
     fn reads_tail_before_eof_in_a_private_sandbox() {
@@ -111,6 +218,8 @@ mod tests {
                 );
                 let mut slave = File::from(slave);
                 slave.write_all(b"first")?;
+
+                assert!(stream.has_pending_data()?);
                 let mut first = [0; 5];
                 stream
                     .read_exact(&mut first)

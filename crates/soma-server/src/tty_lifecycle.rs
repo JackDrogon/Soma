@@ -113,10 +113,10 @@ mod tests {
     use rustix::io::{Errno, read};
     use soma_client::client_flags::ClientFlags;
     use soma_platform::pty::open_pty;
+    use soma_runtime::terminal;
     use soma_test_harness::local_runtime::run_local;
     use soma_tty::client_tty::tty::TtyFlags;
     use soma_tty::client_tty::tty_native::{TtyNativeLifecycle, TtyTaskRequest};
-    use soma_tty::driver::terminal_modes::set_nonblocking;
     use soma_tty::driver::tty_restore::TtyRestore;
     use soma_tty::term_id::TermId;
     use soma_turn::scheduler::{Phase, Scheduler};
@@ -147,7 +147,7 @@ mod tests {
         let (master, slave) = open_pty(None, None)
             .unwrap()
             .into_parts();
-        set_nonblocking(master.as_fd(), true).unwrap();
+        terminal::set_nonblocking(master.as_fd(), /* enabled */ true).unwrap();
         fixture.identify_terminal(key, slave);
         let term = create_term(
             fixture.borrow(),

@@ -11,16 +11,16 @@ path = "src/lib.rs"
 bench = false
 
 [features]
-usdt-probes = ["soma-child/usdt-probes", "soma-runtime/usdt-probes"]
+usdt-probes = ["soma-child/usdt-probes"]
 
 [dependencies]
 soma-id.workspace = true
 soma-log.workspace = true
 soma-child.workspace = true
 
-soma-runtime.workspace = true
 soma-resource.workspace = true
 soma-turn.workspace = true
+soma-resource-probe.workspace = true
 
 rustix.workspace = true
 
@@ -30,6 +30,8 @@ bitflags.workspace = true
 
 [dev-dependencies]
 soma-environ.workspace = true
+
+soma-runtime.workspace = true
 
 soma-test-harness.workspace = true
 

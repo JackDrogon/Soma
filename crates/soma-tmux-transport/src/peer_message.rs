@@ -1,7 +1,7 @@
 use std::os::fd::OwnedFd;
 
 use soma_resource::port::DescriptorFrame;
-use soma_runtime::witness::descriptor::Descriptor;
+use soma_resource_probe::witness::descriptor::Descriptor;
 use soma_tmux_ipc::frame::{FrameHeader, WIRE_HEADER_LEN};
 
 /// Owned counterpart of tmux's `struct imsg`: header, binary payload and optional passed descriptor.

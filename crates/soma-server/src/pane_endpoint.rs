@@ -5,7 +5,7 @@ use soma_mux::mux_borrow::MuxBorrow;
 use soma_mux::window::flags::PaneFlags;
 use soma_mux::window::pane_stream_facts::PaneStreamFacts;
 #[cfg(feature = "usdt-probes")]
-use soma_runtime::trace;
+use soma_usdt::trace;
 
 use crate::server_actions::ServerActions;
 use crate::server_borrow::ServerBorrow;

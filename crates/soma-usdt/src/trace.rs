@@ -50,7 +50,7 @@ pub(crate) mod probes {
 /// ```
 /// use std::cell::Cell;
 ///
-/// use soma_runtime::trace::runtime_start;
+/// use soma_usdt::trace::runtime_start;
 ///
 /// let evaluated = Cell::new(false);
 /// runtime_start(|| {
@@ -73,7 +73,7 @@ pub fn runtime_start(role: impl FnOnce() -> u8) {
 /// ```
 /// use std::cell::Cell;
 ///
-/// use soma_runtime::trace::runtime_ready;
+/// use soma_usdt::trace::runtime_ready;
 ///
 /// let evaluated = Cell::new(false);
 /// runtime_ready(|| {
@@ -94,7 +94,7 @@ pub fn runtime_ready(role: impl FnOnce() -> u8) {
 /// Mark shutdown entry; this marker does not perform shutdown work itself:
 ///
 /// ```
-/// use soma_runtime::trace::runtime_stop;
+/// use soma_usdt::trace::runtime_stop;
 ///
 /// runtime_stop();
 /// ```
@@ -110,7 +110,7 @@ pub fn runtime_stop() {
 /// Mark completion only after the caller has finished its shutdown boundary:
 ///
 /// ```
-/// use soma_runtime::trace::{runtime_stop, runtime_stopped};
+/// use soma_usdt::trace::{runtime_stop, runtime_stopped};
 ///
 /// runtime_stop();
 /// // The caller finishes shutdown before emitting the completion marker.
@@ -130,7 +130,7 @@ pub fn runtime_stopped() {
 /// ```
 /// use std::cell::Cell;
 ///
-/// use soma_runtime::trace::spawn_start;
+/// use soma_usdt::trace::spawn_start;
 ///
 /// let evaluated = Cell::new(false);
 /// spawn_start(|| {
@@ -153,7 +153,7 @@ pub fn spawn_start(kind: impl FnOnce() -> u8) {
 /// ```
 /// use std::cell::Cell;
 ///
-/// use soma_runtime::trace::spawn_parent;
+/// use soma_usdt::trace::spawn_parent;
 ///
 /// let evaluated = Cell::new(false);
 /// spawn_parent(|| {
@@ -176,7 +176,7 @@ pub fn spawn_parent(outcome: impl FnOnce() -> (u8, i32, i32)) {
 /// ```
 /// use std::cell::Cell;
 ///
-/// use soma_runtime::trace::pane_output_consumed;
+/// use soma_usdt::trace::pane_output_consumed;
 ///
 /// let evaluated = Cell::new(false);
 /// pane_output_consumed(|| {

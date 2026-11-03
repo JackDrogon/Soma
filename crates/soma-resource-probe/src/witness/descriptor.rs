@@ -45,7 +45,7 @@ use super::descriptor_witness::DescriptorWitness;
 /// use std::os::fd::AsRawFd;
 /// use std::rc::Rc;
 ///
-/// use soma_runtime::witness::descriptor::Descriptor;
+/// use soma_resource_probe::witness::descriptor::Descriptor;
 ///
 /// let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
 /// let original = socket.as_raw_fd();
@@ -72,7 +72,7 @@ impl<T> Descriptor<T> {
     /// ```
     /// use std::os::fd::AsRawFd;
     ///
-    /// use soma_runtime::witness::descriptor::Descriptor;
+    /// use soma_resource_probe::witness::descriptor::Descriptor;
     ///
     /// let file = std::fs::File::open("/dev/null").unwrap();
     /// let original = file.as_raw_fd();
@@ -93,19 +93,14 @@ impl<T> Descriptor<T> {
     /// ```
     /// use std::os::fd::AsRawFd;
     ///
-    /// use soma_runtime::witness::descriptor::Descriptor;
+    /// use soma_resource_probe::witness::descriptor::Descriptor;
     ///
-    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
-    /// # let _context = runtime.enter();
-    /// let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
-    /// let original = socket.as_raw_fd();
-    /// let descriptor = Descriptor::registered(socket);
-    /// assert_eq!(descriptor.as_raw_fd(), original);
-    /// assert!(
-    ///     descriptor
-    ///         .peer_addr()
-    ///         .is_ok()
-    /// );
+    /// // The caller supplies a socket whose lifetime includes its reactor registration.
+    /// fn track_registered(socket: impl AsRawFd) {
+    ///     let original = socket.as_raw_fd();
+    ///     let descriptor = Descriptor::registered(socket);
+    ///     assert_eq!(descriptor.as_raw_fd(), original);
+    /// }
     /// ```
     pub fn registered(value: T) -> Self {
         Self {
@@ -126,7 +121,7 @@ impl<T> Descriptor<T> {
     /// ```
     /// use std::io::{Read, Write};
     ///
-    /// use soma_runtime::witness::descriptor::Descriptor;
+    /// use soma_resource_probe::witness::descriptor::Descriptor;
     ///
     /// # let (socket, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # peer.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();

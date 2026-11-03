@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
 
-use soma_resource::kind::Fd;
+use soma_resource::kind::Tty;
 use soma_resource::port::Port;
+#[cfg(soma_internal_resource_probe)]
+use soma_resource_probe::census::resource_census::ResourceCensus;
 
 /// Ordered bytes the terminal has not handed to its stream yet, and output discarded while it is blocked.
 #[derive(Default)]
@@ -14,7 +16,7 @@ pub(crate) struct TtyOutput {
 impl TtyOutput {
     /// Output not yet on the terminal (upstream `EVBUFFER_LENGTH(tty->out)`): the backlog plus what the stream still
     /// has queued.
-    pub(super) fn len(&self, stream: Option<&Port<Fd>>) -> usize {
+    pub(super) fn len(&self, stream: Option<&Port<Tty>>) -> usize {
         self.backlog_bytes + stream.map_or(0, Port::pending_write)
     }
 
@@ -40,7 +42,7 @@ impl TtyOutput {
 
     /// Reports backlog payload/storage and flags any mismatch with its cached byte count.
     #[cfg(soma_internal_resource_probe)]
-    pub(super) fn census(&self, census: &mut soma_runtime::census::resource_census::ResourceCensus) {
+    pub(super) fn census(&self, census: &mut ResourceCensus) {
         let bytes = self
             .backlog
             .iter()
@@ -59,7 +61,7 @@ impl TtyOutput {
     }
     /// Hands the backlog, in order, to the terminal's stream, whose read/write loop writes it while the terminal is
     /// started. Without a stream the backlog stays.
-    pub(super) fn submit(&mut self, stream: Option<&Port<Fd>>) {
+    pub(super) fn submit(&mut self, stream: Option<&Port<Tty>>) {
         let Some(stream) = stream else {
             return;
         };

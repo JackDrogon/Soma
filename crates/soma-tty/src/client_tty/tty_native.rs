@@ -1,4 +1,4 @@
-use soma_resource::kind::Fd;
+use soma_resource::kind::Tty;
 use soma_resource::port::Port;
 
 use crate::driver::tty_restore::RestorePlan;
@@ -26,9 +26,9 @@ pub enum TtyStart {
 /// Tasks a terminal needs started for its current lifecycle state.
 pub enum TtyTaskRequest {
     /// A started terminal: its read/write loop, the reader feeding key input and the writer acknowledging redraws.
-    Serve(Port<Fd>),
+    Serve(Port<Tty>),
     /// A stopping terminal: one task restoring it with the plan captured when it stopped.
-    Restore(Port<Fd>, RestorePlan),
+    Restore(Port<Tty>, RestorePlan),
 }
 
 /// Where a client's terminal stream stands between identification and close.

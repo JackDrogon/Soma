@@ -28,11 +28,11 @@ use soma_mux::mux_timer::{MuxDue, MuxTimer, MuxTimerOwner};
 use soma_mux::window::panes::Panes;
 use soma_proc::process;
 use soma_proc::process::Process;
+#[cfg(soma_internal_resource_probe)]
+use soma_resource_probe::census::native_resource_snapshot::NativeResourceSnapshot;
+#[cfg(soma_internal_resource_probe)]
+use soma_resource_probe::census::resource_census::ResourceCensus;
 use soma_resource_probe::recorder::imp;
-#[cfg(soma_internal_resource_probe)]
-use soma_runtime::census::native_resource_snapshot::NativeResourceSnapshot;
-#[cfg(soma_internal_resource_probe)]
-use soma_runtime::census::resource_census::ResourceCensus;
 use soma_runtime::runtime_startup;
 use soma_runtime::signal::SignalReceivers;
 use soma_server::client_loop::server_client_handle_redraw_due;
@@ -1289,7 +1289,6 @@ mod tests {
     use soma_server::server_borrow::ServerBorrow;
     use soma_tmux_ipc::message_type;
     use soma_ui::mode::list::mode_tree::ModeTree;
-    use tokio::net::UnixStream;
 
     /// A real prompt owns the command block; its weak reference observes release without a Drop callback.
     fn client_prompt_witness(core: &CoreState, client: ClientKey) -> Weak<CmdList> {
@@ -1739,9 +1738,11 @@ mod tests {
     /// C server-client.c:400,408 frees TTY before final unref; Rust currently waits for close before Closed.
     #[test]
     fn repeated_terminal_loss_waits_for_native_close_before_closed_notice_and_reclaim() {
+        use std::future::Future;
         use std::os::unix::net::UnixStream;
+        use std::pin::pin;
+        use std::task::{Context, Poll, Waker};
 
-        use rustix::io as rustix_io;
         use soma_cell::geometry::Size;
         use soma_client::client_flags::ClientFlags;
         use soma_client::client_messages::ClientIdentify;
@@ -1751,10 +1752,10 @@ mod tests {
         use soma_events::payload::notification::Notification;
         use soma_handlers::table;
         use soma_mux::deferred_free::DeferredFree;
-        use soma_resource::kind::{Fd, Pty};
+        use soma_resource::kind::{Pty, Tty};
+        use soma_resource::port::Read;
         use soma_runtime::runtime_startup;
         use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
-        use soma_runtime::stream::pty_stream::PtyStream;
         use soma_server::event_dispatch::SinkExecutor;
         use soma_server::server_borrow::ServerBorrow;
         use soma_server::{client_lifecycle, client_loop, event_dispatch};
@@ -1789,12 +1790,33 @@ mod tests {
                     let record = processes
                         .get(pane)
                         .unwrap();
-                    record
+                    let port = record
                         .io()
-                        .with_pty_fd(|descriptor| {
-                            assert_eq!(rustix_io::read(descriptor, &mut [0]).unwrap(), 0);
-                        })
+                        .pty_port()
                         .unwrap();
+                    let mut reading = pin!(port.read());
+                    let mut cx = Context::from_waker(Waker::noop());
+                    assert!(
+                        reading
+                            .as_mut()
+                            .poll(&mut cx)
+                            .is_pending()
+                    );
+
+                    let mut io_loop = pin!(port.io_loop());
+                    assert!(
+                        io_loop
+                            .as_mut()
+                            .poll(&mut cx)
+                            .is_pending()
+                    );
+
+                    assert!(matches!(
+                        reading
+                            .as_mut()
+                            .poll(&mut cx),
+                        Poll::Ready(Ok(Read::Eof))
+                    ));
                 });
             server_client_lost(server, key);
             record_trace(server, b"closed");
@@ -1825,7 +1847,7 @@ mod tests {
             .mux_borrow()
             .streams()
             .io()
-            .open::<Pty>(Box::new(PtyStream::new(terminal_peer.into()).unwrap()));
+            .open::<Pty>(Box::new(BlockingFdStream::new(terminal_peer.into())));
         let mux = core.mux_borrow();
         core.mux_borrow()
             .with_pane_process_mut(witness, |record| {
@@ -1841,7 +1863,7 @@ mod tests {
             .mux_borrow()
             .streams()
             .io()
-            .open::<Fd>(Box::new(BlockingFdStream::new(terminal.into())));
+            .open::<Tty>(Box::new(BlockingFdStream::new(terminal.into())));
         let view = ClientView::new(clients, key);
         let identity = ClientIdentify::new(clients, key);
         identity.ttyname(b"terminal-loss");
@@ -2086,9 +2108,9 @@ mod tests {
             use soma_client::client_flags::ClientFlags;
             use soma_client::client_view::ClientView;
             use soma_mux::deferred_free::DeferredFree;
-            use soma_resource::kind::Fd;
+            use soma_resource::kind::Tty;
             use soma_runtime::runtime_startup;
-            use soma_runtime::stream::fd_stream::FdStream;
+            use soma_runtime::stream::tty_stream::TtyStream;
             use soma_server::client_lifecycle;
             use soma_server::client_loop::server_client_loop;
             use soma_tty::client_tty::tty_native::TtyStart;
@@ -2118,7 +2140,7 @@ mod tests {
                 .mux_borrow()
                 .streams()
                 .io()
-                .open::<Fd>(Box::new(FdStream::new(terminal.into()).unwrap()));
+                .open::<Tty>(Box::new(TtyStream::new(terminal.into()).unwrap()));
             let view = ClientView::new(clients, key);
             view.update(|client| {
                 client.apply_flags(ClientFlags::TERMINAL, ClientFlags::empty());
@@ -2235,8 +2257,8 @@ mod tests {
             use soma_key::key::Key;
             use soma_language::cmd_list::CmdList;
             use soma_resource::kind::Fd;
+            use soma_resource_probe::witness::descriptor::Descriptor;
             use soma_runtime::runtime_startup;
-            use soma_runtime::witness::descriptor::Descriptor;
 
             use super::client_prompt_witness;
             use crate::core::test_support;
@@ -2752,7 +2774,7 @@ mod tests {
         use soma_id::model_key::ClientKey;
         use soma_proc::process::Process;
         #[cfg(soma_internal_resource_probe)]
-        use soma_runtime::witness::ledger::live_counts;
+        use soma_resource_probe::witness::ledger::live_counts;
         use soma_server::client_lifecycle::create as create_client;
         use soma_server::client_loss;
         use soma_test_harness::child_test::run_isolated_child;
@@ -2761,7 +2783,6 @@ mod tests {
         use soma_tmux_ipc::message_type::{MessageType, PROTOCOL_VERSION};
         use soma_tmux_transport::accepted_connection::AcceptedConnection;
         use soma_tmux_transport::peers::{PeerId, Peers};
-        use tokio::net::UnixStream;
         use tokio::time::timeout;
 
         use crate::core::CoreState;
@@ -2780,14 +2801,15 @@ mod tests {
             // Given
             let (stream, _other) = StdUnixStream::pair().expect("credential socket pair");
             stream
-                .set_nonblocking(true)
+                .set_nonblocking(/* nonblocking */ true)
                 .expect("nonblocking credential socket");
-            let stream = UnixStream::from_std(stream).expect("register credential socket");
+
             // When
             let peer = driver
                 .peers_mut()
                 .add_peer(AcceptedConnection::new(stream))
                 .expect("accepted peer");
+
             // Then
             assert_eq!(
                 driver
@@ -2797,6 +2819,7 @@ mod tests {
                     .credential_ids(),
                 (process::getuid().as_raw(), process::getgid().as_raw())
             );
+
             driver
                 .peers_mut()
                 .remove_peer(peer.id());
@@ -2825,17 +2848,19 @@ mod tests {
         fn add_peer(core: &CoreState, driver: &mut RoleDriver) -> (PeerId, ClientKey, StdUnixStream) {
             let (stream, other) = StdUnixStream::pair().expect("failed to create a socket pair");
             stream
-                .set_nonblocking(true)
+                .set_nonblocking(/* nonblocking */ true)
                 .expect("failed to make the peer stream nonblocking");
-            let stream = UnixStream::from_std(stream).expect("failed to register the peer stream");
+
             #[cfg(soma_internal_resource_probe)]
             let descriptors = live_counts().descriptors;
+
             let key = create_client(core.server_borrow(), AcceptedConnection::new(stream), driver.peers_mut());
             let client = ClientView::new(core.client_borrow(), key);
             client.retain();
             let peer_id = client
                 .read(Client::peer_id)
                 .expect("new client has no peer");
+
             // The client holds a clone of the registered peer's capability; frames go out through that peer.
             driver
                 .peers_mut()
@@ -2843,9 +2868,11 @@ mod tests {
                 .expect("new client's peer is not registered");
             #[cfg(soma_internal_resource_probe)]
             assert_eq!(live_counts().descriptors, descriptors + 1, "the peer owns its descriptor");
+
             other
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .expect("failed to bound reads of the other end");
+
             (peer_id, key, other)
         }
 
@@ -3203,7 +3230,7 @@ mod tests {
         use soma_language::command::Command;
         use soma_language::command_id::CommandId;
         use soma_proc::process::Process;
-        use soma_runtime::witness::descriptor::Descriptor;
+        use soma_resource_probe::witness::descriptor::Descriptor;
         use soma_server::client_lifecycle::create as create_client;
         use soma_server::client_loss::server_client_lost;
         use soma_server::event_dispatch;
@@ -3221,7 +3248,6 @@ mod tests {
         use tokio::task;
         use tokio::time::timeout;
 
-        use super::tokio_stream;
         use crate::core::{CoreState, test_support as core_test_support};
         use crate::core_owner::CoreOwner;
         use crate::driver::tests::{record_trace, trace};
@@ -3260,25 +3286,33 @@ mod tests {
                     .io
                     .core
                     .shared_state();
+
                 driver.install_process(
                     Process::start(b"", b"peer-contract", signal::SigSet::empty(), PROTOCOL_VERSION),
                     |_, _, _| {},
                 );
+
                 let (stream, remote) = StdUnixStream::pair().unwrap();
                 remote
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
-                let stream = tokio_stream(stream);
+                stream
+                    .set_nonblocking(/* nonblocking */ true)
+                    .unwrap();
+
                 let client =
                     create_client(core.server_borrow(), AcceptedConnection::new(stream), driver.peers_mut());
-                // The peer socket registers afresh; one reactor turn reports it writable, so a requested turn that
+
+                // One reactor turn reports the newly registered socket writable, so a requested turn that
                 // bypasses waiting can still write.
                 task::yield_now().await;
+
                 let view = ClientView::new(core.client_borrow(), client);
                 view.retain();
                 let peer = view
                     .read(Client::peer_id)
                     .unwrap();
+
                 Self {
                     driver,
                     core,
@@ -4260,14 +4294,6 @@ mod tests {
             drop(removed.expect("detached unpinned client is removed"));
             assert_eq!(state.resource_snapshot(), baseline);
         }
-    }
-
-    fn tokio_stream(stream: StdUnixStream) -> UnixStream {
-        use tokio::net::UnixStream;
-        stream
-            .set_nonblocking(true)
-            .expect("failed to make test stream nonblocking");
-        UnixStream::from_std(stream).expect("failed to create Tokio test stream")
     }
 
     #[test]
@@ -5405,7 +5431,7 @@ mod tests {
             use soma_command::command_borrow::CommandBorrow;
             use soma_command::queue::executor::Executor;
             use soma_interaction::continuations;
-            use soma_resource::kind::Fd;
+            use soma_resource::kind::Tty;
             use soma_runtime::runtime_startup;
             use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
             use soma_server::event_dispatch;
@@ -5509,7 +5535,7 @@ mod tests {
                 .mux_borrow()
                 .streams()
                 .io()
-                .open::<Fd>(Box::new(BlockingFdStream::new(terminal.into())));
+                .open::<Tty>(Box::new(BlockingFdStream::new(terminal.into())));
             core.client_borrow()
                 .with_clients_mut(|clients| {
                     let tty = clients
@@ -5889,7 +5915,9 @@ mod tests {
                 let (socket, _peer) = UnixStream::pair().unwrap();
                 // The replacement's peer is never serviced, so a table of its own will do.
                 let scheduler = Scheduler::new(1);
-                let mut peers = Peers::new(Rc::new(Io::default()), scheduler.spawner(), Phase::new(0));
+                use soma_runtime::fd::ReactorOpener;
+
+                let mut peers = Peers::new(Rc::new(Io::new(&ReactorOpener)), scheduler.spawner(), Phase::new(0));
                 let replacement = lifecycle::create_client_from_fd(clients, socket.into(), &mut peers);
                 client_lifecycle::initialize_view(server, replacement);
                 let identity = ClientIdentify::new(clients, replacement);

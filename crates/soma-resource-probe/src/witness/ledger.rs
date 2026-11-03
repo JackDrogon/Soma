@@ -11,8 +11,8 @@ use super::lifetime::Tracked;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::witness::ledger::{LiveCounts, live_counts};
-/// use soma_runtime::witness::payload::Payload;
+/// use soma_resource_probe::witness::ledger::{LiveCounts, live_counts};
+/// use soma_resource_probe::witness::payload::Payload;
 ///
 /// let before: LiveCounts = live_counts();
 /// let witness = Payload::hold(5, 8);
@@ -130,8 +130,8 @@ impl Ledger {
 /// The counts are per thread: a witness held on another thread never shows here.
 ///
 /// ```
-/// use soma_runtime::witness::ledger::live_counts;
-/// use soma_runtime::witness::payload::Payload;
+/// use soma_resource_probe::witness::ledger::live_counts;
+/// use soma_resource_probe::witness::payload::Payload;
 ///
 /// let before = live_counts();
 /// let witness = Payload::hold(4, 4);

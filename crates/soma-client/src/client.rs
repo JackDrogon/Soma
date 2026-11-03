@@ -28,7 +28,7 @@ use soma_mux::model_registry::ModelRegistry;
 use soma_mux::options::option_view::OptionView;
 use soma_mux::session::session::Session;
 use soma_platform::shell::checkshell;
-use soma_runtime::witness::descriptor::Descriptor;
+use soma_resource_probe::witness::descriptor::Descriptor;
 use soma_text::c_string::c_string_bytes;
 use soma_text::number::scan_unsigned_prefix;
 use soma_timer::deadlines::DeadlineDispatchOrder;
@@ -2917,7 +2917,7 @@ mod tests {
         use std::os::fd::AsRawFd;
         use std::os::unix::net::UnixStream;
 
-        use soma_runtime::witness::descriptor::Descriptor;
+        use soma_resource_probe::witness::descriptor::Descriptor;
 
         use super::super::{Client, IdentifiedDescriptors};
 
@@ -3038,7 +3038,7 @@ mod tests {
 
         use bstr::{BStr, BString};
         use jiff::Timestamp;
-        use soma_runtime::witness::descriptor::Descriptor;
+        use soma_resource_probe::witness::descriptor::Descriptor;
         use soma_timer::deadlines::DeadlineDispatchOrder;
 
         use super::super::{DetachMode, ExitReply, PeerIdentity};

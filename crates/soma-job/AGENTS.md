@@ -10,7 +10,7 @@
 | `job.rs` | `Job` 记录（持有流的 `Handle<Fd>` 与任务作用域；输出留在流的输入里，`take_output`/`take_lines` 取走）、`JobFlags`（tmux `JOB_*`）、通知订阅 `JobNotifications`、交付 `JobDelivery` 与报告处理结果 `JobStep` |
 | `job_completion.rs` | `JobCompletion` future 与 `JobOutcome`；job 和唯一等待者共享的私有完成槽，只存结果与 waker，不持有 registry、任务作用域或根状态 |
 | `job_registry.rs` | 角色的 `JobRegistry`：按 `JobId` 存取、登记子进程并开流、`await_completion` 订阅完成等待、`prepare_report` 应用报告、`child_stopped`、关闭与 `job_kill_all`、完成与释放、`job_summaries` |
-| `job_launch.rs` | `admit_launch` 与 `JobLaunch::run`（上游 `job_run`）：fork 子进程，父端（socket 或 PTY master）成为 job 的流 |
+| `job_launch.rs` | `admit_launch` 与 `JobLaunch::run`（上游 `job_run`）：fork 子进程，父端经资源表以 `Pipe` 或 `Pty` 类打开，均持 `Handle<Fd>` |
 | `job_session.rs` | `JobSession`：读者上报 `Output` 与 `Ended`，子进程等待上报 `Reaped`，`run_until_finished` 用 `join` 等两者后上报 `Finished`；写者在输入写完后半关写方向（非 `KEEPWRITE`）；`JobReport` 队列 |
 | `job_requests.rs` | `JobRequests`：借用之外提出、下个回合应用的 job 请求（目前只有关闭） |
 | `test_fixtures.rs` | 私有测试夹具：收 SIGCHLD、自带调度器与资源表的 `JobFixture` |

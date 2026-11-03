@@ -6,6 +6,7 @@ use std::{io, process};
 
 use rustix::process::Signal;
 use soma_resource::io::Io;
+use soma_runtime::fd::ReactorOpener;
 use soma_runtime::signal::SignalReceivers;
 use soma_test_harness::child_test;
 use soma_test_harness::child_test::ChildTest;
@@ -51,7 +52,7 @@ impl JobFixture {
     /// Installs the child-exit receiver and creates an empty registry; must run inside a local runtime.
     pub(crate) fn start() -> io::Result<Self> {
         let scheduler = Scheduler::new(1);
-        let io = Rc::new(Io::default());
+        let io = Rc::new(Io::new(&ReactorOpener));
         Ok(Self {
             signals: SignalReceivers::install(&WAKE_SIGNALS)?,
             jobs: JobRegistry::new(Rc::clone(&io), scheduler.spawner(), JOB_PHASE),

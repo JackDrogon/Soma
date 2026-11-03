@@ -333,8 +333,8 @@ mod tests {
     fn wakeup_and_unlock_share_resume_gates_and_the_session_activity_sample() {
         use soma_client::client_messages::install_identified_terminal;
         use soma_platform::pty;
+        use soma_resource_probe::witness::descriptor::Descriptor;
         use soma_runtime::runtime_startup;
-        use soma_runtime::witness::descriptor::Descriptor;
 
         use crate::core::test_support as core_test_support;
         use crate::{connection, driver};
@@ -989,8 +989,8 @@ mod tests {
         use soma_events::payload::notification::Notification;
         use soma_handlers::table;
         use soma_platform::pty;
+        use soma_resource_probe::witness::descriptor::Descriptor;
         use soma_runtime::runtime_startup;
-        use soma_runtime::witness::descriptor::Descriptor;
         use soma_server::event_dispatch::{self, SinkExecutor};
         use soma_server::server_borrow::ServerBorrow;
 

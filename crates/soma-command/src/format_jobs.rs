@@ -178,6 +178,7 @@ mod tests {
         use soma_job::job_registry::{JobRegistry, JobRequest};
         use soma_job::job_session::JobReport;
         use soma_resource::io::Io;
+        use soma_runtime::fd::ReactorOpener;
         use soma_server::job_launch::JobSpec;
         use soma_server::server_io::ServerIo;
         use soma_test_harness::child_test::run_isolated_child;
@@ -210,7 +211,7 @@ mod tests {
                     b"format-reports",
                     ClientFlags::CONTROL | ClientFlags::READ_ONLY,
                 );
-                let resources = Rc::new(Io::default());
+                let resources = Rc::new(Io::new(&ReactorOpener));
                 let scheduler = Scheduler::new(1);
                 let jobs = JobRegistry::new(Rc::clone(&resources), scheduler.spawner(), Phase::new(0));
                 Self {

@@ -8,7 +8,7 @@ pane 的字节流（上游 `struct window_pane` 里 `fd`、`event`、`offset`、
 
 | 位置 | 内容 |
 | ---- | ---- |
-| `pane_io.rs` | `PaneIo`：PTY 与 pipe 流、读闸门、读写、pipe 转发、`send_resize`、输出代数与时刻 |
+| `pane_io.rs` | `PaneIo`：PTY 与 pipe 流、读闸门、读写、pipe 转发、经 `Port<Pty>` 的控制与 `send_resize`、输出代数与时刻 |
 | `pane_stream.rs` | `PaneStream`：一个资源句柄与其任务的取消作用域，PTY 另带读条件 |
 | `pane_buffer_offset.rs` | `PaneBufferOffset`：一个消费者在入口缓冲里的取模绝对位置，以及作用于 `&[u8]` 的未读计算 |
 | `pane_resizes.rs` | `PaneResize`：一次待发给终端的尺寸变化 |
@@ -22,4 +22,4 @@ pane 的字节流（上游 `struct window_pane` 里 `fd`、`event`、`offset`、
 - 绝对计数按 `usize` 取模回绕，与上游一致；不要改成饱和或 checked 运算。
 - 这里只有资源与记账，不放规则：什么时候取出并丢弃句柄、pane 何时销毁由 mux 与 server 决定。句柄丢弃同步关闭流，作用域丢弃取消任务。
 - 资源表的读写只登记意图或入队并唤醒任务，不同步做 IO，也不回调 pane；读闸门状态由调用方设置并通知条件表。
-- `send_resize` 对 pane 自己的终端做 `TIOCSWINSZ`，失败是 fatal，与上游一致。
+- `send_resize` 经 `Port<Pty>::set_terminal_size` 设置 pane 的终端，失败是 fatal，与上游一致；描述符不外借。

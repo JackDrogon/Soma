@@ -16,11 +16,11 @@ use soma_id::model_key::PaneKey;
 use soma_id::queue_item::QueueFlow;
 use soma_mux::window::pipe_command_request::PipeCommandRequest;
 use soma_platform::defaults::PATH_BSHELL;
+use soma_resource::io::DescriptorClass;
 use soma_resource::kind::Fd;
-use soma_runtime::stream::fd_stream::FdStream;
-#[cfg(feature = "usdt-probes")]
-use soma_runtime::trace;
 use soma_server::server_io::ServerIo;
+#[cfg(feature = "usdt-probes")]
+use soma_usdt::trace;
 
 /// Commits a request after any previous stream is closed: validates the pane, prepares fork/exec,
 /// restores the parent signal mask, and installs the new pipe handle. Reports missing targets,
@@ -43,6 +43,7 @@ pub(super) fn run_pipe_pane_request(command: CommandBorrow<'_>, request: &PipeCo
     let Some(pipe_command) = request.command() else {
         return Ok(QueueFlow::Normal);
     };
+
     // Step 2: fork with owned exec inputs and restore the parent's mask before publishing its stream.
     let descriptor = {
         let (parent, child) = open_pipe_socket(command, request)?;
@@ -68,25 +69,27 @@ pub(super) fn run_pipe_pane_request(command: CommandBorrow<'_>, request: &PipeCo
         drop(child);
         parent
     };
+
     // Step 3: install the parent stream only after fork bookkeeping and child-FD release.
     // `-O` writes pane output to the pipe; `-I` reads the pipe into the pane.
-    let stream = match FdStream::new(descriptor) {
-        Ok(stream) => stream,
+    let io = mux
+        .streams()
+        .io();
+    let handle = match io.open_descriptor::<Fd>(descriptor, DescriptorClass::Pipe) {
+        Ok(handle) => handle,
         Err(error) => {
             soma_log::log_debug!("pipe-pane stream open failed: {}", error);
             return Ok(QueueFlow::Normal);
         }
     };
-    let handle = mux
-        .streams()
-        .io()
-        .open::<Fd>(Box::new(stream));
+
     mux.with_pane_process_mut(request.pane(), |record| {
         record
             .io_mut()
             .start_pipe(handle, request.pipe_from_stdout(), request.pipe_to_stdin());
     })
     .expect("pipe pane process disappeared");
+
     Ok(QueueFlow::Normal)
 }
 

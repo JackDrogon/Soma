@@ -1,20 +1,18 @@
 use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream as StdUnixStream;
 use std::rc::Rc;
 use std::{error, fmt, io, process};
 
 use rustix::io::Errno;
-use rustix::net::{self, Shutdown};
 use soma_resource::handle::{Handle, Ref};
-use soma_resource::io::Io;
+use soma_resource::io::{DescriptorClass, Io};
 use soma_resource::kind::Socket;
 use soma_resource::port::Port;
-use soma_runtime::stream::peer_socket::PeerSocket;
+#[cfg(soma_internal_resource_probe)]
+use soma_resource_probe::census::resource_census::{OwnerFamily, ResourceCensus};
 use soma_tmux_ipc::frame::FrameHeader;
 use soma_tmux_ipc::message;
 use soma_turn::scheduler::{Phase, Spawner};
 use soma_turn::scope::Scope;
-use tokio::net::UnixStream;
 
 use super::peer_sender::PeerSender;
 use crate::accepted_connection::{AcceptedConnection, PeerCredentials};
@@ -128,6 +126,21 @@ pub enum AddPeerError {
 }
 
 impl AddPeerError {
+    /// Recovers the step and original OS error returned by [`AcceptedConnection::inherited`].
+    ///
+    /// # Panics
+    /// Panics if `error` did not come from that constructor.
+    pub fn from_inherited(error: io::Error) -> Self {
+        let cause = error
+            .into_inner()
+            .expect("inherited connection errors retain their failed step");
+        let cause = cause
+            .downcast::<Self>()
+            .expect("inherited connection errors contain AddPeerError");
+
+        *cause
+    }
+
     /// The failed step as the fatal message names it.
     pub fn step(&self) -> &'static str {
         match self {
@@ -174,15 +187,14 @@ impl Peers {
     /// IPC peers. Their sockets' buffered bytes are counted with the resource table that holds them, and received
     /// descriptors carry their own witnesses, so the family only declares.
     #[cfg(soma_internal_resource_probe)]
-    pub const CENSUS_FAMILY: soma_runtime::census::resource_census::OwnerFamily =
-        soma_runtime::census::resource_census::OwnerFamily::new("peer");
+    pub const CENSUS_FAMILY: OwnerFamily = OwnerFamily::new("peer");
 
     /// Report the IPC peers; see [`Self::CENSUS_FAMILY`].
     ///
     /// A driver whose role has not initialized its process owns no peer list, so it leaves this family unreported
     /// rather than claiming a zero.
     #[cfg(soma_internal_resource_probe)]
-    pub fn census(&self, census: &mut soma_runtime::census::resource_census::ResourceCensus) {
+    pub fn census(&self, census: &mut ResourceCensus) {
         census.cover(Self::CENSUS_FAMILY);
     }
 
@@ -282,12 +294,9 @@ impl Peers {
     /// Making the socket nonblocking or registering it with the reactor fails; upstream treats both as fatal, and
     /// the caller decides.
     pub fn add_peer_fd(&mut self, descriptor: OwnedFd) -> Result<PeerSender, AddPeerError> {
-        let std_stream = StdUnixStream::from(descriptor);
-        std_stream
-            .set_nonblocking(true)
-            .map_err(AddPeerError::Nonblocking)?;
-        let stream = UnixStream::from_std(std_stream).map_err(AddPeerError::Register)?;
-        self.add_peer(AcceptedConnection::new(stream))
+        let connection = AcceptedConnection::inherited(descriptor).map_err(AddPeerError::from_inherited)?;
+
+        self.add_peer(connection)
     }
 
     /// Takes an admitted connection into the role's resource table and starts its I/O loop and session (upstream
@@ -295,18 +304,16 @@ impl Peers {
     ///
     /// # Errors
     ///
-    /// Moving the socket's registration from the listener's stream to the peer socket fails; upstream cannot fail
-    /// here, so the caller treats it as fatal.
+    /// Registering the nonblocking socket with the reactor fails; upstream cannot fail here, so the caller treats
+    /// it as fatal.
     pub fn add_peer(&mut self, connection: AcceptedConnection) -> Result<PeerSender, AddPeerError> {
         let (stream, credentials) = connection.into_parts();
-        let fd = stream
-            .release_ownership()
-            .into_std()
-            .map_err(AddPeerError::Register)?;
-        let socket = PeerSocket::new(fd.into()).map_err(AddPeerError::Register)?;
+        let fd = stream.release_ownership();
         let socket = self
             .io
-            .open::<Socket>(Box::new(socket));
+            .open_descriptor::<Socket>(fd.into(), DescriptorClass::Socket)
+            .map_err(AddPeerError::Register)?;
+
         let id = PeerId(socket.reference());
         let port = self
             .io
@@ -315,6 +322,7 @@ impl Peers {
         let stage = Rc::new(PeerStage::default());
         let sender = PeerSender::new(id, Rc::clone(&stage), process::id());
         let mut tasks = Scope::default();
+
         self.spawner
             .spawn_io_loop(
                 &mut tasks,
@@ -323,6 +331,7 @@ impl Peers {
                 port.clone()
                     .io_loop(),
             );
+
         let session = PeerSession {
             id,
             socket: port,
@@ -332,6 +341,7 @@ impl Peers {
         self.spawner
             .spawn(&mut tasks, "peer-session", self.phase, session.run());
         log::debug!("add peer {id:?}");
+
         self.peers
             .push(Peer {
                 tasks,
@@ -345,6 +355,7 @@ impl Peers {
                 stage,
                 sender: sender.clone(),
             });
+
         Ok(sender)
     }
 
@@ -397,10 +408,12 @@ impl Peers {
         }
         let half_closed = peer
             .port()
-            .and_then(|socket| socket.with_fd(|fd| net::shutdown(fd, Shutdown::Write)))
-            .unwrap_or(Err(Errno::NOTCONN));
+            .and_then(|socket| socket.shutdown_write())
+            .unwrap_or_else(|| Err(Errno::NOTCONN.into()));
+
         peer.stop();
-        half_closed.map_err(io::Error::from)
+
+        half_closed
     }
 
     /// Moves every peer's staged frames onto its socket's write queue: the turn edge at which upstream's `EV_WRITE`
@@ -455,6 +468,7 @@ mod tests {
     use std::{future, io, process};
 
     use soma_resource::io::Io;
+    use soma_runtime::fd::ReactorOpener;
     use soma_runtime::runtime_startup::build_current_thread;
     use soma_tmux_ipc::frame::FrameHeader;
     use soma_tmux_ipc::message;
@@ -476,7 +490,7 @@ mod tests {
     impl Role {
         fn new() -> Self {
             let scheduler = Scheduler::new(1);
-            let peers = Peers::new(Rc::new(Io::default()), scheduler.spawner(), PHASE);
+            let peers = Peers::new(Rc::new(Io::new(&ReactorOpener)), scheduler.spawner(), PHASE);
             Self {
                 scheduler,
                 peers,
@@ -844,6 +858,32 @@ mod tests {
                     .await,
                 (peer.id(), PeerEvent::Ended),
                 "a killed peer with nothing queued ends at once"
+            );
+        });
+    }
+
+    #[test]
+    fn inherited_registration_failure_keeps_the_step_and_original_error() {
+        use std::fs::File;
+
+        run(async || {
+            let mut role = Role::new();
+            let descriptor = File::open("/dev/null").unwrap();
+
+            let error = match role
+                .peers
+                .add_peer_fd(descriptor.into())
+            {
+                Ok(_) => panic!("epoll must reject /dev/null"),
+                Err(error) => error,
+            };
+
+            assert_eq!(error.step(), "register peer stream");
+            assert_eq!(
+                error
+                    .into_io_error()
+                    .raw_os_error(),
+                Some(1)
             );
         });
     }

@@ -15,18 +15,15 @@
  ****************************************************************************/
 
 use std::io;
-use std::os::fd::BorrowedFd;
 use std::rc::Weak;
 
-use rustix::io::write;
-use rustix::termios::{OptionalActions, Termios, Winsize};
-use soma_platform::termios::apply_termios;
-use soma_resource::kind::Fd;
+use rustix::termios::Termios;
+use soma_resource::kind::Tty;
 use soma_resource::port::Port;
+use soma_resource::stream::BlockingMode;
 use soma_terminfo::tparm::{Param, Variables, expand};
 use tokio::time::{Duration, sleep};
 
-use super::terminal_modes::{set_nonblocking, terminal_size};
 use crate::tty_state::TtyState;
 
 const TTY_RAW_ATTEMPTS: usize = 5;
@@ -68,13 +65,13 @@ impl RestorePlan {
 pub struct TtyRestore {
     live_variables: Weak<Variables>,
     variables: Variables,
-    port: Port<Fd>,
+    port: Port<Tty>,
     plan: RestorePlan,
 }
 
 impl TtyRestore {
     /// Takes the terminal's stream and restore plan and snapshots the parameter variables.
-    pub fn new(tty: &TtyState, port: Port<Fd>, plan: RestorePlan) -> Self {
+    pub fn new(tty: &TtyState, port: Port<Tty>, plan: RestorePlan) -> Self {
         Self {
             live_variables: tty.weak_tparm_variables(),
             // Restoration can outlive the role. After shutdown no other tty can read its writes.
@@ -87,33 +84,24 @@ impl TtyRestore {
         }
     }
 
-    /// Restores the terminal as far as it can; like tmux, a failure silently ends restoration.
-    pub async fn run(self) {
-        self.restore(terminal_size, |fd, termios| apply_termios(fd, OptionalActions::Now, termios))
-            .await;
-    }
-
     /// Reads the live size and restores termios before expanding CSR and writing the ordered reset controls, then
     /// makes the descriptor blocking again. A size or termios failure, or a stream already gone, stops at once. Uses
     /// the live role variables when available, otherwise the task's snapshot.
-    async fn restore(
-        &self,
-        get_size: impl FnOnce(BorrowedFd<'_>) -> Option<Winsize>,
-        set_termios: impl FnOnce(BorrowedFd<'_>, &Termios) -> io::Result<()>,
-    ) {
+    pub async fn run(self) {
         // These two early returns deliberately preserve the fixed tmux order.
-        let Some(Some(winsize)) = self
+        let Some(Ok(winsize)) = self
             .port
-            .with_fd(get_size)
+            .terminal_size()
         else {
             return;
         };
+
         let saved = &self
             .plan
             .saved_termios;
         if !matches!(
             self.port
-                .with_fd(|fd| set_termios(fd, saved)),
+                .apply_termios(saved),
             Some(Ok(()))
         ) {
             return;
@@ -129,12 +117,15 @@ impl TtyRestore {
                 let variables = live
                     .as_deref()
                     .unwrap_or(&self.variables);
+
                 expand(variables, format, &[Param::Number(0), Param::Number(i32::from(winsize.ws_row) - 1)])
             });
+
         if let Some(expanded) = expanded {
             self.write_raw(&expanded)
                 .await;
         }
+
         for control in self
             .plan
             .controls()
@@ -142,9 +133,10 @@ impl TtyRestore {
             self.write_raw(control)
                 .await;
         }
+
         let _ = self
             .port
-            .with_fd(|fd| set_nonblocking(fd, false));
+            .set_blocking_mode(BlockingMode::Blocking);
     }
 
     /// Writes a restore sequence with at most five partial-write attempts and 100 us waits on WouldBlock.
@@ -154,12 +146,14 @@ impl TtyRestore {
             if bytes.is_empty() {
                 break;
             }
+
             let Some(written) = self
                 .port
-                .with_fd(|fd| write(fd, bytes).map_err(io::Error::from))
+                .write_immediate(bytes)
             else {
                 break;
             };
+
             match written {
                 Ok(0) => break,
                 Ok(written) => bytes = &bytes[written..],
@@ -172,79 +166,188 @@ impl TtyRestore {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::os::fd::{AsFd, OwnedFd};
+    use std::pin::Pin;
     use std::rc::Rc;
+    use std::task::{Context, Poll};
     use std::{thread, time};
 
     use rustix::fs::{OFlags, fcntl_getfl};
     use rustix::io::{Errno, read};
-    use rustix::termios::{LocalModes, SpecialCodeIndex, Termios, tcgetattr, tcsetattr};
+    use rustix::termios::{LocalModes, SpecialCodeIndex, Termios, Winsize, tcgetattr};
     use soma_platform::pty::open_pty;
     use soma_resource::handle::Handle;
     use soma_resource::io::Io;
+    use soma_resource::stream::Stream;
     use soma_runtime::stream::tty_stream::TtyStream;
+    use soma_runtime::terminal;
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
     use tokio::time::timeout;
 
-    use super::{
-        Fd, OptionalActions, RestorePlan, TtyRestore, apply_termios, io, set_nonblocking, terminal_size,
-    };
+    use super::*;
     use crate::test_fixtures::TtyFixture;
 
     /// A restore of a nonblocking PTY slave held as a terminal stream; the master reads what restoration writes.
     /// The stream handle must outlive the restore, which only borrows its descriptor.
-    fn restore_fixture(fixture: &TtyFixture) -> (TtyRestore, OwnedFd, Handle<Fd>) {
+    fn restore_fixture(fixture: &TtyFixture) -> (TtyRestore, OwnedFd, OwnedFd, Handle<Tty>) {
         let (master, slave) = open_pty(None, None)
             .expect("failed to open restore PTY")
             .into_parts();
-        set_nonblocking(master.as_fd(), true).expect("failed to make PTY master nonblocking");
-        set_nonblocking(slave.as_fd(), true).expect("failed to make PTY slave nonblocking");
+        terminal::set_nonblocking(master.as_fd(), /* enabled */ true)
+            .expect("failed to make PTY master nonblocking");
+        terminal::set_nonblocking(slave.as_fd(), /* enabled */ true)
+            .expect("failed to make PTY slave nonblocking");
         let saved_termios = tcgetattr(slave.as_fd()).expect("failed to read PTY termios");
+        let descriptor = slave
+            .try_clone()
+            .expect("duplicate restore PTY");
 
         let io = Rc::new(Io::default());
-        let stream = io.open::<Fd>(Box::new(TtyStream::new(slave).expect("failed to register restore PTY")));
+        let stream = io.open::<Tty>(Box::new(TtyStream::new(slave).expect("failed to register restore PTY")));
         let restore = TtyRestore::new(
             fixture.state(),
             io.port(stream.reference()),
             RestorePlan::new(saved_termios, None, vec![b"restore-control".to_vec()]),
         );
-        (restore, master, stream)
+
+        (restore, master, descriptor, stream)
     }
 
-    /// The restored descriptor's file status flags.
-    fn flags(restore: &TtyRestore) -> OFlags {
-        restore
-            .port
-            .with_fd(|fd| fcntl_getfl(fd))
-            .expect("restore stream is gone")
-            .expect("failed to inspect restored descriptor flags")
+    /// The failing boundary in a restore stream, independent of the descriptor's validity.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum RestoreFailure {
+        Size,
+        Termios,
     }
 
-    /// The restored descriptor's terminal settings.
-    fn termios(restore: &TtyRestore) -> Termios {
-        restore
-            .port
-            .with_fd(|fd| tcgetattr(fd))
-            .expect("restore stream is gone")
-            .expect("failed to read restored termios")
+    /// Observations retained by a test after restoration consumes its task.
+    struct RestoreEffects {
+        termios_attempts: usize,
+        writes: Vec<Vec<u8>>,
+        mode: BlockingMode,
     }
 
-    fn assert_early_return_left_output_and_blocking_untouched(restore: &TtyRestore, master: &OwnedFd) {
-        assert!(flags(restore).contains(OFlags::NONBLOCK), "early return reached blocking restore");
-        let mut bytes = [0; 32];
-        assert_eq!(read(master.as_fd(), &mut bytes), Err(Errno::AGAIN), "early return wrote restore controls",);
+    /// Injects failures at the Stream boundary, not through a production restore parameter.
+    struct FailingRestoreStream {
+        failure: RestoreFailure,
+        // The stream records effects while the test observes them after the task is consumed.
+        effects: Rc<RefCell<RestoreEffects>>,
+    }
+
+    impl AsyncRead for FailingRestoreStream {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            panic!("restoration must not read the byte stream")
+        }
+    }
+
+    impl AsyncWrite for FailingRestoreStream {
+        fn poll_write(self: Pin<&mut Self>, _cx: &mut Context<'_>, _bytes: &[u8]) -> Poll<io::Result<usize>> {
+            panic!("restoration must use immediate writes")
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            panic!("restoration must not flush the byte stream")
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            panic!("restoration must not shut down the byte stream")
+        }
+    }
+
+    impl Stream for FailingRestoreStream {
+        fn terminal_size(&self) -> io::Result<Winsize> {
+            match self.failure {
+                RestoreFailure::Size => Err(io::ErrorKind::InvalidInput.into()),
+                RestoreFailure::Termios => Ok(Winsize {
+                    ws_row: 0,
+                    ws_col: 0,
+                    ws_xpixel: 0,
+                    ws_ypixel: 0,
+                }),
+            }
+        }
+
+        fn apply_termios(&self, _settings: &Termios) -> io::Result<()> {
+            self.effects
+                .borrow_mut()
+                .termios_attempts += 1;
+
+            Err(io::ErrorKind::InvalidInput.into())
+        }
+
+        fn write_immediate(&self, bytes: &[u8]) -> io::Result<usize> {
+            self.effects
+                .borrow_mut()
+                .writes
+                .push(bytes.to_vec());
+
+            Ok(bytes.len())
+        }
+
+        fn set_blocking_mode(&self, mode: BlockingMode) -> io::Result<()> {
+            self.effects
+                .borrow_mut()
+                .mode = mode;
+
+            Ok(())
+        }
+    }
+
+    impl FailingRestoreStream {
+        /// Uses real saved settings but scripts the control boundary under test.
+        fn open(
+            fixture: &TtyFixture,
+            failure: RestoreFailure,
+        ) -> (TtyRestore, Handle<Tty>, Rc<RefCell<RestoreEffects>>) {
+            let (_master, slave) = open_pty(None, None)
+                .expect("saved restore settings")
+                .into_parts();
+            let saved = tcgetattr(&slave).expect("read saved settings");
+            let effects = Rc::new(RefCell::new(RestoreEffects {
+                termios_attempts: 0,
+                writes: Vec::new(),
+                mode: BlockingMode::Nonblocking,
+            }));
+            let io = Rc::new(Io::default());
+
+            let stream = io.open::<Tty>(Box::new(Self {
+                failure,
+                effects: Rc::clone(&effects),
+            }));
+            let restore = TtyRestore::new(
+                fixture.state(),
+                io.port(stream.reference()),
+                RestorePlan::new(saved, None, vec![b"restore-control".to_vec()]),
+            );
+
+            (restore, stream, effects)
+        }
+    }
+
+    fn assert_early_return_left_output_and_blocking_untouched(effects: &RestoreEffects) {
+        assert_eq!(effects.mode, BlockingMode::Nonblocking, "early return reached blocking restore");
+        assert!(
+            effects
+                .writes
+                .is_empty(),
+            "early return wrote restore controls"
+        );
     }
 
     mod restore_variables {
-        use std::time;
-
         use tokio::task;
 
         use super::*;
         use crate::term::{TermCaps, TtyCode};
 
         /// A restore plan whose CSR reads and writes uppercase variables through real capability expansion.
-        fn variable_restore(fixture: &TtyFixture) -> (TtyRestore, OwnedFd, Handle<Fd>) {
-            let (mut restore, master, stream) = restore_fixture(fixture);
+        fn variable_restore(fixture: &TtyFixture) -> (TtyRestore, OwnedFd, Handle<Tty>) {
+            let (mut restore, master, _descriptor, stream) = restore_fixture(fixture);
             restore.plan = RestorePlan::new(
                 restore
                     .plan
@@ -253,16 +356,19 @@ mod tests {
                 Some(b"%gA%d,%p1%d,%p2%d%{123}%PA".to_vec()),
                 Vec::new(),
             );
+
             (restore, master, stream)
         }
 
         /// Collects the short CSR write from a nonblocking PTY without assuming a single read.
-        async fn assert_restored_bytes(restore: &TtyRestore, master: &OwnedFd, expected: &[u8]) {
+        async fn assert_restored_bytes(restore: TtyRestore, master: &OwnedFd, expected: &[u8]) {
             restore
-                .restore(terminal_size, |fd, termios| apply_termios(fd, OptionalActions::Now, termios))
+                .run()
                 .await;
-            let output = timeout(time::Duration::from_secs(2), async {
+
+            let output = timeout(Duration::from_secs(2), async {
                 let mut output = Vec::new();
+
                 while output.len() < expected.len() {
                     let mut bytes = [0; 64];
                     match read(master.as_fd(), &mut bytes) {
@@ -271,10 +377,12 @@ mod tests {
                         Err(error) => panic!("restore output: {error}"),
                     }
                 }
+
                 output
             })
             .await
             .expect("restore output deadline");
+
             assert_eq!(output, expected, "restore variable expansion changed");
         }
 
@@ -286,6 +394,7 @@ mod tests {
             let (restore, master, _stream) = variable_restore(&fixture);
             let mut term = TermCaps::new(b"live", None);
             term.apply(b"setaf=%p1%PA:setab=%p1%Pa%gA%d", true);
+
             // When
             assert!(
                 term.string_i(
@@ -297,7 +406,8 @@ mod tests {
                 )
                 .is_empty()
             );
-            assert_restored_bytes(&restore, &master, b"91,0,-1").await;
+            assert_restored_bytes(restore, &master, b"91,0,-1").await;
+
             // Then
             assert_eq!(
                 term.string_i(
@@ -330,10 +440,12 @@ mod tests {
                 .is_empty()
             );
             let (restore, master, _stream) = variable_restore(&fixture);
+
             // When
             drop(fixture);
+
             // Then
-            assert_restored_bytes(&restore, &master, b"41,0,-1").await;
+            assert_restored_bytes(restore, &master, b"41,0,-1").await;
         }
     }
 
@@ -342,7 +454,7 @@ mod tests {
     async fn successful_restore_keeps_control_order_bytes_and_saved_termios() {
         // Given
         let fixture = TtyFixture::new();
-        let (mut restore, master, _stream) = restore_fixture(&fixture);
+        let (mut restore, master, descriptor, _stream) = restore_fixture(&fixture);
         let saved_termios = restore
             .plan
             .saved_termios
@@ -353,27 +465,35 @@ mod tests {
         restore
             .plan
             .controls = vec![b"first\0".to_vec(), b"second\xff".to_vec()];
+
         // When
         restore
-            .restore(terminal_size, |fd, termios| apply_termios(fd, OptionalActions::Now, termios))
+            .run()
             .await;
+
         // Then
         // Each control is its own write to the slave, and the PTY may hand them to the
         // nonblocking master in pieces; collect until the expected bytes or a deadline.
         let expected = b"csr(0,-1)first\0second\xff";
         let mut output = Vec::new();
-        let deadline = time::Instant::now() + time::Duration::from_secs(2);
+        let deadline = time::Instant::now() + Duration::from_secs(2);
+
         while output.len() < expected.len() && time::Instant::now() < deadline {
             let mut bytes = [0; 64];
             match read(master.as_fd(), &mut bytes) {
                 Ok(length) => output.extend_from_slice(&bytes[..length]),
-                Err(Errno::AGAIN) => thread::sleep(time::Duration::from_millis(1)),
+                Err(Errno::AGAIN) => thread::sleep(Duration::from_millis(1)),
                 Err(error) => panic!("restore output: {error}"),
             }
         }
+
         assert_eq!(output, expected);
-        assert_eq!(format!("{:?}", termios(&restore)), format!("{saved_termios:?}"));
-        assert!(!flags(&restore).contains(OFlags::NONBLOCK));
+        assert_eq!(format!("{:?}", tcgetattr(&descriptor).unwrap()), format!("{saved_termios:?}"));
+        assert!(
+            !fcntl_getfl(&descriptor)
+                .unwrap()
+                .contains(OFlags::NONBLOCK)
+        );
     }
 
     /// Given saved settings and a changed live terminal, when restored, then modes and control codes revert exactly.
@@ -381,7 +501,7 @@ mod tests {
     async fn saved_settings_replace_changed_modes_and_control_codes() {
         // Given
         let fixture = TtyFixture::new();
-        let (restore, _master, _stream) = restore_fixture(&fixture);
+        let (restore, _master, descriptor, _stream) = restore_fixture(&fixture);
         let saved = restore
             .plan
             .saved_termios
@@ -391,39 +511,50 @@ mod tests {
             .local_modes
             .toggle(LocalModes::ECHO);
         changed.special_codes[SpecialCodeIndex::VERASE] = 0x08;
+
         restore
             .port
-            .with_fd(|fd| tcsetattr(fd, OptionalActions::Now, &changed))
+            .apply_termios(&changed)
             .unwrap()
             .unwrap();
-        let altered = termios(&restore);
+        let altered = tcgetattr(&descriptor).unwrap();
         assert_ne!(format!("{altered:?}"), format!("{saved:?}"), "fixture did not change terminal settings");
+
         // When
         restore
-            .restore(terminal_size, |fd, settings| apply_termios(fd, OptionalActions::Now, settings))
+            .run()
             .await;
+
         // Then
-        let restored = termios(&restore);
+        let restored = tcgetattr(&descriptor).unwrap();
         assert_eq!(format!("{restored:?}"), format!("{saved:?}"), "saved termios was not restored");
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn winsize_failure_returns_before_termios_controls_and_blocking() {
         let fixture = TtyFixture::new();
-        let (restore, master, _stream) = restore_fixture(&fixture);
+        let (restore, _stream, effects) = FailingRestoreStream::open(&fixture, RestoreFailure::Size);
+
         restore
-            .restore(|_| None, |_, _| panic!("winsize failure must skip tcsetattr"))
+            .run()
             .await;
-        assert_early_return_left_output_and_blocking_untouched(&restore, &master);
+
+        let effects = effects.borrow();
+        assert_eq!(effects.termios_attempts, 0, "winsize failure must skip tcsetattr");
+        assert_early_return_left_output_and_blocking_untouched(&effects);
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn tcsetattr_failure_returns_before_controls_and_blocking() {
         let fixture = TtyFixture::new();
-        let (restore, master, _stream) = restore_fixture(&fixture);
+        let (restore, _stream, effects) = FailingRestoreStream::open(&fixture, RestoreFailure::Termios);
+
         restore
-            .restore(terminal_size, |_, _| Err(io::ErrorKind::InvalidInput.into()))
+            .run()
             .await;
-        assert_early_return_left_output_and_blocking_untouched(&restore, &master);
+
+        let effects = effects.borrow();
+        assert_eq!(effects.termios_attempts, 1);
+        assert_early_return_left_output_and_blocking_untouched(&effects);
     }
 }

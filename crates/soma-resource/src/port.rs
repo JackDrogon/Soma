@@ -1,16 +1,18 @@
 use std::future::{self, Future};
-use std::os::fd::{BorrowedFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::rc::Rc;
 use std::task::Poll;
 use std::{fmt, io, mem};
 
 use bytes::BytesMut;
+use rustix::termios::{Termios, Winsize};
 use tokio_util::codec::Decoder;
 
 use crate::entry::{Entry, ReadState};
 use crate::handle::Ref;
 use crate::io::Io;
-use crate::kind::{ByteStream, FdControl, Socket};
+use crate::kind::{ByteStream, Pty, Socket, Tty, WriteHalfClose};
+use crate::stream::{BlockingMode, Stream};
 
 /// One stream as its tasks and owner act on it: the shared table together with the stream's name.
 ///
@@ -109,6 +111,16 @@ impl<K> Port<K> {
         self.r
     }
 
+    /// Reports the live descriptor's number for diagnostics only, without lending it or making a system call.
+    #[must_use]
+    pub fn descriptor_number(&self) -> Option<RawFd> {
+        self.with_stream(|stream| {
+            stream
+                .fd()
+                .map(|fd| fd.as_raw_fd())
+        })?
+    }
+
     /// The shared table, which an I/O loop task keeps alive while it serves this stream.
     pub(crate) fn io(&self) -> &Io {
         &self.io
@@ -124,6 +136,16 @@ impl<K> Port<K> {
                     .key,
             )
             .map(f)
+    }
+
+    /// Controls borrow only the live stream; an IO failure does not remove it before owner closure.
+    fn with_stream<R>(&self, control: impl FnOnce(&dyn Stream) -> R) -> Option<R> {
+        self.with_entry(|entry| {
+            entry
+                .stream
+                .as_deref()
+                .map(control)
+        })?
     }
 
     /// Updates the live entry; a stale stream yields `None`. The table borrow ends before this returns.
@@ -618,19 +640,207 @@ impl Port<Socket> {
     }
 }
 
-impl<K: FdControl> Port<K> {
-    /// Borrows a terminal descriptor for synchronous controls, if it is still present.
-    ///
-    /// The descriptor remains available after an IO failure until close or handle drop.
-    /// The callback must not call back into the table or drop a handle while it is borrowed.
-    pub fn with_fd<R>(&self, f: impl FnOnce(BorrowedFd<'_>) -> R) -> Option<R> {
-        self.with_entry(|entry| {
-            entry
-                .stream
-                .as_ref()?
-                .fd()
-                .map(f)
-        })
-        .flatten()
+impl Port<Pty> {
+    /// Sets terminal cells and cell pixels, or returns `None` after the stream is gone.
+    pub fn set_terminal_size(&self, cells: (u32, u32), cell_pixels: (u32, u32)) -> Option<io::Result<()>> {
+        self.with_stream(|stream| stream.set_terminal_size(cells, cell_pixels))
+    }
+
+    /// Checks unread kernel input, or returns `None` after the stream is gone.
+    pub fn has_pending_data(&self) -> Option<io::Result<bool>> {
+        self.with_stream(|stream| stream.has_pending_data())
+    }
+
+    /// Reads the foreground process group, or returns `None` after the stream is gone.
+    pub fn foreground_process_group(&self) -> Option<io::Result<u32>> {
+        self.with_stream(|stream| stream.foreground_process_group())
+    }
+
+    /// Reads the terminal session leader, or returns `None` after the stream is gone.
+    pub fn session_leader(&self) -> Option<io::Result<u32>> {
+        self.with_stream(|stream| stream.session_leader())
+    }
+}
+
+impl<K: WriteHalfClose> Port<K> {
+    /// Shuts down the socket's write direction, or returns `None` after the stream is gone.
+    pub fn shutdown_write(&self) -> Option<io::Result<()>> {
+        self.with_stream(|stream| stream.shutdown_write())
+    }
+}
+
+impl Port<Tty> {
+    /// Reads terminal cells and pixels, or returns `None` after the stream is gone.
+    pub fn terminal_size(&self) -> Option<io::Result<Winsize>> {
+        self.with_stream(|stream| stream.terminal_size())
+    }
+
+    /// Reads terminal attributes, or returns `None` after the stream is gone.
+    pub fn termios(&self) -> Option<io::Result<Termios>> {
+        self.with_stream(|stream| stream.termios())
+    }
+
+    /// Applies terminal attributes now, or returns `None` after the stream is gone.
+    pub fn apply_termios(&self, settings: &Termios) -> Option<io::Result<()>> {
+        self.with_stream(|stream| stream.apply_termios(settings))
+    }
+
+    /// Discards queued terminal output, or returns `None` after the stream is gone.
+    pub fn discard_output(&self) -> Option<io::Result<()>> {
+        self.with_stream(|stream| stream.discard_output())
+    }
+
+    /// Changes blocking mode, or returns `None` after the stream is gone.
+    pub fn set_blocking_mode(&self, mode: BlockingMode) -> Option<io::Result<()>> {
+        self.with_stream(|stream| stream.set_blocking_mode(mode))
+    }
+
+    /// Writes immediately without queuing, or returns `None` after the stream is gone.
+    pub fn write_immediate(&self, bytes: &[u8]) -> Option<io::Result<usize>> {
+        self.with_stream(|stream| stream.write_immediate(bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io as tokio_io;
+
+    use super::*;
+    use crate::kind::Fd;
+
+    #[test]
+    fn tty_controls_distinguish_unsupported_from_a_dropped_stream() {
+        let io = Rc::new(Io::default());
+        let (stream, _peer) = tokio_io::duplex(64);
+        let handle = io.open::<Tty>(Box::new(stream));
+        let port = io.port(handle.reference());
+
+        let errors = [
+            port.terminal_size()
+                .unwrap()
+                .unwrap_err(),
+            port.termios()
+                .unwrap()
+                .unwrap_err(),
+            port.discard_output()
+                .unwrap()
+                .unwrap_err(),
+            port.set_blocking_mode(BlockingMode::Nonblocking)
+                .unwrap()
+                .unwrap_err(),
+            port.write_immediate(b"reset")
+                .unwrap()
+                .unwrap_err(),
+        ];
+
+        for error in errors {
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        }
+
+        drop(handle);
+
+        assert!(
+            port.terminal_size()
+                .is_none()
+        );
+        assert!(
+            port.termios()
+                .is_none()
+        );
+        assert!(
+            port.discard_output()
+                .is_none()
+        );
+        assert!(
+            port.set_blocking_mode(BlockingMode::Nonblocking)
+                .is_none()
+        );
+        assert!(
+            port.write_immediate(b"reset")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn pty_controls_distinguish_unsupported_from_a_dropped_stream() {
+        let io = Rc::new(Io::default());
+        let (stream, _peer) = tokio_io::duplex(64);
+        let handle = io.open::<Pty>(Box::new(stream));
+        let port = io.port(handle.reference());
+
+        let size_error = port
+            .set_terminal_size((80, 24), (8, 16))
+            .unwrap()
+            .unwrap_err();
+        let pending_error = port
+            .has_pending_data()
+            .unwrap()
+            .unwrap_err();
+        let group_error = port
+            .foreground_process_group()
+            .unwrap()
+            .unwrap_err();
+        let leader_error = port
+            .session_leader()
+            .unwrap()
+            .unwrap_err();
+
+        for error in [size_error, pending_error, group_error, leader_error] {
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        }
+
+        drop(handle);
+
+        assert!(
+            port.set_terminal_size((80, 24), (8, 16))
+                .is_none()
+        );
+        assert!(
+            port.has_pending_data()
+                .is_none()
+        );
+        assert!(
+            port.foreground_process_group()
+                .is_none()
+        );
+        assert!(
+            port.session_leader()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn half_close_distinguishes_unsupported_from_a_dropped_stream_for_each_kind() {
+        let io = Rc::new(Io::default());
+        let (fd, socket) = tokio_io::duplex(64);
+        let fd_handle = io.open::<Fd>(Box::new(fd));
+        let socket_handle = io.open::<Socket>(Box::new(socket));
+        let fd_port = io.port(fd_handle.reference());
+        let socket_port = io.port(socket_handle.reference());
+
+        let fd_error = fd_port
+            .shutdown_write()
+            .unwrap()
+            .unwrap_err();
+        let socket_error = socket_port
+            .shutdown_write()
+            .unwrap()
+            .unwrap_err();
+
+        assert_eq!(fd_error.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(socket_error.kind(), io::ErrorKind::Unsupported);
+
+        drop((fd_handle, socket_handle));
+
+        assert!(
+            fd_port
+                .shutdown_write()
+                .is_none()
+        );
+        assert!(
+            socket_port
+                .shutdown_write()
+                .is_none()
+        );
     }
 }

@@ -26,13 +26,13 @@ pub struct PeerSocket {
 }
 
 impl PeerSocket {
-    /// Takes ownership of a connected Unix socket, sets nonblocking mode, and registers it with Tokio.
+    /// Takes ownership of a connected nonblocking Unix socket and registers it with Tokio without changing flags.
     ///
-    /// Call this inside the role's Tokio runtime with its I/O driver enabled.
+    /// The caller must supply a nonblocking socket and call this inside the role's Tokio runtime with I/O enabled.
     ///
     /// # Errors
     ///
-    /// Returns errors from setting nonblocking mode or registering the descriptor.
+    /// Returns errors from registering the descriptor.
     /// The descriptor is closed on failure.
     ///
     /// # Examples
@@ -47,6 +47,7 @@ impl PeerSocket {
     ///
     /// let runtime = runtime_startup::build_current_thread()?;
     /// let (socket, mut peer) = UnixStream::pair()?;
+    /// socket.set_nonblocking(/* nonblocking */ true)?;
     /// runtime.block_on(async {
     ///     let mut socket = PeerSocket::new(socket.into())?;
     ///     socket
@@ -66,7 +67,7 @@ impl PeerSocket {
     /// ```
     pub fn new(fd: OwnedFd) -> io::Result<Self> {
         Ok(Self {
-            descriptor: AsyncDescriptor::new(fd)?,
+            descriptor: AsyncDescriptor::register(fd, Interest::READABLE | Interest::WRITABLE)?,
         })
     }
 }
@@ -211,18 +212,20 @@ impl AsyncWrite for PeerSocket {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(
-            net::shutdown(
-                self.descriptor
-                    .fd(),
-                Shutdown::Write,
-            )
-            .map_err(io::Error::from),
-        )
+        Poll::Ready(self.shutdown_write())
     }
 }
 
 impl Stream for PeerSocket {
+    fn shutdown_write(&self) -> io::Result<()> {
+        net::shutdown(
+            self.descriptor
+                .fd(),
+            Shutdown::Write,
+        )
+        .map_err(io::Error::from)
+    }
+
     fn fd(&self) -> Option<BorrowedFd<'_>> {
         Some(
             self.descriptor
@@ -259,6 +262,8 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
+    use rustix::fs::{self, OFlags};
+    use rustix::io as rustix_io;
     use rustix::net::{
         RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage,
         SendFlags, recvmsg, sendmsg,
@@ -269,6 +274,45 @@ mod tests {
     use super::*;
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+    #[test]
+    fn registration_preserves_the_sockets_status_flags() -> io::Result<()> {
+        local_runtime::run_local(|| async {
+            let (socket, _peer) = UnixStream::pair()?;
+            socket.set_nonblocking(/* nonblocking */ true)?;
+            let duplicate = rustix_io::dup(&socket)?;
+            let before = fs::fcntl_getfl(&duplicate)?;
+            assert!(before.contains(OFlags::NONBLOCK));
+
+            let _socket = PeerSocket::new(socket.into())?;
+
+            assert_eq!(fs::fcntl_getfl(&duplicate)?, before);
+            Ok(())
+        })?
+    }
+
+    #[test]
+    fn immediate_half_close_leaves_the_read_direction_open() -> io::Result<()> {
+        use tokio::io::AsyncReadExt;
+
+        local_runtime::run_local(|| async {
+            let (socket, mut peer) = UnixStream::pair()?;
+            socket.set_nonblocking(/* nonblocking */ true)?;
+            peer.set_read_timeout(Some(TEST_TIMEOUT))?;
+            let mut socket = PeerSocket::new(socket.into())?;
+
+            socket.shutdown_write()?;
+            let mut bytes = [0; 5];
+            assert_eq!(peer.read(&mut bytes)?, 0);
+
+            peer.write_all(b"after")?;
+
+            time::timeout(TEST_TIMEOUT, socket.read_exact(&mut bytes)).await??;
+
+            assert_eq!(&bytes, b"after");
+            Ok(())
+        })?
+    }
 
     /// Sends `bytes` with every descriptor in `fds` in one message.
     fn send_with(peer: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) {
@@ -284,6 +328,7 @@ mod tests {
         local_runtime::run_local(|| async {
             time::timeout(TEST_TIMEOUT, async {
                 let (socket, peer) = UnixStream::pair()?;
+                socket.set_nonblocking(/* nonblocking */ true)?;
                 let mut socket = PeerSocket::new(socket.into())?;
                 let (first, mut first_other) = UnixStream::pair()?;
                 let (second, _second_other) = UnixStream::pair()?;
@@ -322,6 +367,7 @@ mod tests {
         local_runtime::run_local(|| async {
             time::timeout(TEST_TIMEOUT, async {
                 let (socket, peer) = UnixStream::pair()?;
+                socket.set_nonblocking(/* nonblocking */ true)?;
                 let mut socket = PeerSocket::new(socket.into())?;
                 let (passed, mut passed_other) = UnixStream::pair()?;
                 let written = future::poll_fn(|cx| {

@@ -18,6 +18,8 @@ tokio-util.workspace = true
 
 bytes.workspace = true
 
+rustix.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "rt", "macros"] }
 tokio-test.workspace = true

@@ -31,5 +31,3 @@ pub mod signal_disposition;
 pub mod stdio;
 /// Shell command execution preserving libc `system` signal handling and raw wait status.
 pub mod system;
-/// Terminal-setting application preserving Linux's inherited input-baud-rate convention.
-pub mod termios;

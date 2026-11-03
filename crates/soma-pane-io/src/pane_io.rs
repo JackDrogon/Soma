@@ -1,11 +1,9 @@
 //! Pane-owned byte streams and modular consumer positions; parsing and lifecycle policy stay with callers.
 
 use std::collections::VecDeque;
-use std::os::fd::BorrowedFd;
 
 use bytes::BytesMut;
 use soma_cell::geometry::Size;
-use soma_platform::osdep_linux;
 use soma_resource::handle::{Handle, Ref};
 use soma_resource::kind::{Fd, Pty};
 use soma_resource::port::Port;
@@ -196,19 +194,20 @@ impl PaneIo {
     /// Port of `window_pane_send_resize()`; the caller supplies cell dimensions, pixels and public pane number.
     /// An ioctl error is fatal rather than returned, matching the fixed Linux upstream path.
     pub fn send_resize(&self, pane_id: u32, size: Size, pixels: Size) {
-        self.with_pty_fd(|fd| {
-            soma_log::log_debug!(
-                "window_pane_send_resize: %{} resize to {},{}",
-                pane_id,
-                size.width,
-                size.height
-            );
-            let cells = (size.width, size.height);
-            let cell_pixels = (pixels.width, pixels.height);
-            if let Err(error) = osdep_linux::set_terminal_size(fd, cells, cell_pixels) {
-                soma_log::fatal!(error, "ioctl failed");
-            }
-        });
+        let Some(pty) = self
+            .pty_port()
+            .filter(|pty| pty.is_open())
+        else {
+            return;
+        };
+
+        soma_log::log_debug!("window_pane_send_resize: %{} resize to {},{}", pane_id, size.width, size.height);
+        let cells = (size.width, size.height);
+        let cell_pixels = (pixels.width, pixels.height);
+
+        if let Some(Err(error)) = pty.set_terminal_size(cells, cell_pixels) {
+            soma_log::fatal!(error, "ioctl failed");
+        }
     }
 
     /// Allocates the read condition next to the new PTY; callers retire the previous stream first.
@@ -305,13 +304,6 @@ impl PaneIo {
         }
     }
 
-    /// Borrows the PTY descriptor only within a synchronous control operation.
-    /// The callback must not reenter the resource table or drop a stream handle.
-    pub fn with_pty_fd<R>(&self, f: impl FnOnce(BorrowedFd<'_>) -> R) -> Option<R> {
-        self.pty_port()?
-            .with_fd(f)
-    }
-
     /// Whether the installed PTY still has an open entry in its resource table.
     pub fn has_live_pty(&self) -> bool {
         self.pty_port()
@@ -325,7 +317,7 @@ impl PaneIo {
     }
 
     /// The installed PTY's operations while its table is alive.
-    fn pty_port(&self) -> Option<Port<Pty>> {
+    pub fn pty_port(&self) -> Option<Port<Pty>> {
         self.pty
             .as_ref()?
             .port()

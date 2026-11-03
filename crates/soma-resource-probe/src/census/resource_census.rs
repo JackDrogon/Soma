@@ -32,7 +32,7 @@ use crate::witness::ledger;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
+/// use soma_resource_probe::census::resource_census::{OwnerFamily, ResourceCensus};
 ///
 /// const READER: OwnerFamily = OwnerFamily::new("reader");
 /// let mut census = ResourceCensus::new(&[READER]);
@@ -52,7 +52,7 @@ impl OwnerFamily {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
+    /// use soma_resource_probe::census::resource_census::{OwnerFamily, ResourceCensus};
     ///
     /// const WRITER: OwnerFamily = OwnerFamily::new("writer");
     /// assert_eq!(WRITER, OwnerFamily::new("writer"));
@@ -80,8 +80,8 @@ impl OwnerFamily {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
-/// use soma_runtime::witness::payload::Payload;
+/// use soma_resource_probe::census::resource_census::{OwnerFamily, ResourceCensus};
+/// use soma_resource_probe::witness::payload::Payload;
 ///
 /// const BUFFERS: OwnerFamily = OwnerFamily::new("buffers");
 /// let _payload = Payload::hold(4, 8);
@@ -104,7 +104,7 @@ impl ResourceCensus {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
+    /// use soma_resource_probe::census::resource_census::{OwnerFamily, ResourceCensus};
     ///
     /// const STREAMS: OwnerFamily = OwnerFamily::new("streams");
     /// const TASKS: OwnerFamily = OwnerFamily::new("tasks");
@@ -130,7 +130,7 @@ impl ResourceCensus {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
+    /// use soma_resource_probe::census::resource_census::{OwnerFamily, ResourceCensus};
     ///
     /// const STREAMS: OwnerFamily = OwnerFamily::new("streams");
     /// const TASKS: OwnerFamily = OwnerFamily::new("tasks");
@@ -167,7 +167,7 @@ impl ResourceCensus {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::resource_census::ResourceCensus;
+    /// use soma_resource_probe::census::resource_census::ResourceCensus;
     ///
     /// let mut census = ResourceCensus::new(&[]);
     /// census.fault("buffer count mismatch");
@@ -190,7 +190,7 @@ impl ResourceCensus {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::resource_census::ResourceCensus;
+    /// use soma_resource_probe::census::resource_census::ResourceCensus;
     ///
     /// let mut census = ResourceCensus::new(&[]);
     /// assert_eq!(census.checked_difference(5, 2, "excess slots"), 3);
@@ -248,7 +248,7 @@ impl ResourceCensus {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::resource_census::ResourceCensus;
+    /// use soma_resource_probe::census::resource_census::ResourceCensus;
     ///
     /// # let baseline = ResourceCensus::new(&[]).finish();
     /// let mut census = ResourceCensus::new(&[]);
@@ -282,7 +282,7 @@ impl ResourceCensus {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::resource_census::ResourceCensus;
+    /// use soma_resource_probe::census::resource_census::ResourceCensus;
     ///
     /// # let baseline = ResourceCensus::new(&[]).finish();
     /// let mut census = ResourceCensus::new(&[]);
@@ -303,8 +303,8 @@ impl ResourceCensus {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
-    /// use soma_runtime::witness::payload::Payload;
+    /// use soma_resource_probe::census::resource_census::{OwnerFamily, ResourceCensus};
+    /// use soma_resource_probe::witness::payload::Payload;
     ///
     /// const BUFFERS: OwnerFamily = OwnerFamily::new("buffers");
     /// let payload = Payload::hold(4, 8);
@@ -341,8 +341,8 @@ impl ResourceCensus {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::census::resource_census::{OwnerFamily, collect_after_owners};
-/// use soma_runtime::witness::payload::Payload;
+/// use soma_resource_probe::census::resource_census::{OwnerFamily, collect_after_owners};
+/// use soma_resource_probe::witness::payload::Payload;
 ///
 /// const REQUIRED: &[OwnerFamily] = &[OwnerFamily::new("buffers")];
 /// let payload = Payload::hold(4, 8);

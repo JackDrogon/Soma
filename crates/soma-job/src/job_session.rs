@@ -3,7 +3,6 @@ use std::collections::VecDeque;
 use std::future;
 use std::rc::Rc;
 
-use rustix::net::{self, Shutdown};
 use soma_id::identity::JobId;
 use soma_resource::child_wait::ChildWait;
 use soma_resource::kind::Fd;
@@ -122,7 +121,7 @@ impl JobSession {
             {
                 let _ = self
                     .port
-                    .with_fd(|fd| net::shutdown(fd, Shutdown::Write));
+                    .shutdown_write();
                 self.port
                     .set_writable(false);
                 return;

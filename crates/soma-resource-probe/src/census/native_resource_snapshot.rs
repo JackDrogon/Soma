@@ -9,9 +9,9 @@ use super::resource_census::OwnerFamily;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::census::native_resource_snapshot::NativeResourceSnapshot;
-/// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
-/// use soma_runtime::witness::payload::Payload;
+/// use soma_resource_probe::census::native_resource_snapshot::NativeResourceSnapshot;
+/// use soma_resource_probe::census::resource_census::{OwnerFamily, ResourceCensus};
+/// use soma_resource_probe::witness::payload::Payload;
 ///
 /// const BUFFERS: OwnerFamily = OwnerFamily::new("buffers");
 /// let payload = Payload::hold(4, 8);
@@ -81,7 +81,7 @@ impl NativeResourceSnapshot {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
+    /// use soma_resource_probe::census::resource_census::{OwnerFamily, ResourceCensus};
     ///
     /// const STREAMS: OwnerFamily = OwnerFamily::new("streams");
     /// const TASKS: OwnerFamily = OwnerFamily::new("tasks");

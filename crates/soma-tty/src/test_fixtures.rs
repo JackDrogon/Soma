@@ -1,14 +1,15 @@
 use std::cell::{Ref, RefCell, RefMut};
 use std::future::Future;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::num::NonZeroU64;
 use std::os::unix::net::UnixStream;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::rc::Rc;
-use std::task::{Context, Waker};
+use std::task::{Context, Poll, Waker};
 use std::time::Instant;
 
 use bstr::BString;
+use rustix::fs::{self, OFlags};
 use soma_config::config_globals::ConfigGlobals;
 use soma_emulator::option_choices::ExtendedKeys;
 use soma_emulator::screen_resources::ScreenResources;
@@ -19,13 +20,14 @@ use soma_id::root_id::RootId;
 use soma_log::text_diagnostics::LoggedCharacterTable;
 use soma_resource::handle::Handle;
 use soma_resource::io::Io;
-use soma_resource::kind::Fd;
+use soma_resource::kind::Tty as TtyResource;
 use soma_resource::port::Port;
-use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
+use soma_resource::stream::{BlockingMode, Stream};
 use soma_slots::slot_map::SlotMap;
 use soma_text::width::width_table::WidthTable;
 use soma_timer::deadlines::DispatchOrders;
 use soma_timer::timer_table::Timers;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::client_terminal::ClientTerminal;
 use crate::client_tty::tty::Tty;
@@ -215,8 +217,9 @@ impl Default for TtyFixture {
 /// A terminal stream over one end of a socket pair, written inline so tests need no runtime; the other end receives
 /// what the stream writes.
 pub(crate) struct TerminalStream {
-    handle: Option<Handle<Fd>>,
-    port: Port<Fd>,
+    handle: Option<Handle<TtyResource>>,
+    port: Port<TtyResource>,
+    descriptor: UnixStream,
     peer: UnixStream,
 }
 
@@ -227,26 +230,39 @@ impl TerminalStream {
         peer.set_nonblocking(true)
             .expect("make terminal fixture peer nonblocking");
         let io = Rc::new(Io::default());
-        let handle = io.open::<Fd>(Box::new(BlockingFdStream::new(local.into())));
+        let descriptor = local
+            .try_clone()
+            .expect("duplicate terminal fixture descriptor");
+        let handle = io.open::<TtyResource>(Box::new(InlineTerminalStream {
+            socket: local,
+        }));
         let port = io.port(handle.reference());
         Self {
             handle: Some(handle),
             port,
+            descriptor,
             peer,
         }
     }
 
     /// The stream's single owner, for the terminal under test.
-    pub(crate) fn take_handle(&mut self) -> Handle<Fd> {
+    pub(crate) fn take_handle(&mut self) -> Handle<TtyResource> {
         self.handle
             .take()
             .expect("terminal fixture handle already taken")
     }
 
     /// The stream's operations.
-    pub(crate) fn port(&self) -> Port<Fd> {
+    pub(crate) fn port(&self) -> Port<TtyResource> {
         self.port
             .clone()
+    }
+
+    /// Observes shared descriptor flags through the fixture's own duplicate.
+    pub(crate) fn is_nonblocking(&self) -> bool {
+        fs::fcntl_getfl(&self.descriptor)
+            .expect("terminal fixture flags")
+            .contains(OFlags::NONBLOCK)
     }
 
     /// Runs one round of the stream's read/write loop, which writes its queued output inline, then returns what
@@ -272,5 +288,53 @@ impl TerminalStream {
             }
         }
         bytes
+    }
+}
+
+/// Inline socket I/O with the terminal control needed by synchronous lifecycle tests.
+struct InlineTerminalStream {
+    socket: UnixStream,
+}
+
+impl AsyncRead for InlineTerminalStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let read = self
+            .socket
+            .read(buf.initialize_unfilled())?;
+        buf.advance(read);
+
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for InlineTerminalStream {
+    fn poll_write(mut self: Pin<&mut Self>, _cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        Poll::Ready(
+            self.socket
+                .write(bytes),
+        )
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(
+            self.socket
+                .flush(),
+        )
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl Stream for InlineTerminalStream {
+    fn set_blocking_mode(&self, mode: BlockingMode) -> io::Result<()> {
+        let is_nonblocking = mode == BlockingMode::Nonblocking;
+        self.socket
+            .set_nonblocking(is_nonblocking)
     }
 }

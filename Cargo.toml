@@ -25,6 +25,7 @@ members = [
     "crates/soma-runtime",
     "crates/soma-timer",
     "crates/soma-resource-probe",
+    "crates/soma-usdt",
     "crates/soma-buffer",
     "crates/soma-language",
     "crates/soma-config",
@@ -124,6 +125,7 @@ soma-slots = { path = "crates/soma-slots" }
 soma-text = { path = "crates/soma-text" }
 soma-time = { path = "crates/soma-time" }
 soma-resource-probe = { path = "crates/soma-resource-probe" }
+soma-usdt = { path = "crates/soma-usdt" }
 
 # Development only
 soma-test-harness = { path = "crates/soma-test-harness" }

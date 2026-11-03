@@ -383,6 +383,7 @@ mod tests {
 
     #[test]
     fn loss_releases_prompt_once_and_keeps_view_until_deferred_owner_release() {
+        use std::os::unix::net::UnixStream;
         use std::rc::Rc;
 
         use soma_client::client_view::ClientView;
@@ -396,7 +397,6 @@ mod tests {
         use soma_ui::prompt::prompt_flags::PromptFlags;
         use soma_ui::status::prompt_spec::StatusPromptSpec;
         use soma_ui::status::view::StatusView;
-        use tokio::net;
 
         use super::*;
         use crate::client_loss;
@@ -410,7 +410,10 @@ mod tests {
                 .globals(),
         );
         let mut io = S::ServerIoFixture::new();
-        let (socket, _peer) = net::UnixStream::pair().unwrap();
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        socket
+            .set_nonblocking(/* nonblocking */ true)
+            .unwrap();
         let (_, peers) = io.io_context_and_peers();
         let key = create(fixture.borrow(), AcceptedConnection::new(socket), peers);
         let ui = fixture

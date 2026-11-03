@@ -61,6 +61,7 @@ use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
 use soma_queue::queue_store::QueueStore;
 use soma_resource::io::Io;
+use soma_runtime::fd::ReactorOpener;
 use soma_runtime::runtime_startup;
 use soma_slots::companion_slots::CompanionSlots;
 use soma_slots::slot_map::SlotMap;
@@ -132,7 +133,7 @@ impl EventsFixture {
         Self {
             mux: MuxState::new(),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(Rc::new(Io::default())),
+            streams: PaneStreamState::new(Rc::new(Io::new(&ReactorOpener))),
             ranks: DispatchOrders::default(),
             globals: ConfigGlobals::new(),
             screens: PaneScreenStore::default(),
@@ -223,7 +224,7 @@ impl EventsFixture {
         let runtime = runtime_startup::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let scheduler = Scheduler::new(1);
-        let mut peers = Peers::new(Rc::new(Io::default()), scheduler.spawner(), Phase::new(0));
+        let mut peers = Peers::new(Rc::new(Io::new(&ReactorOpener)), scheduler.spawner(), Phase::new(0));
         let (socket, _peer) = UnixStream::pair().unwrap();
         let clients = self
             .borrow()

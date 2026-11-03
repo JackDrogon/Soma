@@ -79,13 +79,15 @@ use soma_platform::account::HomeDirectory;
 use soma_platform::pty;
 use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
-use soma_resource::handle::{Handle, Ref};
+use soma_resource::handle::{Handle, Ref, Ref as ResourceRef};
 use soma_resource::io::Io;
-use soma_resource::kind::{Fd, Pty};
+use soma_resource::kind::{Fd, Pty, Tty as TtyResource};
 use soma_resource::port::Port;
+use soma_resource_probe::witness::descriptor::Descriptor;
+use soma_runtime::fd::ReactorOpener;
 use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
 use soma_runtime::stream::pty_stream::PtyStream;
-use soma_runtime::{runtime_startup, witness};
+use soma_runtime::{runtime_startup, terminal};
 use soma_test_harness::child_run;
 use soma_text::width::width_table::WidthTable;
 use soma_time::time_locale::TimeLocale;
@@ -93,7 +95,6 @@ use soma_timer::deadlines::DispatchOrders;
 use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peer_session::PeerEvent;
 use soma_tmux_transport::peers::{PeerId, Peers};
-use soma_tty::driver::terminal_modes;
 use soma_tty::term::TermCaps;
 use soma_tty::tty_state::TtyState;
 use soma_turn::deferred_frees::DeferredFrees;
@@ -251,6 +252,7 @@ pub(crate) struct ServerFixture {
     message_log: MessageLog,
     history: PromptHistory,
     control_outputs: RefCell<Vec<(ClientKey, ControlCapture)>>,
+    terminal_transcripts: RefCell<Vec<(ResourceRef<TtyResource>, OwnedFd)>>,
     sinks: &'static SinkExecutor,
 }
 
@@ -322,7 +324,7 @@ impl ServerFixture {
 
         let server = self.borrow();
         let clients = server.clients();
-        ClientIdentify::new(clients, key).stdin(Some(witness::descriptor::Descriptor::owned(stdin)));
+        ClientIdentify::new(clients, key).stdin(Some(Descriptor::owned(stdin)));
         let view = ClientView::new(clients, key);
         let IdentifiedClient::Terminal(stdin) = ClientIdentify::new(clients, key).finish() else {
             panic!("the fixture identifies terminal clients only");
@@ -359,7 +361,7 @@ impl ServerFixture {
             windows: WindowUiState::new(),
             process: PaneProcessState::new(),
             // The fixture owns the table shared by its pane handles and their I/O loops.
-            streams: PaneStreamState::new(Rc::new(Io::default())),
+            streams: PaneStreamState::new(Rc::new(Io::new(&ReactorOpener))),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
             panes: PaneUiState::new(),
@@ -398,6 +400,7 @@ impl ServerFixture {
             message_log: MessageLog::new(),
             history: PromptHistory::new(),
             control_outputs: RefCell::new(Vec::new()),
+            terminal_transcripts: RefCell::new(Vec::new()),
             sinks,
         }
     }
@@ -528,8 +531,12 @@ impl ServerIoFixture {
     pub(crate) fn new() -> Self {
         let scheduler = Scheduler::new(1);
         Self {
-            peers: Peers::new(Rc::new(Io::default()), scheduler.spawner(), PEER_PHASE),
-            jobs: RefCell::new(JobRegistry::new(Rc::new(Io::default()), scheduler.spawner(), PEER_PHASE)),
+            peers: Peers::new(Rc::new(Io::new(&ReactorOpener)), scheduler.spawner(), PEER_PHASE),
+            jobs: RefCell::new(JobRegistry::new(
+                Rc::new(Io::new(&ReactorOpener)),
+                scheduler.spawner(),
+                PEER_PHASE,
+            )),
             scheduler,
             turn_requested: Cell::new(false),
         }
@@ -903,12 +910,7 @@ impl PaneFixture {
 
     /// Flushes the client's output and returns its cumulative transcript, as in the root fixture.
     pub(crate) fn tty_bytes(&self, index: usize) -> Vec<u8> {
-        let written = client_tty::tty_bytes(
-            self.fixture()
-                .borrow()
-                .clients(),
-            self.clients[index],
-        );
+        let written = client_tty::tty_bytes(self.fixture(), self.clients[index]);
         let mut transcripts = self
             .transcripts
             .borrow_mut();
@@ -1241,11 +1243,10 @@ pub(crate) mod client_tty {
 
     use rustix::fs::{MemfdFlags, SeekFrom, memfd_create, seek};
     use rustix::io::pread;
-    use soma_client::client_borrow::ClientBorrow;
     use soma_client::client_flags::ClientFlags;
     use soma_id::model_key::ClientKey;
     use soma_resource::handle::Handle;
-    use soma_resource::kind::Fd;
+    use soma_resource::kind::Tty as TtyResource;
     use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
     use soma_tty::client_tty::tty::Tty;
     use soma_tty::tty_timer::TtyTimerOwner;
@@ -1266,7 +1267,7 @@ pub(crate) mod client_tty {
             let clients = fixture
                 .borrow()
                 .clients();
-            let stream = transcript_stream(clients);
+            let stream = transcript_stream(&fixture);
             clients.with_clients_mut(|clients| {
                 clients
                     .client_mut(key)
@@ -1323,19 +1324,33 @@ pub(crate) mod client_tty {
     }
 
     /// A terminal stream over an in-memory file, written inline: everything written stays readable at its offset.
-    pub(crate) fn transcript_stream(clients: ClientBorrow<'_>) -> Handle<Fd> {
+    pub(crate) fn transcript_stream(fixture: &ServerFixture) -> Handle<TtyResource> {
         let file = memfd_create("tty-transcript", MemfdFlags::CLOEXEC).expect("create terminal transcript");
-        clients
+        let descriptor = file
+            .try_clone()
+            .expect("duplicate terminal transcript");
+        let stream = fixture
+            .borrow()
+            .clients()
             .mux()
             .streams()
             .io()
-            .open::<Fd>(Box::new(BlockingFdStream::new(file)))
+            .open::<TtyResource>(Box::new(BlockingFdStream::new(file)));
+        fixture
+            .terminal_transcripts
+            .borrow_mut()
+            .push((stream.reference(), descriptor));
+
+        stream
     }
 
     /// The root `client_tty::tty_bytes`: hands the client's output to its terminal stream, giving the terminal a
     /// transcript stream if it has none, runs one round of the stream's read/write loop, which writes inline, and
     /// returns what it wrote.
-    pub(crate) fn tty_bytes(clients: ClientBorrow<'_>, key: ClientKey) -> Vec<u8> {
+    pub(crate) fn tty_bytes(fixture: &ServerFixture, key: ClientKey) -> Vec<u8> {
+        let clients = fixture
+            .borrow()
+            .clients();
         let with_tty = |use_tty: &mut dyn FnMut(&mut Tty)| {
             clients.with_clients_mut(|clients| {
                 let client = clients
@@ -1352,7 +1367,7 @@ pub(crate) mod client_tty {
                 .is_none()
             {
                 tty.native_mut()
-                    .register(transcript_stream(clients));
+                    .register(transcript_stream(fixture));
             }
             tty.submit_output();
             port = tty
@@ -1360,24 +1375,27 @@ pub(crate) mod client_tty {
                 .port();
         });
         let port = port.expect("TTY output client has a stream");
-        let written_end = || {
-            port.with_fd(|fd| seek(fd, SeekFrom::Current(0)))
-                .expect("transcript stream is open")
-                .expect("transcript offset")
-        };
+        let transcripts = fixture
+            .terminal_transcripts
+            .borrow();
+        let (_, descriptor) = transcripts
+            .iter()
+            .find(|(source, _)| *source == port.reference())
+            .expect("fixture owns the transcript descriptor");
+        let written_end = || seek(descriptor, SeekFrom::Current(0)).expect("transcript offset");
         let start = written_end();
+
         let round = pin!(
             port.clone()
                 .io_loop()
         )
         .poll(&mut Context::from_waker(Waker::noop()));
         assert!(round.is_pending(), "transcript stream ended");
+
         let mut bytes = vec![0; usize::try_from(written_end() - start).expect("transcript fits in memory")];
-        let read = port
-            .with_fd(|fd| pread(fd, &mut bytes, start))
-            .expect("transcript stream is open")
-            .expect("read transcript");
+        let read = pread(descriptor, &mut bytes, start).expect("read transcript");
         assert_eq!(read, bytes.len(), "transcript read was short");
+
         bytes
     }
 }
@@ -1714,7 +1732,7 @@ fn drain_pty(runtime: &Runtime, streams: &PaneStreamState, pty: Ref<Pty>, peer: 
     if length == 0 {
         return Vec::new();
     }
-    terminal_modes::set_nonblocking(peer.as_fd(), true).unwrap();
+    terminal::set_nonblocking(peer.as_fd(), /* enabled */ true).unwrap();
     thread::scope(|scope| {
         let (stop, stopped) = oneshot::channel();
         let driver = scope.spawn(move || {

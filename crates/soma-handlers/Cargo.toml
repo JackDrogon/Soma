@@ -10,7 +10,7 @@ path = "src/lib.rs"
 bench = false
 
 [features]
-usdt-probes = ["soma-runtime/usdt-probes", "soma-child/usdt-probes", "soma-job/usdt-probes", "soma-server/usdt-probes"]
+usdt-probes = ["soma-usdt/usdt-probes", "soma-child/usdt-probes", "soma-job/usdt-probes", "soma-server/usdt-probes"]
 
 [dependencies]
 soma-interaction.workspace = true
@@ -49,9 +49,9 @@ soma-platform.workspace = true
 soma-child.workspace = true
 soma-proc.workspace = true
 
-soma-runtime.workspace = true
 soma-resource.workspace = true
 soma-text.workspace = true
+soma-usdt = { workspace = true, optional = true }
 
 tokio.workspace = true
 
@@ -64,6 +64,7 @@ jiff.workspace = true
 [dev-dependencies]
 soma-buffer.workspace = true
 
+soma-runtime.workspace = true
 soma-turn.workspace = true
 soma-timer.workspace = true
 soma-tmux-transport.workspace = true

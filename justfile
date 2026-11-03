@@ -128,7 +128,7 @@ typecheck *args:
 # docs); their doctests run in `just test` (docs/slots-design.md §2.5)
 [group('quality')]
 doc-check:
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p soma-slots -p soma-tmux-ipc -p soma-runtime -p soma-turn -p soma-resource -p soma-timer -p soma-tmux-transport -p soma-text -p soma-time -p soma-terminfo -p soma-test-harness --features soma-runtime/usdt-probes
+    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p soma-slots -p soma-tmux-ipc -p soma-runtime -p soma-turn -p soma-resource -p soma-timer -p soma-tmux-transport -p soma-text -p soma-time -p soma-terminfo -p soma-test-harness -p soma-resource-probe -p soma-usdt --features soma-usdt/usdt-probes
 
 # Type-check the libraries, without test code:
 # the fast loop while editing, one line per diagnostic
@@ -154,9 +154,9 @@ typecheck-probe:
 [group('quality')]
 resource-probe:
     RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo nextest run --locked {{ probe_unit_tests }} --lib
-    # Doc examples of probe-only public items (the runtime census and ledgers) compile only under the cfg;
+    # Doc examples of probe-only public items (the resource census and ledgers) compile only under the cfg;
     # all features, as in `just test`.
-    RUSTFLAGS="--cfg soma_internal_resource_probe" RUSTDOCFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo test --locked -p soma-runtime -p soma-tmux-transport --doc --all-features
+    RUSTFLAGS="--cfg soma_internal_resource_probe" RUSTDOCFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo test --locked -p soma-runtime -p soma-resource-probe -p soma-tmux-transport --doc --all-features
     RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo build --locked
     bash tests/e2e/resource-probe.sh --binary "{{ justfile_directory() }}/target/probe/debug/tmux"
 
@@ -315,7 +315,7 @@ test-quick *args:
 # Unit tests only (every crate's lib target), in the default feature set (the sub-agent end gate)
 [group('test')]
 test-lib *args:
-    cargo nextest run --locked {{ context_unit_tests }} -p soma-runtime -p soma-turn -p soma-resource -p soma-timer -p soma-tmux-ipc -p soma-slots -p soma-tmux-transport -p soma-text -p soma-time -p soma-terminfo -p soma-test-harness --lib {{ args }}
+    cargo nextest run --locked {{ context_unit_tests }} -p soma-runtime -p soma-turn -p soma-resource -p soma-timer -p soma-tmux-ipc -p soma-slots -p soma-tmux-transport -p soma-text -p soma-time -p soma-terminfo -p soma-test-harness -p soma-usdt --lib {{ args }}
 
 # Every test `just test` runs, one `binary-id name` line each (`--message-format json` and filters pass through);
 # moving tests between crates changes the binary ids only, so a name diff before and after shows what moved

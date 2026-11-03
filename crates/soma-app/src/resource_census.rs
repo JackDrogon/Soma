@@ -7,9 +7,9 @@ use soma_control::control_clients::ControlClients;
 #[cfg(soma_internal_resource_probe)]
 use soma_job::job_registry::JobRegistry;
 #[cfg(soma_internal_resource_probe)]
-use soma_runtime::census::native_resource_snapshot::NativeResourceSnapshot;
+use soma_resource_probe::census::native_resource_snapshot::NativeResourceSnapshot;
 #[cfg(soma_internal_resource_probe)]
-use soma_runtime::census::resource_census::{OwnerFamily, ResourceCensus};
+use soma_resource_probe::census::resource_census::{OwnerFamily, ResourceCensus};
 #[cfg(soma_internal_resource_probe)]
 use soma_tmux_transport::peers::Peers;
 #[cfg(soma_internal_resource_probe)]
@@ -237,7 +237,7 @@ mod tests {
             use std::os::unix::net::UnixStream;
 
             use soma_resource::kind::Fd;
-            use soma_runtime::census::resource_census::ResourceCensus;
+            use soma_resource_probe::census::resource_census::ResourceCensus;
             use soma_runtime::runtime_startup;
             use soma_runtime::stream::fd_stream::FdStream;
 
@@ -280,7 +280,7 @@ mod tests {
             use std::os::unix::net::UnixStream;
 
             use soma_cell::geometry::Size;
-            use soma_resource::kind::Fd;
+            use soma_resource::kind::Tty;
             use soma_runtime::runtime_startup;
             use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
 
@@ -297,7 +297,7 @@ mod tests {
             let clients = core.client_borrow();
             let key = register_test_client(&core, b"census");
             let (socket, _peer) = UnixStream::pair().unwrap();
-            let stream = open_stream::<Fd>(&core, socket.into());
+            let stream = open_stream::<Tty>(&core, socket.into());
             clients.with_clients_mut(|clients| {
                 let client = clients
                     .client_mut(key)

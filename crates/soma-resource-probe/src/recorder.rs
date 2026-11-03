@@ -119,9 +119,8 @@ pub mod imp {
     use std::path::PathBuf;
     use std::{env, fmt};
 
-    use soma_runtime::census::native_resource_snapshot::NativeResourceSnapshot;
-
     use super::ControlDecisionReason;
+    use crate::census::native_resource_snapshot::NativeResourceSnapshot;
 
     /// Pane public ID and client PID whose control-pressure evidence is selected for observation.
     /// These are labels only; the probe does not keep either owner alive.
@@ -1111,8 +1110,8 @@ pub mod imp {
 
         #[test]
         fn snapshot_releases_idle_ingress_before_sampling_and_other_requests_do_not() {
-            use soma_runtime::census::resource_census::collect_after_owners;
-            use soma_runtime::witness::payload::Payload;
+            use crate::census::resource_census::collect_after_owners;
+            use crate::witness::payload::Payload;
 
             let path = arm_test_trace("snapshot");
             assert!(

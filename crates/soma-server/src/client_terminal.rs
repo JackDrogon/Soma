@@ -1,12 +1,10 @@
 use std::io;
 use std::io::IsTerminal;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::AsFd;
 
 use bstr::BString;
 use rustix::termios;
-use rustix::termios::{
-    InputModes, LocalModes, OptionalActions, OutputModes, QueueSelector, SpecialCodeIndex, tcflush,
-};
+use rustix::termios::{InputModes, LocalModes, OutputModes, SpecialCodeIndex};
 use soma_cell::geometry::{Point, Rect, Size};
 use soma_client::client_flags::ClientFlags;
 use soma_client::client_view::ClientView;
@@ -20,11 +18,11 @@ use soma_log::logger::log_get_level;
 use soma_mux::window::appearance::ScrollbarPosition;
 use soma_mux::window::visible::{window_position_is_visible, window_visible_ranges};
 use soma_platform::defaults;
-use soma_platform::termios::apply_termios;
+use soma_resource::kind::Tty;
+use soma_resource::port::Port;
 use soma_tty::client_tty::tty::TtyFlags;
 use soma_tty::client_tty::tty_client::{TTY_QUERY_TIMEOUT, request_time};
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
-use soma_tty::driver::terminal_modes::terminal_size;
 use soma_tty::keys::key_trie::KeyTrie;
 use soma_tty::term::{TermCaps, TermDiscoveryInput, entries_for_terminal, tty_term_create};
 use soma_tty::tty_timer::{TtyDue, TtyTimer};
@@ -288,11 +286,12 @@ pub(crate) fn start(server: ServerBorrow<'_>, key: ClientKey) {
         );
     termios.special_codes[SpecialCodeIndex::VMIN] = 1;
     termios.special_codes[SpecialCodeIndex::VTIME] = 0;
-    let _ = with_fd(server, key, |fd| {
-        if apply_termios(fd, OptionalActions::Now, &termios).is_ok() {
-            let _ = tcflush(fd, QueueSelector::OFlush);
-        }
-    });
+    if let Some(port) = terminal_port(server, key)
+        && matches!(port.apply_termios(&termios), Some(Ok(())))
+    {
+        let _ = port.discard_output();
+    }
+
     // Step 2: send startup output and any completion requests before arming expiry.
     let clear_on_attach = formats
         .options(OptionOwner::Global)
@@ -315,10 +314,9 @@ pub(crate) fn start(server: ServerBorrow<'_>, key: ClientKey) {
     });
 }
 
-/// Borrows the terminal stream's descriptor only for `use_fd`, without a client borrow.
-/// Returns `None` when the client has no terminal descriptor or its stream is gone.
-fn with_fd<R>(server: ServerBorrow<'_>, key: ClientKey, use_fd: impl FnOnce(BorrowedFd<'_>) -> R) -> Option<R> {
-    let port = ClientView::new(server.clients(), key).read(|client| {
+/// Resolves terminal operations without keeping the client registry borrowed.
+fn terminal_port(server: ServerBorrow<'_>, key: ClientKey) -> Option<Port<Tty>> {
+    ClientView::new(server.clients(), key).read(|client| {
         client
             .fd()
             .and(
@@ -327,8 +325,7 @@ fn with_fd<R>(server: ServerBorrow<'_>, key: ClientKey, use_fd: impl FnOnce(Borr
                     .native()
                     .port(),
             )
-    })?;
-    port.with_fd(use_fd)
+    })
 }
 
 /// Reads terminal geometry and dispatches its cell/pixel snapshot after releasing the fd borrow.
@@ -337,7 +334,9 @@ fn with_fd<R>(server: ServerBorrow<'_>, key: ClientKey, use_fd: impl FnOnce(Borr
 pub fn resize(server: ServerBorrow<'_>, key: ClientKey) {
     let clients = server.clients();
     // Step 1: resolve geometry while the descriptor is borrowed.
-    let reported = with_fd(server, key, terminal_size).flatten();
+    let reported = terminal_port(server, key)
+        .and_then(|port| port.terminal_size())
+        .and_then(|size| size.ok());
     let (size, cell_pixels) = match reported {
         Some(size) => {
             let (width, xpixel) = match u32::from(size.ws_col) {
@@ -2597,13 +2596,7 @@ mod tests {
         }
 
         fn output_bytes(fixture: &Fixture) -> Vec<u8> {
-            tty_bytes(
-                fixture
-                    .fixture()
-                    .borrow()
-                    .clients(),
-                fixture.client_key(),
-            )
+            tty_bytes(fixture.fixture(), fixture.client_key())
         }
 
         fn prepare_start(fixture: &Fixture, save_termios: bool) {
@@ -2933,7 +2926,7 @@ mod tests {
                 .borrow_mut()
                 .set_number(b"set-clipboard", 2);
             S::refresh_settings(server);
-            let stream = transcript_stream(inputs);
+            let stream = transcript_stream(fixture.fixture());
             inputs.with_clients_mut(|clients| {
                 let tty = clients
                     .client_mut(terminal)

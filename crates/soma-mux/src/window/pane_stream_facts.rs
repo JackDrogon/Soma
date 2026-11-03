@@ -1,5 +1,4 @@
 use soma_pane_io::pane_io::PaneIo;
-use soma_platform::osdep_linux;
 use soma_resource_probe::recorder::imp;
 
 bitflags::bitflags! {
@@ -49,8 +48,11 @@ impl PaneStreamFacts {
         if !facts.contains(Self::PIPE_BACKLOG) {
             facts.set(
                 Self::PTY_PENDING,
-                io.with_pty_fd(osdep_linux::has_pending_data)
-                    .unwrap_or(false),
+                matches!(
+                    io.pty_port()
+                        .and_then(|pty| pty.has_pending_data()),
+                    Some(Ok(true))
+                ),
             );
         }
         facts

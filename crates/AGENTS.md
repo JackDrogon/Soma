@@ -46,16 +46,17 @@
 | | `soma-platform` | OS 适配与 BSD compat |
 | | `soma-child` | 子进程：fork 前准备、在终端/socket/pipe 上启动、回收与发信号；pid 一律 `u32` |
 | | `soma-proc` | 本进程的角色：启动与 daemon、信号处置、进程标题与日志开关 |
-| 基础库（不含领域词） | `soma-runtime` | Tokio 与 OS 的适配：描述符流、信号唤醒、current-thread runtime |
+| 基础库（不含领域词） | `soma-runtime` | Tokio 与 OS 的适配：描述符流与监听、信号唤醒、current-thread runtime |
 | | `soma-turn` | 回合工具与任务调度：回合时钟、待处理工作的 fence 与唤醒、分批队列、safe point 回收、按阶段调度的任务、作用域与条件 |
-| | `soma-resource` | IO 资源：句柄与引用、资源表、读写与关闭操作、通用的读写循环 |
+| | `soma-resource` | IO 资源：句柄与引用、资源表、读写、控制、接受与关闭操作、通用的读写循环 |
 | | `soma-timer` | 定时器的纯数据记录表与同刻次序；等待由 app 的 driver 统一做 |
 | | `soma-tmux-transport` | tmux 私有协议的传输，只有两端依赖 |
 | | `soma-tmux-ipc` | tmux 私有协议的无状态规则 |
 | | `soma-terminfo` | terminfo 查找与参数展开 |
 | | `soma-slots` | 代际 slot 存储与它的 key |
 | | `soma-text`、`soma-time` | 纯文本工具；日历转换与 strftime |
-| | `soma-resource-probe` | 内部资源探针（普通构建是空孪生） |
+| | `soma-resource-probe` | 内部资源探针：存活见证、资源 census 与诊断记录（普通构建是空孪生） |
+| | `soma-usdt` | 给外部 tracer 的 USDT 探针 |
 | 开发依赖 | `soma-test-harness` | 测试进程工具，只作 `dev-dependencies` |
 
 ## 2. 一个 crate 的形状
@@ -75,7 +76,14 @@ crates/soma-<ctx>/
 - 项只在被别的 crate 的生产代码使用时才 `pub`，路径上的 `mod` 随之 `pub`；宏展开要点名的项和宏生成的项一律 `pub`。
 - cfg 孪生项（resource-probe 记录版与普通空版）的可见性与签名必须一致；改了 probe 门控的代码，`just typecheck-probe` 也要过。
 
-## 3. 测试的位置
+## 3. IO 与 fd
+
+- 领域、应用服务、命令与前端 crate 只经 `soma-resource` 做 IO，不在 `[dependencies]` 依赖 `soma-runtime`（测试可作 dev-dependency）。
+- fd 上的系统调用与 Tokio 登记只在 `soma-runtime`。
+- 不经资源表的同步 IO 只限[资源层设计](../docs/resource-layer-design.md)第 14 节登记的类别。
+- 两个 `.await` 之间是原子的：借用（`RefCell`、资源表）不跨 `.await`。
+
+## 4. 测试的位置
 
 - 单元测试与被测代码同文件，在被测代码所在 crate 的 lib 测试目标里运行，只能用本 crate 与它的依赖
   （[测试归位设计](../docs/test-placement-design.md)）。断言上层用例效果的测试放在定义该用例的上层 crate。

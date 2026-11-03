@@ -286,10 +286,12 @@ mod tests {
             }
             /// Runs the real server lifecycle, observing descriptor closure at each notification boundary.
             fn server_destroy_trace(status_ready: bool, remain: bool) -> Vec<&'static str> {
+                use std::future::Future;
                 use std::io::Read;
                 use std::os::unix::net::UnixStream;
+                use std::pin::pin;
+                use std::task::{Context, Poll, Waker};
 
-                use rustix::io as rustix_io;
                 use soma_config::options::option_owner::OptionOwner;
                 use soma_events::event_registry::SinkKind;
                 use soma_events::events::Events;
@@ -297,6 +299,9 @@ mod tests {
                 use soma_handlers::{pane_lifecycle as command_pane_lifecycle, table};
                 use soma_mux::spawn::flags::SpawnFlags;
                 use soma_mux::window::flags::PaneFlags;
+                use soma_resource::kind::Pty;
+                use soma_resource::port::Read as ResourceRead;
+                use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
                 use soma_server::event_dispatch::{self, SinkExecutor};
                 use soma_server::pane_create;
                 use soma_server::server_actions::ServerActions;
@@ -354,7 +359,32 @@ mod tests {
                                     .streams()
                                     .get(witness)
                                     .unwrap();
-                                assert_eq!(io.with_pty_fd(|fd| rustix_io::read(fd, &mut [0]).unwrap()), Some(0));
+                                let port = io
+                                    .pty_port()
+                                    .unwrap();
+                                let mut reading = pin!(port.read());
+                                let mut cx = Context::from_waker(Waker::noop());
+                                assert!(
+                                    reading
+                                        .as_mut()
+                                        .poll(&mut cx)
+                                        .is_pending()
+                                );
+
+                                let mut io_loop = pin!(port.io_loop());
+                                assert!(
+                                    io_loop
+                                        .as_mut()
+                                        .poll(&mut cx)
+                                        .is_pending()
+                                );
+
+                                assert!(matches!(
+                                    reading
+                                        .as_mut()
+                                        .poll(&mut cx),
+                                    Poll::Ready(Ok(ResourceRead::Eof))
+                                ));
                             }
                             assert_eq!(
                                 processes
@@ -404,7 +434,7 @@ mod tests {
                         peer.set_nonblocking(true)
                             .unwrap();
                     }
-                    // Observation sockets use PTY slots: only PTY handles expose synchronous fd borrowing.
+                    // Inline fixture reads make EOF observable at the synchronous notification boundary.
                     for (witness, peer) in [witness, pipe_witness]
                         .into_iter()
                         .zip(&peers)
@@ -413,12 +443,13 @@ mod tests {
                             record
                                 .io_mut()
                                 .install_pty(
-                                    test_fixtures::open_stream(
-                                        &core,
-                                        peer.try_clone()
-                                            .unwrap()
-                                            .into(),
-                                    ),
+                                    mux.streams()
+                                        .io()
+                                        .open::<Pty>(Box::new(BlockingFdStream::new(
+                                            peer.try_clone()
+                                                .unwrap()
+                                                .into(),
+                                        ))),
                                     mux.streams()
                                         .gates(),
                                 );

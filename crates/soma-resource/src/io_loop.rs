@@ -1186,7 +1186,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn with_fd_borrows_the_live_descriptor_and_returns_none_after_close() {
+    async fn descriptor_number_reports_the_live_descriptor_and_returns_none_after_close() {
         LocalSet::new()
             .run_until(async {
                 let io = Rc::new(Io::default());
@@ -1194,7 +1194,7 @@ mod tests {
                 let expected = stream.as_raw_fd();
                 let handle = io.open::<Pty>(Box::new(FdStream(stream, None)));
                 let r = io.port(handle.reference());
-                assert_eq!(r.with_fd(|fd| fd.as_raw_fd()), Some(expected));
+                assert_eq!(r.descriptor_number(), Some(expected));
                 let io_loop = task::spawn_local(
                     r.clone()
                         .io_loop(),
@@ -1202,7 +1202,7 @@ mod tests {
                 handle
                     .close(CloseMode::Discard)
                     .await;
-                assert_eq!(r.with_fd(|fd| fd.as_raw_fd()), None);
+                assert_eq!(r.descriptor_number(), None);
                 let mut byte = [0];
                 assert_eq!(
                     peer.read(&mut byte)
@@ -1218,7 +1218,7 @@ mod tests {
                 let handle = io.open::<Pty>(Box::new(stream));
                 assert_eq!(
                     io.port(handle.reference())
-                        .with_fd(|fd| fd.as_raw_fd()),
+                        .descriptor_number(),
                     None
                 );
             })
@@ -1380,7 +1380,7 @@ mod tests {
                 );
                 assert!(poll_once(io_loop.as_mut()).is_ready());
                 assert!(r.is_open());
-                assert_eq!(r.with_fd(|fd| fd.as_raw_fd()), Some(expected));
+                assert_eq!(r.descriptor_number(), Some(expected));
                 let mut restarted = Box::pin(
                     r.clone()
                         .io_loop(),
@@ -1397,7 +1397,7 @@ mod tests {
                         .unwrap(),
                     0
                 );
-                assert_eq!(r.with_fd(|fd| fd.as_raw_fd()), None);
+                assert_eq!(r.descriptor_number(), None);
             })
             .await;
     }

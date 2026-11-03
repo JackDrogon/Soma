@@ -29,8 +29,6 @@ use soma_platform::stdio::write_stderr;
 use soma_proc::process::{DaemonFork, Process, proc_fork_and_daemon};
 use soma_resource_probe::recorder::imp;
 use soma_runtime::bootstrap_signals::BootstrapSignals;
-#[cfg(feature = "usdt-probes")]
-use soma_runtime::trace;
 use soma_server::acl::server_acl::ServerAcl;
 use soma_server::server_actions::ServerActions;
 use soma_server::server_borrow::ServerBorrow;
@@ -42,7 +40,8 @@ use soma_tmux_transport::listener::{SocketAccess, create_listener};
 use soma_tmux_transport::listener_session::ListenerSession;
 use soma_tty::client_tty::tty_client::tty_create_log;
 use soma_ui::prompt::history_view::PromptHistoryView;
-use tokio::net::UnixListener;
+#[cfg(feature = "usdt-probes")]
+use soma_usdt::trace;
 use tokio::{task, time};
 
 use crate::core::CoreState;
@@ -71,20 +70,28 @@ impl ServerListenerState {
     /// Starts accepting on `listener` in the peer phase, replacing (and closing) any earlier socket.
     /// Registering the socket with the reactor cannot fail upstream, so failure here is fatal.
     fn install(&mut self, listener: StdUnixListener, driver: &RoleDriver) {
-        if let Err(error) = listener.set_nonblocking(true) {
+        if let Err(error) = listener.set_nonblocking(/* nonblocking */ true) {
             soma_log::fatal!(fatal_io_error(error), "set listener nonblocking");
         }
-        let listener = match UnixListener::from_std(listener) {
-            Ok(listener) => listener,
-            Err(error) => soma_log::fatal!(fatal_io_error(error), "register server listener"),
-        };
-        self.active = Some(ListenerSession::start(
+
+        let root = driver.root();
+        let mux = root.mux_borrow();
+        let io = mux
+            .streams()
+            .io();
+        let listener = io
+            .open_listener(listener.into())
+            .unwrap_or_else(|error| soma_log::fatal!(fatal_io_error(error), "register server listener"));
+
+        let session = ListenerSession::start(
             listener,
             driver
                 .root()
                 .spawner(),
             PEER,
-        ));
+        );
+
+        self.active = Some(session);
     }
 
     /// Applies a requested socket rebuild, then creates a client for the connection the session accepted this turn.

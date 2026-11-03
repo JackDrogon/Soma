@@ -4,8 +4,6 @@ use soma_error::error::bytes::build_bytes;
 use soma_id::model_key::ClientKey;
 use soma_log::log_bytes::LogBytes;
 use soma_log::text_diagnostics::WidthTableExt;
-use soma_runtime::buffer;
-use soma_runtime::buffer::Buffer;
 use soma_text::c_string::c_string_bytes;
 use soma_text::vis::VisFlags;
 use soma_ui::mode::copy::mode::{WINDOW_VIEW_MODE, window_copy_add, window_copy_view_init};
@@ -115,6 +113,7 @@ fn print_to_view(
                 soma_ui::mode::modes::Modes::new(server.ui()).is_current(pane_key, &WINDOW_VIEW_MODE);
             (pane.model_key(), view_mode_active)
         });
+
     if !view_mode_active {
         pane_mode::enter(
             server,
@@ -130,19 +129,21 @@ fn print_to_view(
             false,
         );
     }
+
     if !parse {
         window_copy_add(server.ui(), pane, false, |added| added.bytes(msg_bytes));
         return;
     }
-    let mut buffer = Buffer::new();
+
     let printable = if bytes.is_empty() { bytes } else { terminated };
-    buffer.append(printable);
-    while let Some(line) = buffer.take_line_bytes(buffer::BufferLineEnding::EVBUFFER_EOL_LF) {
-        window_copy_add(server.ui(), pane, true, |added| added.bytes(&line));
-    }
-    let remaining = buffer.as_bytes();
-    if !remaining.is_empty() {
-        window_copy_add(server.ui(), pane, true, |added| added.bytes(remaining));
+    let lines = printable.split_inclusive(|byte| *byte == b'\n');
+
+    for line in lines {
+        let line = line
+            .strip_suffix(b"\n")
+            .unwrap_or(line);
+
+        window_copy_add(server.ui(), pane, parse, |added| added.bytes(line));
     }
 }
 
@@ -157,6 +158,60 @@ mod tests {
             .copy_line(pane, row)
             .unwrap_or_default()
             .to_vec()
+    }
+
+    #[test]
+    fn parsed_output_preserves_lf_lines_and_nonempty_tail() {
+        use soma_runtime::runtime_startup;
+
+        use crate::client_print;
+        use crate::test_fixtures::PaneFixture;
+
+        let runtime = runtime_startup::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+
+        // Like C, preparation appends a NUL to nonempty parsed output; after a final LF it is an empty view line.
+        let cases: &[(&[u8], &[&[u8]])] =
+            &[(b"a\nb", &[b"a", b"b"]), (b"a\n", &[b"a", b""]), (b"a\n\nb", &[b"a", b"", b"b"]), (b"", &[])];
+
+        for &(bytes, expected) in cases {
+            let fixture = PaneFixture::new(1);
+            let server = fixture
+                .fixture()
+                .borrow();
+            let pane = fixture.pane();
+
+            server
+                .mux()
+                .with_registry_mut(|models| {
+                    let window = models
+                        .pane(pane)
+                        .unwrap()
+                        .window_key();
+                    let window = window.unwrap();
+
+                    models
+                        .window_mut(window)
+                        .unwrap()
+                        .set_active(Some(pane));
+                });
+            let client = server
+                .clients()
+                .with_clients(|clients| clients.client_keys()[0]);
+
+            let is_parsed = true;
+            client_print::print_client(server, Some(client), is_parsed, bytes);
+            client_print::print_client(server, Some(client), is_parsed, b"after");
+
+            for (row, expected) in expected
+                .iter()
+                .enumerate()
+            {
+                assert_eq!(line(server.formats(), pane, row as u32), *expected, "input {bytes:?}, row {row}");
+            }
+
+            assert_eq!(line(server.formats(), pane, expected.len() as u32), b"after", "input {bytes:?}");
+        }
     }
 
     #[test]

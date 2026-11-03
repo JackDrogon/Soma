@@ -1,6 +1,11 @@
-//! The internal resource probe: Soma's own diagnostic recorder for control, pane-pipe and shutdown scenarios.
-//! Probe builds (`--cfg soma_internal_resource_probe`) record; ordinary builds compile an empty twin.
+//! Internal resource diagnostics: lifetime witnesses and the recorder for control, pane-pipe and shutdown scenarios.
+//! Probe builds (`--cfg soma_internal_resource_probe`) count and record; ordinary builds retain zero-cost twins.
 
-// Only the recording build reads the census; the ordinary twin needs nothing from the runtime.
-
+/// Native resource accounting for the internal diagnostic probe.
+#[cfg(soma_internal_resource_probe)]
+pub mod census;
 pub mod recorder;
+pub mod witness;
+
+#[cfg(test)]
+mod test_fixtures;

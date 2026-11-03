@@ -11,7 +11,7 @@ use std::sync::{Arc, Weak};
 use soma_client::key_event::from_terminal;
 use soma_id::model_key::ClientKey;
 use soma_interaction::key_dispatch::server_client_handle_key;
-use soma_resource::kind::Fd;
+use soma_resource::kind::Tty;
 use soma_resource::port::{Port, Read};
 use soma_server::client_loss::server_client_lost;
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
@@ -104,7 +104,7 @@ impl TtySession {
 
     /// tmux `tty_read_callback()`: each read's bytes move to the terminal's key input, which is decoded until no
     /// complete key is left. EOF or a read failure loses the client unless its terminal is already stopping.
-    async fn run_reader(self, port: Port<Fd>) {
+    async fn run_reader(self, port: Port<Tty>) {
         loop {
             let read = port
                 .read()
@@ -129,7 +129,7 @@ impl TtySession {
     /// tmux `tty_write_callback()`: each write credits the last redraw's charge; a write when none was charged
     /// checks whether the terminal fell behind, blocking its output if so. A write failure ends the stream, which the
     /// reader reports.
-    async fn run_writer(self, port: Port<Fd>) {
+    async fn run_writer(self, port: Port<Tty>) {
         loop {
             let Ok(bytes) = port
                 .written()
@@ -163,7 +163,7 @@ impl TtySession {
     }
 
     /// Moves the stream's retained input to the client's terminal; false once the client is gone.
-    fn feed_input(&self, core: &CoreState, port: &Port<Fd>) -> bool {
+    fn feed_input(&self, core: &CoreState, port: &Port<Tty>) -> bool {
         let fed = port.with_unread(port.start(), |input| {
             core.client_borrow()
                 .with_clients_mut(|registry| {
@@ -210,8 +210,9 @@ mod tests {
 
     use soma_client::client_flags::ClientFlags;
     use soma_resource::io::Io;
+    use soma_resource::stream::BlockingMode;
     use soma_runtime::runtime_startup;
-    use soma_runtime::stream::fd_stream::FdStream;
+    use soma_runtime::stream::tty_stream::TtyStream;
     use soma_slots::slot_map::SlotMap;
     use soma_tty::client_tty::tty_native::TtyStart;
     use tokio::task::LocalSet;
@@ -240,7 +241,11 @@ mod tests {
             // Given: a terminal stream served by its I/O loop.
             let (local_end, mut remote) = UnixStream::pair().unwrap();
             let io = Rc::new(Io::default());
-            let handle = io.open::<Fd>(Box::new(FdStream::new(local_end.into()).unwrap()));
+            let handle = io.open::<Tty>(Box::new(TtyStream::new(local_end.into()).unwrap()));
+            io.port(handle.reference())
+                .set_blocking_mode(BlockingMode::Nonblocking)
+                .unwrap()
+                .unwrap();
             let port = io.port(handle.reference());
             let io_loop = task::spawn_local(
                 port.clone()
@@ -286,7 +291,7 @@ mod tests {
             .mux_borrow()
             .streams()
             .io()
-            .open::<Fd>(Box::new(FdStream::new(terminal.into()).unwrap()));
+            .open::<Tty>(Box::new(TtyStream::new(terminal.into()).unwrap()));
         let clients = core.client_borrow();
         clients.with_clients_mut(|registry| {
             let tty = registry

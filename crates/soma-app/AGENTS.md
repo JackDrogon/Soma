@@ -8,7 +8,7 @@
 | 位置 | 内容 |
 | ---- | ---- |
 | `entry.rs` | 进程入口与角色选择 |
-| `core.rs` | `CoreState`：按上下文分段持有状态（含 job registry 与回合请求），并是各借用包（`mux_borrow`、`server_borrow`、`server_io`、`command_borrow` 等）的唯一装配点 |
+| `core.rs` | `CoreState`：按上下文分段持有状态（含 job registry 与回合请求），向 client/server 共用的资源表注入 runtime 的 `ReactorOpener`，统一打开流与监听；各借用包的唯一装配点 |
 | `core_owner.rs` | `CoreOwner`：持有根，在 `Drop` 中按序关闭 |
 | `driver.rs`、`driver_turns.rs` | `RoleDriver` 与 `run_role`：每个角色共用的进程回合表 `PROCESS_TURN`（outbox、等待、开回合、信号、peer、退役 peer），其余阶段由角色按自己的表排空，把事件路由给各上下文 |
 | `role_timers.rs` | 各领域的定时器表合成一个视图：driver 等最早的到期时刻，按 `(到期时刻, 次序)` 派发 |
@@ -22,7 +22,7 @@
 | `resource_census.rs` | 资源 owner 的 family 表与根级 census 汇总 |
 | `connection/` | server 侧入站协议分发：一帧一个 `match`，解码后调一个底层操作；identify 的收尾顺序 |
 | `role/client/` | client 角色（上游 `client.c`）与 fork 继承的启动锁 |
-| `role/server.rs` | server 角色：监听、主循环与关闭 |
+| `role/server.rs` | server 角色：将非阻塞 std listener 经角色的 `Io::open_listener` 打开，再交给传输层的接受会话；主循环与关闭 |
 | `role/server_turn.rs` | server 的回合表 `SERVER_TURN` 与回合对象 `ServerTurn`（上游 `server_loop()`）：冻结的计数、命令队列排空、退出判断 |
 | `pane_ui.rs` | 只在测试构建存在：pane UI 伴随表与根的集成测试 |
 

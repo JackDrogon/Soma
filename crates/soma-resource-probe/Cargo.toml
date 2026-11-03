@@ -10,10 +10,6 @@ publish.workspace = true
 path = "src/lib.rs"
 bench = false
 
-# Only the recording build reads the runtime census; ordinary builds compile the empty twin and link nothing.
-[target.'cfg(soma_internal_resource_probe)'.dependencies]
-soma-runtime.workspace = true
-
 [target.'cfg(soma_internal_resource_probe)'.dev-dependencies]
 soma-test-harness.workspace = true
 

@@ -15,6 +15,7 @@
 | `flow/source_file.rs` | async 流程检查嵌套并展开路径、顺序等待文件读取；请求持 RAII client pin，完成任务排在 sourced commands 之后才退出 depth 并打印 causes |
 | `session/`、`client/`、`window/`、`pane/`、`buffer/`、`key/`、`option/`、`environment/`、`mode/`、`prompt/`、`display/`、`flow/`、`server/` | 命令 handler，按聚合分组；一个文件对应上游一个 `cmd-*.c`，同文件的别名命令放在一起 |
 | `pane_lifecycle.rs` | pane 关闭屏障的每轮 pass，以及排队的 respawn、pipe 请求 |
+| `pane/pipe/owned_pipe_pane_request.rs` | pipe-pane fork 后的父端经角色资源表 `open_descriptor` 以 `Pipe` 类打开 |
 
 ## 设计约束
 

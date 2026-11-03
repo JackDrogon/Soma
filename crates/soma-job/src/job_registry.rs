@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::os::fd::{AsRawFd, RawFd};
+use std::io;
+use std::os::fd::{OwnedFd, RawFd};
 use std::rc::Rc;
 
 use soma_child::child_signal;
@@ -8,9 +9,10 @@ use soma_child::wait_status::WaitStatus;
 use soma_id::identity::JobId;
 use soma_log::log_bytes::LogBytes;
 use soma_resource::handle::Handle;
-use soma_resource::io::Io;
+use soma_resource::io::{DescriptorClass, Io};
 use soma_resource::kind::Fd;
-use soma_resource::stream::Stream;
+#[cfg(soma_internal_resource_probe)]
+use soma_resource_probe::census::resource_census::{OwnerFamily, ResourceCensus};
 use soma_turn::scheduler::{Phase, Spawner};
 use soma_turn::scope::Scope;
 
@@ -61,18 +63,20 @@ impl JobRegistry {
         &self,
         id: JobId,
         pid: u32,
-        stream: Box<dyn Stream>,
+        descriptor: OwnedFd,
+        class: DescriptorClass,
         keep_write: bool,
-    ) -> (Handle<Fd>, Scope) {
+    ) -> io::Result<(Handle<Fd>, Scope)> {
+        let handle = self
+            .io
+            .open_descriptor::<Fd>(descriptor, class)?;
         let child = self
             .io
             .expect_child(pid);
-        let handle = self
-            .io
-            .open::<Fd>(stream);
         let port = self
             .io
             .port(handle.reference());
+
         let mut tasks = Scope::default();
         self.spawner
             .spawn_io_loop(
@@ -82,15 +86,18 @@ impl JobRegistry {
                 port.clone()
                     .io_loop(),
             );
+
         if !keep_write {
             let writer = JobSession::new(id, port.clone(), Rc::clone(&self.reports));
             self.spawner
                 .spawn(&mut tasks, "job-writer", self.phase, writer.run_writer());
         }
+
         let session = JobSession::new(id, port, Rc::clone(&self.reports));
         self.spawner
             .spawn(&mut tasks, "job-finish", self.phase, session.run_until_finished(child));
-        (handle, tasks)
+
+        Ok((handle, tasks))
     }
 
     /// Takes the oldest session report for the role's job pass.
@@ -273,13 +280,12 @@ impl JobRegistry {
 
     /// Registry jobs.
     #[cfg(soma_internal_resource_probe)]
-    pub const CENSUS_FAMILY: soma_runtime::census::resource_census::OwnerFamily =
-        soma_runtime::census::resource_census::OwnerFamily::new("job");
+    pub const CENSUS_FAMILY: OwnerFamily = OwnerFamily::new("job");
 
     /// Declares that jobs hold no payload of their own: unread output and queued input stay in their streams, which
     /// the resource table reports.
     #[cfg(soma_internal_resource_probe)]
-    pub fn census(&self, census: &mut soma_runtime::census::resource_census::ResourceCensus) {
+    pub fn census(&self, census: &mut ResourceCensus) {
         census.cover(Self::CENSUS_FAMILY);
     }
 
@@ -407,7 +413,7 @@ pub fn job_summaries(jobs: &JobRegistry) -> impl Iterator<Item = JobSummary<'_>>
                 .as_slice(),
             descriptor: job
                 .port()
-                .and_then(|port| port.with_fd(|fd| fd.as_raw_fd())),
+                .and_then(|port| port.descriptor_number()),
             pid: job.pid(),
             status: job.status(),
         })
@@ -451,7 +457,6 @@ mod tests {
 
     use bstr::BString;
     use rustix::process::{self, Pid, WaitOptions};
-    use soma_runtime::stream::fd_stream::FdStream;
     use soma_test_harness::local_runtime::run_local;
     use tokio::time;
 
@@ -479,7 +484,9 @@ mod tests {
             .next_id()
             .unwrap();
         let (parent, child) = UnixStream::pair().unwrap();
-        let (stream, tasks) = jobs.open_stream(id, pid, Box::new(FdStream::new(parent.into()).unwrap()), true);
+        let (stream, tasks) = jobs
+            .open_stream(id, pid, parent.into(), DescriptorClass::Pipe, /* keep_write */ true)
+            .unwrap();
         jobs.insert(Box::new(Job::new(
             id,
             JobFlags::empty(),

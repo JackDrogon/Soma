@@ -303,7 +303,7 @@ mod tests {
                 .install_term(term);
         });
         set_title(fixture.borrow(), key);
-        assert_eq!(tty_bytes(clients, key), b"[title-client-\xff]");
+        assert_eq!(tty_bytes(&fixture, key), b"[title-client-\xff]");
         assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
 
         FormatTree::with_client_title(
@@ -327,7 +327,7 @@ mod tests {
                 clients
                     .output()
                     .send(key, TtyOutputCommand::Status(TtyCode::TTYC_TSL, &title));
-                assert_eq!(tty_bytes(clients, key), b"[title-client-\xff]");
+                assert_eq!(tty_bytes(&fixture, key), b"[title-client-\xff]");
                 clients.with_clients(|clients| {
                     assert_eq!(clients.client_pins(key), Some(1));
                 });

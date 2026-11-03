@@ -10,8 +10,8 @@ use super::ledger::LEDGER;
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::census::resource_census::ResourceCensus;
-/// use soma_runtime::witness::payload::Payload;
+/// use soma_resource_probe::census::resource_census::ResourceCensus;
+/// use soma_resource_probe::witness::payload::Payload;
 ///
 /// let witness = Payload::hold(3, 16);
 /// let held = ResourceCensus::new(&[]).finish();
@@ -35,7 +35,7 @@ pub struct Payload {
 /// # Examples
 ///
 /// ```
-/// use soma_runtime::witness::payload::Payload;
+/// use soma_resource_probe::witness::payload::Payload;
 ///
 /// assert_eq!(size_of::<Payload>(), 0);
 /// ```
@@ -50,8 +50,8 @@ impl Payload {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::resource_census::ResourceCensus;
-    /// use soma_runtime::witness::payload::Payload;
+    /// use soma_resource_probe::census::resource_census::ResourceCensus;
+    /// use soma_resource_probe::witness::payload::Payload;
     ///
     /// let mut bytes = Vec::with_capacity(16);
     /// bytes.extend_from_slice(b"raw");
@@ -85,7 +85,7 @@ impl Payload {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::witness::payload::Payload;
+    /// use soma_resource_probe::witness::payload::Payload;
     ///
     /// let bytes = b"frame".to_vec();
     /// let witness = Payload::hold(bytes.len(), bytes.capacity());
@@ -107,7 +107,7 @@ impl Payload {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::witness::payload::Payload;
+    /// use soma_resource_probe::witness::payload::Payload;
     ///
     /// let bytes = b"frame".to_vec();
     /// let allocation = bytes.as_ptr();
@@ -126,8 +126,8 @@ impl Payload {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::census::resource_census::ResourceCensus;
-    /// use soma_runtime::witness::payload::Payload;
+    /// use soma_resource_probe::census::resource_census::ResourceCensus;
+    /// use soma_resource_probe::witness::payload::Payload;
     ///
     /// let mut witness = Payload::hold(16, 64);
     /// witness.reshape(3, 64);
@@ -156,7 +156,7 @@ impl Payload {
     /// # Examples
     ///
     /// ```
-    /// use soma_runtime::witness::payload::Payload;
+    /// use soma_resource_probe::witness::payload::Payload;
     ///
     /// let mut bytes = b"frame".to_vec();
     /// let capacity = bytes.capacity();

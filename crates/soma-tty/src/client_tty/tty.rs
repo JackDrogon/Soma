@@ -26,12 +26,13 @@ use soma_key::mouse::mouse_button;
 use soma_log::log_bytes::LogBytes;
 use soma_log::{fatalx, log_debug};
 use soma_resource::handle::{Handle, Ref};
-use soma_resource::kind::Fd;
+use soma_resource::kind::Tty as TtyResource;
 use soma_resource::port::Port;
+use soma_resource::stream::BlockingMode;
 #[cfg(soma_internal_resource_probe)]
-use soma_runtime::census::resource_census::OwnerFamily;
+use soma_resource_probe::census::resource_census::OwnerFamily;
 #[cfg(soma_internal_resource_probe)]
-use soma_runtime::census::resource_census::ResourceCensus;
+use soma_resource_probe::census::resource_census::ResourceCensus;
 use soma_terminfo::tparm::{Param, Variables};
 use soma_text::base64;
 use soma_text::utf8::utf8_char::Utf8Char;
@@ -51,7 +52,6 @@ use super::tty_output::{TtyOutput, is_printable};
 use super::tty_output_context::{TTY_BLOCK_INTERVAL, TtyEffects, TtyOutputContext};
 use super::tty_viewport::TtyViewport;
 use crate::acs::{AcsDrawing, tty_acs_get, tty_acs_reverse_get};
-use crate::driver::terminal_modes::set_nonblocking;
 use crate::driver::tty_restore::RestorePlan;
 use crate::keys::key_trie::KeyTrie;
 use crate::term::{TermCaps, TermFlags, TtyCode};
@@ -398,7 +398,7 @@ impl TtyCursor {
 /// loop and sessions live in `tasks`; while restoring, the restore task does. Dropping `tasks` cancels them at once.
 #[derive(Default)]
 pub struct TtyNative {
-    stream: Option<Handle<Fd>>,
+    stream: Option<Handle<TtyResource>>,
     tasks: Option<Scope>,
     lifecycle: TtyNativeLifecycle,
     requested_start: bool,
@@ -416,7 +416,7 @@ impl TtyNative {
     }
 
     /// The stream's operations while it is open.
-    pub fn port(&self) -> Option<Port<Fd>> {
+    pub fn port(&self) -> Option<Port<TtyResource>> {
         self.stream
             .as_ref()?
             .port()
@@ -460,15 +460,18 @@ impl TtyNative {
         {
             return TtyStart::NotRequested;
         }
+
         let configured = self
             .port()
-            .and_then(|port| port.with_fd(|fd| set_nonblocking(fd, true)));
+            .and_then(|port| port.set_blocking_mode(BlockingMode::Nonblocking));
         if !matches!(configured, Some(Ok(()))) {
             self.requested_stop = Some(TtyStop::Close);
             return TtyStart::Failed;
         }
+
         self.requested_start = false;
         self.lifecycle = TtyNativeLifecycle::Active;
+
         TtyStart::Started
     }
 
@@ -543,7 +546,7 @@ impl TtyNative {
     }
 
     /// Takes the identified terminal's stream; the terminal waits idle until the driver starts it.
-    pub fn register(&mut self, stream: Handle<Fd>) {
+    pub fn register(&mut self, stream: Handle<TtyResource>) {
         self.stream = Some(stream);
         self.lifecycle = TtyNativeLifecycle::Idle;
     }
@@ -560,7 +563,7 @@ impl TtyNative {
 
     /// Names the terminal's stream, stable from identification to close; work tagged with it never applies to a
     /// later terminal.
-    pub fn stream(&self) -> Option<Ref<Fd>> {
+    pub fn stream(&self) -> Option<Ref<TtyResource>> {
         Some(
             self.stream
                 .as_ref()?
@@ -4103,7 +4106,6 @@ mod tests {
             use std::future;
             use std::os::fd::AsFd;
 
-            use rustix::fs::{OFlags, fcntl_getfl};
             use rustix::termios::tcgetattr;
             use soma_platform::pty::open_pty;
             use soma_turn::scheduler::{Phase, Scheduler};
@@ -4139,24 +4141,15 @@ mod tests {
                 RestorePlan::new(tcgetattr(slave.as_fd()).unwrap(), None, Vec::new())
             }
 
-            fn is_nonblocking(tty: &Tty) -> bool {
-                tty.native()
-                    .port()
-                    .and_then(|port| port.with_fd(|fd| fcntl_getfl(fd)))
-                    .unwrap()
-                    .unwrap()
-                    .contains(OFlags::NONBLOCK)
-            }
-
             /// tmux `tty_start_tty()` makes the descriptor nonblocking; only a requested start does anything, and a
             /// started terminal asks once for its serving tasks.
             #[test]
             fn a_requested_start_makes_the_stream_nonblocking_and_asks_for_serving_tasks() {
                 // Given
                 let scheduler = Scheduler::new(1);
-                let (mut tty, _terminal) = registered();
+                let (mut tty, terminal) = registered();
                 assert_eq!(tty.start_stream(), TtyStart::NotRequested, "an unrequested start ran");
-                assert!(!is_nonblocking(&tty), "registration changed the blocking mode");
+                assert!(!terminal.is_nonblocking(), "registration changed the blocking mode");
 
                 // When
                 tty.request_start();
@@ -4169,7 +4162,7 @@ mod tests {
                         .lifecycle,
                     TtyNativeLifecycle::Active
                 );
-                assert!(is_nonblocking(&tty), "the started stream still blocks");
+                assert!(terminal.is_nonblocking(), "the started stream still blocks");
                 assert!(matches!(
                     tty.native_mut()
                         .take_task_request(),

@@ -116,11 +116,14 @@ pub(super) fn format_cb_current_command(tree: &mut FormatTree<'_>) -> Option<BSt
     let process_name = with_pane_process(tree, |_, record| {
         let process = record.process();
         process.shell()?;
-        // This synchronous OS query cannot re-enter the registry; the descriptor stays borrowed from the pane.
-        let name = record
+        let pty = record
             .io()
-            .with_pty_fd(|fd| osdep_get_name(Some(fd), process.tty()));
-        Some(name.unwrap_or_else(|| osdep_get_name(None, process.tty())))
+            .pty_port();
+        let group = pty
+            .and_then(|pty| pty.foreground_process_group())
+            .and_then(Result::ok);
+
+        Some(osdep_get_name(group, process.tty()))
     })??;
     let command = match process_name {
         Some(name)
@@ -165,10 +168,17 @@ pub(super) fn format_cb_current_command(tree: &mut FormatTree<'_>) -> Option<BSt
 /// Returns `None` without a target pane or when the OS cannot provide its current working directory.
 pub(super) fn format_cb_current_path(tree: &mut FormatTree<'_>) -> Option<BString> {
     let cwd = with_pane_process(tree, |_, record| {
-        record
+        let pty = record
             .io()
-            .with_pty_fd(|fd| osdep_get_cwd(Some(fd)))
-            .unwrap_or_else(|| osdep_get_cwd(None))
+            .pty_port()?;
+        let group = pty
+            .foreground_process_group()
+            .and_then(Result::ok);
+
+        osdep_get_cwd(group, || {
+            pty.session_leader()
+                .and_then(Result::ok)
+        })
     })??;
     Some(literal_value(&cwd))
 }

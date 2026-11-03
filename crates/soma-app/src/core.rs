@@ -52,6 +52,7 @@ use soma_platform::account::HomeDirectory;
 use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
 use soma_resource::io::Io;
+use soma_runtime::fd::ReactorOpener;
 use soma_server::event_dispatch::SinkExecutor;
 use soma_server::server_io::ServerIo;
 use soma_server::server_state::ServerState;
@@ -272,7 +273,7 @@ impl CoreState {
     /// initial identity sequences.
     /// Does not install a client role, runtime, signal receivers or process environment snapshot.
     pub(crate) fn new() -> Self {
-        let io = Rc::new(Io::default());
+        let io = Rc::new(Io::new(&ReactorOpener));
         let widths = Rc::new(WidthTable::default());
         let characters = Rc::new(LoggedCharacterTable::default());
         let hyperlink_store = Rc::new(RefCell::new(HyperlinkStore::new(Rc::clone(&widths))));
@@ -1573,7 +1574,7 @@ mod tests {
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
 
-        use soma_resource::kind::Fd;
+        use soma_resource::kind::Tty;
         use soma_runtime::runtime_startup;
         use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
         use soma_tty::tty_timer::{TtyTimer, TtyTimerOwner};
@@ -1586,7 +1587,7 @@ mod tests {
             .mux_borrow()
             .streams()
             .io()
-            .open::<Fd>(Box::new(BlockingFdStream::new(socket.into())));
+            .open::<Tty>(Box::new(BlockingFdStream::new(socket.into())));
         let terminal = TtyTimerOwner(stream.reference());
         let server = owner
             .server_borrow()

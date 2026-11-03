@@ -1,5 +1,4 @@
 use std::os::fd::OwnedFd;
-use std::os::unix::net;
 
 use jiff::Timestamp;
 use soma_colour::colour::{Colour, ThemeColour};
@@ -8,21 +7,21 @@ use soma_config::key_bindings::key_table_ref::KeyTableRef;
 use soma_id::model_key::ClientKey;
 use soma_tmux_transport::accepted_connection::AcceptedConnection;
 use soma_tmux_transport::peer_sender::PeerSender;
-use soma_tmux_transport::peers::Peers;
-use tokio::net as tokio_net;
+use soma_tmux_transport::peers::{AddPeerError, Peers};
 
 use super::client::Client;
 use super::client_borrow::ClientBorrow;
 
 /// Registers the inherited socket as a nonblocking peer before creating its client state.
 pub fn create_client_from_fd(core: ClientBorrow<'_>, fd: OwnedFd, peers: &mut Peers) -> ClientKey {
-    let stream = net::UnixStream::from(fd);
-    stream
-        .set_nonblocking(true)
-        .unwrap_or_else(|error| soma_log::fatal!(error, "set peer nonblocking"));
-    let stream = tokio_net::UnixStream::from_std(stream)
-        .unwrap_or_else(|error| soma_log::fatal!(error, "register peer stream"));
-    create_client(core, AcceptedConnection::new(stream), peers)
+    let connection = AcceptedConnection::inherited(fd).unwrap_or_else(|error| {
+        let error = AddPeerError::from_inherited(error);
+        let step = error.step();
+
+        soma_log::fatal!(error.into_io_error(), "{step}")
+    });
+
+    create_client(core, connection, peers)
 }
 
 /// Creates a client for an accepted socket; the role owns both until deferred teardown completes.

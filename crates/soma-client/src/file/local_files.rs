@@ -10,9 +10,9 @@ use rustix::fs::OFlags;
 use rustix::io as rustix_io;
 use soma_id::model_key::ClientFileKey;
 use soma_log::log_bytes::LogBytes;
+use soma_resource::io::DescriptorClass;
 use soma_resource::kind::Fd;
 use soma_resource::port::{Port, Read};
-use soma_runtime::fd;
 use soma_tmux_ipc::message;
 use soma_tmux_transport::peer_message::PeerMessage;
 use soma_tmux_transport::peer_sender::PeerSender;
@@ -405,23 +405,26 @@ impl<'a> LocalFiles<'a> {
         if closed {
             return Err((Some(key), badf()));
         }
-        let stream = request
+        let descriptor = request
             .target
             .open(request.path, request.flags, request.direction, allow_streams, close_received)
-            .and_then(fd::open_stream)
             .map_err(|error| (Some(key), error))?;
-        let handle = self
+        let io = self
             .borrow
             .mux()
             .streams()
-            .io()
-            .open::<Fd>(stream);
+            .io();
+        let handle = io
+            .open_descriptor::<Fd>(descriptor, DescriptorClass::File)
+            .map_err(|error| (Some(key), error))?;
+
         self.borrow
             .files()
             .with_client_file(key, |file| {
                 file.state_mut()
                     .set_io(Some(ClientFileIo::new(handle, request.direction)))
             });
+
         Ok(key)
     }
 

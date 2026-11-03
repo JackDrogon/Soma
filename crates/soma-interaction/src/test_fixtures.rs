@@ -71,8 +71,10 @@ use soma_queue::queue_item_batch::{QueueItemBatch, cmdq_get_command};
 use soma_queue::queue_state::QueueState;
 use soma_queue::queue_store::QueueStore;
 use soma_queue::wait_state::WaitState;
+use soma_resource::handle::Ref as ResourceRef;
 use soma_resource::io::Io;
-use soma_resource::kind::Pty;
+use soma_resource::kind::{Pty, Tty};
+use soma_runtime::fd::ReactorOpener;
 use soma_runtime::stream::pty_stream::PtyStream;
 use soma_server::event_dispatch::SinkExecutor;
 use soma_server::server_borrow::ServerBorrow;
@@ -147,6 +149,7 @@ pub(crate) struct CommandFixture {
     prompt_history: PromptHistory,
     executor: &'static Executor,
     sinks: &'static SinkExecutor,
+    terminal_transcripts: RefCell<Vec<(ResourceRef<Tty>, OwnedFd)>>,
 }
 
 impl DeferredFreeQueue for CommandFixture {
@@ -176,7 +179,7 @@ impl CommandFixture {
             window_ui: WindowUiState::new(),
             process: PaneProcessState::new(),
             // The fixture owns the table; pane handles share it without owning the fixture.
-            streams: PaneStreamState::new(Rc::new(Io::default())),
+            streams: PaneStreamState::new(Rc::new(Io::new(&ReactorOpener))),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
             pane_ui: PaneUiState::new(),
@@ -218,6 +221,7 @@ impl CommandFixture {
             prompt_history: PromptHistory::new(),
             executor,
             sinks,
+            terminal_transcripts: RefCell::new(Vec::new()),
         }
     }
 
@@ -949,7 +953,7 @@ pub(crate) mod root {
         use rustix::fs::{MemfdFlags, SeekFrom, memfd_create, seek};
         use rustix::io::pread;
         use soma_id::model_key::ClientKey;
-        use soma_resource::kind::Fd;
+        use soma_resource::kind::Tty;
         use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
 
         use super::CommandFixture;
@@ -969,11 +973,18 @@ pub(crate) mod root {
                     .is_none()
                 {
                     let file = memfd_create("tty-transcript", MemfdFlags::CLOEXEC).unwrap();
+                    let descriptor = file
+                        .try_clone()
+                        .unwrap();
                     let stream = clients
                         .mux()
                         .streams()
                         .io()
-                        .open::<Fd>(Box::new(BlockingFdStream::new(file)));
+                        .open::<Tty>(Box::new(BlockingFdStream::new(file)));
+                    core.terminal_transcripts
+                        .borrow_mut()
+                        .push((stream.reference(), descriptor));
+
                     tty.native_mut()
                         .register(stream);
                 }
@@ -982,24 +993,27 @@ pub(crate) mod root {
                     .port()
                     .unwrap()
             });
-            let written_end = || {
-                port.with_fd(|fd| seek(fd, SeekFrom::Current(0)))
-                    .unwrap()
-                    .unwrap()
-            };
+            let transcripts = core
+                .terminal_transcripts
+                .borrow();
+            let (_, descriptor) = transcripts
+                .iter()
+                .find(|(source, _)| *source == port.reference())
+                .expect("fixture owns the transcript descriptor");
+            let written_end = || seek(descriptor, SeekFrom::Current(0)).unwrap();
             let start = written_end();
+
             let round = pin!(
                 port.clone()
                     .io_loop()
             )
             .poll(&mut Context::from_waker(Waker::noop()));
             assert!(round.is_pending(), "transcript stream ended");
+
             let mut bytes = vec![0; usize::try_from(written_end() - start).unwrap()];
-            let read = port
-                .with_fd(|fd| pread(fd, &mut bytes, start))
-                .unwrap()
-                .unwrap();
+            let read = pread(descriptor, &mut bytes, start).unwrap();
             assert_eq!(read, bytes.len(), "transcript read was short");
+
             bytes
         }
     }

@@ -841,6 +841,7 @@ dependencies = [
  "soma-tty",
  "soma-turn",
  "soma-ui",
+ "soma-usdt",
  "soma-version",
  "tokio",
  "tokio-util",
@@ -890,6 +891,7 @@ dependencies = [
  "soma-runtime",
  "soma-test-harness",
  "soma-text",
+ "soma-usdt",
 ]
 
 [[package]]
@@ -918,6 +920,7 @@ dependencies = [
  "soma-platform",
  "soma-queue",
  "soma-resource",
+ "soma-resource-probe",
  "soma-runtime",
  "soma-slots",
  "soma-sort",
@@ -1227,6 +1230,7 @@ dependencies = [
  "soma-tty",
  "soma-turn",
  "soma-ui",
+ "soma-usdt",
  "tokio",
 ]
 
@@ -1297,6 +1301,7 @@ dependencies = [
  "soma-id",
  "soma-log",
  "soma-resource",
+ "soma-resource-probe",
  "soma-runtime",
  "soma-test-harness",
  "soma-turn",
@@ -1397,7 +1402,6 @@ dependencies = [
  "soma-cell",
  "soma-id",
  "soma-log",
- "soma-platform",
  "soma-resource",
  "soma-resource-probe",
  "soma-slots",
@@ -1477,6 +1481,7 @@ name = "soma-resource"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "rustix",
  "soma-slots",
  "tokio",
  "tokio-test",
@@ -1487,7 +1492,6 @@ dependencies = [
 name = "soma-resource-probe"
 version = "0.1.0"
 dependencies = [
- "soma-runtime",
  "soma-test-harness",
 ]
 
@@ -1500,9 +1504,9 @@ dependencies = [
  "rustix",
  "signal-hook-registry",
  "soma-resource",
+ "soma-resource-probe",
  "soma-test-harness",
  "tokio",
- "usdt",
 ]
 
 [[package]]
@@ -1550,6 +1554,7 @@ dependencies = [
  "soma-tty",
  "soma-turn",
  "soma-ui",
+ "soma-usdt",
  "tokio",
 ]
 
@@ -1620,6 +1625,7 @@ dependencies = [
  "log",
  "rustix",
  "soma-resource",
+ "soma-resource-probe",
  "soma-runtime",
  "soma-test-harness",
  "soma-tmux-ipc",
@@ -1646,6 +1652,7 @@ dependencies = [
  "soma-log",
  "soma-platform",
  "soma-resource",
+ "soma-resource-probe",
  "soma-runtime",
  "soma-slots",
  "soma-terminfo",
@@ -1707,6 +1714,13 @@ dependencies = [
  "soma-tty",
  "soma-turn",
  "tokio",
+]
+
+[[package]]
+name = "soma-usdt"
+version = "0.1.0"
+dependencies = [
+ "usdt",
 ]
 
 [[package]]

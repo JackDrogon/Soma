@@ -83,6 +83,7 @@ use soma_resource::handle::Ref;
 use soma_resource::io::Io;
 use soma_resource::kind::{ByteStream, Fd, Pty};
 use soma_resource::port::Port;
+use soma_runtime::fd::ReactorOpener;
 use soma_runtime::stream::fd_stream::FdStream;
 use soma_server::event_dispatch::SinkExecutor;
 use soma_server::server_borrow::ServerBorrow;
@@ -220,7 +221,7 @@ impl CommandFixture {
             hook_monitors: HookMonitorRegistry::default(),
             window_ui: WindowUiState::new(),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(Rc::new(Io::default())),
+            streams: PaneStreamState::new(Rc::new(Io::new(&ReactorOpener))),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
             pane_ui: PaneUiState::new(),

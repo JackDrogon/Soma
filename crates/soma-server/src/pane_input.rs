@@ -933,11 +933,11 @@ mod tests {
 
                     // Then
                     assert!(
-                        tty_bytes(server.clients(), client_keys[0]).is_empty(),
+                        tty_bytes(fixture.fixture(), client_keys[0]).is_empty(),
                         "redraw client was not skipped"
                     );
                     assert!(
-                        tty_bytes(server.clients(), client_keys[1]).contains(&b'A'),
+                        tty_bytes(fixture.fixture(), client_keys[1]).contains(&b'A'),
                         "other client did not receive A"
                     );
                 }

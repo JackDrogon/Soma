@@ -44,8 +44,8 @@ use soma_mux::window::win_link::WinLink;
 use soma_mux::{environment, layout, window};
 use soma_pane_process::pane_process::PaneProcess;
 use soma_platform::shell::checkshell;
+use soma_resource::io::DescriptorClass;
 use soma_resource::kind::Pty;
-use soma_runtime::stream::pty_stream::PtyStream;
 use soma_server::layout_fix::{self, resize_pane};
 use soma_server::pane_create::add_pane;
 use soma_server::server_actions::ServerActions;
@@ -1732,17 +1732,16 @@ fn install_spawn_event(command: CommandBorrow<'_>, key: PaneKey, descriptor: Opt
     let streams = command
         .mux()
         .streams();
-    let pty = descriptor.and_then(|descriptor| match PtyStream::new(descriptor) {
-        Ok(stream) => Some(
-            streams
-                .io()
-                .open::<Pty>(Box::new(stream)),
-        ),
-        Err(error) => {
-            soma_log::log_debug!("failed to open pane PTY stream: {error}");
-            None
-        }
-    });
+    let io = streams.io();
+    let pty =
+        descriptor.and_then(|descriptor| match io.open_descriptor::<Pty>(descriptor, DescriptorClass::Pty) {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                soma_log::log_debug!("failed to open pane PTY stream: {error}");
+                None
+            }
+        });
+
     let previous = command
         .mux()
         .with_registry_and_pane_process_and_screens_mut(|models, processes, records| {

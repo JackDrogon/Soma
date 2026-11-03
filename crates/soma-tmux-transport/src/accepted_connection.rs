@@ -1,5 +1,11 @@
-use soma_runtime::witness::descriptor::Descriptor;
-use tokio::net::UnixStream;
+use std::io;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+
+use rustix::net::sockopt;
+use soma_resource_probe::witness::descriptor::Descriptor;
+
+use crate::peers::AddPeerError;
 
 /// A connection the listener has accepted and the role now owns.
 ///
@@ -10,15 +16,17 @@ use tokio::net::UnixStream;
 /// # Examples
 ///
 /// ```
+/// # use std::rc::Rc;
+/// # use soma_resource::io::Io;
+/// # use soma_runtime::fd::ReactorOpener;
 /// use soma_tmux_transport::accepted_connection::AcceptedConnection;
 /// use soma_tmux_transport::peers::Peers;
 /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
 /// # let _entered = runtime.enter();
 /// # let (stream, _other) = std::os::unix::net::UnixStream::pair().unwrap();
 /// # stream.set_nonblocking(true).unwrap();
-/// # let stream = tokio::net::UnixStream::from_std(stream).unwrap();
 /// # let scheduler = soma_turn::scheduler::Scheduler::new(1);
-/// # let io = std::rc::Rc::new(soma_resource::io::Io::default());
+/// # let io = Rc::new(Io::new(&ReactorOpener));
 /// # let mut peers = Peers::new(io, scheduler.spawner(), soma_turn::scheduler::Phase::new(0));
 /// let connection = AcceptedConnection::new(stream);
 /// let sender = peers.add_peer(connection)?;
@@ -49,10 +57,14 @@ pub(crate) enum PeerCredentials {
 impl PeerCredentials {
     /// Queries credentials once without taking socket ownership; any OS failure becomes `Unavailable`.
     pub(super) fn read(stream: &UnixStream) -> Self {
-        match stream.peer_cred() {
+        match sockopt::socket_peercred(stream) {
             Ok(credentials) => Self::Known {
-                uid: credentials.uid(),
-                gid: credentials.gid(),
+                uid: credentials
+                    .uid
+                    .as_raw(),
+                gid: credentials
+                    .gid
+                    .as_raw(),
             },
             Err(_) => Self::Unavailable,
         }
@@ -60,7 +72,22 @@ impl PeerCredentials {
 }
 
 impl AcceptedConnection {
-    /// Takes the accepted stream, reads its credentials and registers its descriptor witness.
+    /// Prepares an inherited socket for the transport by setting nonblocking mode without reactor registration.
+    ///
+    /// # Errors
+    /// Closes the socket on failure. The error contains [`AddPeerError`], retaining the failed step and original
+    /// OS error for [`AddPeerError::from_inherited`].
+    pub fn inherited(fd: OwnedFd) -> io::Result<Self> {
+        let stream = UnixStream::from(fd);
+        stream
+            .set_nonblocking(/* nonblocking */ true)
+            .map_err(|error| io::Error::new(error.kind(), AddPeerError::Nonblocking(error)))?;
+
+        Ok(Self::new(stream))
+    }
+
+    /// Takes an unregistered, nonblocking stream, reads its credentials and records its descriptor witness.
+    /// The caller must supply a nonblocking stream; reactor registration happens when it enters the peer table.
     ///
     /// # Examples
     ///
@@ -70,12 +97,9 @@ impl AcceptedConnection {
     /// use std::io::Read;
     ///
     /// use soma_tmux_transport::accepted_connection::AcceptedConnection;
-    /// # let runtime = soma_runtime::runtime_startup::build_current_thread().unwrap();
-    /// # let _entered = runtime.enter();
     /// # let (stream, mut other) = std::os::unix::net::UnixStream::pair().unwrap();
     /// # stream.set_nonblocking(true).unwrap();
     /// # other.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
-    /// # let stream = tokio::net::UnixStream::from_std(stream).unwrap();
     /// let connection = AcceptedConnection::new(stream);
     /// drop(connection);
     /// assert_eq!(
@@ -87,8 +111,9 @@ impl AcceptedConnection {
     /// ```
     pub fn new(stream: UnixStream) -> Self {
         let credentials = PeerCredentials::read(&stream);
+
         Self {
-            stream: Descriptor::registered(stream),
+            stream: Descriptor::owned(stream),
             credentials,
         }
     }
@@ -101,24 +126,55 @@ impl AcceptedConnection {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::net::UnixStream as StdUnixStream;
+    use std::io::Read;
+    use std::os::fd::AsFd;
 
-    use soma_runtime::runtime_startup::build_current_thread;
+    use rustix::fs::{self, OFlags};
+    use rustix::process;
 
     use super::{AcceptedConnection, PeerCredentials, UnixStream};
 
     #[test]
+    fn inherited_connection_is_nonblocking_and_owned_without_a_runtime() {
+        let (stream, mut peer) = UnixStream::pair().expect("failed to create socket pair");
+        peer.set_nonblocking(/* nonblocking */ true)
+            .unwrap();
+
+        let connection = AcceptedConnection::inherited(stream.into()).unwrap();
+        let (stream, credentials) = connection.into_parts();
+
+        assert!(
+            fs::fcntl_getfl(stream.as_fd())
+                .unwrap()
+                .contains(OFlags::NONBLOCK)
+        );
+        assert!(matches!(credentials, PeerCredentials::Known { .. }));
+
+        drop(stream);
+
+        assert_eq!(
+            peer.read(&mut [0])
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
     fn resource_ownership_accepted_connection_keeps_peer_credentials() {
-        let runtime = build_current_thread().expect("failed to build test runtime");
-        let _entered = runtime.enter();
-        let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+        let (stream, _peer) = UnixStream::pair().expect("failed to create socket pair");
         stream
-            .set_nonblocking(true)
+            .set_nonblocking(/* nonblocking */ true)
             .expect("failed to make socket nonblocking");
-        let connection =
-            AcceptedConnection::new(UnixStream::from_std(stream).expect("failed to create Tokio stream"));
+
+        let connection = AcceptedConnection::new(stream);
 
         let (_, credentials) = connection.into_parts();
-        assert!(matches!(credentials, PeerCredentials::Known { .. }));
+        assert_eq!(
+            credentials,
+            PeerCredentials::Known {
+                uid: process::getuid().as_raw(),
+                gid: process::getgid().as_raw(),
+            }
+        );
     }
 }

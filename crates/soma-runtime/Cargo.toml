@@ -13,11 +13,9 @@ publish = false
 path = "src/lib.rs"
 bench = false
 
-[features]
-usdt-probes = ["dep:usdt"]
-
 [dependencies]
 soma-resource.workspace = true
+soma-resource-probe.workspace = true
 
 tokio.workspace = true
 
@@ -26,8 +24,6 @@ bytes.workspace = true
 rustix.workspace = true
 nix.workspace = true
 signal-hook-registry.workspace = true
-
-usdt = { workspace = true, optional = true }
 
 [dev-dependencies]
 soma-test-harness.workspace = true

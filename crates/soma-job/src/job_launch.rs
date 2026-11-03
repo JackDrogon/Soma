@@ -1,6 +1,3 @@
-use std::io;
-use std::os::fd::OwnedFd;
-
 use bstr::BString;
 use rustix::termios::Winsize;
 use soma_child::child_signal;
@@ -8,9 +5,7 @@ use soma_child::child_signal::ChildSignal;
 use soma_child::shell_spawn::{ShellCommand, ShellStdio, spawn_shell};
 use soma_id::identity::JobId;
 use soma_log::log_bytes::LogBytes;
-use soma_resource::stream::Stream;
-use soma_runtime::stream::fd_stream::FdStream;
-use soma_runtime::stream::pty_stream::PtyStream;
+use soma_resource::io::DescriptorClass;
 
 use super::job::{Job, JobFlags, JobNotifications};
 use super::job_registry::JobRegistry;
@@ -70,11 +65,19 @@ impl JobLaunch<'_> {
             let _ = child_signal::signal_child(pid, ChildSignal::Terminate);
             return None;
         };
-        let Ok(stream) = job_stream(descriptor, flags) else {
+        // PTY slave-close EIO is EOF; both transports remain Fd resources because jobs only need byte I/O.
+        let class = if flags.contains(JobFlags::PTY) {
+            DescriptorClass::Pty
+        } else {
+            DescriptorClass::Pipe
+        };
+        let Ok((handle, tasks)) =
+            jobs.open_stream(id, pid, descriptor, class, flags.contains(JobFlags::KEEPWRITE))
+        else {
             let _ = child_signal::signal_child(pid, ChildSignal::Terminate);
             return None;
         };
-        let (handle, tasks) = jobs.open_stream(id, pid, stream, flags.contains(JobFlags::KEEPWRITE));
+
         let job = Box::new(Job::new(
             id,
             flags,
@@ -88,15 +91,6 @@ impl JobLaunch<'_> {
         jobs.insert(job);
         Some(id)
     }
-}
-
-/// The parent's end as a stream. A PTY master reports EIO once the child side closes, which `PtyStream` reads as
-/// EOF; a socket pair end is an ordinary descriptor. The job only reads, writes and half-closes, so both are `Fd`.
-fn job_stream(descriptor: OwnedFd, flags: JobFlags) -> io::Result<Box<dyn Stream>> {
-    if flags.contains(JobFlags::PTY) {
-        return Ok(Box::new(PtyStream::new(descriptor)?));
-    }
-    Ok(Box::new(FdStream::new(descriptor)?))
 }
 
 #[cfg(test)]

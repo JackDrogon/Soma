@@ -5,9 +5,8 @@ use std::task::{Context, Poll};
 
 use rustix::io::{self as rustix_io, Errno};
 use soma_resource::stream::Stream;
+use soma_resource_probe::witness::descriptor::Descriptor;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-
-use crate::witness::descriptor::Descriptor;
 
 /// A descriptor that is always ready -- a regular file or a memory device -- read and written inline.
 ///

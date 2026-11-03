@@ -54,9 +54,10 @@ use soma_pane_process::pane_processes::PaneProcessState;
 use soma_platform::account::HomeDirectory;
 use soma_queue::queue_store::QueueStore;
 use soma_resource::io::Io;
-use soma_resource::kind::Fd;
+use soma_resource::kind::Tty as TtyResource;
+use soma_resource_probe::witness::descriptor::Descriptor;
+use soma_runtime::fd::ReactorOpener;
 use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
-use soma_runtime::witness::descriptor::Descriptor;
 use soma_test_harness::local_runtime;
 use soma_text::width::width_table::WidthTable;
 use soma_timer::deadlines::DispatchOrders;
@@ -139,7 +140,7 @@ impl ClientStores {
         Self {
             mux: MuxState::new(),
             process: PaneProcessState::new(),
-            streams: PaneStreamState::new(Rc::new(Io::default())),
+            streams: PaneStreamState::new(Rc::new(Io::new(&ReactorOpener))),
             ranks: DispatchOrders::default(),
             globals: ConfigGlobals::new(),
             screens: PaneScreenStore::default(),
@@ -286,7 +287,7 @@ impl ClientFixture {
             .stores
             .streams
             .io()
-            .open::<Fd>(Box::new(BlockingFdStream::new(local.into())));
+            .open::<TtyResource>(Box::new(BlockingFdStream::new(local.into())));
         self.with_tty(key, |tty| {
             tty.native_mut()
                 .register(handle)
@@ -667,7 +668,7 @@ const PEER_PHASE: Phase = Phase::new(0);
 
 /// A peer table for a fixture, its tasks run by `scheduler`.
 pub(crate) fn fixture_peers(scheduler: &Scheduler) -> Peers {
-    Peers::new(Rc::new(Io::default()), scheduler.spawner(), PEER_PHASE)
+    Peers::new(Rc::new(Io::new(&ReactorOpener)), scheduler.spawner(), PEER_PHASE)
 }
 
 /// Waits until a peer task can run, then runs the peer phase once: one turn of the role's peer service.

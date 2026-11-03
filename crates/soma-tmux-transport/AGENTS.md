@@ -7,18 +7,18 @@ tmux 私有 imsg 协议的传输；使用入口见 [README](README.md)。本文�
 
 | 位置 | 内容 |
 | ---- | ---- |
-| `peers.rs` | 角色的 peer 表：加入（socket 进资源表，启动读写循环与会话）、取帧、kill、half-close、退役、版本检查与回合边界的发送并入 |
+| `peers.rs` | 角色的 peer 表：加入（经资源表打开 socket，启动读写循环与会话）、取帧、kill、half-close、退役、版本检查与回合边界的发送并入 |
 | `peer_session.rs` | 每个 peer 的读循环：读一次、上报 `PeerEvent`、等 driver 派发完再读；bad 后撤回读意图，写完再上报结束 |
 | `imsg_codec.rs`、`peer_message.rs` | imsg 的 `Decoder` 与编码；收到的一帧（实现 `DescriptorFrame`，按帧头认领描述符） |
 | `peer_stage.rs`、`peer_sender.rs` | 每个 peer 的发送暂存区；发送能力：只收消息目录产生的 `Outgoing` |
-| `listener.rs`、`accepted_connection.rs` | 监听 socket 的创建；已接受的连接 |
-| `listener_session.rs` | `ListenerSession`：持有监听 socket 的接受任务，单槽移交一个连接，`take` 后再接受下一个；丢弃即关闭 socket |
+| `listener.rs`、`accepted_connection.rs` | 监听 socket 的创建；已接受的连接与它的凭据 |
+| `listener_session.rs` | `ListenerSession`：持有资源层的 `Listener`，按 tmux 规则重试或报错，单槽移交连接，`take` 后再接受下一个 |
 
 ## 设计约束
 
 - 只有 tmux 协议的两端（`soma-client`、`soma-server`、`soma-app`）可依赖本 crate。
-- socket 的收发由 `soma-runtime` 的 `PeerSocket` 与 `soma-resource` 的读写循环完成；本 crate 只解帧、配描述符、暂存发送，不做系统调用
-  （half-close 经 `Port::with_fd` 借 fd）。
+- socket 与监听都经角色的资源表打开，收发由资源层读写循环完成；本 crate 只依赖资源层，`soma-runtime` 只供测试。
+  socket 的创建、凭据、非阻塞准备与接受策略留在这里，进入资源表之后只经 `Port<Socket>`。
 - 帧格式与上限跟随基线 imsg；畸形长度返回 `InvalidData`，不 panic。
 - 描述符的配对跟随上游 `ibuf_read_process`：帧头末尾落在哪次读里，就认领那次读带来的描述符；无人认领的随解码越过而关闭。
   发送时描述符只随它所在帧的首字节写出，写出后关闭。

@@ -339,11 +339,11 @@ pub struct Handle<K> { r: Ref<K> }
 pub struct Ref<K> { id: ResourceId, epoch: IoEpoch, kind: PhantomData<fn() -> K> }
 
 // Kinds name what the resource is to the OS, never who owns it.
-pub enum Pty {}  pub enum Fd {}  pub enum Socket {}  pub enum File {}  pub enum Tty {}  pub enum Listener {}  pub enum Child {}
+pub enum Pty {}  pub enum Tty {}  pub enum Fd {}  pub enum Socket {}
 
-// Capabilities decide which operations a kind accepts; descriptor passing is `Port<Socket>`'s alone.
-pub trait ByteStream {}             // Pty, Fd, Socket, File, Tty
-pub trait FdControl: ByteStream {}  // Pty, Socket: lends the fd for synchronous controls (TIOCSWINSZ, half-close)
+// Capabilities decide which operations a kind accepts.
+pub trait ByteStream {}                   // Pty, Tty, Fd, Socket: queued reads and writes through the I/O loop
+pub trait WriteHalfClose: ByteStream {}   // Fd, Socket: shutdown of the write direction
 ```
 
 图 4-1：谁拥有、谁引用
@@ -392,7 +392,45 @@ spawner.spawn_io_loop(tasks, "control-input-io", ENDPOINT, input.clone().io_loop
 - 种类按 OS 性质命名，资源层不出现领域词。pane 的 pipe 和 job 的流都是 `Handle<Fd>`，区别只在它们存在哪个记录里。
 - 对过期的 `Ref` 做操作：读和等待返回 `Closed`，写被忽略。与现在 `ResourceEpoch` 的语义相同。
 - `-CC` 的两个方向共用一个资源，就是同一个 `Handle`，不再需要 `Rc<RefCell<NativeEndpoint>>`。
-- 只有 `Ref<Pty>` 能 `resize`，只有 `Ref<Socket>` 能带 fd：能力错配在编译期就报错。
+
+#### 种类与能力
+
+每种资源能做什么，由它的种类决定，写在 `Port<K>` 的方法上（签名见 4.4）：
+
+| 种类 | OS 上是什么 | 在 Soma 里是谁 | 字节读写 | 带 fd 的读写 | 同步控制 |
+|---|---|---|---|---|---|
+| `Pty` | PTY 主端 | pane 的终端；以 PTY 启动的 job | 有 | — | 设窗口尺寸（含像素）、有无待读输入、前台进程组、会话首进程 |
+| `Tty` | client 经 identify 传来的终端 | attached client 的 TTY | 有 | — | 读窗口尺寸、读与应用 termios、丢弃待写输出、阻塞模式、直写 |
+| `Fd` | pipe、普通文件或设备 | pipe-pane、job 的 pipe、control 的 stdio、client 文件 | 有 | — | 写半关 |
+| `Socket` | 已连接的 Unix socket | client 与 server 之间的 peer | 有 | 有（SCM_RIGHTS） | 写半关 |
+| 监听（`Listener`） | 监听中的 Unix socket | server 的 socket | — | — | 只有 `accept` |
+| 子进程（`ChildWait`） | pid | pane、job 背后的程序 | — | — | 只有 `wait` |
+
+后两行不是流表的种类：监听不是字节流、只有一个使用者（4.2）；子进程在资源表里有自己的小表（第 16 节「子进程等待」）。
+
+**为什么同步控制是按种类的方法，而不是把 fd 借给调用方。** 上游在这些地方同步做系统调用：resize 时 `TIOCSWINSZ`、attach 时
+`tcsetattr`、销毁 pane 前 `FIONREAD`、job 写完后 `shutdown`。Soma 保留同步，但系统调用只发生在 runtime 的流适配器里，在它自己的
+fd 上；资源层只规定「能做什么」。如果把 fd 借出去（早期的做法），系统调用就散到各个领域，领域要认识 termios、ioctl 这些 OS 细节，
+测试也只能用真 fd；现在领域测试换一个实现了同样方法的内存流即可。
+
+- **能力错配在编译期报错**：`Port<Fd>` 上没有 `set_terminal_size`，`Port<Pty>` 上没有 `apply_termios`，只有 `Port<Socket>` 能带 fd。
+- **返回 `Option<io::Result<T>>`**：`None` 表示流已经关了（所有者丢了 `Handle`），调用方保持上游「fd 不在就跳过」的行为；
+  `Some(Err)` 是系统调用本身失败，fatal 还是忽略由调用方按上游决定。
+- **加一种控制**：`Stream` 上加一个默认返回 `Unsupported` 的方法，对应的适配器实现它，再在需要它的种类的 `Port` 上暴露。
+
+例子：
+
+```rust
+// pane resize (upstream window_pane_send_resize): TIOCSWINSZ on the pane's own PTY
+if let Some(Err(error)) = pty.set_terminal_size((columns, rows), cell_pixels) {
+    fatal!(error, "ioctl failed");                     // upstream: fatal; a closed PTY (None) is skipped
+}
+
+// tty restore after its I/O loop has stopped (upstream tty_stop_tty): ordered, synchronous, give up on the first failure
+let Some(Ok(size)) = tty.terminal_size() else { return };
+if !matches!(tty.apply_termios(&saved), Some(Ok(()))) { return; }
+tty.write_immediate(reset_sequence);
+```
 
 图 4-2：一个流资源的生命周期
 
@@ -425,13 +463,31 @@ stateDiagram-v2
 
 ### 4.2 流：标准接口
 
-| 资源 | 流类型 | 说明 |
+资源层只认标准接口：流是 `AsyncRead + AsyncWrite`，再加 4.1 那张表里的同步控制。runtime 为每类描述符提供一个适配器：
+
+| 种类 | 适配器（runtime） | 说明 |
 |---|---|---|
-| pane PTY | `PtyStream`（runtime） | `AsyncFd<OwnedFd>` 上实现 `AsyncRead + AsyncWrite`；PTY 主端在从端最后关闭时报 `EIO`，视为 EOF；另有 `resize`（`TIOCSWINSZ`）与 `pending_input`（`FIONREAD`） |
-| pipe-pane、job 的流、control 的 stdin/stdout、attached TTY | `FdStream`（runtime） | 同样基于 `AsyncFd`；TTY 另有 termios 的保存与恢复 |
-| client 连接 | `PeerSocket`（runtime） | 与 `FdStream` 共用 `AsyncFd` 注册，自己做 `recvmsg`/`sendmsg`：每次读最多留一个随附 fd（与上游的控制缓冲相同，多余的关闭），写时 fd 只随它所在字节的第一次写出；fd 进出资源表项的 fd 队列 |
-| listener | Tokio `UnixListener`，由 `ListenerSession`（soma-tmux-transport）持有 | **不进资源表**：它不是字节流，只有一个使用者。接受任务在 peer 阶段循环 `accept`，把连接放进单槽移交，role 每回合 `take` 一个（与上游 `server_accept` 一次一个相同），取走后才接受下一个；EMFILE/ENFILE 退避 1 秒，其余错误交给 role `fatal`。丢弃 session 即取消任务、关闭 socket，不需要单独的退役或静默 |
-| 普通文件与 null/full/zero 设备（client 文件流、重定向到文件的 control stdin/stdout） | `BlockingFdStream`（runtime） | epoll 拒收这些描述符；它们总是就绪，读写在系统调用里同步完成，**会阻塞调用线程**。上游在 Linux 上关掉 epoll、用 `poll(2)`，同样在事件循环里同步写，写错误当场进写回调。`fd::open_stream` 按 `FdClass`（`Pollable`/`Blocking`）在它和 `FdStream` 之间选 |
+| `Pty` | `PtyStream` | PTY 主端在从端最后关闭时报 `EIO`，视为 EOF；实现 `Pty` 的同步控制 |
+| `Tty` | `TtyStream` | attached client 的终端；阻塞模式由所有者决定（打开时不改），实现 `Tty` 的同步控制 |
+| `Fd` | `FdStream` | pipe-pane、job 的 pipe、control 的 stdin/stdout；实现写半关 |
+| `Socket` | `PeerSocket` | 自己做 `recvmsg`/`sendmsg`：每次读最多留一个随附 fd（与上游的控制缓冲相同，多余的关闭），写时 fd 只随它所在字节的第一次写出；fd 进出资源表项的 fd 队列 |
+| `Fd`（不可 poll 的） | `BlockingFdStream` | 普通文件与 null/full/zero 设备（client 文件流、重定向到文件的 control stdin/stdout）。epoll 拒收这些描述符；它们总是就绪，读写在系统调用里同步完成，**会阻塞调用线程**。上游在 Linux 上关掉 epoll、用 `poll(2)`，同样在事件循环里同步写，写错误当场进写回调 |
+| 监听 | 监听适配器，包成资源层的 `Listener` | `accept` 交出非阻塞、close-on-exec、**还没登记到 reactor** 的 fd，连接进流表时才登记一次。**不进流表**：它不是字节流，只有一个使用者。tmux 前端的 `ListenerSession` 在 peer 阶段循环 `accept`，把连接放进单槽移交，role 每回合 `take` 一个（与上游 `server_accept` 一次一个相同），取走后才接受下一个；EMFILE/ENFILE 退避 1 秒，其余错误交给 role `fatal`。丢弃 session 即取消任务、关闭 socket |
+
+**怎样接到 Tokio：只登记一次。** 把 fd 交给 Tokio 的 reactor（`AsyncFd`）是一个 I/O 安全约定：登记期间 fd 必须一直有效、并由登记者
+独占，Tokio 因此把它标成 `unsafe`。这个约定只与「fd 怎么接到 Tokio 上」有关，与 pane、tmux 协议都无关，所以它在 runtime 里只写一处，
+上面每个可 poll 的适配器（流和监听）都经它登记，资源探针的存活见证也在这一处包上。上层既不写 `unsafe`，也不知道 reactor 的存在。
+
+**fd 怎样变成资源：一个入口，一个扩展点。** 领域拿到 fd（新建的 PTY、identify 传来的终端、accept 来的连接）后只调资源表：
+
+```rust
+let pty: Handle<Pty> = io.open_descriptor(master, DescriptorClass::Pty)?;   // a stream entry in the table
+let listener: Listener = io.open_listener(socket)?;                          // not a table entry
+```
+
+`DescriptorClass` 说明 fd 是什么（PTY 主端、pipe、终端、socket、按 fd 自己判断的文件），由角色建资源表时装进去的**打开器**
+（`DescriptorOpener`，runtime 提供）选出适配器。所以领域与 tmux 前端只依赖资源层，不点名 `PtyStream` 之类的适配器，也不依赖 runtime；
+测试的资源表不装打开器，只放内存流。以后新增一种资源（比如 TCP 监听），就是在打开器上加一个方法，资源表和调用方的其他代码不变。
 
 图 4-3：接入新协议就是在标准接口上再套一层
 
@@ -477,28 +533,57 @@ classDiagram
     }
     class ByteStream {
         <<interface>>
+        +read()
+        +write()
     }
-    class FdControl {
+    class WriteHalfClose {
         <<interface>>
-        +with_fd()
+        +shutdown_write()
     }
-    class Pty
+    class Pty {
+        +set_terminal_size()
+        +has_pending_data()
+        +foreground_process_group()
+        +session_leader()
+    }
+    class Tty {
+        +terminal_size()
+        +termios()
+        +apply_termios()
+        +discard_output()
+        +set_blocking_mode()
+        +write_immediate()
+    }
     class Fd
     class Socket {
         +next_frame()
         +write_with_fds()
     }
-    class Tty
+    class Accept {
+        <<interface>>
+        +poll_accept()
+    }
+    class Listener {
+        +accept() OwnedFd
+    }
+    class DescriptorOpener {
+        <<interface>>
+        +open_stream(class, fd)
+        +open_listener(fd)
+    }
     Handle *-- Ref : 持有
-    FdControl --|> ByteStream
-    Pty ..|> FdControl
-    Socket ..|> FdControl
-    Fd ..|> ByteStream
+    WriteHalfClose --|> ByteStream
+    Pty ..|> ByteStream
     Tty ..|> ByteStream
+    Fd ..|> WriteHalfClose
+    Socket ..|> WriteHalfClose
+    Listener *-- Accept : 持有
+    DescriptorOpener ..> Accept : 建出
 ```
 
-`Handle<K>` 与 `Ref<K>` 的 `K` 就是下面这些种类；种类实现哪些能力接口，决定了对它能调用哪些操作。`File` 与 `Fd` 一样只是
-`ByteStream`；`Listener`、`Child` 不是字节流，只能 `accept`、`wait`。
+`Handle<K>` 与 `Ref<K>` 的 `K` 就是 `Pty`、`Tty`、`Fd`、`Socket` 四个种类；种类实现哪些能力接口、`Port<K>` 上有哪些方法，
+决定了对它能调用哪些操作（4.1「种类与能力」）。监听不是种类：`Listener` 是一个独立的类型，持有 runtime 实现的 `Accept`，
+由打开器建出。
 
 ### 4.3 读写循环：一个通用的读写任务
 
@@ -655,8 +740,24 @@ impl<K: ByteStream> Port<K> {
     pub fn decode<D: Decoder>(&self, codec: &mut D) -> Result<Option<D::Item>, D::Error>;
     pub async fn io_loop(self);
 }
-impl<K: FdControl> Port<K> {
-    pub fn with_fd<R>(&self, f: impl FnOnce(BorrowedFd<'_>) -> R) -> Option<R>;  // TIOCSWINSZ, FIONREAD, SHUT_WR
+// Synchronous controls (4.1 "种类与能力"): the stream adapter runs the system call on its own fd.
+// None means the stream is gone; Some(Err) is the system call's own failure.
+impl Port<Pty> {
+    pub fn set_terminal_size(&self, cells: (u32, u32), cell_pixels: (u32, u32)) -> Option<io::Result<()>>;  // TIOCSWINSZ
+    pub fn has_pending_data(&self) -> Option<io::Result<bool>>;                                             // FIONREAD
+    pub fn foreground_process_group(&self) -> Option<io::Result<u32>>;                                      // tcgetpgrp
+    pub fn session_leader(&self) -> Option<io::Result<u32>>;                                                // tcgetsid
+}
+impl Port<Tty> {
+    pub fn terminal_size(&self) -> Option<io::Result<Winsize>>;
+    pub fn termios(&self) -> Option<io::Result<Termios>>;
+    pub fn apply_termios(&self, settings: &Termios) -> Option<io::Result<()>>;
+    pub fn discard_output(&self) -> Option<io::Result<()>>;                         // tcflush(TCOFLUSH)
+    pub fn set_blocking_mode(&self, mode: BlockingMode) -> Option<io::Result<()>>;
+    pub fn write_immediate(&self, bytes: &[u8]) -> Option<io::Result<usize>>;      // bypasses the write queue
+}
+impl<K: WriteHalfClose> Port<K> {                                                   // Fd, Socket
+    pub fn shutdown_write(&self) -> Option<io::Result<()>>;
 }
 impl Port<Socket> {
     // The frame claims the fd received with the read that holds its claim point (an imsg header's end).
@@ -668,9 +769,18 @@ pub trait DescriptorFrame {
     fn descriptor_claim(&self) -> Option<usize>;   // bytes from the frame start to its claim point
     fn attach(&mut self, fd: OwnedFd);
 }
-impl Port<Child>    { pub async fn wait(&self) -> WaitStatus; }
-// The listener is not a table entry (§4.2): `ListenerSession` owns it and hands over one `AcceptedConnection`
-// at a time through `take()`; `Peers::add_peer` then opens the socket in the table.
+impl ChildWait { pub async fn wait(&self) -> i32; }                            // raw wait status
+// Not a stream-table entry (4.2): yields a nonblocking, close-on-exec fd the reactor has not registered yet.
+impl Listener { pub async fn accept(&self) -> io::Result<OwnedFd>; }
+impl Io {
+    pub fn open_descriptor<K: ByteStream>(self: &Rc<Self>, fd: OwnedFd, class: DescriptorClass) -> io::Result<Handle<K>>;
+    pub fn open_listener(&self, fd: OwnedFd) -> io::Result<Listener>;
+}
+// The extension point (4.2): a role installs one opener; a new kind of resource is a new method here.
+pub trait DescriptorOpener {
+    fn open_stream(&self, class: DescriptorClass, fd: OwnedFd) -> io::Result<Box<dyn Stream>>;
+    fn open_listener(&self, fd: OwnedFd) -> io::Result<Box<dyn Accept>>;
+}
 impl<K: ByteStream> Handle<K> {
     pub async fn close(self, mode: CloseMode) -> CloseOutcome;               // consumes the owner
     pub fn detach<S: Stream>(self) -> Option<S>;                             // take the stream back out of the table
@@ -685,7 +795,10 @@ impl<K: ByteStream> Handle<K> {
 | `drained`、`flushed` | 写队列降到给定的低水位以下；`flushed` 是低水位为 0 的特例（上游 `bufferevent_setwatermark` 的写低水位） | 安全 |
 | `detach` | 同步：从表项取回流，删除表项；以后对同一个 fd 再 `open` 得到新 epoch（client 挂起时的 TTY） | — |
 | `close` | `Discard` 当场删除表项、关 fd、丢弃待写；`Drain` 写完再关；`ShutdownWrite` 只关写方向；表项删除、fd 关闭后完成 | 关闭照常进行（`close` 已拿走所有者） |
-| `with_fd` | 同步借用表项里流的 fd，给上游同步执行的系统调用用（`TIOCSWINSZ`、`FIONREAD`、peer 的 half-close）；规则留在调用方 | — |
+| `Pty` 的同步控制 | 同步：resize 设窗口尺寸、销毁前问有无待读输入、格式展开取进程名与 cwd 时查前台进程组和会话首进程 | — |
+| `Tty` 的同步控制 | 同步：attach 时应用 termios 并丢弃待写输出、resize 时读尺寸、读写循环停下后的 TTY 恢复（读尺寸 → 还原 termios → 直写复位序列 → 恢复阻塞） | — |
+| `shutdown_write` | 同步：写队列排空后关写方向（job 的 stdin、peer 的 half-close）；读方向照常到 EOF | — |
+| `open_descriptor`、`open_listener` | 同步：打开器建出适配器并登记到 reactor（监听立即登记，流进表时登记）；失败时 fd 关闭、错误原样返回；资源表没装打开器时返回 `Unsupported` | — |
 | `next_frame` | 同步：从入口日志解出一帧，并配上它的 fd。fd 按读次序排队、标记所属那次读的字节范围；帧的认领点（imsg 是帧头末尾）落在哪次读里，就取那次读带来的 fd；解码越过整次读而无人认领的 fd 关闭。这与上游 `ibuf_read_process` 把一次 `recvmsg` 的 fd 交给本批第一个带 `IMSGF_HASFD` 的帧头相同 | — |
 | `write_with_fds` | 立即返回（入队）；fd 按绝对写出位置排队，一次写只到下一个 fd 之前，fd 随它所在字节的第一次成功写出后关闭 | — |
 | `wait` | 子进程被回收 | 安全 |
@@ -1557,7 +1670,7 @@ flowchart TB
 ```rust
 /// Job completion: output drained AND child reaped (upstream JOB_DEAD / JOB_CLOSED, job.c:339-384).
 async fn finished(job: &Job) -> JobDone {
-    let (output, status) = join(job.drain_output(), job.child.wait()).await;   // child: Port<Child>
+    let (output, status) = join(job.drain_output(), job.child.wait()).await;   // child: ChildWait
     JobDone { output, status }
 }
 
@@ -2256,7 +2369,7 @@ stateDiagram-v2
 ```rust
 /// Job completion: output drained AND child reaped (upstream JOB_DEAD / JOB_CLOSED, job.c:339-384).
 async fn finished(job: &Job) -> JobDone {
-    let (output, status) = join(job.drain_output(), job.child.wait()).await;   // child: Port<Child>
+    let (output, status) = join(job.drain_output(), job.child.wait()).await;   // child: ChildWait
     JobDone { output, status }
 }
 
@@ -2573,7 +2686,7 @@ tmux 前端包括 cmdq、control、imsg。应用操作以后按需抽取：建 s
 | 所有权与 RAII | `Handle<K>` 唯一所有，丢弃即关闭；pin 守卫；`Drop` 只把释放推进 `DeferredFrees` |
 | 消费型 API | `close(self, ..)` 拿走所有者，关闭后无法再写，编译期保证 |
 | newtype 加 `PhantomData<fn() -> K>` | 种类标记；`Copy`，不影响 `Send` 与型变 |
-| 让非法状态无法表示 | 只有 `Ref<Pty>` 能 `resize`，只有 `Ref<Socket>` 能带 fd |
+| 让非法状态无法表示 | 只有 `Port<Pty>` 能设窗口尺寸、只有 `Port<Tty>` 能改 termios、只有 `Port<Socket>` 能带 fd（4.1「种类与能力」） |
 | Parse, don't validate | 命令在边界上把参数解析成 `RunShellRequest` |
 | 错误即值 | 操作返回 `io::Result`，用 `?` 传播；不 panic、不 `catch_unwind` |
 | 复用标准件 | `AsyncRead`/`AsyncWrite`、`poll_read_buf`/`poll_write_buf`、`Decoder`/`Encoder`、`BytesMut`/`Bytes`、`duplex` 与 `tokio-test` 做测试替身 |
@@ -2595,7 +2708,7 @@ tmux 前端包括 cmdq、control、imsg。应用操作以后按需抽取：建 s
 | S 单一职责 | 满足 | fd 接入 → runtime；IO 语义 → 资源；次序 → 调度；tmux 流程 → 前端与反应；模型 → 领域 |
 | O 开闭 | 满足，阶段刻意封闭 | 新流、新协议、新等待命令都不改调度器和读写循环；阶段集合是语义，加阶段必须是有意的决定 |
 | L 里氏替换 | 满足 | 任何 `AsyncRead + AsyncWrite` 都能交给读写循环；`duplex` 与真实 fd 对读写循环来说没有区别 |
-| I 接口隔离 | 满足 | 能力拆成 `ByteStream`、`FdControl`，带 fd 的读写只在 `Port<Socket>` 上；操作按能力出现 |
+| I 接口隔离 | 满足 | 字节读写是 `ByteStream`；同步控制按种类出现（`Port<Pty>`、`Port<Tty>`、写半关只在 `Fd`/`Socket`），带 fd 的读写只在 `Port<Socket>` 上 |
 | D 依赖倒置 | 满足 | 领域与前端依赖 soma-resource、soma-turn；fd 只在 runtime |
 
 ## 13. 不采用的做法
@@ -2624,8 +2737,17 @@ tmux 前端包括 cmdq、control、imsg。应用操作以后按需抽取：建 s
 | 有界本地普通文件 | 配置、prompt 历史、编辑器临时文件、`/proc`、hostname、glob | 保留同步（上游同样同步，体量有界），登记例外 |
 | 诊断输出 | 日志文件、TTY 调试日志、probe 记录 | 保留同步，登记例外 |
 | runtime 之外 | 启动、锁、daemon fork、usage/version、退出尾段的 stdout | 保留，登记例外 |
+| tmux socket 的接入 | 创建、bind、listen、读凭据 | 保留在 transport：发生在 fd 进入资源表之前；accept 本身是资源操作 |
+| 子进程 | fork、exec、子进程侧的 termios | 保留：是新进程上的 fd，不是角色的资源 |
 
-例外清单落在 `crates/AGENTS.md`；源码规则：领域与前端 crate 不依赖 `soma-runtime`（Cargo 依赖边强制），资源 fd 上的 syscall 只出现在 runtime。
+规则：
+
+- 领域、应用服务与前端只经资源层做 IO，不依赖 `soma-runtime`（Cargo 依赖边强制）；资源 fd 上的系统调用只在 runtime 的适配器里。
+- 把 fd 登记到 Tokio reactor 是一个 `unsafe` 的 I/O 安全约定，只与「fd 怎么接到 Tokio 上」有关，所以只在 runtime 写一次，
+  流与监听都经它，而不是归用到它的协议。
+- fd 变成资源只有一个入口：角色装进资源表的打开器（4.2）。新的资源种类在打开器上加一个方法，领域不点名具体适配器。
+- 资源 fd 上的同步控制按种类出现在 `Port` 上（4.1「种类与能力」），fd 不借出资源层。
+- 新增一类例外，先在上表登记类别与理由。
 
 ## 15. 代价与风险
 
@@ -2676,7 +2798,7 @@ flowchart TB
 | 其余资源 | job 流（`FdStream`/`PtyStream`，读者与写者会话在 job 阶段）、client 文件流（`BlockingFdStream` 或 `FdStream`，文件阶段）、attached TTY 迁到资源表；listener 改成 `ListenerSession`（§4.2，不进资源表） | 4 对专用 channel、`DataEntry`、`flow/`、`EndpointReadyQueue` |
 | 子进程等待 | 子进程的 `wait`；`job.finished()` 写成 `join` | `drive_job` 的轮询判断 |
 | 会等待的命令 | 会等待的命令逐个改成 async fn，run-shell 先改；pin 改成 RAII 守卫；任务的定时等待走定时器表 | `Continuation` 里 owner 类的变体、后续工作表、`JobOwners`、手写 release |
-| 收尾 | 回合整理成阶段表（图 5-3）；同步 IO 规则落地（第 14 节） | — |
+| 收尾 | 回合整理成阶段表（图 5-3）；同步 IO 规则落地（第 14 节） | `server_loop` 与扫源码文本的次序测试、`Port::with_fd`、`FdControl`、runtime 里的 witness/census/trace/`Buffer` |
 
 涉及热路径的「pane」「peer」两步另测吞吐与延迟，无回退才保留。
 

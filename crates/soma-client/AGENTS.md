@@ -14,15 +14,15 @@ server 侧的 client 会话实体：连接身份、identify、输入状态、命
 | `client_view.rs` | `ClientView`：持借用包的 client 操作视图 |
 | `client_pins.rs` | keep-alive pin 的签发与释放规则；最后一个 pin 才入延迟释放队列 |
 | `queue_admission.rs` | 命令队列准入：为每个 item 取 client pin 再交队列 |
-| `client_messages.rs` | identify 各字段的提交与终端安装（终端 fd 作为 `TtyStream` 打开进角色资源表）；协议解码在 `soma-app/src/connection/` |
+| `client_messages.rs` | identify 各字段的提交与终端安装（终端 fd 经资源表以 `Terminal` 类打开为 `Handle<Tty>`）；协议解码在 `soma-app/src/connection/` |
 | `client_targets.rs` | 不持 pin 的 client 目标查询 |
 | `input.rs`、`client_keys.rs`、`key_event.rs` | 输入状态、按键表引用、终端输入到 `KeyEvent` 的转换 |
 | `client_appearance.rs` | 标题与 theme 的纯状态步骤 |
-| `lifecycle.rs` | client 存储创建与 peer 注册顺序 |
+| `lifecycle.rs` | client 存储创建与 peer 注册顺序；继承 socket 的准备交给传输层，失败保留原 fatal 文案 |
 | `exit_reply.rs` | 待发的退出应答 |
 | `client_timer.rs` | client 的定时器（repeat、click、flush/exit、状态栏、消息与格式轮换重画），在 client 自己的表里 |
 | `sort.rs` | 已 attach client 的排序快照 |
-| `file/` | 文件传输：`ClientFile` 记录、registry 与 scope、`ClientFiles` 视图、I/O 状态与传输流程 |
+| `file/` | 文件传输：`ClientFile` 记录、registry 与 scope、`ClientFiles` 视图、I/O 状态与传输流程；本地文件经资源表以 `File` 类打开 |
 
 ## 设计约束
 

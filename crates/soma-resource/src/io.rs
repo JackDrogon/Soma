@@ -1,5 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io;
+use std::os::fd::OwnedFd;
 use std::rc::Rc;
 
 use soma_slots::slot_map::SlotMap;
@@ -8,8 +10,36 @@ use crate::child_wait::{ChildEntry, ChildWait};
 use crate::entry::Entry;
 use crate::handle::{Handle, Ref, ResourceKey};
 use crate::kind::ByteStream;
+use crate::listener::{Accept, Listener};
 use crate::port::Port;
 use crate::stream::Stream;
+
+/// The descriptor semantics the owner needs from the role's stream adapter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DescriptorClass {
+    /// A PTY master whose slave-close EIO is read as EOF.
+    Pty,
+    /// A pollable pipe or socket-like descriptor with ordinary byte I/O.
+    Pipe,
+    /// An attached terminal whose inherited blocking mode is preserved when opened.
+    Terminal,
+    /// A Unix socket whose reads and writes can carry descriptors; the caller supplies it nonblocking.
+    Socket,
+    /// Classify the descriptor itself: regular files and memory devices block, others poll.
+    File,
+}
+
+/// Opens descriptors with the adapters installed once by the role.
+///
+/// A new resource kind adds a method here, not another parameter to the role's resource table. Each method takes
+/// descriptor ownership: failure closes it and preserves the I/O error.
+pub trait DescriptorOpener {
+    /// Opens a byte stream with the semantics its owner requests.
+    fn open_stream(&self, class: DescriptorClass, fd: OwnedFd) -> io::Result<Box<dyn Stream>>;
+
+    /// Opens an already nonblocking listener, whose accepted descriptors remain unregistered.
+    fn open_listener(&self, fd: OwnedFd) -> io::Result<Box<dyn Accept>>;
+}
 
 /// A role-local resource table, shared by the role root and its I/O loop tasks through `Rc`.
 ///
@@ -21,6 +51,7 @@ use crate::stream::Stream;
 /// ([`ChildWait`]), keyed by process ID.
 #[derive(Default)]
 pub struct Io {
+    opener: Option<&'static dyn DescriptorOpener>,
     /// Synchronous callers and I/O loops borrow the same stream ownership, never across an await.
     pub(crate) entries: RefCell<SlotMap<ResourceKey, Entry>>,
     /// Expected children; an entry lives exactly as long as its `ChildWait`.
@@ -28,6 +59,50 @@ pub struct Io {
 }
 
 impl Io {
+    /// Creates a table using the role's adapter to open descriptors.
+    /// [`Self::default`] instead accepts only streams already constructed by the caller.
+    #[must_use]
+    pub fn new(opener: &'static dyn DescriptorOpener) -> Self {
+        Self {
+            opener: Some(opener),
+            ..Self::default()
+        }
+    }
+
+    /// Opens and stores a descriptor with the installed adapter; the caller separately spawns its I/O loop.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` if no opener is installed, otherwise the adapter's error. Both close the descriptor
+    /// without adding an entry.
+    pub fn open_descriptor<K: ByteStream>(
+        self: &Rc<Self>,
+        fd: OwnedFd,
+        class: DescriptorClass,
+    ) -> io::Result<Handle<K>> {
+        let stream = self
+            .opener()?
+            .open_stream(class, fd)?;
+
+        Ok(self.open(stream))
+    }
+
+    /// Opens a listener without adding a byte-stream entry; its owner separately runs the accept loop.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` if no opener is installed, otherwise the adapter's error. Both close the descriptor.
+    pub fn open_listener(&self, fd: OwnedFd) -> io::Result<Listener> {
+        let adapter = self
+            .opener()?
+            .open_listener(fd)?;
+        Ok(Listener::new(adapter))
+    }
+
+    /// Requires the role's installed adapter before transferring any descriptor ownership.
+    fn opener(&self) -> io::Result<&'static dyn DescriptorOpener> {
+        self.opener
+            .ok_or_else(|| io::ErrorKind::Unsupported.into())
+    }
+
     /// Registers a child the role has just started, before the signal phase can reap it.
     ///
     /// # Panics
@@ -117,14 +192,251 @@ impl Io {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::io;
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
     use std::rc::Rc;
+    use std::task::{Context, Poll};
 
     use tokio::io as tokio_io;
-    use tokio_test::io::Builder;
+    use tokio_test::io::{Builder, Mock};
 
-    use super::Io;
+    use super::{DescriptorClass, DescriptorOpener, Io};
     use crate::kind::Fd;
+    use crate::listener::Accept;
+    use crate::stream::Stream;
+
+    /// Distinguishes opener routing from the table's own ownership and error rules.
+    struct FakeOpener {
+        error: Option<i32>,
+    }
+
+    impl DescriptorOpener for FakeOpener {
+        fn open_stream(&self, class: DescriptorClass, descriptor: OwnedFd) -> io::Result<Box<dyn Stream>> {
+            if let Some(code) = self.error {
+                return Err(io::Error::from_raw_os_error(code));
+            }
+
+            assert_eq!(class, DescriptorClass::Pipe);
+            drop(descriptor);
+
+            Ok(Box::new(
+                Builder::new()
+                    .read(b"opened")
+                    .build(),
+            ))
+        }
+
+        fn open_listener(&self, descriptor: OwnedFd) -> io::Result<Box<dyn Accept>> {
+            if let Some(code) = self.error {
+                return Err(io::Error::from_raw_os_error(code));
+            }
+
+            Ok(Box::new(FakeListener {
+                descriptor: Cell::new(Some(descriptor)),
+            }))
+        }
+    }
+
+    /// Keeps the opener's descriptor until the fake accepts it or is dropped.
+    struct FakeListener {
+        descriptor: Cell<Option<OwnedFd>>,
+    }
+
+    impl Accept for FakeListener {
+        fn poll_accept(&self, _cx: &mut Context<'_>) -> Poll<io::Result<OwnedFd>> {
+            Poll::Ready(Ok(self
+                .descriptor
+                .take()
+                .expect("the fake accepts once")))
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn installed_opener_selects_and_stores_an_in_memory_stream() {
+        use tokio::io::AsyncReadExt;
+
+        let io = Rc::new(Io::new(&FakeOpener {
+            error: None,
+        }));
+        let (descriptor, _peer) = UnixStream::pair().unwrap();
+
+        let handle = io
+            .open_descriptor::<Fd>(descriptor.into(), DescriptorClass::Pipe)
+            .unwrap();
+        assert_eq!(io.stream_count(), 1);
+        let mut stream = handle
+            .detach::<Mock>()
+            .unwrap();
+        assert_eq!(io.stream_count(), 0);
+
+        let mut bytes = Vec::new();
+        stream
+            .read_to_end(&mut bytes)
+            .await
+            .unwrap();
+
+        assert_eq!(bytes, b"opened");
+    }
+
+    #[test]
+    fn missing_opener_rejects_and_closes_the_descriptor() {
+        use std::io::Read;
+
+        let io = Rc::new(Io::default());
+        let (descriptor, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(/* nonblocking */ true)
+            .unwrap();
+
+        let error = io
+            .open_descriptor::<Fd>(descriptor.into(), DescriptorClass::File)
+            .err()
+            .unwrap();
+
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(io.stream_count(), 0);
+        assert_eq!(
+            peer.read(&mut [0])
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn opener_failure_preserves_the_error_without_storing_an_entry() {
+        use std::io::Read;
+
+        let io = Rc::new(Io::new(&FakeOpener {
+            error: Some(13),
+        }));
+        let (descriptor, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(/* nonblocking */ true)
+            .unwrap();
+
+        let error = io
+            .open_descriptor::<Fd>(descriptor.into(), DescriptorClass::Pipe)
+            .err()
+            .unwrap();
+
+        assert_eq!(error.raw_os_error(), Some(13));
+        assert_eq!(io.stream_count(), 0);
+        assert_eq!(
+            peer.read(&mut [0])
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn installed_opener_opens_a_listener_outside_the_stream_table() {
+        use std::io::Read;
+
+        let io = Io::new(&FakeOpener {
+            error: None,
+        });
+        let (descriptor, mut peer) = UnixStream::pair().unwrap();
+        descriptor
+            .set_nonblocking(/* nonblocking */ true)
+            .unwrap();
+        peer.set_nonblocking(/* nonblocking */ true)
+            .unwrap();
+        let expected = descriptor.as_raw_fd();
+
+        let listener = io
+            .open_listener(descriptor.into())
+            .unwrap();
+
+        let accepted = listener
+            .accept()
+            .await
+            .unwrap();
+
+        assert_eq!(accepted.as_raw_fd(), expected);
+        assert_eq!(io.stream_count(), 0);
+
+        drop((accepted, listener));
+
+        assert_eq!(
+            peer.read(&mut [0])
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn missing_opener_rejects_and_closes_the_listener() {
+        use std::io::Read;
+
+        let io = Io::default();
+        let (descriptor, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(/* nonblocking */ true)
+            .unwrap();
+
+        let error = io
+            .open_listener(descriptor.into())
+            .err()
+            .unwrap();
+
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(io.stream_count(), 0);
+        assert_eq!(
+            peer.read(&mut [0])
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn listener_opener_failure_preserves_the_error_and_closes_the_descriptor() {
+        use std::io::Read;
+
+        let io = Io::new(&FakeOpener {
+            error: Some(13),
+        });
+        let (descriptor, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(/* nonblocking */ true)
+            .unwrap();
+
+        let error = io
+            .open_listener(descriptor.into())
+            .err()
+            .unwrap();
+
+        assert_eq!(error.raw_os_error(), Some(13));
+        assert_eq!(io.stream_count(), 0);
+        assert_eq!(
+            peer.read(&mut [0])
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn dropping_the_listener_closes_the_adapters_descriptor() {
+        use std::io::Read;
+
+        let io = Io::new(&FakeOpener {
+            error: None,
+        });
+        let (descriptor, mut peer) = UnixStream::pair().unwrap();
+        descriptor
+            .set_nonblocking(/* nonblocking */ true)
+            .unwrap();
+        peer.set_nonblocking(/* nonblocking */ true)
+            .unwrap();
+        let listener = io
+            .open_listener(descriptor.into())
+            .unwrap();
+
+        drop(listener);
+
+        assert_eq!(
+            peer.read(&mut [0])
+                .unwrap(),
+            0
+        );
+    }
 
     #[test]
     fn stream_count_follows_entries_not_stale_references() {

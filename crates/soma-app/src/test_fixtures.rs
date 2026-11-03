@@ -30,9 +30,9 @@ use soma_mux::spawn::flags::SpawnFlags;
 use soma_resource::handle::{Handle as ResourceHandle, Ref};
 use soma_resource::kind::ByteStream;
 use soma_resource::port::Read;
+use soma_resource_probe::witness::descriptor::Descriptor;
 use soma_runtime::runtime_startup;
 use soma_runtime::stream::fd_stream::FdStream;
-use soma_runtime::witness::descriptor::Descriptor;
 use soma_server::server_io::ServerIo;
 use soma_server::{client_lifecycle, layout_fix, pane_create, session_lifecycle, window_lifecycle};
 use soma_slots::key::Key;
@@ -65,6 +65,7 @@ pub(crate) fn received_message(
 
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
     use soma_resource::io::Io;
+    use soma_runtime::fd::ReactorOpener;
     use soma_test_harness::local_runtime;
     use soma_tmux_transport::peers::Peers;
     use soma_turn::scheduler::{Phase, Scheduler};
@@ -77,7 +78,8 @@ pub(crate) fn received_message(
                     peer.set_write_timeout(Some(Duration::from_secs(2)))
                         .unwrap();
                     let mut scheduler = Scheduler::new(1);
-                    let mut peers = Peers::new(Rc::new(Io::default()), scheduler.spawner(), Phase::new(0));
+                    let mut peers =
+                        Peers::new(Rc::new(Io::new(&ReactorOpener)), scheduler.spawner(), Phase::new(0));
                     let receiver = peers
                         .add_peer_fd(socket.into())
                         .unwrap();
@@ -422,7 +424,7 @@ pub(crate) mod client_tty {
     use soma_cell::geometry::Size;
     use soma_handlers::table;
     use soma_id::model_key::ClientKey;
-    use soma_resource::kind::Fd;
+    use soma_resource::kind::Tty as TtyResource;
     use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
     use soma_server::event_dispatch;
     use soma_server::event_dispatch::SinkExecutor;
@@ -512,7 +514,7 @@ pub(crate) mod client_tty {
                 .mux_borrow()
                 .streams()
                 .io()
-                .open::<Fd>(Box::new(BlockingFdStream::new(terminal.into())));
+                .open::<TtyResource>(Box::new(BlockingFdStream::new(terminal.into())));
             self.with_registered_tty(|tty| {
                 tty.native_mut()
                     .register(stream)
@@ -562,6 +564,7 @@ pub(crate) mod clients {
     use soma_client::client_flags::ClientFlags;
     use soma_id::model_key::{ClientKey, SessionKey};
     use soma_resource::io::Io;
+    use soma_runtime::fd::ReactorOpener;
     use soma_tmux_transport::peers::Peers;
     use soma_turn::scheduler::{Phase, Scheduler};
 
@@ -601,7 +604,7 @@ pub(crate) mod clients {
         // Only a peer table is borrowed: the client is registered in the caller's real root, and its peer is never
         // serviced.
         let scheduler = Scheduler::new(1);
-        let mut peers = Peers::new(Rc::new(Io::default()), scheduler.spawner(), Phase::new(0));
+        let mut peers = Peers::new(Rc::new(Io::new(&ReactorOpener)), scheduler.spawner(), Phase::new(0));
         let (socket, peer) = UnixStream::pair().expect("fixture client socket");
         let key = lifecycle::create_client_from_fd(core.client_borrow(), socket.into(), &mut peers);
         client_lifecycle::initialize_view(core.server_borrow(), key);

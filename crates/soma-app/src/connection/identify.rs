@@ -189,8 +189,8 @@ mod tests {
     use soma_client::client_view::ClientView;
     use soma_id::model_key;
     use soma_platform::pty;
+    use soma_resource_probe::witness::descriptor::Descriptor;
     use soma_runtime::runtime_startup;
-    use soma_runtime::witness::descriptor::Descriptor;
     use soma_tmux_ipc::frame::{FrameHeader, WIRE_HEADER_LEN};
     use soma_tmux_ipc::message_type::MessageType;
 

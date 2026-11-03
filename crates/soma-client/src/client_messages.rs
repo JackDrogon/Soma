@@ -6,9 +6,9 @@ use soma_error::error::{ClientError, Result};
 use soma_id::model_key::{ClientKey, SessionKey};
 use soma_log::log_bytes::LogBytes;
 use soma_mux::session::session::SessionTime;
-use soma_resource::kind::Fd;
-use soma_runtime::stream::tty_stream::TtyStream;
-use soma_runtime::witness::descriptor::Descriptor;
+use soma_resource::io::DescriptorClass;
+use soma_resource::kind::Tty;
+use soma_resource_probe::witness::descriptor::Descriptor;
 use soma_text::c_string::c_string_bytes;
 use soma_tty::features::{TerminalFeatures, tty_get_features};
 
@@ -304,6 +304,7 @@ pub fn install_identified_terminal(
     stdin: Option<Descriptor<OwnedFd>>,
 ) -> Result<Option<InstalledTerminal>> {
     let Some(stdin) = stdin else { return Ok(None) };
+
     // Step 1: initialize the terminal from the descriptor; tmux `tty_init()` rejects anything but a terminal.
     let descriptor = stdin.release_ownership();
     let initialized = client.update(|client| {
@@ -325,26 +326,29 @@ pub fn install_identified_terminal(
         });
         return Ok(None);
     }
+
     // Step 2: the stream owns the descriptor from now until the terminal closes.
-    let stream = match TtyStream::new(descriptor) {
-        Ok(stream) => stream,
+    let mux = client
+        .core()
+        .mux();
+    let io = mux
+        .streams()
+        .io();
+    let handle = match io.open_descriptor::<Tty>(descriptor, DescriptorClass::Terminal) {
+        Ok(handle) => handle,
         Err(_) => {
             client.update(Client::forget_fd);
             return Err(ClientError::ConnectionMessageInvalid.into());
         }
     };
-    let handle = client
-        .core()
-        .mux()
-        .streams()
-        .io()
-        .open::<Fd>(Box::new(stream));
+
     client.update(|client| {
         client
             .tty_mut()
             .native_mut()
             .register(handle)
     });
+
     Ok(Some(InstalledTerminal))
 }
 
@@ -441,9 +445,9 @@ mod tests {
         use std::time::Duration;
 
         use bstr::BStr;
-        use soma_runtime::witness::descriptor::Descriptor;
+        use soma_resource_probe::witness::descriptor::Descriptor;
         #[cfg(soma_internal_resource_probe)]
-        use soma_runtime::witness::ledger::live_counts;
+        use soma_resource_probe::witness::ledger::live_counts;
         use soma_tmux_ipc::frame::{FrameHeader, WIRE_HEADER_LEN};
         use soma_tmux_ipc::message_type::MessageType;
         use soma_tmux_transport::peer_message::PeerMessage;

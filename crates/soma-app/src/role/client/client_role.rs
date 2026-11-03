@@ -38,14 +38,12 @@ use soma_platform::osdep_linux::set_blocking;
 use soma_platform::shell::shell_argv0;
 use soma_platform::signal_disposition::set_signal_dispositions;
 use soma_platform::stdio::{flush_stdout, write_stderr, write_stdout};
-use soma_platform::termios::apply_termios;
 use soma_platform::{close_from, system};
 use soma_proc::process::Process;
 use soma_proc::self_signals;
 use soma_resource_probe::recorder::imp::record_shutdown_completed;
 use soma_runtime::bootstrap_signals::BootstrapSignals;
-#[cfg(feature = "usdt-probes")]
-use soma_runtime::trace;
+use soma_runtime::terminal::apply_termios;
 use soma_tmux_ipc::message;
 use soma_tmux_ipc::message_type::{MessageType, PROTOCOL_VERSION};
 use soma_tmux_ipc::outgoing::Outgoing;
@@ -55,6 +53,8 @@ use soma_tmux_transport::peer_sender::PeerSender;
 use soma_tmux_transport::peers::PeerId;
 use soma_tty::features::TerminalFeatures;
 use soma_tty::term::TermCaps;
+#[cfg(feature = "usdt-probes")]
+use soma_usdt::trace;
 
 use super::server_lock::{LockOutcome, ServerLock};
 use crate::core::CoreState;

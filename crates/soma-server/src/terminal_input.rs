@@ -12,7 +12,7 @@ use soma_key::key::Key;
 use soma_mux::options::option_view::OptionView;
 use soma_mux::session::sessions::Sessions;
 use soma_resource::handle::Ref;
-use soma_resource::kind::Fd;
+use soma_resource::kind::Tty;
 use soma_tty::client_tty::tty::TtyFlags;
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
 use soma_tty::keys::tty_keys::{DecodedTerminalStep, ReplyAction, TerminalSequenceCommit, TtyKeys};
@@ -49,7 +49,7 @@ impl TerminalStep {
 #[must_use]
 pub struct TerminalDrain {
     client: ClientKey,
-    source: Option<Ref<Fd>>,
+    source: Option<Ref<Tty>>,
     size: usize,
 }
 
@@ -196,7 +196,7 @@ impl<'a> TerminalInput<'a> {
     }
 
     /// Samples escape-time only for a partial sequence, then completes the decoder under short terminal borrows.
-    fn decode(&self) -> Option<(DecodedTerminalStep, Option<Ref<Fd>>)> {
+    fn decode(&self) -> Option<(DecodedTerminalStep, Option<Ref<Tty>>)> {
         self.clients()
             .assert_registry_unborrowed();
         let (mut prepared, name, source) = {
@@ -475,7 +475,7 @@ mod tests {
 
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
-        use soma_resource::kind::Fd;
+        use soma_resource::kind::Tty;
         use soma_runtime::stream::blocking_fd_stream::BlockingFdStream;
         use soma_tty::client_tty::tty::TtyFlags;
 
@@ -525,7 +525,7 @@ mod tests {
             .mux()
             .streams()
             .io()
-            .open::<Fd>(Box::new(BlockingFdStream::new(
+            .open::<Tty>(Box::new(BlockingFdStream::new(
                 File::open("/dev/null")
                     .unwrap()
                     .into(),

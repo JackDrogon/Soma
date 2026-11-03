@@ -101,7 +101,7 @@ mod tests {
         use std::os::unix::net::UnixStream;
 
         use soma_client::client_messages::ClientIdentify;
-        use soma_runtime::witness::descriptor::Descriptor;
+        use soma_resource_probe::witness::descriptor::Descriptor;
 
         use crate::test_fixtures::ControlFixture;
 

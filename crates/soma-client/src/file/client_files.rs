@@ -8,6 +8,8 @@ use rustix::fs::OFlags;
 use rustix::io as rustix_io;
 use soma_id::model_key;
 use soma_id::model_key::{ClientFileKey, ClientKey};
+#[cfg(soma_internal_resource_probe)]
+use soma_resource_probe::census::resource_census::{OwnerFamily, ResourceCensus};
 use soma_text::c_string::c_string_bytes;
 use soma_tmux_ipc::message;
 use soma_tmux_ipc::outgoing::Outgoing;
@@ -1029,13 +1031,12 @@ impl<'a> ClientFiles<'a> {
 
     /// Client files: payload buffered for the peer or the command.
     #[cfg(soma_internal_resource_probe)]
-    pub const CENSUS_FAMILY: soma_runtime::census::resource_census::OwnerFamily =
-        soma_runtime::census::resource_census::OwnerFamily::new("file");
+    pub const CENSUS_FAMILY: OwnerFamily = OwnerFamily::new("file");
 
     /// Counts only bytes still owned by files. Bytes queued for a local descriptor live in the role's resource
     /// table, which counts them with every other stream.
     #[cfg(soma_internal_resource_probe)]
-    pub fn census_client_files(&self, census: &mut soma_runtime::census::resource_census::ResourceCensus) {
+    pub fn census_client_files(&self, census: &mut ResourceCensus) {
         // Step 1: count file-owned buffers.
         self.owners
             .with_registry(|registry| {
@@ -1056,7 +1057,7 @@ impl<'a> ClientFiles<'a> {
     /// Counts one file's retained payload.
     /// The caller holds the file registry's read borrow; this probe never invokes callbacks.
     #[cfg(soma_internal_resource_probe)]
-    fn census_file(file: &ClientFile, census: &mut soma_runtime::census::resource_census::ResourceCensus) {
+    fn census_file(file: &ClientFile, census: &mut ResourceCensus) {
         census.add_payload(
             file.state()
                 .buffer()

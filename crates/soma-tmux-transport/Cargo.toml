@@ -14,10 +14,10 @@ path = "src/lib.rs"
 bench = false
 
 [dependencies]
-soma-runtime.workspace = true
 soma-turn.workspace = true
 soma-resource.workspace = true
 soma-tmux-ipc.workspace = true
+soma-resource-probe.workspace = true
 
 tokio.workspace = true
 tokio-util.workspace = true
@@ -29,6 +29,8 @@ rustix.workspace = true
 log.workspace = true
 
 [dev-dependencies]
+soma-runtime.workspace = true
+
 soma-test-harness.workspace = true
 
 tokio = { workspace = true, features = ["test-util"] }

@@ -15,9 +15,9 @@ use soma_id::model_key::ClientKey;
 use soma_resource::handle::Ref;
 use soma_resource::kind::Fd;
 #[cfg(soma_internal_resource_probe)]
-use soma_resource_probe::recorder::imp;
+use soma_resource_probe::census::native_resource_snapshot::NativeResourceSnapshot;
 #[cfg(soma_internal_resource_probe)]
-use soma_runtime::census::native_resource_snapshot::NativeResourceSnapshot;
+use soma_resource_probe::recorder::imp;
 
 use crate::core::CoreState;
 

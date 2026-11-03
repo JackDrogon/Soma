@@ -71,6 +71,7 @@ use soma_resource::handle::Ref;
 use soma_resource::io::Io;
 use soma_resource::kind::{Fd, Pty};
 use soma_resource::port::Port;
+use soma_runtime::fd::ReactorOpener;
 use soma_server::event_dispatch::SinkExecutor;
 use soma_server::server_borrow::ServerBorrow;
 use soma_server::server_io::ServerIo;
@@ -219,7 +220,7 @@ impl CommandFixture {
             window_ui: WindowUiState::new(),
             process: PaneProcessState::new(),
             // The fixture owns the table; pane handles share it without owning the fixture.
-            streams: PaneStreamState::new(Rc::new(Io::default())),
+            streams: PaneStreamState::new(Rc::new(Io::new(&ReactorOpener))),
             mux: MuxState::new(),
             screens: PaneScreenStore::default(),
             pane_ui: PaneUiState::new(),
@@ -487,8 +488,12 @@ impl FixtureIo {
     fn new() -> Self {
         let scheduler = Scheduler::new(1);
         Self {
-            peers: Peers::new(Rc::new(Io::default()), scheduler.spawner(), Phase::new(0)),
-            jobs: RefCell::new(JobRegistry::new(Rc::new(Io::default()), scheduler.spawner(), Phase::new(0))),
+            peers: Peers::new(Rc::new(Io::new(&ReactorOpener)), scheduler.spawner(), Phase::new(0)),
+            jobs: RefCell::new(JobRegistry::new(
+                Rc::new(Io::new(&ReactorOpener)),
+                scheduler.spawner(),
+                Phase::new(0),
+            )),
             _scheduler: scheduler,
             turn_requested: Cell::new(false),
         }

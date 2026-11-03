@@ -35,7 +35,6 @@ soma-error.workspace = true
 soma-log.workspace = true
 soma-platform.workspace = true
 
-soma-runtime.workspace = true
 soma-turn.workspace = true
 soma-slots.workspace = true
 soma-text.workspace = true
@@ -55,6 +54,7 @@ soma-tty.workspace = true
 
 soma-language.workspace = true
 
+soma-runtime.workspace = true
 soma-resource.workspace = true
 soma-timer.workspace = true
 soma-tmux-transport.workspace = true

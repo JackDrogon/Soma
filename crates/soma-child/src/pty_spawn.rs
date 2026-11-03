@@ -15,9 +15,9 @@ use rustix::stdio::stdin;
 use rustix::termios::{InputModes, OptionalActions, SpecialCodeIndex, Termios, Winsize, tcgetattr};
 use soma_platform::close_from;
 use soma_platform::pty::open_pty;
-use soma_platform::termios::apply_termios;
+use soma_runtime::terminal::apply_termios;
 #[cfg(feature = "usdt-probes")]
-use soma_runtime::trace;
+use soma_usdt::trace;
 
 use crate::exec::_exit;
 use crate::exec_signal_state::ExecSignalState;

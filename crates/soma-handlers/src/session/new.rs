@@ -1,7 +1,7 @@
 use std::ptr;
 
 use bstr::BString;
-use rustix::termios::{Termios, tcgetattr};
+use rustix::termios::Termios;
 use soma_char::name::check_name;
 use soma_client::client_flags::ClientFlags;
 use soma_client::client_view::{ClientView, server_client_get_cwd};
@@ -408,7 +408,7 @@ fn prepare_new_session_terminal(
     let session_termios = if save_termios {
         let settings = tty_stream
             .expect("live client fd has a terminal stream")
-            .with_fd(|fd| tcgetattr(fd))
+            .termios()
             .expect("client terminal stream has a descriptor");
         Some(match settings {
             Ok(settings) => settings,
