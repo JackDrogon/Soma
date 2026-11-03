@@ -1,4 +1,3 @@
-use soma_client::client_flags::ClientFlags;
 use soma_config::key_bindings::key_bindings::save_binding_defaults;
 use soma_control::control_guard::ControlGuard;
 use soma_control::transport::control_transport::write_control_parse_error;
@@ -15,7 +14,7 @@ use crate::command_borrow::CommandBorrow;
 use crate::configuration::startup::startup_done;
 
 /// Takes once-only work out of storage before any effect or owner release can reenter it.
-/// Wait retains the item, not the work: continuation dispatch is never replayed.
+/// Task futures retain their item; once-only continuation dispatch is never replayed.
 pub(super) fn take(command: CommandBorrow<'_>, id: QueueItemId) -> Continuation {
     command
         .clients()
@@ -40,14 +39,7 @@ pub(super) fn dispatch(
 ) -> CmdResult {
     let queues = CommandQueues::new(command);
     match work {
-        Continuation::Task {
-            task,
-        } => {
-            return command
-                .command_state()
-                .tasks()
-                .start_queued(command, io, task);
-        }
+        Continuation::Task => unreachable!("the queue polls task continuations directly"),
         Continuation::DefaultClientCommand => return CommandQueues::default_client_command(id, command),
         Continuation::RejectReadOnly => return CommandQueues::read_only(id, command),
         Continuation::ClientCommandDone => {
@@ -57,7 +49,6 @@ pub(super) fn dispatch(
                 .expect("command completion missing client");
             server_client_command_done(command.server(), client);
         }
-        Continuation::StartupBarrier => return Ok(startup_barrier(command, id)),
         Continuation::StartupDone => startup_done(command),
         Continuation::SaveBindingDefaults => save_binding_defaults(
             command
@@ -80,32 +71,6 @@ pub(super) fn dispatch(
         }
     }
     Ok(QueueFlow::Normal)
-}
-
-/// Dead clients drain rather than waiting for configuration they can no longer use.
-fn startup_barrier(command: CommandBorrow<'_>, id: QueueItemId) -> QueueFlow {
-    let clients = command.clients();
-    let queues = CommandQueues::new(command);
-    let client = queues
-        .item(id)
-        .client_key()
-        .expect("startup barrier has a client");
-    let dead = clients.with_clients(|clients| {
-        let client = clients
-            .client(client)
-            .expect("queued client is pinned");
-        client
-            .flags()
-            .contains(ClientFlags::DEAD)
-    });
-    if !dead
-        && !clients
-            .config()
-            .is_finished()
-    {
-        return QueueFlow::Wait;
-    }
-    QueueFlow::Normal
 }
 
 /// Parse refusal is framed exactly once without invoking command completion or pruning a group.

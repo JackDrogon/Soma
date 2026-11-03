@@ -1,28 +1,46 @@
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::queue::cmd_ctx::CmdCtx;
-use soma_command::queue::executor::{CmdExec, CmdResult};
+use soma_command::queue::cmd_cx::CmdCx;
+use soma_command::queue::executor::{CmdAsync, CmdResult, CommandFailure, CommandResult};
 use soma_command::queue::queues::CommandQueues;
-use soma_error::error::{Error, MuxError, ProcessError};
+use soma_error::error::{Error, MuxError, ProcessError, Result};
 use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_id::model_key::PaneKey;
-use soma_id::queue_item::QueueFlow;
-use soma_language::command::Command;
 use soma_mux::window::pane_stream_facts::PaneStreamFacts;
 use soma_mux::window::panes::Panes;
 use soma_mux::window::pipe_command_request::PipeCommandRequest;
 use soma_pane_io::pane_io::PaneIo;
 use soma_server::pane_wait;
 use soma_server::server_actions::ServerActions;
+use soma_turn::completion::{self, Completion};
 
 use super::owned_pipe_pane_request::run_pipe_pane_request;
 
-pub(crate) const CMD_PIPE_PANE_EXEC: CmdExec = cmd_pipe_pane_exec;
-/// Executes `pipe-pane`, port of `cmd_pipe_pane_exec()` in `cmd-pipe-pane.c`.
-/// Expands shell text for `-t`; `-I` reads into the pane and `-O` writes pane output (the default).
-/// Empty text or `-o` with an existing pipe closes it. Replacement waits for the lifecycle close pass;
-/// exited panes, unavailable deferred completion, or pipe startup failures are reported.
-fn cmd_pipe_pane_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
+/// Builds pipe-pane's in-block lifecycle wait.
+pub(crate) const PIPE_PANE: CmdAsync = |cx| Box::pin(pipe_pane(cx));
+
+/// Replacement closes the old pipe before completing the same block, as in upstream exec.
+async fn pipe_pane(cx: CmdCx) -> CommandResult {
+    let committed = cx
+        .step(start_pipe_pane)
+        .await
+        .map_err(CommandFailure::Reported)?;
+    let Some(committed) = committed else {
+        return Ok(());
+    };
+
+    match committed.await {
+        Some(result) => result
+            .map(|_| ())
+            .map_err(CommandFailure::Reported),
+        None => Err(Error::from(ProcessError::PipePaneTargetGone).into()),
+    }
+}
+
+/// Validates and formats the request before either installing it or queuing its close.
+fn start_pipe_pane(ctx: &mut CmdCtx<'_, '_>) -> Result<Option<Completion<CmdResult>>> {
+    let command = ctx.command();
     let arguments = command.args();
     let command_pack = ctx.command_borrow();
     let mux = command_pack.mux();
@@ -54,7 +72,7 @@ fn cmd_pipe_pane_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult 
     };
     let close_only = empty_command || (arguments.flag_count(b'o') != 0 && old_pipe);
     if close_only && !old_pipe {
-        return Ok(QueueFlow::Normal);
+        return Ok(None);
     }
 
     let (pipe_to_stdin, pipe_from_stdout) = if arguments.flag_count(b'I') != 0 {
@@ -79,20 +97,22 @@ fn cmd_pipe_pane_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult 
         let formatted = tree.expand_time(command_format.expect("nonempty command must have a format"));
         Some(formatted)
     };
-    let request =
-        PipeCommandRequest::new(ctx.item_id(), pane_key, pipe_command, pipe_from_stdout, pipe_to_stdin);
+    let (completion, committed) = completion::completion();
+    let request = PipeCommandRequest::new(
+        ctx.item_id(),
+        pane_key,
+        pipe_command,
+        pipe_from_stdout,
+        pipe_to_stdin,
+        completion,
+    );
 
     if old_pipe {
-        if !ctx.defer_completion() {
-            let error = Error::from(ProcessError::PipePaneCompletionUnavailable);
-            ctx.report(&error);
-            return Err(error);
-        }
         let _ = Panes::new(mux).request_pipe_command(pane_key, request);
-        return Ok(QueueFlow::Wait);
+        return Ok(Some(committed));
     }
 
-    run_pipe_pane_request(command_pack, &request)
+    run_pipe_pane_request(command_pack, &request).map(|_| None)
 }
 
 /// Forwards retained pipe input into its pane, mirroring the upstream read callback.

@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 use bitflags::bitflags;
 use bstr::BString;
 use soma_id::identity::JobId;
@@ -7,9 +5,10 @@ use soma_log::log_bytes::LogBytes;
 use soma_resource::handle::Handle;
 use soma_resource::kind::Fd;
 use soma_resource::port::Port;
+use soma_turn::completion::{self, Completer, Completion};
 use soma_turn::scope::Scope;
 
-use crate::job_completion::{CompletionSlot, JobCompletion};
+use crate::job_completion::JobOutcome;
 
 /// Registry-owned background process, mirroring tmux's `struct job`.
 ///
@@ -26,8 +25,7 @@ pub(crate) struct Job {
     pid: Option<u32>,
     status: i32,
     notifications: JobNotifications,
-    // Shared only with the command's completion future, which must not retain the registry or the job's scope.
-    completion: Option<Rc<CompletionSlot>>,
+    completion: Option<Completer<JobOutcome>>,
     /// `None` once a cancelled job has closed its stream, as `job_free()` does.
     stream: Option<Handle<Fd>>,
     // Held only for cancellation: dropping it ends the stream's I/O loop and session.
@@ -113,26 +111,26 @@ impl Job {
     }
 
     /// Replaces the complete notification with a sole waiter; a dropped waiter may be replaced.
-    pub(crate) fn await_completion(&mut self) -> Option<JobCompletion> {
+    pub(crate) fn await_completion(&mut self) -> Option<Completion<JobOutcome>> {
         if self
             .completion
             .as_ref()
-            .is_some_and(|slot| slot.subscribed())
+            .is_some_and(|completion| !completion.is_abandoned())
         {
             return None;
         }
-        let slot = Rc::default();
-        self.completion = Some(Rc::clone(&slot));
+        let (completer, completion) = completion::completion();
+        self.completion = Some(completer);
         self.notifications
             .complete = None;
-        Some(JobCompletion::new(slot))
+        Some(completion)
     }
 
     /// Takes the completion subscription only while its future is still alive.
-    pub(crate) fn take_completion(&mut self) -> Option<Rc<CompletionSlot>> {
+    pub(crate) fn take_completion(&mut self) -> Option<Completer<JobOutcome>> {
         self.completion
             .take()
-            .filter(|slot| slot.subscribed())
+            .filter(|completion| !completion.is_abandoned())
     }
 
     /// The stream's operations while it is open.

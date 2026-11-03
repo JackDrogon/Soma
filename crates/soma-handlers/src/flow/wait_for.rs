@@ -2,17 +2,17 @@ use std::sync::Arc;
 
 use bstr::BString;
 use soma_command::queue::cmd_ctx::CmdCtx;
-use soma_command::queue::executor::{CmdExec, CmdResult};
+use soma_command::queue::cmd_cx::CmdCx;
+use soma_command::queue::executor::{CmdAsync, CommandFailure, CommandResult};
 use soma_command::queue::queues::CommandQueues;
 use soma_command::wait::wait_channels::WaitChannels;
-use soma_error::error::{CommandError, Error, EventsError};
+use soma_error::error::{CommandError, Error, EventsError, Result};
 use soma_events::event_registry::SinkKind;
 use soma_events::events::Events;
 use soma_events::hooks::hooks::hooks_valid_event_name;
-use soma_id::queue_item::QueueFlow;
 use soma_language::args::Args;
-use soma_language::command::Command;
 use soma_server::wait_release;
+use soma_turn::completion::Completion;
 
 /// Short-lived view of one parsed wait-for invocation from `cmd-wait-for.c`.
 /// Borrows its execution context and arguments only during dispatch; registrations
@@ -25,11 +25,12 @@ struct WaitCommand<'a, 'ctx, 'root> {
 impl WaitCommand<'_, '_, '_> {
     /// Port of `cmd_wait_for_event()`: validates the event before list/wake dispatch.
     /// Otherwise requires an invoking client, registers its sink before its waiter
-    /// metadata and returns `Wait`; invalid names or clientless waits are reported errors.
-    fn event(&self, name: &[u8]) -> CmdResult {
+    /// metadata and returns a receiver; invalid names or clientless waits are reported errors.
+    fn event(&self, name: &[u8]) -> Result<Option<Completion<()>>> {
         let ctx = self.ctx;
         let arguments = self.arguments;
         let filter = arguments.get(b'F');
+
         if !hooks_valid_event_name(name) {
             let error = Error::from(EventsError::EventInvalid {
                 name: BString::from(name),
@@ -37,18 +38,22 @@ impl WaitCommand<'_, '_, '_> {
             ctx.report(&error);
             return Err(error);
         }
+
         if arguments.flag_count(b'l') != 0 {
             return self.event_list(name);
         }
+
         if arguments.flag_count(b'w') != 0 {
             return self.event_wake(name);
         }
+
         let client = ctx.client_key();
         if client.is_none() {
             let error = Error::from(CommandError::WaitChannelWaitUnavailable);
             ctx.report(&error);
             return Err(error);
         }
+
         let owned_name = BString::from(name);
         let filter = filter.map(|filter| {
             let bytes: &[u8] = filter.as_ref();
@@ -56,6 +61,7 @@ impl WaitCommand<'_, '_, '_> {
         });
         let item = ctx.item_id();
         let command = ctx.command_borrow();
+
         let sink = Events::new(
             command
                 .ui()
@@ -63,35 +69,39 @@ impl WaitCommand<'_, '_, '_> {
                 .dispatch(),
         )
         .add_sink(name, SinkKind::WaitFor(item));
-        command
+        let receiver = command
             .server()
             .wait()
             .with_records_mut(|state| {
-                state.push_event_waiter(item, sink, owned_name, filter, arguments.flag_count(b'v') != 0)
+                let is_verbose = arguments.flag_count(b'v') != 0;
+                state.push_event_waiter(item, sink, owned_name, filter, is_verbose)
             });
-        Ok(QueueFlow::Wait)
+        Ok(Some(receiver))
     }
+
     /// Port of `cmd_wait_for_event_list()`: prints matching event clients in
-    /// registration order after snapshotting their items; no matches still return `Normal`.
-    fn event_list(&self, name: &[u8]) -> CmdResult {
+    /// registration order after snapshotting their items; no matches still succeed.
+    fn event_list(&self, name: &[u8]) -> Result<Option<Completion<()>>> {
         let ctx = self.ctx;
         let command = ctx.command_borrow();
         let items = command
             .server()
             .wait()
             .with_records_mut(|state| state.event_waiters(name));
+
         for item in items {
             let client_name = CommandQueues::new(command)
                 .item(item)
                 .client_name();
             ctx.print_fmt(|message| message.bytes(&client_name));
         }
-        Ok(QueueFlow::Normal)
+        Ok(None)
     }
+
     /// Port of `cmd_wait_for_event_wake()`: requires a parsed `-w` value and wakes
-    /// the first matching event client, continuing its queue before removing its sink.
+    /// the first matching event client, sending completion before removing its sink.
     /// Unlike regular wake, a missing waiter is reported and returned as an error.
-    fn event_wake(&self, name: &[u8]) -> CmdResult {
+    fn event_wake(&self, name: &[u8]) -> Result<Option<Completion<()>>> {
         let ctx = self.ctx;
         let command = ctx.command_borrow();
         let arguments = self.arguments;
@@ -102,43 +112,48 @@ impl WaitCommand<'_, '_, '_> {
             .server()
             .wait()
             .with_records_mut(|state| state.event_waiters(name));
+
         for item in items {
             let waiting_client_name = CommandQueues::new(command)
                 .item(item)
                 .client_name();
+
             if waiting_client_name.as_slice() == client_name {
                 wait_release::wake_event_waiter(command.server(), item);
-                return Ok(QueueFlow::Normal);
+                return Ok(None);
             }
         }
+
         let error = Error::from(CommandError::WaitChannelWaiterMissing {
             name: BString::from(client_name),
         });
         ctx.report(&error);
         Err(error)
     }
+
     /// Port of `cmd_wait_for_list()`: prints ordinary waiters then lockers, both FIFO,
-    /// after ending the state borrow. Missing channels produce no output and return `Normal`.
-    fn list(&self, name: &[u8]) -> CmdResult {
+    /// after ending the state borrow. Missing channels produce no output and succeed.
+    fn list(&self, name: &[u8]) -> Result<Option<Completion<()>>> {
         let ctx = self.ctx;
         let command = ctx.command_borrow();
         let items = command
             .server()
             .wait()
             .with_records_mut(|state| state.waiting_items(name));
+
         for item in items {
             let client_name = CommandQueues::new(command)
                 .item(item)
                 .client_name();
             ctx.print_fmt(|message| message.bytes(&client_name));
         }
-        Ok(QueueFlow::Normal)
+        Ok(None)
     }
 
     /// Port of `cmd_wait_for_wake()`: requires a parsed `-w` value and searches
-    /// ordinary waiters before lockers. Detaches the first match before continuing its
-    /// queue; unlike event wake, no match silently returns `Normal`.
-    fn wake(&self, name: &[u8]) -> CmdResult {
+    /// ordinary waiters before lockers. Detaches the first match before sending completion;
+    /// unlike event wake, no match silently succeeds.
+    fn wake(&self, name: &[u8]) -> Result<Option<Completion<()>>> {
         let ctx = self.ctx;
         let arguments = self.arguments;
         let command = ctx.command_borrow();
@@ -149,39 +164,38 @@ impl WaitCommand<'_, '_, '_> {
             .server()
             .wait()
             .with_records_mut(|state| state.waiting_items(name));
+
         for item in items {
             let waiting_client_name = CommandQueues::new(command)
                 .item(item)
                 .client_name();
+
             if waiting_client_name.as_slice() == client_name {
-                command
+                let waiter = command
                     .server()
                     .wait()
                     .with_records_mut(|state| state.wake(name, item));
-                command
-                    .clients()
-                    .queue()
-                    .continue_item(item);
+                waiter.complete();
                 break;
             }
         }
-        Ok(QueueFlow::Normal)
+        Ok(None)
     }
 
     /// Port of `cmd_wait_for_signal()`: resumes ordinary waiters FIFO or remembers
     /// a pending signal. Lockers are unaffected; queue effects follow the state borrow.
-    fn signal(&self, name: &[u8]) -> CmdResult {
+    fn signal(&self, name: &[u8]) -> Result<Option<Completion<()>>> {
         WaitChannels::new(
             self.ctx
                 .command_borrow(),
         )
         .signal(name);
-        Ok(QueueFlow::Normal)
+        Ok(None)
     }
 
     /// Port of `cmd_wait_for_wait()`: reports an error without an invoking client.
-    /// Otherwise consumes a remembered signal (`Normal`) or queues this item (`Wait`).
-    fn wait(&self, name: &[u8]) -> CmdResult {
+    /// Otherwise consumes a remembered signal or queues a sender and returns its receiver.
+    fn wait(&self, name: &[u8]) -> Result<Option<Completion<()>>> {
         let ctx = self.ctx;
         let client = ctx.client_key();
         if client.is_none() {
@@ -189,6 +203,7 @@ impl WaitCommand<'_, '_, '_> {
             ctx.report(&error);
             return Err(error);
         }
+
         let command = ctx.command_borrow();
         Ok(command
             .server()
@@ -197,8 +212,8 @@ impl WaitCommand<'_, '_, '_> {
     }
 
     /// Port of `cmd_wait_for_lock()`: reports an error without an invoking client.
-    /// Otherwise acquires a free lock (`Normal`) or queues this item as a FIFO locker (`Wait`).
-    fn lock(&self, name: &[u8]) -> CmdResult {
+    /// Otherwise acquires a free lock or queues a sender as a FIFO locker and returns its receiver.
+    fn lock(&self, name: &[u8]) -> Result<Option<Completion<()>>> {
         let ctx = self.ctx;
         let client = ctx.client_key();
         if client.is_none() {
@@ -206,6 +221,7 @@ impl WaitCommand<'_, '_, '_> {
             ctx.report(&error);
             return Err(error);
         }
+
         let command = ctx.command_borrow();
         Ok(command
             .server()
@@ -214,23 +230,45 @@ impl WaitCommand<'_, '_, '_> {
     }
 
     /// Port of `cmd_wait_for_unlock()`: transfers the held lock to the oldest locker
-    /// or releases it, then continues any returned item outside the state borrow.
+    /// or releases it, then sends completion outside the state borrow.
     /// Missing or unlocked channels are reported and returned as errors.
-    fn unlock(&self, name: &[u8]) -> CmdResult {
+    fn unlock(&self, name: &[u8]) -> Result<Option<Completion<()>>> {
         let ctx = self.ctx;
         if let Err(error) = WaitChannels::new(ctx.command_borrow()).unlock(name) {
             ctx.report(&error);
             return Err(error);
         }
-        Ok(QueueFlow::Normal)
+
+        Ok(None)
     }
 }
 
-pub(crate) const CMD_WAIT_FOR_EXEC: CmdExec = cmd_wait_for_exec;
+/// Opens the wait source inside the block; only a pending source releases the block.
+pub(crate) const WAIT_FOR: CmdAsync = |cx| Box::pin(wait_for(cx));
+
+/// Event callbacks retain printing and filtering at event time; this command only awaits completion.
+async fn wait_for(cx: CmdCx) -> CommandResult {
+    let receiver = cx
+        .step(prepare)
+        .await
+        .map_err(CommandFailure::Reported)?;
+
+    if let Some(receiver) = receiver {
+        // A dropped sender also releases the wait, including when domain state is discarded.
+        let _ = cx
+            .wait(receiver)
+            .await;
+    }
+
+    Ok(())
+}
+
 /// Port of `cmd_wait_for_exec()`: dispatches a parsed name in flag priority order.
 /// Event mode precedes regular list, wake, signal, lock, unlock and default wait.
-fn cmd_wait_for_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
-    let arguments = command.args();
+fn prepare(ctx: &mut CmdCtx<'_, '_>) -> Result<Option<Completion<()>>> {
+    let arguments = ctx
+        .command()
+        .args();
     let name = arguments
         .string(0)
         .expect("wait-for requires one name");
@@ -238,24 +276,31 @@ fn cmd_wait_for_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
         ctx,
         arguments,
     };
+
     if arguments.flag_count(b'E') != 0 {
         return wait.event(name);
     }
+
     if arguments.flag_count(b'l') != 0 {
         return wait.list(name);
     }
+
     if arguments.flag_count(b'w') != 0 {
         return wait.wake(name);
     }
+
     if arguments.flag_count(b'S') != 0 {
         return wait.signal(name);
     }
+
     if arguments.flag_count(b'L') != 0 {
         return wait.lock(name);
     }
+
     if arguments.flag_count(b'U') != 0 {
         return wait.unlock(name);
     }
+
     wait.wait(name)
 }
 
@@ -401,14 +446,14 @@ mod tests {
                 let item = server
                     .clients()
                     .queue()
-                    .running(QueueOwner::Client(client))
+                    .with_queue(QueueOwner::Client(client), |queue| queue.current())
                     .unwrap();
                 assert_eq!(
                     server
                         .clients()
                         .queue()
                         .with_item(item, |item| item.lifecycle()),
-                    ItemLifecycle::Fired
+                    ItemLifecycle::Waiting
                 );
                 trace(server, b"later-sink");
                 return;
@@ -484,14 +529,14 @@ mod tests {
             } else if name == b"@hook-output" {
                 let item = clients
                     .queue()
-                    .running(QueueOwner::Client(client))
+                    .with_queue(QueueOwner::Client(client), |queue| queue.current())
                     .unwrap();
                 assert_eq!(lines(server.formats(), pane, 1)[0], b"event=@hook-output");
                 assert_eq!(
                     clients
                         .queue()
                         .with_item(item, |item| item.lifecycle()),
-                    ItemLifecycle::Fired
+                    ItemLifecycle::Waiting
                 );
                 assert_eq!(
                     server
@@ -603,7 +648,7 @@ mod tests {
                 .client_borrow()
                 .admission()
                 .append(Some(client), cmdq_get_command(commands, None));
-            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
+            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
             assert_eq!(
                 core.client_borrow()
                     .queue()
@@ -763,9 +808,9 @@ mod tests {
                     core.client_borrow()
                         .queue()
                         .with_item(first, |item| item.lifecycle()),
-                    ItemLifecycle::Fired
+                    ItemLifecycle::Waiting
                 );
-                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
                 wait(core, client, driver, b"wait-for -v -E @second-output");
                 fire(core.server_borrow(), Notification::custom(b"@second-output", NotificationData::new()));
                 assert_eq!(
@@ -846,9 +891,9 @@ mod tests {
         }
 
         #[test]
-        fn waking_takes_waiter_then_continues_item_then_removes_sink_once() {
+        fn waking_takes_waiter_then_sends_completion_then_removes_sink_once() {
+            use crate::test_fixtures::mock;
             use crate::test_fixtures::root::clients;
-            use crate::test_fixtures::{self, mock};
             static WAKE_SINKS: SinkExecutor = SinkExecutor::new(
                 event_dispatch::control,
                 |server, notification| {
@@ -864,7 +909,7 @@ mod tests {
                     let item = server
                         .clients()
                         .queue()
-                        .running(QueueOwner::Client(client))
+                        .with_queue(QueueOwner::Client(client), |queue| queue.current())
                         .unwrap();
                     assert!(
                         server
@@ -877,7 +922,7 @@ mod tests {
                             .clients()
                             .queue()
                             .with_item(item, |item| item.lifecycle()),
-                        ItemLifecycle::Fired
+                        ItemLifecycle::Waiting
                     );
                     if count_calls(server, b"@reentered") == 0 {
                         record_call(server, b"@reentered");
@@ -905,32 +950,37 @@ mod tests {
                         .set_string(name, b"0", false);
                 }
                 let mut driver = IoFixture::start(owner).unwrap();
-                let item = core
-                    .client_borrow()
-                    .admission()
-                    .append(Some(client), test_fixtures::waiting_command(core.client_borrow()));
-                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
-                let sink = Events::new(events.dispatch()).add_sink(b"@wake", SinkKind::WaitFor(item));
-                server
-                    .wait()
-                    .with_records_mut(|state| {
-                        state.push_event_waiter(
-                            item,
-                            sink,
-                            b"@wake"
-                                .as_slice()
-                                .into(),
-                            None,
-                            false,
-                        )
-                    });
+                let item = super::waiting_source(&core, Some(client), |command, item| {
+                    let sink = Events::new(
+                        command
+                            .ui()
+                            .events()
+                            .dispatch(),
+                    )
+                    .add_sink(b"@wake", SinkKind::WaitFor(item));
+                    command
+                        .server()
+                        .wait()
+                        .with_records_mut(|state| {
+                            state.push_event_waiter(
+                                item,
+                                sink,
+                                b"@wake"
+                                    .as_slice()
+                                    .into(),
+                                None,
+                                /* verbose */ false,
+                            )
+                        })
+                });
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
                 let later = Events::new(events.dispatch()).add_sink(b"@wake", SinkKind::HookEvent);
                 fire(server, Notification::custom(b"@wake", NotificationData::new()));
                 wait_release::wake_event_waiter(server, item);
                 Events::new(events.dispatch()).remove_sink(later);
                 fire(server, Notification::custom(b"@wake", NotificationData::new()));
                 assert_eq!(count_calls(server, b"@calls"), 1);
-                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
                 driver
                     .shutdown()
                     .await
@@ -946,12 +996,12 @@ mod tests {
         use soma_command::parser;
         use soma_command::queue::executor::Executor;
         use soma_command::queue::queues::cmdq_next;
-        use soma_id::queue_item::QueueFlow;
         use soma_language::command_id::CommandId;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_server::wait_release;
         use soma_test_harness::local_runtime::run_local as run_role;
 
+        use crate::table::registration;
         use crate::test_fixtures;
         use crate::test_fixtures::{CommandFixture, IoFixture, finish_loading, initialize_options, mock};
 
@@ -962,7 +1012,8 @@ mod tests {
             },
             mock::continuation,
             mock::prompt_input,
-        );
+        )
+        .with_async(registration::async_command);
 
         /// Command source, optional reported error and whether a pending signal must remain.
         type CommandCase<'a> = (&'a [u8], Option<&'a [u8]>, bool);
@@ -1008,28 +1059,17 @@ mod tests {
                     }
                     assert_eq!(cmdq_next(commands, None, &mut driver.io_context()), 0, "{command:?}: drained");
 
-                    // A live waiting callback reveals whether the selected branch left a signal.
-                    let probe = clients
-                        .admission()
-                        .append(None, test_fixtures::waiting_command(core.client_borrow()));
-                    assert_eq!(cmdq_next(commands, None, &mut driver.io_context()), 0);
-                    let flow = core
+                    // The source's presence reveals whether the selected branch left a signal.
+                    let probe = test_fixtures::empty_command(core.client_borrow())
+                        .into_inner()
+                        .pop_front()
+                        .unwrap();
+                    let receiver = core
                         .server_borrow()
                         .wait()
-                        .with_records_mut(|state| state.wait(b"@event", probe));
-                    assert_eq!(
-                        flow,
-                        if expected_signal {
-                            QueueFlow::Normal
-                        } else {
-                            QueueFlow::Wait
-                        },
-                        "{command:?}"
-                    );
+                        .with_records_mut(|state| state.wait(b"@event", probe.id()));
+                    assert_eq!(receiver.is_none(), expected_signal, "{command:?}");
                     wait_release::flush(core.server_borrow());
-                    clients
-                        .queue()
-                        .continue_item(probe);
                     assert_eq!(cmdq_next(commands, None, &mut driver.io_context()), 0);
                 }
                 driver
@@ -1069,17 +1109,43 @@ mod tests {
 
     use std::rc::Rc;
 
+    use soma_command::command_borrow::CommandBorrow;
     use soma_command::queue::queues::cmdq_next;
     use soma_config::options::option_owner::OptionOwner;
     use soma_events::event_registry::SinkKind;
     use soma_events::events::Events;
+    use soma_id::model_key::ClientKey;
+    use soma_id::queue_item::QueueItemId;
     use soma_server::event_dispatch::{self, SinkExecutor};
     use soma_server::server_borrow::ServerBorrow;
     use soma_server::wait_release::flush;
     use soma_test_harness::local_runtime;
+    use soma_turn::completion::Completion;
 
     use crate::test_fixtures::root::clients::register_test_client;
     use crate::test_fixtures::{CommandFixture, mock};
+
+    /// Gives release tests a real item-owned future instead of an unrelated legacy waiting callback.
+    fn waiting_source(
+        core: &CommandFixture,
+        client: Option<ClientKey>,
+        register: impl FnOnce(CommandBorrow<'_>, QueueItemId) -> Completion<()> + 'static,
+    ) -> QueueItemId {
+        let command = core.command_borrow();
+        command
+            .command_state()
+            .tasks()
+            .append(command, client, b"wait source", |cx, item| {
+                Box::pin(async move {
+                    let receiver = cx
+                        .step(move |command, _| register(command, item))
+                        .await;
+
+                    let _ = receiver.await;
+                    Ok(())
+                })
+            })
+    }
 
     fn count_calls(server: ServerBorrow<'_>, name: &[u8]) -> u32 {
         use std::str;
@@ -1122,6 +1188,7 @@ mod tests {
         use soma_client::client_view::ClientView;
         use soma_events::payload::notification::Notification;
         use soma_events::payload::notification_data;
+        use soma_queue::queue_item::ItemLifecycle;
         use soma_queue::queue_owner::QueueOwner;
         use soma_server::{client_loss, event_dispatch};
 
@@ -1137,15 +1204,37 @@ mod tests {
             let lost = driver.connect(socket.into());
             let live = register_test_client(core, b"live");
             let clients = core.client_borrow();
-            let lost_item = clients
-                .admission()
-                .append(Some(lost), test_fixtures::waiting_command(core.client_borrow()));
-            let live_item = clients
-                .admission()
-                .append(Some(live), test_fixtures::waiting_command(core.client_borrow()));
+            // Both registrations share item context, but only the event receiver owns this task's wait.
+            let register = |command: CommandBorrow<'_>, item| {
+                let sink = Events::new(
+                    command
+                        .ui()
+                        .events()
+                        .dispatch(),
+                )
+                .add_sink(b"client-closed", SinkKind::WaitFor(item));
+                command
+                    .server()
+                    .wait()
+                    .with_records_mut(|state| {
+                        let receiver = state.push_event_waiter(
+                            item,
+                            sink,
+                            b"client-closed"
+                                .as_slice()
+                                .into(),
+                            None,
+                            /* verbose */ false,
+                        );
+                        state.wait(b"channel", item);
+                        receiver
+                    })
+            };
+            let lost_item = waiting_source(core, Some(lost), register);
+            let live_item = waiting_source(core, Some(live), register);
             let command = core.command_borrow();
             for client in [lost, live] {
-                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
             }
             core.mux_borrow()
                 .globals()
@@ -1153,36 +1242,19 @@ mod tests {
                 .borrow_mut()
                 .set_string(b"@calls", b"0", false);
             let server = core.server_borrow();
-            for item in [lost_item, live_item] {
-                let sink = Events::new(
-                    core.events_borrow()
-                        .dispatch(),
-                )
-                .add_sink(b"client-closed", SinkKind::WaitFor(item));
-                server
-                    .wait()
-                    .with_records_mut(|state| {
-                        state.push_event_waiter(
-                            item,
-                            sink,
-                            b"client-closed"
-                                .as_slice()
-                                .into(),
-                            None,
-                            false,
-                        );
-                        state.wait(b"channel", item);
-                    });
-            }
 
             client_loss::server_client_lost(server, lost);
             client_loss::server_client_lost(server, lost);
 
+            clients
+                .queue()
+                .with_item(lost_item, |item| assert_eq!(item.lifecycle(), ItemLifecycle::Waiting));
             assert_eq!(
                 clients
                     .queue()
                     .running(QueueOwner::Client(lost)),
-                Some(lost_item)
+                None,
+                "sending completion does not execute the waiting queue"
             );
             assert_eq!(
                 clients
@@ -1216,9 +1288,9 @@ mod tests {
                 )),
             );
             assert_eq!(count_calls(server, b"@calls"), 1, "lost event sink remained registered");
-            assert_eq!(cmdq_next(command, Some(lost), &mut driver.io_context()), 0);
+            assert_eq!(cmdq_next(command, Some(lost), &mut driver.io_context()), 1);
             flush(server);
-            assert_eq!(cmdq_next(command, Some(live), &mut driver.io_context()), 0);
+            assert_eq!(cmdq_next(command, Some(live), &mut driver.io_context()), 1);
             driver
                 .shutdown()
                 .await
@@ -1230,7 +1302,6 @@ mod tests {
     mod flushing {
         use bstr::BString;
         use soma_command::queue::queues::cmdq_next;
-        use soma_id::queue_item::QueueFlow;
 
         use super::*;
 
@@ -1250,20 +1321,28 @@ mod tests {
                 let mut driver = test_fixtures::IoFixture::start(owner).unwrap();
                 for locked in [false, true] {
                     // Given
-                    let item = clients
-                        .admission()
-                        .append(None, test_fixtures::waiting_command(core.client_borrow()));
-                    assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
-                    server
-                        .wait()
-                        .with_records_mut(|state| {
-                            if locked {
-                                assert_eq!(state.lock(b"channel-\xff", item), QueueFlow::Normal);
-                                assert_eq!(state.lock(b"channel-\xff", item), QueueFlow::Wait);
-                            } else {
-                                assert_eq!(state.wait(b"channel-\xff", item), QueueFlow::Wait);
-                            }
-                        });
+                    waiting_source(core, None, move |command, item| {
+                        command
+                            .server()
+                            .wait()
+                            .with_records_mut(|state| {
+                                if locked {
+                                    assert!(
+                                        state
+                                            .lock(b"channel-\xff", item)
+                                            .is_none()
+                                    );
+                                    state
+                                        .lock(b"channel-\xff", item)
+                                        .unwrap()
+                                } else {
+                                    state
+                                        .wait(b"channel-\xff", item)
+                                        .unwrap()
+                                }
+                            })
+                    });
+                    assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
 
                     // When
                     flush(server);
@@ -1273,8 +1352,8 @@ mod tests {
                         clients
                             .queue()
                             .running(QueueOwner::Global),
-                        Some(item),
-                        "queue was not continued"
+                        None,
+                        "sending completion must not execute the queue"
                     );
                     assert!(
                         server
@@ -1286,9 +1365,17 @@ mod tests {
                     );
                     assert_eq!(
                         cmdq_next(core.command_borrow(), None, &mut driver.io_context()),
-                        0,
-                        "continued callback ran twice"
+                        1,
+                        "completed source must resume its future"
                     );
+                    assert!(
+                        clients
+                            .queue()
+                            .with_queue(QueueOwner::Global, |queue| queue
+                                .items()
+                                .is_empty())
+                    );
+                    assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
                 }
                 driver
                     .shutdown()
@@ -1317,31 +1404,33 @@ mod tests {
                 let mut driver = test_fixtures::IoFixture::start(owner).unwrap();
                 for flush in [false, true] {
                     // Given
-                    let item = clients
-                        .admission()
-                        .append(None, test_fixtures::waiting_command(core.client_borrow()));
-                    assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
+                    let item = waiting_source(core, None, |command, item| {
+                        let sink = Events::new(
+                            command
+                                .ui()
+                                .events()
+                                .dispatch(),
+                        )
+                        .add_sink(b"event-\xff", SinkKind::WaitFor(item));
+                        command
+                            .server()
+                            .wait()
+                            .with_records_mut(|state| {
+                                state.push_event_waiter(
+                                    item,
+                                    sink,
+                                    BString::from(b"event-\xff".as_slice()),
+                                    None,
+                                    /* verbose */ false,
+                                )
+                            })
+                    });
+                    assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
                     core.mux_borrow()
                         .globals()
                         .global_options()
                         .borrow_mut()
                         .set_string(b"@calls", b"0", false);
-                    let sink = Events::new(
-                        core.events_borrow()
-                            .dispatch(),
-                    )
-                    .add_sink(b"event-\xff", SinkKind::WaitFor(item));
-                    server
-                        .wait()
-                        .with_records_mut(|state| {
-                            state.push_event_waiter(
-                                item,
-                                sink,
-                                BString::from(b"event-\xff".as_slice()),
-                                None,
-                                false,
-                            )
-                        });
 
                     event_dispatch::fire(server, Notification::custom(b"event-\xff", NotificationData::new()));
                     assert_eq!(count_calls(server, b"@calls"), 1);
@@ -1375,15 +1464,208 @@ mod tests {
                         clients
                             .queue()
                             .running(QueueOwner::Global),
-                        Some(item),
-                        "event queue was not continued"
+                        None,
+                        "sending completion must not execute the queue"
                     );
                     assert_eq!(
                         cmdq_next(core.command_borrow(), None, &mut driver.io_context()),
-                        0,
-                        "continued callback ran twice"
+                        1,
+                        "completed event source must resume its future"
                     );
+                    assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
                 }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+    }
+
+    mod queue_order {
+        use soma_command::parser;
+        use soma_queue::queue_item::ItemLifecycle;
+        use soma_queue::queue_item_batch::cmdq_get_command;
+        use soma_queue::queue_owner::QueueOwner;
+
+        use super::*;
+        use crate::table;
+        use crate::test_fixtures::{IoFixture, initialize_options};
+
+        /// Uses real handlers and list grouping so a wait's successor shares its queue position.
+        fn enqueue(core: &CommandFixture, client: ClientKey, source: &[u8]) {
+            let list = parser::entry::parse(core.command_borrow(), source, None).unwrap();
+            core.client_borrow()
+                .admission()
+                .append(Some(client), cmdq_get_command(list, None));
+        }
+
+        #[test]
+        fn signal_continues_in_the_same_or_next_drain_pass_by_queue_order() {
+            local_runtime::run_local(|| async {
+                // The driver and test share one role, but command futures never retain that root.
+                let owner = Rc::new(CommandFixture::with_executor(&table::EXECUTOR));
+                let core = owner.shared_state();
+                initialize_options(core.mux_borrow());
+                let signaller = register_test_client(&core, b"A");
+                let waiter = register_test_client(&core, b"B");
+                let mut driver = IoFixture::start(owner).unwrap();
+                let command = core.command_borrow();
+
+                for order in [[signaller, waiter], [waiter, signaller]] {
+                    enqueue(&core, waiter, b"wait-for x; set-option -sg @waited yes");
+                    assert_eq!(cmdq_next(command, Some(waiter), &mut driver.io_context()), 1);
+                    let queue = command
+                        .clients()
+                        .queue();
+                    let item = queue
+                        .with_queue(QueueOwner::Client(waiter), |queue| queue.current())
+                        .unwrap();
+                    queue.with_item(item, |item| {
+                        assert_eq!(item.lifecycle(), ItemLifecycle::Waiting);
+                        assert!(!item.has_open_block(), "a pending source must release its block");
+                    });
+                    enqueue(&core, signaller, b"wait-for -S x");
+
+                    // Each pair of visits is one pass of server_loop's ordered queue drain, without timers.
+                    let first = order.map(|client| cmdq_next(command, Some(client), &mut driver.io_context()));
+                    let second = order.map(|client| cmdq_next(command, Some(client), &mut driver.io_context()));
+                    let is_waiter_after_signaller = order[0] == signaller;
+                    if is_waiter_after_signaller {
+                        assert_eq!(first, [1, 2]);
+                        assert_eq!(second, [0, 0]);
+                    } else {
+                        assert_eq!(first, [0, 1]);
+                        assert_eq!(second, [2, 0]);
+                    }
+
+                    assert_eq!(
+                        command
+                            .clients()
+                            .options()
+                            .at(OptionOwner::Global)
+                            .string(b"@waited"),
+                        b"yes"
+                    );
+                    assert!(queue.with_queue(QueueOwner::Client(waiter), |queue| {
+                        queue
+                            .items()
+                            .is_empty()
+                    }));
+                }
+
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn remembered_signal_finishes_inside_its_block_without_suspending() {
+            local_runtime::run_local(|| async {
+                let owner = Rc::new(CommandFixture::with_executor(&table::EXECUTOR));
+                let core = owner.shared_state();
+                initialize_options(core.mux_borrow());
+                let client = register_test_client(&core, b"remembered");
+                let mut driver = IoFixture::start(owner).unwrap();
+                let command = core.command_borrow();
+                enqueue(&core, client, b"wait-for -S x; wait-for x; set-option -sg @passed yes");
+
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 3);
+                assert_eq!(
+                    command
+                        .clients()
+                        .options()
+                        .at(OptionOwner::Global)
+                        .string(b"@passed"),
+                    b"yes"
+                );
+                assert!(
+                    command
+                        .server()
+                        .wait()
+                        .with_records_mut(|state| state
+                            .take_channels()
+                            .is_empty())
+                );
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn unlock_resumes_contending_commands_fifo() {
+            local_runtime::run_local(|| async {
+                let owner = Rc::new(CommandFixture::with_executor(&table::EXECUTOR));
+                let core = owner.shared_state();
+                initialize_options(core.mux_borrow());
+                let holder = register_test_client(&core, b"holder");
+                let first = register_test_client(&core, b"first");
+                let second = register_test_client(&core, b"second");
+                let mut driver = IoFixture::start(owner).unwrap();
+                let command = core.command_borrow();
+                enqueue(&core, holder, b"wait-for -L x");
+                assert_eq!(cmdq_next(command, Some(holder), &mut driver.io_context()), 1);
+
+                for client in [first, second] {
+                    enqueue(&core, client, b"wait-for -L x; wait-for -U x");
+                    assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
+                }
+
+                enqueue(&core, holder, b"wait-for -U x");
+                assert_eq!(cmdq_next(command, Some(holder), &mut driver.io_context()), 1);
+                assert_eq!(
+                    cmdq_next(command, Some(second), &mut driver.io_context()),
+                    0,
+                    "second cannot overtake first"
+                );
+                assert_eq!(cmdq_next(command, Some(first), &mut driver.io_context()), 2);
+                assert_eq!(cmdq_next(command, Some(second), &mut driver.io_context()), 2);
+
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn dropping_wait_state_also_continues_the_command() {
+            local_runtime::run_local(|| async {
+                let owner = Rc::new(CommandFixture::with_executor(&table::EXECUTOR));
+                let core = owner.shared_state();
+                initialize_options(core.mux_borrow());
+                let client = register_test_client(&core, b"dropped source");
+                let mut driver = IoFixture::start(owner).unwrap();
+                let command = core.command_borrow();
+                enqueue(&core, client, b"wait-for x; set-option -sg @continued yes");
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
+
+                let channels = command
+                    .server()
+                    .wait()
+                    .with_records_mut(|state| state.take_channels());
+                drop(channels);
+
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 2);
+                assert_eq!(
+                    command
+                        .clients()
+                        .options()
+                        .at(OptionOwner::Global)
+                        .string(b"@continued"),
+                    b"yes"
+                );
+
                 driver
                     .shutdown()
                     .await

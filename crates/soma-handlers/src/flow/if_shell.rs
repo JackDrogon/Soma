@@ -1,3 +1,5 @@
+use std::future::Future;
+
 use soma_client::client_view::server_client_get_cwd;
 use soma_command::args::prepared_command_state::{args_make_commands_prepare, commands, release_prepared};
 use soma_command::command_borrow::CommandBorrow;
@@ -11,11 +13,12 @@ use soma_error::error::{Message, ProcessError, Result};
 use soma_format::expander::format_single_from_target;
 use soma_id::queue_item::QueueItemId;
 use soma_job::job::JobNotifications;
-use soma_job::job_completion::{JobCompletion, JobOutcome};
+use soma_job::job_completion::JobOutcome;
 use soma_queue::prepared_command::PreparedCommand;
 use soma_queue::queue_item_batch::cmdq_get_command;
 use soma_server::job_launch::JobSpec;
 use soma_server::server_io::ServerIo;
+use soma_turn::completion::Completion;
 use soma_ui::status::status_line::status_message_plain;
 
 /// Builds if-shell's exec and job-completion flow in its command task.
@@ -51,7 +54,7 @@ async fn if_shell(cx: CmdCx) -> CommandResult {
         .run(
             cx.task()
                 .clone(),
-            completion,
+            cx.wait(completion),
         )
         .await
 }
@@ -69,7 +72,7 @@ struct IfShellRequest {
 
 impl IfShellRequest {
     /// Ports cmd_if_shell_exec; initial errors are returned unreported for the fire path.
-    fn prepare(ctx: &mut CmdCtx<'_, '_>) -> Result<Option<(Self, JobCompletion)>> {
+    fn prepare(ctx: &mut CmdCtx<'_, '_>) -> Result<Option<(Self, Completion<JobOutcome>)>> {
         // Step 1: format-only selection inserts immediately and needs no asynchronous work.
         let command = ctx.command();
         let arguments = command.args();
@@ -180,7 +183,7 @@ impl IfShellRequest {
         command: CommandBorrow<'_>,
         io: &mut ServerIo<'_>,
         spec: JobSpec<'_>,
-    ) -> Result<(Self, JobCompletion)> {
+    ) -> Result<(Self, Completion<JobOutcome>)> {
         let shell_command = spec.command;
         let Some(job) = io.run_job(command.server(), spec, JobNotifications::default()) else {
             return Err(ProcessError::JobNotStarted {
@@ -196,14 +199,14 @@ impl IfShellRequest {
     }
 
     /// Waits for the job pass before borrowing role state for cmd_if_shell_callback.
-    async fn run(mut self, task: TaskCx, completion: JobCompletion) -> CommandResult {
+    async fn run(mut self, task: TaskCx, completion: impl Future<Output = Option<JobOutcome>>) -> CommandResult {
         let outcome = completion.await;
 
         task.step(move |command, _| {
-            if let JobOutcome::Finished {
+            if let Some(JobOutcome::Finished {
                 status,
                 ..
-            } = outcome
+            }) = outcome
             {
                 return self.complete(command, status);
             }
@@ -268,17 +271,14 @@ impl IfShellRequest {
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
-    use std::task::{Context, Poll, Waker};
 
     use bstr::BStr;
     use soma_client::client_flags::ClientFlags;
     use soma_client::client_view::ClientView;
     use soma_command::parser::entry;
-    use soma_command::queue::command_tasks::AdmittedTask;
     use soma_command::queue::executor::Executor;
-    use soma_command::queue::queues::cmdq_next;
+    use soma_command::queue::queues::{cmdq_next, run_background};
     use soma_id::model_key::{ClientKey, SessionKey};
-    use soma_id::queue_item::QueueFlow;
     use soma_job::job_registry;
     use soma_language::command_id::CommandId;
     use soma_mux::deferred_free::DeferredFree;
@@ -364,48 +364,14 @@ mod tests {
                 .unwrap()
         }
 
-        fn admitted(&self) -> AdmittedTask {
-            self.core
-                .command_borrow()
-                .command_state()
-                .tasks()
-                .take_admitted()
-                .expect("if-shell task admitted")
-        }
-
-        fn poll(&mut self, task: &mut AdmittedTask) -> Poll<CommandResult> {
-            task.task
-                .poll_in(
-                    self.core
-                        .command_borrow(),
-                    &mut self
-                        .driver
-                        .io_context(),
-                    &mut Context::from_waker(Waker::noop()),
-                )
-        }
-
-        /// Publishes completion through the same task store that reports errors and continues the item.
-        fn finish(&mut self, mut task: AdmittedTask) -> bool {
-            let Poll::Ready(result) = self.poll(&mut task) else {
-                panic!("if-shell is still waiting")
-            };
-            let succeeded = result.is_ok();
-            let command = self
-                .core
-                .command_borrow();
-            command
-                .command_state()
-                .tasks()
-                .finish(
-                    command,
-                    &mut self
-                        .driver
-                        .io_context(),
-                    task.id,
-                    result,
-                );
-            succeeded
+        fn background(&mut self) -> u32 {
+            run_background(
+                self.core
+                    .command_borrow(),
+                &mut self
+                    .driver
+                    .io_context(),
+            )
         }
 
         fn drain(&mut self) -> u32 {
@@ -448,7 +414,7 @@ mod tests {
                     let mut scene = IfShellScene::new();
                     let (item, state, ran) =
                         scene.fire(b"if-shell ':' 'wait-for inner' 'wait-for wrong'; wait-for tail");
-                    assert_eq!(ran, 0);
+                    assert_eq!(ran, 1);
                     assert_eq!(
                         scene
                             .core
@@ -466,12 +432,6 @@ mod tests {
                                 .len()),
                         1,
                         "exec launches immediately"
-                    );
-                    let mut task = scene.admitted();
-                    assert!(
-                        scene
-                            .poll(&mut task)
-                            .is_pending()
                     );
                     assert_eq!(scene.drain(), 0);
                     assert!(test_fixtures::queue_trace(&state).is_empty());
@@ -491,21 +451,18 @@ mod tests {
                             .with_item(item, |item| item.lifecycle()),
                         ItemLifecycle::Waiting
                     );
-                    assert!(scene.finish(task));
-                    assert_eq!(
+                    assert_eq!(scene.replies(), initial);
+                    assert!(test_fixtures::queue_trace(&state).is_empty(), "job completion only wakes the item");
+                    assert_eq!(scene.drain(), 3);
+                    assert!(
                         scene
                             .core
                             .client_borrow()
                             .queue()
-                            .with_item(item, |item| item.lifecycle()),
-                        ItemLifecycle::Fired
+                            .with_queue(QueueOwner::Client(scene.client), |queue| queue
+                                .items()
+                                .is_empty())
                     );
-                    assert_eq!(scene.replies(), initial);
-                    assert!(
-                        test_fixtures::queue_trace(&state).is_empty(),
-                        "callback enqueues without executing"
-                    );
-                    assert_eq!(scene.drain(), 2);
                     assert_eq!(test_fixtures::queue_trace(&state), ["inner", "tail"]);
                     scene.assert_pins_released();
                 })
@@ -533,13 +490,12 @@ mod tests {
                     ] {
                         let mut scene = IfShellScene::new();
                         let (_, state, ran) = scene.fire(text);
-                        assert_eq!(ran, 0);
+                        assert_eq!(ran, 1);
                         scene
                             .driver
                             .finish_jobs()
                             .await;
-                        assert!(scene.finish(scene.admitted()));
-                        scene.drain();
+                        assert_eq!(scene.drain() as usize, expected.len() + 1);
                         assert_eq!(test_fixtures::queue_trace(&state), expected);
                         scene.assert_pins_released();
                     }
@@ -569,17 +525,12 @@ mod tests {
                                 .len()),
                         1
                     );
-                    let mut task = scene.admitted();
-                    assert!(
-                        scene
-                            .poll(&mut task)
-                            .is_pending()
-                    );
+                    assert_eq!(scene.background(), 0);
                     scene
                         .driver
                         .finish_jobs()
                         .await;
-                    assert!(scene.finish(task));
+                    assert_eq!(scene.background(), 1);
                     let branch = scene.first_item();
                     let branch_state = CommandQueues::new(
                         scene
@@ -610,7 +561,7 @@ mod tests {
                 local_runtime::run_local(|| async {
                     let mut scene = IfShellScene::new();
                     let (_, state, ran) = scene.fire(b"if-shell ':' 'no-such-if-shell-command'; wait-for tail");
-                    assert_eq!(ran, 0);
+                    assert_eq!(ran, 1);
                     let initial = scene.replies();
                     assert_eq!(initial.len(), 2);
                     assert!(initial[1].starts_with(b"%end "));
@@ -618,11 +569,23 @@ mod tests {
                         .driver
                         .finish_jobs()
                         .await;
-                    assert!(!scene.finish(scene.admitted()));
+                    assert_eq!(scene.drain(), 2);
                     let replies = scene.replies();
                     assert_eq!(replies[..2], initial);
-                    assert_eq!(replies[2..], [b"unknown command: no-such-if-shell-command".to_vec()]);
-                    assert_eq!(scene.drain(), 1);
+                    assert_eq!(replies[2], b"unknown command: no-such-if-shell-command");
+                    assert_eq!(
+                        replies
+                            .iter()
+                            .filter(|line| line.as_slice() == b"unknown command: no-such-if-shell-command")
+                            .count(),
+                        1
+                    );
+                    assert!(
+                        !replies
+                            .iter()
+                            .any(|line| line.starts_with(b"%error "))
+                    );
+                    assert_eq!(scene.drain(), 0);
                     assert_eq!(test_fixtures::queue_trace(&state), ["tail"]);
                     scene.assert_pins_released();
                 })
@@ -641,12 +604,13 @@ mod tests {
                     scene.attach();
                     let (_, _, ran) = scene.fire(b"if-shell -b ':' 'no-such-if-shell-command'");
                     assert_eq!(ran, 1);
+                    assert_eq!(scene.background(), 0);
                     let initial = scene.replies();
                     scene
                         .driver
                         .finish_jobs()
                         .await;
-                    assert!(scene.finish(scene.admitted()));
+                    assert_eq!(scene.background(), 1);
                     assert_eq!(scene.replies(), initial, "callback does not report to the closed control block");
                     scene
                         .core
@@ -685,15 +649,7 @@ mod tests {
                 assert!(replies[2].starts_with(b"%error "));
                 assert_eq!(scene.drain(), 0);
                 assert!(test_fixtures::queue_trace(&state).is_empty());
-                assert!(
-                    scene
-                        .core
-                        .command_borrow()
-                        .command_state()
-                        .tasks()
-                        .take_admitted()
-                        .is_none()
-                );
+                assert_eq!(scene.background(), 0, "failed launch creates no background work");
                 scene.assert_pins_released();
             }
         })
@@ -720,15 +676,7 @@ mod tests {
                         .io_context()
                         .with_jobs(|jobs| jobs.is_empty())
                 );
-                assert!(
-                    scene
-                        .core
-                        .command_borrow()
-                        .command_state()
-                        .tasks()
-                        .take_admitted()
-                        .is_none()
-                );
+                assert_eq!(scene.background(), 0, "format-only selection creates no background work");
                 scene.assert_pins_released();
             }
         })
@@ -760,7 +708,7 @@ mod tests {
                     let mut scene = IfShellScene::new();
                     let (_, state, ran) =
                         scene.fire(b"if-shell ':' 'wait-for wrong' 'wait-for else'; wait-for tail");
-                    assert_eq!(ran, 0);
+                    assert_eq!(ran, 1);
                     scene
                         .driver
                         .io_context()
@@ -769,8 +717,7 @@ mod tests {
                         .driver
                         .finish_jobs()
                         .await;
-                    assert!(scene.finish(scene.admitted()));
-                    assert_eq!(scene.drain(), 1);
+                    assert_eq!(scene.drain(), 2);
                     assert_eq!(test_fixtures::queue_trace(&state), ["tail"]);
                     scene.assert_pins_released();
                 })
@@ -780,50 +727,57 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_item_releases_request_and_prepared_pins() {
+    fn role_shutdown_discards_the_waiting_request_without_inserting_a_branch() {
         test_fixtures::in_job_sandbox(
-            "flow::if_shell::tests::cancelled_item_releases_request_and_prepared_pins",
+            "flow::if_shell::tests::role_shutdown_discards_the_waiting_request_without_inserting_a_branch",
             || {
                 local_runtime::run_local(|| async {
                     let mut scene = IfShellScene::new();
-                    let (item, _, ran) = scene.fire(b"if-shell ':' 'wait-for wrong' 'wait-for else'");
-                    assert_eq!(ran, 0);
-                    scene
-                        .core
-                        .client_borrow()
-                        .queue()
-                        .continue_item(item);
-                    assert_eq!(scene.drain(), 0);
-                    assert!(
-                        scene
-                            .core
-                            .command_borrow()
-                            .command_state()
-                            .tasks()
-                            .take_admitted()
-                            .is_none()
-                    );
-                    scene.assert_pins_released();
+                    let (_, state, ran) = scene.fire(b"if-shell ':' 'wait-for wrong' 'wait-for else'");
+                    assert_eq!(ran, 1);
+                    let root = Rc::downgrade(&scene.core);
+                    assert_eq!(scene.background(), 0, "foreground work belongs to its queue item");
                     scene
                         .driver
                         .finish_jobs()
                         .await;
-                    assert_eq!(scene.drain(), 0, "cancelled future cannot insert a branch after job completion");
+                    assert!(
+                        test_fixtures::queue_trace(&state).is_empty(),
+                        "job delivery cannot insert a branch inline"
+                    );
+                    // Ordering must be empty before free; the root still owns the waiting future and all its pins.
+                    scene
+                        .core
+                        .client_borrow()
+                        .queue()
+                        .with_queue(QueueOwner::Client(scene.client), |queue| {
+                            queue
+                                .items_mut()
+                                .clear()
+                        });
+                    drop(scene);
+
+                    assert!(
+                        root.upgrade()
+                            .is_none(),
+                        "the request cannot keep the role alive"
+                    );
+                    assert!(
+                        test_fixtures::queue_trace(&state).is_empty(),
+                        "shutdown must not execute either branch"
+                    );
                 })
                 .unwrap();
             },
         );
     }
 
-    // Only preparation witnesses use a synchronous waiter; behavior tests above run the real async handler.
-    static PREPARATION_EXECUTOR: Executor = Executor::new(
-        |id, command, context| match id {
-            CommandId::IfShell => Ok(QueueFlow::Wait),
-            _ => mock::command(id, command, context),
-        },
-        mock::continuation,
-        mock::prompt_input,
-    );
+    // Preparation witnesses retain an item without starting a real job.
+    static PREPARATION_EXECUTOR: Executor = Executor::new(mock::command, mock::continuation, mock::prompt_input)
+        .with_async(|id| match id {
+            CommandId::IfShell => mock::async_command(CommandId::KillServer),
+            _ => mock::async_command(id),
+        });
 
     /// Three distinct final client pins make request destruction order observable at apply_releases.
     struct RequestReleaseScene {
@@ -900,7 +854,7 @@ mod tests {
                         .driver
                         .io_context()
                 ),
-                0
+                1
             );
             let prepared = args_make_commands_prepare(
                 command,
@@ -911,9 +865,15 @@ mod tests {
                 /* wait */ false,
                 /* expand */ false,
             );
-            clients
-                .queue()
-                .continue_item(item);
+            assert_eq!(
+                run_background(
+                    command,
+                    &mut self
+                        .driver
+                        .io_context()
+                ),
+                1
+            );
             assert_eq!(
                 cmdq_next(
                     command,
@@ -922,7 +882,7 @@ mod tests {
                         .driver
                         .io_context()
                 ),
-                0
+                1
             );
             clients.with_clients_mut(|clients| assert!(clients.detach_client(client)));
             ClientView::new(clients, client).release();
@@ -1030,49 +990,29 @@ mod tests {
                         .command_state()
                         .tasks();
                     tasks.spawn_detached(|task| Box::pin(request.run(task, completion)));
-                    let mut task = tasks
-                        .take_admitted()
-                        .unwrap();
-                    assert!(
-                        task.task
-                            .poll_in(
-                                scene
-                                    .core
-                                    .command_borrow(),
-                                &mut scene
-                                    .driver
-                                    .io_context(),
-                                &mut Context::from_waker(Waker::noop())
-                            )
-                            .is_pending()
+                    assert_eq!(
+                        run_background(
+                            command,
+                            &mut scene
+                                .driver
+                                .io_context()
+                        ),
+                        0
                     );
                     scene.assert_retained();
                     scene
                         .driver
                         .finish_jobs()
                         .await;
-                    assert!(matches!(
-                        task.task
-                            .poll_in(
-                                scene
-                                    .core
-                                    .command_borrow(),
-                                &mut scene
-                                    .driver
-                                    .io_context(),
-                                &mut Context::from_waker(Waker::noop())
-                            ),
-                        Poll::Ready(Ok(()))
-                    ));
-                    tasks.finish(
-                        command,
-                        &mut scene
-                            .driver
-                            .io_context(),
-                        task.id,
-                        Ok(()),
+                    assert_eq!(
+                        run_background(
+                            command,
+                            &mut scene
+                                .driver
+                                .io_context()
+                        ),
+                        1
                     );
-                    drop(task);
                     // Branch admission owns a separate queue pin; drain it before observing request releases.
                     assert_eq!(
                         cmdq_next(

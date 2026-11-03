@@ -702,9 +702,7 @@ mod tests {
                 .command_borrow();
             let clients = command.clients();
             let mut driver = IoFixture::start(Rc::clone(&self.core)).unwrap();
-            let head = clients
-                .admission()
-                .append(None, test_fixtures::waiting_command(clients));
+            let head = test_fixtures::waiting_command(command, None);
             clients
                 .admission()
                 .append(
@@ -723,13 +721,17 @@ mod tests {
 
             QueuedTreeRefresh::append(command, &self.tree, None);
             assert_eq!(Rc::strong_count(&share), owners + 1);
-            assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 0);
+            assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 1);
             assert_eq!(self.rows(), 2);
 
-            clients
-                .queue()
-                .continue_item(head);
-            assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 2);
+            assert!(
+                !head
+                    .release
+                    .is_abandoned()
+            );
+            head.release
+                .complete(());
+            assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 3);
 
             assert_eq!(Rc::strong_count(&share), owners);
             assert_eq!(self.rows(), 1);

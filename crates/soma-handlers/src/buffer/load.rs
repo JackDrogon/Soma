@@ -3,13 +3,14 @@ use soma_client::client_flags::ClientFlags;
 use soma_client::file::client_files::ClientFiles;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::pending::file_operation::FileOperation;
-use soma_command::pending::file_wait::{FileDone, FileWait};
+use soma_command::pending::file_wait::FileDone;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::cmd_cx::CmdCx;
 use soma_command::queue::command_pins::CommandPins;
 use soma_command::queue::executor::{CmdAsync, CommandResult};
 use soma_format::expander::format_single_from_target;
 use soma_tty::client_tty::tty_command_context::TtyOutputCommand;
+use soma_turn::completion::Completion;
 
 /// Builds load-buffer's read and selection delivery in its command task.
 pub(crate) const LOAD_BUFFER: CmdAsync = |cx| Box::pin(load_buffer(cx));
@@ -21,7 +22,12 @@ async fn load_buffer(cx: CmdCx) -> CommandResult {
         .step(LoadBufferRequest::prepare)
         .await;
 
-    let done = wait.await;
+    let Some(done) = cx
+        .wait(wait)
+        .await
+    else {
+        return Ok(());
+    };
 
     // Step 2: store the buffer before checking whether its selection target is still attached.
     cx.step(move |ctx| request.complete(ctx.command_borrow(), done))
@@ -36,7 +42,7 @@ struct LoadBufferRequest {
 
 impl LoadBufferRequest {
     /// Captures exec's inputs without retaining role borrows across the file wait.
-    fn prepare(ctx: &mut CmdCtx<'_, '_>) -> (Self, FileWait) {
+    fn prepare(ctx: &mut CmdCtx<'_, '_>) -> (Self, Completion<FileDone>) {
         let arguments = ctx
             .command()
             .args();
@@ -116,19 +122,26 @@ impl LoadBufferRequest {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::os::unix::net::UnixStream;
     use std::rc::Rc;
 
     use soma_client::client_flags::ClientFlags;
     use soma_client::client_view::ClientView;
+    use soma_client::file::client_file_registry::FileScope;
+    use soma_client::file::client_files::ClientFiles;
+    use soma_command::parser::entry;
+    use soma_command::pending::file_operation;
     use soma_command::queue::executor::Executor;
+    use soma_command::queue::queues;
     use soma_events::event_registry::SinkKind;
     use soma_events::payload::notification::Notification;
     use soma_id::queue_item::QueueItemId;
     use soma_language::command_id::CommandId;
+    use soma_queue::queue_item_batch::cmdq_get_command;
     use soma_queue::queue_owner::QueueOwner;
-    use soma_server::event_dispatch;
     use soma_server::event_dispatch::SinkExecutor;
     use soma_server::server_borrow::ServerBorrow;
+    use soma_server::{client_loss, event_dispatch};
     use soma_test_harness::local_runtime;
     use soma_tty::client_terminal::ClientTerminal;
     use soma_tty::client_tty::tty::TtyFlags;
@@ -167,6 +180,140 @@ pub(crate) mod tests {
         observe_selection,
     );
 
+    /// Exercises the unclosed remote-file path whose Done callback is suppressed after client loss.
+    async fn assert_lost_file_command_finishes(command_name: &str) {
+        let mut scene = BufferFileScene::new();
+        let path = scene.write(b"lost", b"set-buffer -b sourced must-not-run");
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        let lost = scene
+            .driver
+            .connect(socket.into());
+        let command = scene
+            .core
+            .command_borrow();
+        let source = format!("{command_name} '{}'; set-buffer -b tail must-not-run", path.display());
+        let list = entry::parse(command, source.as_bytes(), None).unwrap();
+        command
+            .clients()
+            .admission()
+            .append(Some(lost), cmdq_get_command(list, None));
+        assert_eq!(
+            queues::cmdq_next(
+                command,
+                Some(lost),
+                &mut scene
+                    .driver
+                    .io_context()
+            ),
+            1
+        );
+        assert_eq!(
+            queues::cmdq_next(
+                command,
+                Some(lost),
+                &mut scene
+                    .driver
+                    .io_context()
+            ),
+            0
+        );
+
+        let files = ClientFiles::new(command.clients());
+        let keys = files.keys(FileScope::Client(lost));
+        assert_eq!(keys.len(), 1, "the remote read is still open when its client is lost");
+        let ui = scene
+            .core
+            .ui_borrow();
+        let messages_before = ui
+            .message_log()
+            .newest_first()
+            .len();
+
+        client_loss::server_client_lost(command.server(), lost);
+        assert_eq!(
+            queues::cmdq_next(
+                command,
+                Some(lost),
+                &mut scene
+                    .driver
+                    .io_context()
+            ),
+            0
+        );
+        assert!(file_operation::deliver_completion(command, keys[0]));
+        assert!(!file_operation::deliver_completion(command, keys[0]));
+        assert_eq!(
+            queues::cmdq_next(
+                command,
+                Some(lost),
+                &mut scene
+                    .driver
+                    .io_context()
+            ),
+            2
+        );
+        scene.apply_releases();
+
+        assert!(
+            files
+                .keys(FileScope::Client(lost))
+                .is_empty()
+        );
+        let clients = command.clients();
+        assert!(
+            clients
+                .queue()
+                .with_queue(QueueOwner::Client(lost), |queue| queue
+                    .items()
+                    .is_empty())
+        );
+        assert_eq!(scene.pins(lost), 0, "the silent completion releases the dead client's final pins");
+        let buffers = scene
+            .core
+            .format_borrow()
+            .buffers();
+        for name in [b"lost".as_slice(), b"sourced", b"tail"] {
+            assert!(
+                buffers
+                    .get(name)
+                    .is_none(),
+                "a lost client's command produced {name:?}"
+            );
+        }
+        assert_eq!(
+            ui.message_log()
+                .newest_first()
+                .len(),
+            messages_before
+        );
+        assert_eq!(
+            queues::cmdq_next(
+                command,
+                Some(lost),
+                &mut scene
+                    .driver
+                    .io_context()
+            ),
+            0
+        );
+
+        scene
+            .driver
+            .shutdown()
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn lost_load_buffer_client_finishes_silently_and_releases_all_pins() {
+        local_runtime::run_local(|| assert_lost_file_command_finishes("load-buffer -b lost")).unwrap();
+    }
+
+    #[test]
+    fn lost_source_file_client_finishes_silently_and_releases_all_pins() {
+        local_runtime::run_local(|| assert_lost_file_command_finishes("source-file")).unwrap();
+    }
+
     #[test]
     fn named_and_automatic_buffers_wait_for_terminal_delivery_and_empty_reads_change_nothing() {
         local_runtime::run_local(|| async {
@@ -177,15 +324,10 @@ pub(crate) mod tests {
                     format!("load-buffer {destination} '{}'; display-message -p tail", path.display())
                         .as_bytes(),
                 );
+                assert_eq!(scene.drain(), 1);
                 assert_eq!(scene.drain(), 0);
-                let mut task = scene.admitted();
-                assert!(
-                    scene
-                        .poll(&mut task)
-                        .is_pending()
-                );
                 scene.deliver_local();
-                scene.finish(task);
+                assert_eq!(scene.drain(), 2);
                 let formats = scene
                     .core
                     .format_borrow();
@@ -204,14 +346,13 @@ pub(crate) mod tests {
                         .data(),
                     b"value-\xff"
                 );
-                assert_eq!(scene.drain(), 1);
+                assert_eq!(scene.drain(), 0);
             }
             let path = scene.write(b"empty", b"");
             scene.enqueue(format!("load-buffer -b named '{}'", path.display()).as_bytes());
-            assert_eq!(scene.drain(), 0);
-            let task = scene.admitted();
+            assert_eq!(scene.drain(), 1);
             scene.deliver_local();
-            scene.finish(task);
+            assert_eq!(scene.drain(), 1);
             assert_eq!(
                 scene
                     .core
@@ -260,8 +401,7 @@ pub(crate) mod tests {
                     .replies()
                     .len();
                 scene.enqueue(format!("{source}; display-message -p tail").as_bytes());
-                assert_eq!(scene.drain(), 0);
-                let task = scene.admitted();
+                assert_eq!(scene.drain(), 1);
                 let replies = scene.replies();
                 assert!(
                     replies
@@ -270,8 +410,7 @@ pub(crate) mod tests {
                         .starts_with(b"%end ")
                 );
                 scene.deliver_local();
-                scene.finish(task);
-                assert_eq!(scene.drain(), 1);
+                assert_eq!(scene.drain(), 2);
                 let replies = scene.replies();
                 let lines = &replies[before..];
                 assert_eq!(
@@ -358,11 +497,10 @@ pub(crate) mod tests {
             });
             let path = scene.write(b"selection", b"value");
             scene.enqueue(format!("load-buffer -w -t selection -b selection '{}'", path.display()).as_bytes());
-            assert_eq!(scene.drain(), 0);
+            assert_eq!(scene.drain(), 1);
             assert_eq!(scene.pins(selected), 2);
-            let task = scene.admitted();
             scene.deliver_local();
-            scene.finish(task);
+            assert_eq!(scene.drain(), 1);
             assert_eq!(scene.pins(selected), 2, "request destruction only submits a release fact");
             assert_eq!(
                 ClientView::new(
@@ -379,61 +517,6 @@ pub(crate) mod tests {
             scene.apply_releases();
             assert_eq!(scene.pins(selected), 1);
             assert_eq!(scene.drain(), 0);
-            scene
-                .driver
-                .shutdown()
-                .await
-                .unwrap();
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn removing_a_waiting_item_drops_its_selection_request_without_loading_the_buffer() {
-        local_runtime::run_local(|| async {
-            let mut scene = BufferFileScene::new();
-            let session = clients::session(&scene.core, b"selection");
-            test_fixtures::link_window(
-                scene
-                    .core
-                    .server_borrow(),
-                session,
-                0,
-                b"selection",
-            );
-            let selected = clients::register_test_client_with_session(&scene.core, b"selection", session);
-            let path = scene.write(b"pending", b"must-not-load");
-            let item = scene
-                .enqueue(format!("load-buffer -w -t selection -b cancelled '{}'", path.display()).as_bytes());
-            assert_eq!(scene.drain(), 0);
-            assert_eq!(scene.pins(selected), 2);
-            scene
-                .core
-                .client_borrow()
-                .queue()
-                .continue_item(item);
-            assert_eq!(scene.drain(), 0);
-            assert_eq!(scene.pins(selected), 2);
-            scene.apply_releases();
-            assert_eq!(scene.pins(selected), 1);
-            scene.deliver_local();
-            assert!(
-                scene
-                    .core
-                    .command_borrow()
-                    .command_state()
-                    .tasks()
-                    .take_admitted()
-                    .is_none()
-            );
-            assert!(
-                scene
-                    .core
-                    .format_borrow()
-                    .buffers()
-                    .get(b"cancelled")
-                    .is_none()
-            );
             scene
                 .driver
                 .shutdown()
@@ -553,10 +636,8 @@ pub(crate) mod tests {
                     finish_loading(core.command_borrow(), &mut driver.io_context());
                     let client = clients::register_test_client(core, b"selection");
                     for failed in [false, true] {
-                        let item = clients
-                            .admission()
-                            .append(None, test_fixtures::waiting_command(core.client_borrow()));
-                        assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
+                        let waiting = test_fixtures::waiting_command(core.command_borrow(), None);
+                        assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
                         let pin = clients
                             .with_clients_mut(|clients| clients.retain(client))
                             .unwrap();
@@ -582,10 +663,15 @@ pub(crate) mod tests {
                             .command_state()
                             .apply_releases(core.command_borrow());
                         assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(1));
-                        clients
-                            .queue()
-                            .continue_item(item);
-                        cmdq_next(core.command_borrow(), None, &mut driver.io_context());
+                        assert!(
+                            !waiting
+                                .release
+                                .is_abandoned()
+                        );
+                        waiting
+                            .release
+                            .complete(());
+                        assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
                     }
                     driver
                         .shutdown()
@@ -718,7 +804,6 @@ pub(crate) mod tests {
                 use soma_events::events::Events;
                 use soma_key::key_event;
                 use soma_queue::queue_owner::QueueOwner;
-                use soma_queue::queue_state;
                 use soma_test_harness::local_runtime;
                 use soma_tty::client_tty::tty;
 
@@ -752,28 +837,19 @@ pub(crate) mod tests {
                             client: Some(client),
                             ..Default::default()
                         };
-                        let events = Rc::new(queue_state::QueueState::new(
-                            None,
-                            Some(&event),
-                            queue_state::QueueStateFlags::empty(),
-                        ));
+                        let waiting = test_fixtures::waiting_command(core.command_borrow(), None);
+                        let item = waiting.item;
+                        let events = clients
+                            .queue()
+                            .with_item(item, |item| Rc::clone(item.state()));
+                        *events.event_mut() = event;
                         if detach {
                             events.add_format(b"detach", |value| value.bytes(b"1"));
                         }
-                        let item = clients
-                            .admission()
-                            .append(
-                                None,
-                                test_fixtures::catalogue_command(
-                                    core.client_borrow(),
-                                    &[b"kill-server"],
-                                    Some(Rc::clone(&events)),
-                                ),
-                            );
                         clients
                             .admission()
                             .append(None, tracing_command(core.client_borrow(), Rc::clone(&events), "continue"));
-                        assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
+                        assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
                         let sink = Events::new(
                             core.events_borrow()
                                 .dispatch(),
@@ -799,16 +875,22 @@ pub(crate) mod tests {
                             .command_state()
                             .apply_releases(core.command_borrow());
                         assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(1));
-                        clients
-                            .queue()
-                            .continue_item(item);
+                        assert!(
+                            !waiting
+                                .release
+                                .is_abandoned()
+                        );
+                        waiting
+                            .release
+                            .complete(());
                         assert_eq!(
                             clients
                                 .queue()
                                 .running(QueueOwner::Global),
-                            Some(item)
+                            None,
+                            "a wake only records readiness until the queue applies it"
                         );
-                        assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
+                        assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 2);
                         assert_eq!(queue_trace(&events), ["set", "continue"]);
                         Events::new(
                             core.events_borrow()

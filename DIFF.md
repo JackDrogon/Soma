@@ -562,3 +562,45 @@ bwrap 私有 server 中另运行普通 `-C capture-pane -p -t a:0 -S 0 -E 2`，�
 - 固定 C 的崩溃：R6 复审在 bwrap 私有 server 中双边复现，server 日志保存在同一 evidence 目录（`tmux-server-23.log` 为 C，
   `tmux-server-5.log` 为修复前 Soma）；同一 lifecycle 脚本对固定 C 运行时，此前 113 个观察点与 Soma 逐项一致，到本场景的 `y`
   时报 `server exited unexpectedly`（`c-lifecycle-contracts.stderr`、`{c,soma}-lifecycle-observations.json`）。
+
+## client 在文件传输中途断开后，等待它的命令结束并释放 client
+
+**授权日期：2026-11-03（用户：“记录一下这个问题，记录到DIFF.md中”）。状态：已实现（随 LIA-609 的一次性等待源 `soma_turn::completion` 落地）。**
+纠正固定 C 的资源泄漏；没有用户可见的输出变化。
+
+### 原行为
+
+server 要求一个尚未 attach 的 client 读写文件时，等待文件的命令（`load-buffer -`、`source-file -`、`save-buffer`/`show-buffer`
+写回 client，以及对未 attach client 的普通路径读写）停在队列上，等文件的完成回调执行 `cmdq_continue`。client 若在传输完成前
+断开：
+
+1. `server_client_lost`（`server-client.c:378-387`）先给 client 置 `CLIENT_DEAD`，再给它的每个文件设 `EINTR` 并 `file_fire_done`；
+2. `file_fire_done_cb`（`file.c:156-165`）只在文件已关闭、没有 client 或 client 未死时调用回调，这里三者都不满足，于是直接释放文件，
+   命令的完成回调（如 `cmd_load_buffer_done`）不执行，`cmdq_continue` 永远不发生；
+3. 等待的 item 入队时持有 client 的一个引用（`cmd-queue.c:318-319,344-345`），引用数到不了 0，`server_client_free`
+   （`server-client.c:461-486`）永不执行。该 client 已从 `clients` 链表摘除，`server_loop` 也不再排空它的队列。
+
+结果是 client 结构、它的命令队列、等待的 item、命令列表与命令私有数据一直留到 server 退出。每次泄漏一组，不累积成别的错误，
+client 已死，所以没有输出。
+
+### 新行为
+
+Soma 的文件等待是命令 await 的一次性等待源，领域只持完成端。上述路径里完成端没有完成就被丢弃，等待的命令收到“没有结果”后
+不做任何事、直接结束：不打印（client 已死，`%begin`/`%end` 块早已结束），不设 buffer，不执行 source 的命令。item 随之移出队列，
+它对 client 的引用释放，死 client 照常回收。
+
+### 范围与限制
+
+- 只改“client 已死、文件未关闭、回调被跳过”这一条路径上等待命令的去向；`EINTR` 的设置、`file_fire_done_cb` 的判定、
+  文件已关闭或 client 存活时的回调、其余 client 断开的处理顺序不变。
+- 死 client 队列里排在后面的命令仍按 `cmdq_fire_command` 的规则不执行（`cmd-queue.c:583-584`），与固定 C“永远排不到”的可观察结果相同。
+
+### 验证
+
+- 固定 C 的泄漏（2026-11-03，`-vv` server 日志）：CLI client 执行 `load-buffer -b leak -`。stdin 为普通文件时 buffer 设上、该 client
+  断开后立即 `free client … (0 references)`；stdin 为一直没有数据的 FIFO、1 秒后 `kill -9` 该 client 时，日志有 `lost client` 而
+  之后直到 kill-server 都没有对应的 `free client`，buffer 也没有设上。脚本 `_ref/script/c-lost-client-file-leak.sh`，
+  日志摘录 `_ref/progress/resource-layer/evidence/c-lost-client-file-leak/`。
+- Soma 侧回归：`crates/soma-handlers/src/buffer/load.rs` 的 `lost_load_buffer_client_finishes_silently_and_releases_all_pins` 与
+  `lost_source_file_client_finishes_silently_and_releases_all_pins`。远端读取未关闭时 client 断开，被抑制的完成送达后命令结束：
+  不设 buffer、不执行 source 的命令与排在后面的命令、消息日志不变，队列清空，该 client 的 pin 归零。

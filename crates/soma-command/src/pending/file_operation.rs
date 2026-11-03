@@ -5,9 +5,10 @@ use soma_client::file::client_file::ClientFileEvent;
 use soma_client::file::client_files::{ClientFiles, FileAdmission, FileCompletionEvent};
 use soma_id::model_key::{ClientFileKey, ClientKey};
 use soma_slots::companion_slots::CompanionSlots;
+use soma_turn::completion::{self, Completer, Completion};
 
 use crate::command_borrow::CommandBorrow;
-use crate::pending::file_wait::{FileDone, FileSender, FileWait};
+use crate::pending::file_wait::FileDone;
 use crate::pending::pane_input::{PaneInputRequest, on_file_input};
 
 /// Business state owned by the command that started a client file transfer.
@@ -15,7 +16,7 @@ pub enum FileOperation {
     /// Whole-file completion awaited by an async command rather than a callback owner.
     Awaited {
         /// Publishes the owned terminal payload without retaining the command's scope.
-        sender: FileSender,
+        sender: Option<Completer<FileDone>>,
     },
     /// Client stdin streamed into a pane.
     PaneInput {
@@ -26,10 +27,14 @@ pub enum FileOperation {
 
 impl FileOperation {
     /// Admits a whole-file wait, including an immediately ready shutdown refusal.
-    pub fn awaited(command: CommandBorrow<'_>, client: Option<ClientKey>, admission: FileAdmission) -> FileWait {
-        let (wait, sender) = FileWait::new();
+    pub fn awaited(
+        command: CommandBorrow<'_>,
+        client: Option<ClientKey>,
+        admission: FileAdmission,
+    ) -> Completion<FileDone> {
+        let (sender, wait) = completion::completion();
         Self::Awaited {
-            sender,
+            sender: Some(sender),
         }
         .admit(command, client, admission);
         wait
@@ -69,6 +74,9 @@ impl FileOperation {
                     sender,
                 } = self
                 {
+                    let sender = sender
+                        .take()
+                        .expect("terminal file delivery takes its completer once");
                     let result = match result {
                         Ok(bytes) => Ok(mem::take(bytes)),
                         Err(_) => Err(mem::replace(result, Ok(Vec::new())).expect_err("matched Err")),
@@ -259,7 +267,7 @@ mod tests {
 
         assert!(deliver_completion(command, file));
         assert!(!deliver_completion(command, file), "terminal delivery must run once");
-        let Poll::Ready(done) = Pin::new(&mut wait).poll(&mut context) else {
+        let Poll::Ready(Some(done)) = Pin::new(&mut wait).poll(&mut context) else {
             panic!("delivered read must be ready after file release");
         };
         assert_eq!(done.path, path);
@@ -287,7 +295,7 @@ mod tests {
         let file = *file;
         let mut wait = FileOperation::awaited(command, None, admission);
         assert!(deliver_completion(command, file));
-        let Poll::Ready(done) = Pin::new(&mut wait).poll(&mut Context::from_waker(Waker::noop())) else {
+        let Poll::Ready(Some(done)) = Pin::new(&mut wait).poll(&mut Context::from_waker(Waker::noop())) else {
             panic!("delivered failure must be ready");
         };
         assert_eq!(done.path, path);
@@ -308,7 +316,7 @@ mod tests {
             ClientFiles::new(command.clients()).read(None, b"refused-\xff", /* continuation */ true);
         assert!(matches!(&admission, FileAdmission::Refused { .. }));
         let mut wait = FileOperation::awaited(command, None, admission);
-        let Poll::Ready(done) = Pin::new(&mut wait).poll(&mut Context::from_waker(Waker::noop())) else {
+        let Poll::Ready(Some(done)) = Pin::new(&mut wait).poll(&mut Context::from_waker(Waker::noop())) else {
             panic!("shutdown refusal must deliver inline");
         };
         assert_eq!(done.path, b"refused-\xff".as_slice());
@@ -343,9 +351,9 @@ mod tests {
     #[test]
     fn write_progress_does_not_complete_a_whole_file_wait() {
         let core = test_fixtures::test_core();
-        let (mut wait, sender) = FileWait::new();
+        let (sender, mut wait) = completion::completion();
         let mut operation = FileOperation::Awaited {
-            sender,
+            sender: Some(sender),
         };
         operation.dispatch_completion(core.command_borrow(), None, &mut FileCompletionEvent::WriteProgress);
         assert!(

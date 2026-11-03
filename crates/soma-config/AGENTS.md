@@ -14,7 +14,7 @@
 | `options/option_name.rs`、`option_ref.rs`、`option_owner.rs` | 名字解析与匹配、已提交名字的精确解析、选项 owner 与父链 |
 | `key_bindings/` | 按键表集合、单表、单个绑定与表的共享引用 |
 | `config_globals.rs` | 角色全局配置：cfg client、三份全局选项树、全局环境 |
-| `config_state.rs` | 配置加载的数据：完成标志、causes、startup 等待项、quiet、文件列表 |
+| `config_state.rs` | 配置加载的数据：完成标志、causes、startup 完成发送端、quiet、文件列表 |
 | `option_monitor.rs` | hook 监视租约 `OptionMonitor` |
 | `palette.rs`、`environment.rs`、`cursor_colour.rs`、`scrollbar_style.rs` | 选项解释叶子：只收已取出的值，不依赖 mux |
 | `widths.rs` | `codepoint-widths` 的默认策略、解析与就地刷新 |

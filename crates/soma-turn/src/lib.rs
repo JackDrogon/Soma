@@ -1,6 +1,7 @@
 //! The tools one role's turn loop uses: a shared wall-clock sample, a pending-work fence and wake registration,
 //! a turn-bounded FIFO, deferred reclamation at safe points, and phase scheduling for the role's tasks.
 //! Scopes own cancellation and conditions wait on state without borrowing it across `.await`.
+//! Keyed waker sets notify the driver without polling the owners of the recorded keys.
 //! This crate uses std, async-task and soma-slots; the single-threaded role driver decides when a turn runs.
 //!
 //! # Examples
@@ -34,6 +35,8 @@
 //! assert_eq!(*order.borrow(), ["first", "later"]);
 //! ```
 
+/// Single-threaded one-shot results shared by finishing code and its sole waiting future.
+pub mod completion;
 /// Level-triggered waits on state, registered outside the records that own that state.
 pub mod condition;
 /// Safe-point reclamation queue: values freed only at a turn boundary, never inside a callback.
@@ -52,6 +55,8 @@ pub mod task_census;
 pub mod turn_clock;
 /// A FIFO drained in turn-bounded batches: items pushed during a turn wait for the next one.
 pub mod turn_queue;
+/// Keyed wake facts that the role driver drains before polling their owners.
+pub mod wake_set;
 
 #[cfg(test)]
 mod test_fixtures;

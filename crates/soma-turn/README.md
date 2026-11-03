@@ -19,6 +19,8 @@
 | `Scope` | 任务的取消所有权；关闭或丢弃即取消，future 在后续调度时析构；调度器已析构时立即释放 |
 | `task_census::live_tasks` | 仅供诊断，在 `soma_internal_resource_probe` cfg 下统计本线程仍存在的任务 future，包含已取消但尚未析构的 future，不含已完成的任务 |
 | `Conditions` / `CondRef` | 状态记录之外的条件表与非持有引用；先检查状态再等待 |
+| `completion::completion<T>` / `Completer<T>` / `Completion<T>` | 单线程单次结果：领域持完成端，命令等待 `Option<T>`；完成端未发送即丢弃返回 `None`，等待端丢弃放弃结果 |
+| `wake_set::WakeSet<K>` | key 的 waker 只去重记录唤醒并通知 driver；driver 按首次唤醒次序取走 key，自行 poll owner |
 
 ```rust
 use soma_turn::deferred_frees::DeferredFrees;

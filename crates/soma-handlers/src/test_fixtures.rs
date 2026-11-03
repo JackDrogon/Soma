@@ -52,7 +52,7 @@ use soma_format::format_start_state::FormatStartState;
 use soma_format::jobs::format_job_store::FormatJobStore;
 use soma_grid::hyperlinks::HyperlinkStore;
 use soma_id::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_id::queue_item::QueueFlow;
+use soma_id::queue_item::{QueueFlow, QueueItemId};
 use soma_id::resolved_target::ResolvedTarget;
 use soma_id::root_id;
 use soma_job::job_registry::JobRegistry;
@@ -100,6 +100,7 @@ use soma_timer::deadlines::DispatchOrders;
 use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peers::Peers;
 use soma_tty::tty_state::TtyState;
+use soma_turn::completion::Completer;
 use soma_turn::deferred_frees::DeferredFrees;
 use soma_turn::pending_work::PendingWork;
 use soma_turn::scheduler::{Phase, Scheduler};
@@ -1231,9 +1232,10 @@ pub(crate) fn config_cause_target(server: ServerBorrow<'_>, name: &[u8]) -> (Ses
 pub(crate) mod mock {
     use soma_command::command_borrow::CommandBorrow;
     use soma_command::queue::cmd_ctx::CmdCtx;
-    use soma_command::queue::executor::{CmdResult, Executor};
+    use soma_command::queue::cmd_cx::CmdCx;
+    use soma_command::queue::executor::{CmdAsync, CmdResult, CommandFuture, Executor};
     use soma_id::model_key::ClientKey;
-    use soma_id::queue_item::{QueueFlow, QueueItemId};
+    use soma_id::queue_item::QueueItemId;
     use soma_interaction::continuations;
     use soma_interaction::prompt::dispatch;
     use soma_language::command::Command;
@@ -1249,13 +1251,52 @@ pub(crate) mod mock {
     /// other command, owner continuation and prompt input runs the production dispatch, as in the
     /// server. Tests of the real `kill-server` or `wait-for` use `production_core`.
     pub(crate) static EXECUTOR: Executor =
-        Executor::new(command, continuation, prompt_input).with_async(registration::async_command);
+        Executor::new(command, continuation, prompt_input).with_async(async_command);
+
+    /// Keeps the synchronous wait-for recorder reachable instead of selecting the production future.
+    pub(crate) fn async_command(id: CommandId) -> Option<CmdAsync> {
+        if id == CommandId::KillServer {
+            return Some(waiting_command);
+        }
+
+        if id == CommandId::WaitFor {
+            return None;
+        }
+
+        registration::async_command(id)
+    }
+
+    /// Sourced test commands park until the test explicitly drains background completions.
+    fn waiting_command(cx: CmdCx) -> CommandFuture {
+        use soma_turn::completion;
+
+        Box::pin(async move {
+            let (release, receive) = completion::completion();
+            cx.task()
+                .step(move |command, _| {
+                    command
+                        .command_state()
+                        .tasks()
+                        .spawn_detached(|_| {
+                            Box::pin(async move {
+                                release.complete(());
+                                Ok(())
+                            })
+                        });
+                })
+                .await;
+
+            let _ = cx
+                .wait(receive)
+                .await;
+
+            Ok(())
+        })
+    }
 
     /// The default table's command behavior, reusable by test tables that override other commands.
     pub(crate) fn command(id: CommandId, command: &Command, context: &mut CmdCtx<'_, '_>) -> CmdResult {
         match id {
-            // kill-server has no target requirements or entry flags, so it stands in for a waiting command.
-            CommandId::KillServer => Ok(QueueFlow::Wait),
             CommandId::WaitFor => super::record_state(command, context),
             _ => handler(id, command, context),
         }
@@ -1293,7 +1334,6 @@ pub(crate) mod buffer_files {
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
     use std::rc::Rc;
-    use std::task::{Context, Poll, Waker};
 
     use soma_client::client_flags::ClientFlags;
     use soma_client::client_view::ClientView;
@@ -1301,8 +1341,6 @@ pub(crate) mod buffer_files {
     use soma_client::file::client_files::ClientFiles;
     use soma_command::parser::entry;
     use soma_command::pending::file_operation;
-    use soma_command::queue::command_tasks::AdmittedTask;
-    use soma_command::queue::executor::CommandResult;
     use soma_command::queue::queues::cmdq_next;
     use soma_id::model_key::{ClientFileKey, ClientKey};
     use soma_id::queue_item::QueueItemId;
@@ -1372,7 +1410,7 @@ pub(crate) mod buffer_files {
                 })
         }
 
-        /// Runs the ordinary queue without implicitly servicing its admitted command tasks.
+        /// Polls the real queue, including a woken front item's future.
         pub(crate) fn drain(&mut self) -> u32 {
             cmdq_next(
                 self.core
@@ -1382,50 +1420,6 @@ pub(crate) mod buffer_files {
                     .driver
                     .io_context(),
             )
-        }
-
-        /// Takes a real admitted task so the test controls terminal delivery and the subsequent poll.
-        pub(crate) fn admitted(&self) -> AdmittedTask {
-            self.core
-                .command_borrow()
-                .command_state()
-                .tasks()
-                .take_admitted()
-                .expect("buffer command waits")
-        }
-
-        /// Polls with role borrows exactly as a command session does.
-        pub(crate) fn poll(&mut self, task: &mut AdmittedTask) -> Poll<CommandResult> {
-            task.task
-                .poll_in(
-                    self.core
-                        .command_borrow(),
-                    &mut self
-                        .driver
-                        .io_context(),
-                    &mut Context::from_waker(Waker::noop()),
-                )
-        }
-
-        /// Applies the ready result through the task store's sole reporting and queue-continuation boundary.
-        pub(crate) fn finish(&mut self, mut task: AdmittedTask) {
-            let Poll::Ready(result) = self.poll(&mut task) else {
-                panic!("file completion has not arrived")
-            };
-            let command = self
-                .core
-                .command_borrow();
-            command
-                .command_state()
-                .tasks()
-                .finish(
-                    command,
-                    &mut self
-                        .driver
-                        .io_context(),
-                    task.id,
-                    result,
-                );
         }
 
         /// Finds the one pending buffer transfer, excluding persistent control output streams.
@@ -1506,9 +1500,32 @@ pub(crate) fn catalogue_command(
     cmdq_get_command(catalogue_list(clients, words), state)
 }
 
-/// A waiting command with no effects or deferred-completion owner (needs the default `mock::EXECUTOR`).
-pub(crate) fn waiting_command(clients: ClientBorrow<'_>) -> QueueItemBatch {
-    catalogue_command(clients, &[b"kill-server"], None)
+/// A queued future whose source is controlled by the test, without a production handler binding.
+pub(crate) struct WaitingCommand {
+    pub(crate) item: QueueItemId,
+    pub(crate) release: Completer<()>,
+}
+
+/// Keeps the queue at this task until the test sends or drops its completion source.
+pub(crate) fn waiting_command(command: CommandBorrow<'_>, client: Option<ClientKey>) -> WaitingCommand {
+    use soma_turn::completion;
+
+    let (release, receive) = completion::completion();
+    let item = command
+        .command_state()
+        .tasks()
+        .append(command, client, b"test-wait", |_, _| {
+            Box::pin(async move {
+                let _ = receive.await;
+
+                Ok(())
+            })
+        });
+
+    WaitingCommand {
+        item,
+        release,
+    }
 }
 
 /// Counts executions under an argument-selected key in the item's shared queue state.
@@ -1625,15 +1642,11 @@ pub(crate) fn live_snapshot(target: &FindState, registry: &ModelRegistry) -> Opt
 /// test.
 pub(crate) fn release_command_item(command: CommandBorrow<'_>, mut item: Box<QueueItem>) {
     assert!(
-        !matches!(item.kind(), QueueItemKind::Continuation(Some(Continuation::Task { .. }))),
+        !matches!(item.kind(), QueueItemKind::Continuation(Some(Continuation::Task))),
         "a test released an item with unrun owner work"
     );
     let clients = command.clients();
-    let (deferred, queued) = item.take_pins();
-    for pin in [deferred, queued]
-        .into_iter()
-        .flatten()
-    {
+    if let Some(pin) = item.take_pin() {
         ClientView::new(clients, pin.client()).release_pin(pin);
     }
 }

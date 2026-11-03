@@ -71,7 +71,7 @@ pub(crate) fn finish_client_loss(server: ServerBorrow<'_>, key: ClientKey) {
 }
 
 /// Releases the matching initial client's startup wait, even before its barrier fires.
-/// Port of `cfg_client_lost()`; only configuration and queue data change here.
+/// Port of `cfg_client_lost()`; sending wakes the barrier without executing it.
 pub(crate) fn cfg_client_lost(server: ServerBorrow<'_>, key: ClientKey) {
     let mux = server.mux();
     let clients = server.clients();
@@ -86,13 +86,11 @@ pub(crate) fn cfg_client_lost(server: ServerBorrow<'_>, key: ClientKey) {
     mux.globals()
         .set_cfg_client(None);
     // Step 2: release its wait at most once without executing commands.
-    if let Some(item) = clients
+    if let Some(completed) = clients
         .config()
-        .take_wait_item()
+        .take_startup_wait()
     {
-        clients
-            .queue()
-            .continue_item(item);
+        completed.complete(());
     }
 }
 

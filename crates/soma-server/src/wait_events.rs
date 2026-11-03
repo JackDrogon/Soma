@@ -72,6 +72,6 @@ pub(crate) fn handle(server: ServerBorrow<'_>, notification: &Notification, item
         }
     }
 
-    // Step 4: detach the waiter, continue its item, then remove its sink.
+    // Step 4: detach the waiter, send completion, then remove its sink.
     super::wait_release::wake_event_waiter(server, item);
 }

@@ -23,7 +23,7 @@ use crate::queue_state::QueueState;
 /// A pending batch owns each item until it is queued. [`super::QueueStore`] then
 /// owns it until the queue has finished with it.
 /// Mirrors tmux's `struct cmdq_item`; callbacks run once and waiting items keep
-/// their queue position until explicitly continued.
+/// their queue position until their future completes.
 pub struct QueueItem {
     id: QueueItemId,
     /// `[<name>/<address>]`, as the log shows it.
@@ -39,8 +39,8 @@ pub struct QueueItem {
     number: u32,
     time: i64,
     lifecycle: ItemLifecycle,
-    /// Set while a lifecycle operation owns the command's later completion.
-    deferred_completion: Option<DeferredCompletion>,
+    /// An async command has written %begin but has not yet finished its block.
+    has_open_block: bool,
     state: Rc<QueueState>,
     source: ResolvedTarget,
     source_flags: FindFlags,
@@ -69,33 +69,10 @@ pub enum QueueItemKind {
 pub enum ItemLifecycle {
     /// Not run yet.
     Pending,
-    /// Run; the queue drops it when it next reaches it.
-    Fired,
-    /// Run and returned [`crate::kernel::queue_item::QueueFlow::Wait`]: it holds its queue until
-    /// explicitly continued.
+    /// Its future is pending: it holds its queue until its source wakes it.
     Waiting,
-}
-
-/// Retains the client of a command whose lifecycle operation completes it later.
-/// The optional extra pin is independent of the queue's pin and is released first.
-pub struct DeferredCompletion {
-    retained_client: Option<ClientPin>,
-}
-
-impl DeferredCompletion {
-    /// Copies the deferred operation's client identity without extending its pin.
-    /// Clientless operations have no retained client and return `None`.
-    pub fn client(&self) -> Option<ClientKey> {
-        self.retained_client
-            .as_ref()
-            .map(ClientPin::client)
-    }
-
-    /// Transfers the deferred pin for explicit release outside queue storage borrows.
-    pub fn take_pin(&mut self) -> Option<ClientPin> {
-        self.retained_client
-            .take()
-    }
+    /// Its waker ran; the queue polls its future when it next reaches this item.
+    Woken,
 }
 
 impl QueueItem {
@@ -174,7 +151,7 @@ impl QueueItem {
         self.time = time;
     }
 
-    /// Copies the item's pending, fired or waiting state.
+    /// Copies the item's pending, waiting or woken state.
     pub fn lifecycle(&self) -> ItemLifecycle {
         self.lifecycle
     }
@@ -182,6 +159,21 @@ impl QueueItem {
     /// Records the lifecycle selected by queue dispatch.
     pub fn set_lifecycle(&mut self, lifecycle: ItemLifecycle) {
         self.lifecycle = lifecycle;
+    }
+
+    /// Whether an async command still owes its after hook and final control guard.
+    pub fn has_open_block(&self) -> bool {
+        self.has_open_block
+    }
+
+    /// Records the block opened by an async command's begin guard.
+    pub fn open_block(&mut self) {
+        self.has_open_block = true;
+    }
+
+    /// Records completion before hook effects can reenter the queue.
+    pub fn close_block(&mut self) {
+        self.has_open_block = false;
     }
 
     /// Borrows the shared state without extending its lifetime.
@@ -249,7 +241,7 @@ impl QueueItem {
             number: 0,
             time: 0,
             lifecycle: ItemLifecycle::Pending,
-            deferred_completion: None,
+            has_open_block: false,
             state,
             source: ResolvedTarget::EMPTY,
             source_flags: FindFlags::empty(),
@@ -299,15 +291,9 @@ impl QueueItem {
         entries
     }
 
-    /// Whether this already-fired item blocks its queue until an explicit continuation.
+    /// Whether this already-fired item blocks its queue until its source wakes it.
     pub(crate) fn is_waiting(&self) -> bool {
         self.lifecycle == ItemLifecycle::Waiting
-    }
-
-    /// Whether a lifecycle operation still owns completion and its optional extra client pin.
-    pub fn has_deferred_completion(&self) -> bool {
-        self.deferred_completion
-            .is_some()
     }
 
     /// Copies the insertion anchor before queue storage is mutated.
@@ -318,32 +304,16 @@ impl QueueItem {
         (self.client, owner, Arc::clone(&self.name))
     }
 
-    /// Copies the queue and client only for a pending command without a deferred completion.
-    /// The item must already be queued; callbacks, fired/waiting and deferred items return `None`.
-    pub fn deferred_queue(&self) -> Option<(QueueOwner, Option<ClientKey>)> {
-        if !matches!(self.kind, QueueItemKind::Command { .. })
-            || self.lifecycle != ItemLifecycle::Pending
-            || self.has_deferred_completion()
-        {
-            return None;
-        }
-        let owner = self
-            .queue_owner
-            .expect("item is not queued");
-        Some((owner, self.client))
-    }
-
-    /// tmux's `CMDQ_FIRED`/`CMDQ_WAITING`/`CMDQ_COMPLETION_PENDING` bits and
+    /// tmux's `CMDQ_FIRED`/`CMDQ_WAITING` bits and
     /// item type number, which the `-v` log still prints.
     pub fn log_snapshot(&self) -> (i32, i32, ItemLifecycle, Arc<BString>) {
         let lifecycle = match self.lifecycle {
             ItemLifecycle::Pending => 0,
-            ItemLifecycle::Fired => 0x1,
+            ItemLifecycle::Woken => 0x1,
             ItemLifecycle::Waiting => 0x1 | 0x2,
         };
-        let completion = if self.has_deferred_completion() { 0x4 } else { 0 };
         let kind = i32::from(matches!(self.kind, QueueItemKind::Continuation(_)));
-        (kind, lifecycle | completion, self.lifecycle, Arc::clone(&self.name))
+        (kind, lifecycle, self.lifecycle, Arc::clone(&self.name))
     }
 
     /// Attaches an unqueued item to a queue whose client pin has already been retained.
@@ -359,47 +329,10 @@ impl QueueItem {
         (self.id, Arc::clone(&self.name))
     }
 
-    /// Releases only a wait; pending work must still run, and fired work must not repeat.
-    /// Port of `cmdq_continue()` with the fired/waiting invariant kept explicit.
-    pub(crate) fn continue_item(&mut self) {
-        if self.is_waiting() {
-            self.lifecycle = ItemLifecycle::Fired;
-        }
-    }
-
-    /// Owns the extra client pin already taken for a deferred completion.
-    pub fn defer_completion(&mut self, retained: Option<ClientPin>) {
-        self.deferred_completion = Some(DeferredCompletion {
-            retained_client: retained,
-        });
-    }
-
-    /// Transfers deferred ownership to the completion path while preserving the queue's client.
-    /// Returns `None` unless this is a waiting command with a completion still attached.
-    pub fn take_deferred_completion(&mut self) -> Option<(DeferredCompletion, Option<ClientKey>)> {
-        if !matches!(self.kind, QueueItemKind::Command { .. }) || !self.is_waiting() {
-            return None;
-        }
-        self.deferred_completion
+    /// Transfers the queue pin for release after the storage borrow ends.
+    pub fn take_pin(&mut self) -> Option<ClientPin> {
+        self.retained_client
             .take()
-            .map(|completion| (completion, self.client))
-    }
-
-    /// Abandons deferred ownership and transfers its pin without releasing client storage.
-    pub fn take_deferred_pin(&mut self) -> Option<ClientPin> {
-        self.deferred_completion
-            .take()
-            .and_then(|mut completion| completion.take_pin())
-    }
-
-    /// Transfers deferred then queue pins; the caller releases them before cancelling work or dropping fields.
-    pub fn take_pins(&mut self) -> (Option<ClientPin>, Option<ClientPin>) {
-        let deferred = self.take_deferred_pin();
-        (
-            deferred,
-            self.retained_client
-                .take(),
-        )
     }
 }
 

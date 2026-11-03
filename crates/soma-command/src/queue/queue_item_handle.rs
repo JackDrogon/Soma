@@ -1,9 +1,8 @@
 //! Queue item ownership, shared command state and dispatch from tmux `cmd-queue.c`.
-//! Handler contexts live in a private child; callbacks and deferred completion
-//! keep their existing queue-owned lifetimes here.
+//! Item futures keep their queue-owned lifetimes here.
 
 use std::rc::Rc;
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll};
 
 use bstr::{BStr, BString};
 use soma_client::client_flags::ClientFlags;
@@ -22,7 +21,7 @@ use soma_language::command_spec::{CmdEntryFlags, CommandTargetSpec};
 use soma_language::target::FindFlags;
 use soma_log::log_bytes::LogBytes;
 use soma_log::logger::log_get_level;
-use soma_queue::queue_item::{QueueItem, QueueItemKind};
+use soma_queue::queue_item::{ItemLifecycle, QueueItem, QueueItemKind};
 use soma_queue::queue_state::{QueueState, QueueStateFlags};
 use soma_server::server_io::ServerIo;
 use soma_server::{client_print, event_dispatch};
@@ -42,6 +41,13 @@ use crate::target::find_state::{FindState, find_client, find_target_bytes};
 pub struct QueueItemHandle<'root> {
     command: CommandBorrow<'root>,
     id: QueueItemId,
+}
+
+/// Whether the queue can remove the item or must stop at its pending future.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ItemRun {
+    Done,
+    Waits,
 }
 
 impl<'root> QueueItemHandle<'root> {
@@ -273,23 +279,18 @@ impl<'root> QueueItemHandle<'root> {
             })
     }
 
-    /// Finishes control framing and success/error hooks after handler or deferred completion.
+    /// Finishes control framing and success/error hooks when the command's block ends.
     /// Port of the completion path in `cmdq_fire_command()`; error hooks precede
     /// the error guard. Success hooks temporarily use `completion_client`, then
-    /// restore the item client before the end guard. Stored targets are consulted
-    /// only when requested; effect calls never hold command-state borrows.
-    pub(super) fn finish_command(
-        self,
-        retval: &CmdResult,
-        completion_client: Option<ClientKey>,
-        use_stored_find_state: bool,
-    ) {
+    /// restore the item client before the end guard. Effect calls never hold command-state borrows.
+    pub(super) fn finish_command(self, retval: &CmdResult, completion_client: Option<ClientKey>) {
         // Step 1: capture command state before hook callbacks can reenter queue storage.
         let command_pack = self.command;
         let item = self.id;
         let commands = command_pack
             .clients()
             .queue();
+        commands.with_item_mut(item, QueueItem::close_block);
         let snapshot = commands.with_item(item, CommandSnapshot::from_item);
         let command = &snapshot
             .list
@@ -322,9 +323,9 @@ impl<'root> QueueItemHandle<'root> {
                 LogBytes::new(diagnostic(error).as_bytes()),
             );
             let client_has_session = self.has_session_or_no_client(snapshot.client);
-            let hook_target = if use_stored_find_state && target.is_valid(command_pack) {
+            let hook_target = if target.is_valid(command_pack) {
                 Some(&target)
-            } else if use_stored_find_state && current.is_valid(command_pack) {
+            } else if current.is_valid(command_pack) {
                 Some(&current)
             } else if client_has_session && self.fill_hook_client_target(&mut from_client, snapshot.client) {
                 Some(&from_client)
@@ -342,7 +343,7 @@ impl<'root> QueueItemHandle<'root> {
             .flags
             .contains(CmdEntryFlags::AFTER_HOOK)
         {
-            self.finish_success_hook(command, target, current, completion_client, use_stored_find_state);
+            self.finish_success_hook(command, target, current, completion_client);
         }
         CommandQueues::new(command_pack)
             .item(item)
@@ -357,7 +358,6 @@ impl<'root> QueueItemHandle<'root> {
         target: FindState,
         current: FindState,
         completion_client: Option<ClientKey>,
-        use_stored_find_state: bool,
     ) {
         let command_pack = self.command;
         let commands = command_pack
@@ -365,9 +365,9 @@ impl<'root> QueueItemHandle<'root> {
             .queue();
         let saved = commands.with_item_mut(self.id, |item| item.replace_client(completion_client));
         let mut from_client = FindState::default();
-        let hook_target = if use_stored_find_state && target.is_valid(command_pack) {
+        let hook_target = if target.is_valid(command_pack) {
             Some(&target)
-        } else if use_stored_find_state && current.is_valid(command_pack) {
+        } else if current.is_valid(command_pack) {
             Some(&current)
         } else if self.has_session_or_no_client(completion_client)
             && self.fill_hook_client_target(&mut from_client, completion_client)
@@ -409,9 +409,8 @@ impl<'root> QueueItemHandle<'root> {
     /// Resolves source before target, then dispatches with an owned item snapshot.
     /// Port of `cmdq_fire_command()`; records the command and begin guard first,
     /// propagates the original lookup/handler result, and restores the invoking
-    /// client before finishing. A deferred wait postpones hooks and the final
-    /// guard; an abandoned completion is released only after storage borrows end.
-    pub(super) fn fire_command(self, io: &mut ServerIo<'_>) -> CmdResult {
+    /// client before finishing. Async commands use the shared task poll path.
+    pub(super) fn fire_command(self, io: &mut ServerIo<'_>) -> ItemRun {
         // Step 1: retain the dispatched command and record its original client before framing begins.
         let command_pack = self.command;
         let clients = command_pack.clients();
@@ -466,24 +465,87 @@ impl<'root> QueueItemHandle<'root> {
         commands.with_item_mut(item, |item| item.set_client(client));
         // Step 2: resolve the client, source and target in order before invoking the handler.
         let retval = self.dispatch_command(command, &snapshot.state, io);
-        // Step 3: restore the invoking client before hooks; deferred waits retain completion ownership.
-        let (completion_client, deferred) = commands.with_item_mut(item, |queue_item| {
+        // Step 3: restore the invoking client before hooks or polling the command future.
+        let (completion_client, has_open_block) = commands.with_item_mut(item, |queue_item| {
             let completion_client = queue_item.client();
             queue_item.set_client(saved);
-            (completion_client, queue_item.has_deferred_completion())
+            (completion_client, queue_item.has_open_block())
         });
-        if matches!(retval, Ok(QueueFlow::Wait)) && deferred {
-            return retval;
+        if has_open_block {
+            return self.poll_task(io);
         }
 
-        self.finish_command(&retval, completion_client, true);
-        // A handler that deferred but finished anyway gives the completion up.
-        // Releasing the counted client may re-enter the registry or queue machinery.
-        let abandoned = commands.with_item_mut(item, QueueItem::take_deferred_pin);
-        if let Some(pin) = abandoned {
-            soma_client::client_view::ClientView::new(clients, pin.client()).release_pin(pin);
+        self.finish_command(&retval, completion_client);
+        if retval.is_err() {
+            CommandQueues::new(command_pack).release_removed(commands.remove_group(item));
         }
-        retval
+
+        ItemRun::Done
+    }
+
+    /// Polls both newly started and woken item futures; this is the sole async block-completion rule.
+    /// Failures are handled here, so the caller only decides whether to stop or remove the item.
+    pub(super) fn poll_task(self, io: &mut ServerIo<'_>) -> ItemRun {
+        let command = self.command;
+        let tasks = command
+            .command_state()
+            .tasks();
+        let mut entry = tasks.take_item(self.id);
+        let mut context = Context::from_waker(&entry.waker);
+        let (has_open_block, lifecycle) = self.with_item(|item| (item.has_open_block(), item.lifecycle()));
+        let original_client = self.client_key();
+        let is_first_command_poll = has_open_block && lifecycle == ItemLifecycle::Pending;
+        if is_first_command_poll {
+            command
+                .clients()
+                .queue()
+                .with_item_mut(self.id, |item| item.set_client(entry.completion_client));
+        }
+
+        let result = entry
+            .task
+            .poll_in(command, io, &mut context);
+        let result = result.map(|result| {
+            result
+                .map(|()| QueueFlow::Normal)
+                .map_err(|failure| failure.report_if_needed(self))
+        });
+
+        // Initial dispatch lends its fallback client to handler effects, but framing belongs to the invoking client.
+        if is_first_command_poll {
+            command
+                .clients()
+                .queue()
+                .with_item_mut(self.id, |item| item.set_client(original_client));
+        }
+        match result {
+            Poll::Pending => {
+                if has_open_block
+                    && entry
+                        .task
+                        .is_waiting()
+                {
+                    self.finish_command(&Ok(QueueFlow::Normal), entry.completion_client);
+                }
+
+                tasks.put_item(self.id, entry);
+                ItemRun::Waits
+            }
+            Poll::Ready(result) => {
+                if has_open_block {
+                    self.finish_command(&result, entry.completion_client);
+                    if result.is_err() {
+                        let removed = command
+                            .clients()
+                            .queue()
+                            .remove_group(self.id);
+                        CommandQueues::new(command).release_removed(removed);
+                    }
+                }
+
+                ItemRun::Done
+            }
+        }
     }
 
     /// Resolves `cmdq_fire_command()`'s live client/source/target inputs, then releases storage for dispatch.
@@ -539,19 +601,19 @@ impl<'root> QueueItemHandle<'root> {
             .executor()
             .async_command(entry.id)
         {
-            let mut task = CommandTask::new(|task| build(CmdCx::new(task, item, snapshot.clone())));
-            let mut context = Context::from_waker(Waker::noop());
-            return match task.poll_in(command_pack, io, &mut context) {
-                Poll::Ready(Ok(())) => Ok(QueueFlow::Normal),
-                Poll::Ready(Err(failure)) => Err(failure.report_if_needed(self)),
-                Poll::Pending => {
-                    command_pack
-                        .command_state()
-                        .tasks()
-                        .admit(Some(item), task);
-                    Ok(QueueFlow::Wait)
-                }
-            };
+            let completion_client = snapshot.client;
+            let task = CommandTask::new(|task| build(CmdCx::new(task, item, snapshot)));
+
+            command_pack
+                .command_state()
+                .tasks()
+                .insert_item(item, task, completion_client);
+            command_pack
+                .clients()
+                .queue()
+                .with_item_mut(item, QueueItem::open_block);
+            // fire_command restores the invoking client before the shared poll path writes hooks and guards.
+            return Ok(QueueFlow::Normal);
         }
         let mut context = CmdCtx::new(command_pack, item, snapshot, io);
         command_pack
@@ -600,18 +662,23 @@ fn cmdq_find_flag(
 pub(crate) mod tests {
     mod async_commands {
         use std::rc::Rc;
+        use std::task::{Context, Waker};
 
         use soma_client::client_flags::ClientFlags;
+        use soma_config::options::option_owner::OptionOwner;
+        use soma_events::event_registry::SinkKind;
+        use soma_events::events::Events;
         use soma_queue::queue_item::ItemLifecycle;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_queue::queue_owner::QueueOwner;
         use soma_queue::queue_state::{QueueState, QueueStateFlags};
+        use soma_server::event_dispatch::{self, SinkExecutor};
         use soma_test_harness::local_runtime;
 
         use crate::parser::entry;
-        use crate::queue::queues::cmdq_next;
-        use crate::test_fixtures::root::control;
-        use crate::test_fixtures::{self, IoFixture};
+        use crate::queue::queues::{CommandQueues, cmdq_next, run_background};
+        use crate::test_fixtures::root::{clients, control};
+        use crate::test_fixtures::{self, CommandFixture, IoFixture, async_waits};
 
         #[test]
         fn first_poll_ready_ok_ready_error_and_pending_keep_queue_framing() {
@@ -620,7 +687,7 @@ pub(crate) mod tests {
                     ("ready", 2, 1, 0, 2),
                     ("error", 1, 0, 1, 0),
                     ("reported", 1, 0, 1, 0),
-                    ("pending", 0, 0, 0, 1),
+                    ("pending", 1, 0, 0, 1),
                 ] {
                     let owner = test_fixtures::test_core();
                     let core = owner.shared_state();
@@ -696,17 +763,12 @@ pub(crate) mod tests {
                                 .with_item(item, |item| item.lifecycle()),
                             ItemLifecycle::Waiting
                         );
-                        let admitted = command
-                            .command_state()
-                            .tasks()
-                            .take_admitted()
-                            .unwrap();
                         assert!(
                             command
                                 .command_state()
                                 .tasks()
-                                .take_admitted()
-                                .is_none()
+                                .poll_woken(&mut Context::from_waker(Waker::noop()))
+                                .is_pending()
                         );
                         assert_eq!(
                             command
@@ -717,23 +779,19 @@ pub(crate) mod tests {
                                     .len()),
                             2
                         );
-                        command
-                            .command_state()
-                            .tasks()
-                            .cancel_item(item);
-                        drop(admitted);
-                        command
+                        let queue = command
                             .clients()
-                            .queue()
-                            .continue_item(item);
+                            .queue();
+                        queue.with_queue(QueueOwner::Client(client), |queue| queue.remove(item));
+                        CommandQueues::new(command).release_removed([*queue.remove_item(item)]);
                         assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
                     } else {
                         assert!(
                             command
                                 .command_state()
                                 .tasks()
-                                .take_admitted()
-                                .is_none()
+                                .poll_woken(&mut Context::from_waker(Waker::noop()))
+                                .is_pending()
                         );
                         assert!(
                             command
@@ -747,6 +805,130 @@ pub(crate) mod tests {
                 }
             })
             .unwrap();
+        }
+
+        static HOOKS: SinkExecutor = SinkExecutor::new(
+            event_dispatch::control,
+            |server, notification| {
+                let append = false;
+                server
+                    .mux()
+                    .globals()
+                    .global_options()
+                    .borrow_mut()
+                    .set_string(b"@last-hook", notification.name(), append);
+            },
+            event_dispatch::hook_monitor,
+            event_dispatch::wait_for,
+        );
+
+        #[test]
+        fn wait_ends_block_but_plain_await_keeps_it_open_until_success_or_error() {
+            local_runtime::run_local(|| async {
+                for mode in ["wait-ok", "wait-error", "plain-ok", "plain-error", "self-wake"] {
+                    assert_block_boundary(mode);
+                }
+            })
+            .unwrap();
+        }
+
+        /// Observes guards, hooks and group membership through the same queue call that polls the future.
+        fn assert_block_boundary(mode: &str) {
+            let owner = Rc::new(CommandFixture::with_tables(&async_waits::EXECUTOR, &HOOKS));
+            let core = owner.shared_state();
+            test_fixtures::initialize_options(core.mux_borrow());
+            let session = clients::session(&core, b"async-block");
+            let append = false;
+            core.mux_borrow()
+                .globals()
+                .global_options()
+                .borrow_mut()
+                .set_string(b"@last-hook", b"", append);
+            test_fixtures::link_window(core.server_borrow(), session, 0, b"target");
+            let client = control::queued_client(&core);
+            core.client_borrow()
+                .with_registry_and_clients_mut(|models, clients| {
+                    let client = clients
+                        .client_mut(client)
+                        .unwrap();
+                    client.apply_flags(ClientFlags::CONTROL, ClientFlags::empty());
+                    client.set_session(models.session(session));
+                });
+            let events = Events::new(
+                core.events_borrow()
+                    .dispatch(),
+            );
+            let after = events.add_sink(b"after-display-message", SinkKind::HookEvent);
+            let error = events.add_sink(b"command-error", SinkKind::HookEvent);
+            let mut driver = IoFixture::start(owner).unwrap();
+            let command = core.command_borrow();
+            let state = Rc::new(QueueState::new(None, None, QueueStateFlags::CONTROL));
+            let text = format!("display-message {mode}; wait-for -L tail");
+            let list = entry::parse(command, text.as_bytes(), None).unwrap();
+            command
+                .clients()
+                .admission()
+                .append(Some(client), cmdq_get_command(list, Some(Rc::clone(&state))));
+
+            assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1, "{mode}");
+            let initial = control::replies(&core, client);
+            let is_wait = mode.starts_with("wait");
+            assert_eq!(initial.len(), if is_wait { 2 } else { 1 }, "{mode}");
+            assert!(initial[0].starts_with(b"%begin "));
+            assert_eq!(test_fixtures::recorded_runs(&state, b"tail"), 0);
+            let hook = core
+                .options(OptionOwner::Global)
+                .string(b"@last-hook");
+            let initial_hook: &[u8] = if is_wait { b"after-display-message" } else { b"" };
+            assert_eq!(hook.as_slice(), initial_hook);
+
+            if mode != "self-wake" {
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+                assert_eq!(run_background(command, &mut driver.io_context()), 1);
+                assert_eq!(control::replies(&core, client), initial, "a wake cannot run the future");
+            }
+
+            let prunes_group = mode == "plain-error";
+            assert_eq!(
+                cmdq_next(command, Some(client), &mut driver.io_context()),
+                if prunes_group { 1 } else { 2 }
+            );
+            assert_eq!(test_fixtures::recorded_runs(&state, b"tail"), usize::from(!prunes_group));
+            let replies = control::replies(&core, client);
+            assert_eq!(
+                replies
+                    .iter()
+                    .filter(|line| line.starts_with(b"%error "))
+                    .count(),
+                usize::from(prunes_group)
+            );
+            assert_eq!(
+                replies
+                    .iter()
+                    .filter(|line| line.starts_with(b"%end "))
+                    .count(),
+                if prunes_group { 0 } else { 2 }
+            );
+            assert_eq!(
+                replies
+                    .iter()
+                    .filter(|line| line.as_slice() == b"no current target")
+                    .count(),
+                usize::from(mode.ends_with("error"))
+            );
+            let expected_hook: &[u8] = if prunes_group {
+                b"command-error"
+            } else {
+                b"after-display-message"
+            };
+            assert_eq!(
+                core.options(OptionOwner::Global)
+                    .string(b"@last-hook"),
+                expected_hook
+            );
+            assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+            events.remove_sink(after);
+            events.remove_sink(error);
         }
     }
 
@@ -790,7 +972,6 @@ pub(crate) mod tests {
     }
 
     mod finder_failures {
-        use soma_error::error::{Code, CommandError, TargetObject};
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_queue::queue_owner::QueueOwner;
 
@@ -844,19 +1025,7 @@ pub(crate) mod tests {
                         .item(item)
                         .fire_command(&mut driver.io_context());
                     // Then
-                    let error = result.unwrap_err();
-                    assert_eq!(error.message(), expected, "command {command:?}");
-                    assert!(matches!(
-                        error.code(),
-                        Code::Command(
-                            CommandError::TargetNotFound {
-                                object: TargetObject::Client,
-                                ..
-                            } | CommandError::TargetCurrentMissing {
-                                object: TargetObject::Client
-                            } | CommandError::TargetCurrentUnavailable
-                        )
-                    ));
+                    assert_eq!(result, ItemRun::Done, "lookup failures finish the item: {command:?}");
                     let messages = ui
                         .message_log()
                         .newest_first();
@@ -976,10 +1145,10 @@ pub(crate) mod tests {
                 // When / Then
                 clients
                     .queue()
-                    .continue_item(first);
+                    .wake_item(first);
                 assert_eq!(
                     cmdq_next(command, Some(client), &mut driver.io_context()),
-                    0,
+                    1,
                     "pending callback skipped its wait"
                 );
                 let first_number = clients
@@ -993,7 +1162,12 @@ pub(crate) mod tests {
                     None,
                     "waiting item was reported as running"
                 );
-                assert!(!queues.defer_completion(first), "callbacks cannot defer command completion");
+                assert!(
+                    !clients
+                        .queue()
+                        .with_item(first, QueueItem::has_open_block),
+                    "callback tasks have no command block"
+                );
                 assert_eq!(
                     cmdq_next(command, Some(client), &mut driver.io_context()),
                     0,
@@ -1005,12 +1179,19 @@ pub(crate) mod tests {
                         .with_item(first, |item| item.number()),
                     first_number
                 );
+                let completed = clients
+                    .config()
+                    .take_startup_wait()
+                    .unwrap();
+                assert!(!completed.is_abandoned());
+                completed.complete(());
+                command
+                    .command_state()
+                    .tasks()
+                    .apply_item_wakes(command);
                 clients
                     .queue()
-                    .continue_item(first);
-                clients
-                    .queue()
-                    .continue_item(first);
+                    .wake_item(first);
                 assert_eq!(
                     clients
                         .queue()
@@ -1020,7 +1201,7 @@ pub(crate) mod tests {
                 );
                 assert_eq!(
                     cmdq_next(command, Some(client), &mut driver.io_context()),
-                    1,
+                    2,
                     "tail did not run after continuation"
                 );
                 assert_eq!(
@@ -1259,13 +1440,18 @@ pub(crate) mod tests {
         use soma_test_harness::local_runtime::run_local as run_role;
 
         use super::super::*;
-        use crate::queue::executor::Executor;
-        use crate::queue::queues::cmdq_next;
+        use crate::queue::cmd_cx::CmdCx;
+        use crate::queue::executor::{CommandFailure, CommandResult, Executor};
+        use crate::queue::queues::{cmdq_next, run_background};
         use crate::test_fixtures;
         use crate::test_fixtures::root::clients::register_test_client;
         use crate::test_fixtures::{CommandFixture, IoFixture, finish_loading, mock};
 
-        static EXECUTOR: Executor = Executor::new(execute_command, mock::continuation, mock::prompt_input);
+        static EXECUTOR: Executor = Executor::new(execute_command, mock::continuation, mock::prompt_input)
+            .with_async(|id| match id {
+                CommandId::WaitFor => Some(|cx| Box::pin(execute_async(cx))),
+                _ => None,
+            });
 
         /// Gives each test its own dispatch bindings and trace storage.
         fn test_core() -> Rc<CommandFixture> {
@@ -1320,7 +1506,7 @@ pub(crate) mod tests {
         }
 
         const DEFERRED_COMPLETION_CHILD_ENV: &str = "SOMA_WP7_CMDQ_COMPLETION_CHILD";
-        const DEFERRED_COMPLETION_CHILD_TEST: &str = "queue::queue_item_handle::tests::completion_behavior_tests::deferred_completion_queue_transitions_child";
+        const DEFERRED_COMPLETION_CHILD_TEST: &str = "queue::queue_item_handle::tests::completion_behavior_tests::async_completion_queue_transitions_child";
         const LOST_CLIENT_COMPLETION_CHILD_ENV: &str = "SOMA_CMDQ_LOST_CLIENT_COMPLETION_CHILD";
         const LOST_CLIENT_COMPLETION_CHILD_TEST: &str = concat!(
             "queue::queue_item_handle::tests::completion_behavior_tests::",
@@ -1337,15 +1523,73 @@ pub(crate) mod tests {
         static DEFER_ENTRY: &str = "test-deferred";
         static LATE_DEFER_ENTRY: &str = "test-late-deferred";
 
-        fn defer_command(_command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
-            assert!(ctx.defer_completion());
-            Ok(QueueFlow::Wait)
-        }
+        /// Test-only command outcomes use real futures and a source released by the background drain.
+        async fn execute_async(cx: CmdCx) -> CommandResult {
+            use soma_turn::completion;
 
-        fn late_defer_command(_command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
-            record(ctx.command_borrow(), "deferred-dispatched");
-            assert!(ctx.defer_completion());
-            Ok(QueueFlow::Wait)
+            let label = cx
+                .step(|ctx| {
+                    BString::from(
+                        ctx.command()
+                            .args()
+                            .string(0)
+                            .unwrap(),
+                    )
+                })
+                .await;
+            let waits = matches!(
+                label.as_slice(),
+                b"test-deferred" | b"test-deferred-error" | b"test-late-deferred" | b"test-wait" | b"q-wait"
+            );
+            if !waits {
+                return cx
+                    .step(|ctx| {
+                        let (list, index) = CommandQueues::new(ctx.command_borrow())
+                            .item(ctx.item_id())
+                            .command()
+                            .unwrap();
+                        execute_command(CommandId::WaitFor, &list.commands()[index], ctx)
+                            .map(|_| ())
+                            .map_err(CommandFailure::Reported)
+                    })
+                    .await;
+            }
+
+            let (release, receive) = completion::completion();
+            let recorded = label.clone();
+            cx.step(move |ctx| {
+                match recorded.as_slice() {
+                    b"test-late-deferred" => record(ctx.command_borrow(), "deferred-dispatched"),
+                    b"test-wait" => record(ctx.command_borrow(), "wait"),
+                    b"q-wait" => record(ctx.command_borrow(), "q-wait"),
+                    _ => {}
+                }
+
+                ctx.command_borrow()
+                    .command_state()
+                    .tasks()
+                    .spawn_detached(|_| {
+                        Box::pin(async move {
+                            release.complete(());
+                            Ok(())
+                        })
+                    });
+            })
+            .await;
+
+            if matches!(label.as_slice(), b"test-wait" | b"q-wait") {
+                let _ = cx
+                    .wait(receive)
+                    .await;
+            } else {
+                let _ = receive.await;
+            }
+
+            if label == b"test-deferred-error" {
+                return Err(CommandFailure::Reported(MuxError::PaneExited.into()));
+            }
+
+            Ok(())
         }
 
         fn count_followup(_command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
@@ -1361,11 +1605,6 @@ pub(crate) mod tests {
         fn count_survivor(_command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
             record(ctx.command_borrow(), "survivor");
             Ok(QueueFlow::Normal)
-        }
-
-        fn wait_once(_command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
-            record(ctx.command_borrow(), "wait");
-            Ok(QueueFlow::Wait)
         }
 
         fn test_client(core: &CommandFixture) -> ClientKey {
@@ -1487,12 +1726,12 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn deferred_completion_exercises_real_queue_state_transitions() {
+        fn async_completion_exercises_real_queue_state_transitions() {
             run_isolated_child(DEFERRED_COMPLETION_CHILD_ENV, DEFERRED_COMPLETION_CHILD_TEST);
         }
 
         #[test]
-        fn deferred_completion_queue_transitions_child() {
+        fn async_completion_queue_transitions_child() {
             use std::env;
             if env::var_os(DEFERRED_COMPLETION_CHILD_ENV).is_none() {
                 return;
@@ -1529,10 +1768,8 @@ pub(crate) mod tests {
                         .is_none()
                 );
                 assert_eq!(pins(), 3);
-                assert!(!queues.defer_completion(item_id), "defer is only valid during dispatch");
-                assert_eq!(pins(), 3);
 
-                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
                 assert!(
                     queues
                         .find_waiting(item_id)
@@ -1540,11 +1777,12 @@ pub(crate) mod tests {
                 );
                 assert_eq!(runs(core, "followup"), 0);
                 assert_eq!(commands.with_item(item_id, |item| item.lifecycle()), ItemLifecycle::Waiting);
-                assert!(commands.with_item(item_id, |item| { item.has_deferred_completion() }));
-                assert_eq!(pins(), 4);
-                assert!(!queues.complete_pending(item_id, Ok(QueueFlow::Wait), &mut driver.io_context()));
+                assert!(commands.with_item(item_id, QueueItem::has_open_block));
+                assert_eq!(pins(), 3, "the item owns its future without an extra completion pin");
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
                 assert_eq!(runs(core, "followup"), 0);
-                assert!(queues.complete_pending(item_id, Ok(QueueFlow::Normal), &mut driver.io_context()));
+                assert_eq!(run_background(command, &mut driver.io_context()), 1);
+                assert!(queues.continue_woken(item_id, &mut driver.io_context()));
                 assert!(
                     queues
                         .find_waiting(item_id)
@@ -1554,7 +1792,7 @@ pub(crate) mod tests {
                 assert_queue_empty(core, client);
                 assert_eq!(pins(), 1);
 
-                let error_item = command_batch(core, &[&[&DEFER_ENTRY, &PRUNED_ENTRY]]);
+                let error_item = command_batch(core, &[&[&"test-deferred-error", &PRUNED_ENTRY]]);
                 clients
                     .admission()
                     .append(Some(client), error_item);
@@ -1567,9 +1805,9 @@ pub(crate) mod tests {
                 clients
                     .admission()
                     .append(Some(client), command_batch(core, &[&[&SURVIVOR_ENTRY]]));
-                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
-                let error = Error::from(MuxError::PaneExited);
-                assert!(queues.complete_pending(error_id, Err(error), &mut driver.io_context()));
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
+                assert_eq!(run_background(command, &mut driver.io_context()), 1);
+                assert!(queues.continue_woken(error_id, &mut driver.io_context()));
                 assert_eq!(runs(core, "pruned"), 0);
                 assert_eq!(runs(core, "survivor"), 1);
                 assert_queue_empty(core, client);
@@ -1582,7 +1820,7 @@ pub(crate) mod tests {
                 clients
                     .admission()
                     .append(Some(client), command_batch(core, &[&[&FOLLOWUP_ENTRY]]));
-                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
                 assert!(
                     queues
                         .find_waiting(waiting_id)
@@ -1591,7 +1829,7 @@ pub(crate) mod tests {
                 assert_eq!(runs(core, "wait"), 1);
                 assert_eq!(runs(core, "followup"), 1);
                 assert_eq!(commands.with_item(waiting_id, |item| item.lifecycle()), ItemLifecycle::Waiting);
-                assert!(commands.with_item(waiting_id, |item| { !item.has_deferred_completion() }));
+                assert!(!commands.with_item(waiting_id, QueueItem::has_open_block));
                 assert!(clients.with_clients_mut(|clients| clients.detach_client(client)));
                 assert!(
                     queues
@@ -1599,8 +1837,8 @@ pub(crate) mod tests {
                         .is_none()
                 );
                 // A detached client's pinned queue can still drain; it never re-enters the live client order.
-                commands.continue_item(waiting_id);
-                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
+                assert_eq!(run_background(command, &mut driver.io_context()), 1);
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 2);
                 assert_eq!(runs(core, "wait"), 1);
                 assert_eq!(runs(core, "followup"), 2);
 
@@ -1614,14 +1852,14 @@ pub(crate) mod tests {
                         .find_waiting(global_id)
                         .is_none()
                 );
-                assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 1);
                 assert!(
                     queues
                         .find_waiting(global_id)
                         .is_some()
                 );
-                commands.continue_item(global_id);
-                assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 0);
+                assert_eq!(run_background(command, &mut driver.io_context()), 1);
+                assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 1);
                 assert!(
                     queues
                         .find_waiting(global_id)
@@ -1676,7 +1914,7 @@ pub(crate) mod tests {
                     .admission()
                     .append(Some(remaining_client), late_recorded(core, b"other-before-completion"));
 
-                assert_eq!(cmdq_next(command, Some(lost_client), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(command, Some(lost_client), &mut driver.io_context()), 1);
                 assert!(clients.with_clients_mut(|clients| clients.detach_client(lost_client)));
                 record(command, "client-lost");
                 assert!(
@@ -1686,7 +1924,8 @@ pub(crate) mod tests {
                 );
                 assert_eq!(cmdq_next(command, Some(remaining_client), &mut driver.io_context()), 1);
                 record(command, "completion-arrived");
-                assert!(queues.complete_pending(pending_id, Ok(QueueFlow::Normal), &mut driver.io_context()));
+                assert_eq!(run_background(command, &mut driver.io_context()), 1);
+                assert!(queues.continue_woken(pending_id, &mut driver.io_context()));
                 record(command, "completion-returned");
                 assert!(
                     queues
@@ -1759,15 +1998,12 @@ pub(crate) mod tests {
                 .string(0)
                 .unwrap();
             match label {
-                b"test-deferred" => defer_command(command, context),
-                b"test-late-deferred" => late_defer_command(command, context),
                 b"test-normal" => Ok(QueueFlow::Normal),
                 b"test-stop" => Ok(QueueFlow::Stop),
                 b"test-error" => Err(MuxError::PaneExited.into()),
                 b"test-followup" => count_followup(command, context),
                 b"test-pruned" => count_pruned(command, context),
                 b"test-survivor" => count_survivor(command, context),
-                b"test-wait" => wait_once(command, context),
                 b"test-typed-error" => typed_error(command, context),
                 b"test-bound" => {
                     record(context.command_borrow(), "bound");
@@ -1775,7 +2011,6 @@ pub(crate) mod tests {
                 }
                 b"q-state-first" | b"q-state-second" => record_state(command, context),
                 b"q-spawn" => spawn_nested(command, context),
-                b"q-wait" => record_and_wait(command, context),
                 _ => record_command(command, context),
             }
         }
@@ -2324,11 +2559,6 @@ pub(crate) mod tests {
             found
         }
 
-        fn record_and_wait(_command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
-            record(ctx.command_borrow(), "q-wait");
-            Ok(QueueFlow::Wait)
-        }
-
         /// Queues around itself while it runs: a command list after itself,
         /// a callback after that list's last item, one at the end of the
         /// queue and one straight after itself.
@@ -2458,7 +2688,7 @@ pub(crate) mod tests {
                             .with_registry(|_registry| QueueState::new(None, None, QueueStateFlags::NO_HOOKS)),
                     )
                 };
-                let mut next = |client: Option<ClientKey>| {
+                let next = |client: Option<ClientKey>, driver: &mut IoFixture| {
                     let ran = cmdq_next(command, client, &mut driver.io_context());
                     record(command, format!("next -> {ran}"));
                 };
@@ -2471,21 +2701,21 @@ pub(crate) mod tests {
                     .admission()
                     .append(Some(client), recorded(command, "q-x"));
                 record(command, format!("append returned {}", item_label(command, appended)));
-                next(Some(client));
+                next(Some(client), &mut driver);
 
                 // A failure drops the rest of its group only.
                 queue_list(core, Some(client), &[&[&Q_OK1, &Q_FAIL, &Q_OK2], &[&Q_OK3]], no_hooks());
-                next(Some(client));
+                next(Some(client), &mut driver);
 
                 // A waiting item holds the queue until it is continued.
                 let waiting = command_batch(core, &[&[&Q_WAIT]]);
-                let waiting_id = clients
+                clients
                     .admission()
                     .append(Some(client), waiting);
                 clients
                     .admission()
                     .append(Some(client), recorded(command, "q-after-wait"));
-                next(Some(client));
+                next(Some(client), &mut driver);
                 record(
                     command,
                     format!(
@@ -2496,15 +2726,13 @@ pub(crate) mod tests {
                             .is_some()
                     ),
                 );
-                next(Some(client));
-                clients
-                    .queue()
-                    .continue_item(waiting_id);
-                next(Some(client));
+                next(Some(client), &mut driver);
+                assert_eq!(run_background(command, &mut driver.io_context()), 1);
+                next(Some(client), &mut driver);
 
                 // Stop lets the queue go on.
                 queue_list(core, Some(client), &[&[&Q_STOP, &Q_AFTER_STOP]], no_hooks());
-                next(Some(client));
+                next(Some(client), &mut driver);
 
                 // One state for every item of a list, outliving the queueing scope.
                 let event = KeyEvent {
@@ -2520,7 +2748,7 @@ pub(crate) mod tests {
                 state.add_format(b"queue_shared", |value| value.bytes(b"yes"));
                 state.add_format(b"expected-state", |value| write!(value, "{}", Rc::as_ptr(&state).addr()));
                 queue_list(core, Some(client), &[&[&Q_STATE_FIRST], &[&Q_STATE_SECOND]], state);
-                next(Some(client));
+                next(Some(client), &mut driver);
 
                 // Each client, and the global queue, runs on its own.
                 clients
@@ -2546,9 +2774,9 @@ pub(crate) mod tests {
                 };
                 let (client_pins, other_pins) = pins();
                 record(command, format!("references {client_pins} {other_pins}"));
-                next(Some(other));
-                next(Some(client));
-                next(None);
+                next(Some(other), &mut driver);
+                next(Some(client), &mut driver);
+                next(None, &mut driver);
                 let (client_pins, other_pins) = pins();
                 record(command, format!("references {client_pins} {other_pins}"));
                 free_test_client(core, other);
@@ -2579,11 +2807,11 @@ pub(crate) mod tests {
                 "q-ok3",
                 "next -> 3",
                 "q-wait",
-                "next -> 0",
+                "next -> 1",
                 "running while waiting false",
                 "next -> 0",
                 "q-after-wait",
-                "next -> 1",
+                "next -> 2",
                 "q-stop",
                 "q-after-stop",
                 "next -> 2",

@@ -30,11 +30,13 @@ use soma_queue::queue_owner::QueueOwner;
 use soma_queue::queue_state::{QueueState, QueueStateFlags};
 use soma_server::queue_reports;
 use soma_server::server_io::ServerIo;
+use soma_turn::completion;
 use soma_ui::overlay::menu_commands::MenuCommandEvent;
 
 use super::executor::CmdResult;
-use super::queue_item_handle::QueueItemHandle;
+use super::queue_item_handle::{ItemRun, QueueItemHandle};
 use crate::command_borrow::CommandBorrow;
+use crate::configuration::startup;
 use crate::parser;
 
 /// Admission and repeat rules supplied by binding dispatch, not queue-state flags.
@@ -245,11 +247,18 @@ impl<'a> CommandQueues<'a> {
     /// Places the initial client's wait before its incoming commands; dead clients never wait.
     pub(crate) fn queue_startup_barrier(&self, client: ClientKey) -> QueueItemId {
         let command = self.command;
-        let batch = QueueItemBatch::continuation(b"cfg_client_done", Continuation::StartupBarrier);
+        let (completed, receive) = completion::completion();
         command
             .clients()
-            .admission()
-            .append(Some(client), batch)
+            .config()
+            .set_startup_wait(completed);
+
+        command
+            .command_state()
+            .tasks()
+            .append(command, Some(client), b"cfg_client_done", move |cx, _| {
+                Box::pin(startup::wait_for_config(cx, client, receive))
+            })
     }
 
     /// Completes startup once, showing causes before continuation and loading history afterwards.
@@ -475,64 +484,52 @@ impl<'a> CommandQueues<'a> {
         Ok(())
     }
 
-    /// Retains a dispatched command's client until its deferred completion arrives.
-    pub(crate) fn defer_completion(&self, id: QueueItemId) -> bool {
-        let clients = self
-            .command
-            .clients();
-        let commands = clients.queue();
-        let Some((owner, client)) = commands.with_item(id, QueueItem::deferred_queue) else {
-            return false;
-        };
-        if !commands.with_queue(owner, |queue| queue.current() == Some(id)) {
-            return false;
-        }
-        let retained = client.map(|client| {
-            clients
-                .with_clients_mut(|clients| clients.retain(client))
-                .unwrap_or_else(|_| soma_log::fatalx!("failed to pin client"))
-        });
-        commands.with_item_mut(id, |item| item.defer_completion(retained));
-        true
-    }
-
-    /// Finishes deferred effects and drains the item's queue, including a lost client's retained queue.
-    /// The extra queue pin encloses finish/group release, completion drop, continuation,
-    /// draining and the requested turn; releasing it earlier can retire the queue's client.
-    pub fn complete_pending(&self, item: QueueItemId, result: CmdResult, io: &mut ServerIo<'_>) -> bool {
-        if matches!(result, Ok(QueueFlow::Wait)) {
-            return false;
-        }
+    /// Drains an item's queue only when its front was woken, before the caller advances lifecycle work.
+    /// A separate client pin spans polling, item removal and the requested turn, including dead clients.
+    pub fn continue_woken(&self, item: QueueItemId, io: &mut ServerIo<'_>) -> bool {
         let command = self.command;
-        let clients = self
-            .command
-            .clients();
+        let clients = command.clients();
         let commands = clients.queue();
-        let Some((mut completion, queue_client)) =
-            commands.with_item_mut(item, QueueItem::take_deferred_completion)
-        else {
+        if !commands.is_current(item, |_| true) {
+            return false;
+        }
+
+        let Some(owner) = commands.with_item(item, QueueItem::queue_owner) else {
             return false;
         };
-        // Keep the queue's client alive until draining ends, even when it has detached.
+
+        command
+            .command_state()
+            .tasks()
+            .apply_item_wakes(command);
+        let front = commands.with_queue(owner, |queue| {
+            queue
+                .items()
+                .front()
+                .copied()
+        });
+        let is_woken = front
+            .is_some_and(|front| commands.with_item(front, |item| item.lifecycle() == ItemLifecycle::Woken));
+        if !is_woken {
+            return false;
+        }
+
+        let queue_client = match owner {
+            QueueOwner::Global => None,
+            QueueOwner::Client(client) => Some(client),
+        };
         let drain_pin = queue_client.map(|client| {
             clients
                 .with_clients_mut(|clients| clients.retain(client))
                 .unwrap_or_else(|_| soma_log::fatalx!("failed to pin client"))
         });
-        self.item(item)
-            .finish_command(&result, completion.client(), false);
-        if result.is_err() {
-            self.release_removed(commands.remove_group(item));
-        }
-        if let Some(pin) = completion.take_pin() {
-            ClientView::new(clients, pin.client()).release_pin(pin);
-        }
-        commands.continue_item(item);
+
         cmdq_next(command, queue_client, io);
         io.request_core_turn();
         if let Some(pin) = drain_pin {
             ClientView::new(clients, pin.client()).release_pin(pin);
         }
+
         true
     }
 
@@ -553,11 +550,7 @@ impl<'a> CommandQueues<'a> {
                 .command_state()
                 .tasks()
                 .cancel_item(item.id());
-            let (deferred, queued) = item.take_pins();
-            for pin in [deferred, queued]
-                .into_iter()
-                .flatten()
-            {
+            if let Some(pin) = item.take_pin() {
                 ClientView::new(clients, pin.client()).release_pin(pin);
             }
             drop(item);
@@ -566,12 +559,17 @@ impl<'a> CommandQueues<'a> {
 }
 
 /// Runs the client's queue (the global one for `None`) until it is empty or an item
-/// waits, and returns how many items ran to the end.
+/// waits, and returns how many items started or resumed to completion.
 /// Port of `cmdq_next()`; each pending item fires once, waits retain their position,
-/// and command errors prune later same-group work unless completion is deferred.
+/// and command errors within the block prune later same-group work.
 /// Removal drops item ownership after ending storage borrows so client cleanup
-/// can re-enter queue machinery. Continued waits are removed without being counted again.
+/// can re-enter queue machinery. Woken items count only when their future finishes.
 pub fn cmdq_next(command: CommandBorrow<'_>, client: Option<ClientKey>, io: &mut ServerIo<'_>) -> u32 {
+    command
+        .command_state()
+        .tasks()
+        .apply_item_wakes(command);
+
     // Step 1: reject empty or blocked queues without changing their current item.
     let clients = command.clients();
     let commands = clients.queue();
@@ -609,15 +607,23 @@ pub fn cmdq_next(command: CommandBorrow<'_>, client: Option<ClientKey>, io: &mut
             if lifecycle == ItemLifecycle::Waiting {
                 break 'waiting;
             }
-            // Continued waits are already fired: remove them without running or counting them again.
-            if lifecycle == ItemLifecycle::Pending {
-                let retval = fire_pending_item(command, id, io);
-                if matches!(retval, Ok(QueueFlow::Wait)) {
-                    commands.with_item_mut(id, |item| item.set_lifecycle(ItemLifecycle::Waiting));
-                    break 'waiting;
+            let run = match lifecycle {
+                ItemLifecycle::Pending => {
+                    items += 1;
+                    fire_pending_item(command, id, io)
                 }
-                commands.with_item_mut(id, |item| item.set_lifecycle(ItemLifecycle::Fired));
-                items += 1;
+                ItemLifecycle::Woken => {
+                    let run = CommandQueues::new(command)
+                        .item(id)
+                        .poll_task(io);
+                    items += u32::from(run == ItemRun::Done);
+                    run
+                }
+                ItemLifecycle::Waiting => unreachable!("waiting items stop before polling"),
+            };
+            if run == ItemRun::Waits {
+                commands.with_item_mut(id, |item| item.set_lifecycle(ItemLifecycle::Waiting));
+                break 'waiting;
             }
             // Step 3: unlink before dropping ownership, so pin/capture cleanup may reenter storage.
             commands.with_queue(owner, |queue| queue.remove(id));
@@ -631,14 +637,20 @@ pub fn cmdq_next(command: CommandBorrow<'_>, client: Option<ClientKey>, io: &mut
     items
 }
 
-/// Runs `cmdq_next()`'s pending phase without marking the item fired or waiting.
+/// Polls background command work once per recorded wake, before each queue drain pass.
+pub fn run_background(command: CommandBorrow<'_>, io: &mut ServerIo<'_>) -> u32 {
+    command
+        .command_state()
+        .tasks()
+        .run_background(command, io)
+}
+
+/// Runs `cmdq_next()`'s pending phase without marking the item waiting.
 /// Stamps execution before effects; callbacks move out and drop their captures before this returns.
 ///
-/// # Errors
-/// Propagates the command/callback result; only non-deferred command errors prune their group here.
 /// # Panics
 /// The item must be owned, pending and current; its client pin and once-only callback must still exist.
-fn fire_pending_item(command: CommandBorrow<'_>, id: QueueItemId, io: &mut ServerIo<'_>) -> CmdResult {
+fn fire_pending_item(command: CommandBorrow<'_>, id: QueueItemId, io: &mut ServerIo<'_>) -> ItemRun {
     // Step 1: assign the serial and timestamp before either dispatch path observes the item.
     let clients = command.clients();
     let commands = clients.queue();
@@ -669,21 +681,23 @@ fn fire_pending_item(command: CommandBorrow<'_>, id: QueueItemId, io: &mut Serve
     // Step 2: reject dead-client commands before lookup, logs, framing or handler effects.
     if dead_client {
         CommandQueues::new(command).release_removed(commands.remove_group(id));
-        return Ok(QueueFlow::Normal);
+        return ItemRun::Done;
     }
     if is_command {
-        let retval = CommandQueues::new(command)
+        return CommandQueues::new(command)
             .item(id)
             .fire_command(io);
-        let deferred = commands.with_item(id, QueueItem::has_deferred_completion);
-        if retval.is_err() && !deferred {
-            CommandQueues::new(command).release_removed(commands.remove_group(id));
-        }
-        return retval;
     }
     // Step 3: take the once-only continuation before dispatching effects outside storage.
     let work = super::continuations::take(command, id);
-    super::continuations::dispatch(command, id, work, io)
+    if matches!(work, Continuation::Task) {
+        return CommandQueues::new(command)
+            .item(id)
+            .poll_task(io);
+    }
+
+    let _ = super::continuations::dispatch(command, id, work, io);
+    ItemRun::Done
 }
 
 #[cfg(test)]
@@ -694,6 +708,45 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::test_fixtures::CommandFixture;
+
+    /// Removing an in-block waiter drops its lifecycle receiver; late delivery cannot re-enter a queue.
+    #[test]
+    fn removed_close_waiter_drops_receiver_and_ignores_late_commit() {
+        use std::rc::Rc;
+
+        use soma_test_harness::local_runtime;
+
+        use crate::test_fixtures::{self, IoFixture};
+
+        local_runtime::run_local(|| async {
+            let owner = Rc::new(CommandFixture::new());
+            let core = owner.shared_state();
+            let mut driver = IoFixture::start(owner).unwrap();
+            test_fixtures::finish_loading(core.command_borrow(), &mut driver.io_context());
+            let command = core.command_borrow();
+            let waiting = test_fixtures::waiting_command(command, None);
+            let item = waiting.item;
+            let completion = waiting.release;
+            assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 1);
+            assert!(!completion.is_abandoned());
+
+            let queue = command
+                .clients()
+                .queue();
+            queue.with_queue(QueueOwner::Global, |queue| queue.remove(item));
+            let queues = CommandQueues::new(command);
+            queues.release_removed([*queue.remove_item(item)]);
+
+            assert!(completion.is_abandoned(), "item removal must drop its future");
+            completion.complete(());
+            assert!(!queues.continue_woken(item, &mut driver.io_context()));
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    }
 
     /// Retains a real tree after its hosting mode exits, so a queue token is its only remaining owner.
     fn closed_tree(core: &CommandFixture) -> ModeTree {
@@ -2072,10 +2125,31 @@ pub(crate) mod tests {
                     },
                 );
                 let client = clients::register_test_client(&core, b"waiting");
-                let wait = clients
-                    .admission()
-                    .append(Some(client), test_fixtures::waiting_command(core.client_borrow()));
-                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
+                let command = core.command_borrow();
+                let wait = command
+                    .command_state()
+                    .tasks()
+                    .append(command, Some(client), b"pane-exit", |cx, item| {
+                        Box::pin(async move {
+                            let receiver = cx
+                                .step(move |command, _| {
+                                    let waits = command
+                                        .server()
+                                        .state()
+                                        .pane_waits();
+                                    waits
+                                        .set(key, Some(item))
+                                        .unwrap()
+                                })
+                                .await;
+
+                            let _ = cx
+                                .wait(receiver)
+                                .await;
+                            Ok(())
+                        })
+                    });
+                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
                 let continued = Rc::new(QueueState::default());
                 clients
                     .admission()
@@ -2091,7 +2165,6 @@ pub(crate) mod tests {
                     .server_borrow()
                     .state()
                     .pane_waits();
-                waits.set(key, Some(wait));
                 if let Some(status) = status {
                     core.mux_borrow()
                         .with_registry_and_pane_process_mut(|registry, processes| {
@@ -2116,11 +2189,14 @@ pub(crate) mod tests {
                 assert_eq!(
                     clients
                         .queue()
-                        .running(QueueOwner::Client(client)),
+                        .with_queue(QueueOwner::Client(client), |queue| queue
+                            .items()
+                            .front()
+                            .copied()),
                     Some(wait)
                 );
                 assert!(!waits.is_waiting(key));
-                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
+                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 2);
                 assert_eq!(test_fixtures::recorded_runs(&continued, b"continued"), 1);
                 assert_eq!(
                     clients
@@ -2160,10 +2236,31 @@ pub(crate) mod tests {
                 },
             );
             let client = clients::register_test_client(&core, b"non-current");
-            let wait = clients
-                .admission()
-                .append(Some(client), test_fixtures::waiting_command(core.client_borrow()));
-            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
+            let command = core.command_borrow();
+            let wait = command
+                .command_state()
+                .tasks()
+                .append(command, Some(client), b"pane-exit", |cx, item| {
+                    Box::pin(async move {
+                        let receiver = cx
+                            .step(move |command, _| {
+                                let waits = command
+                                    .server()
+                                    .state()
+                                    .pane_waits();
+                                waits
+                                    .set(key, Some(item))
+                                    .unwrap()
+                            })
+                            .await;
+
+                        let _ = cx
+                            .wait(receiver)
+                            .await;
+                        Ok(())
+                    })
+                });
+            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
             clients
                 .queue()
                 .with_queue(QueueOwner::Client(client), |queue| {
@@ -2175,7 +2272,6 @@ pub(crate) mod tests {
                 .server_borrow()
                 .state()
                 .pane_waits();
-            waits.set(key, Some(wait));
 
             pane_wait::finish_wait(core.server_borrow(), key);
 
@@ -2189,10 +2285,7 @@ pub(crate) mod tests {
                 ExitReply::Exit { status: 0, .. }
             )));
             assert!(!waits.is_waiting(key));
-            clients
-                .queue()
-                .continue_item(wait);
-            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
+            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
             driver
                 .shutdown()
                 .await
@@ -2336,7 +2429,7 @@ pub(crate) mod tests {
 
     pub(crate) mod lifecycle_traces {
         use soma_client::client_borrow;
-        use soma_error::error::{Error, MuxError};
+        use soma_error::error::MuxError;
         use soma_events::event_registry::SinkKind;
         use soma_events::events::Events;
         use soma_events::payload::notification::Notification;
@@ -2353,7 +2446,8 @@ pub(crate) mod tests {
 
         use super::*;
         use crate::queue::cmd_ctx::CmdCtx;
-        use crate::queue::executor::Executor;
+        use crate::queue::cmd_cx::CmdCx;
+        use crate::queue::executor::{CommandResult, Executor};
         use crate::test_fixtures;
         use crate::test_fixtures::root::clients::{
             register_test_client, register_test_client_with_session, session,
@@ -2424,17 +2518,21 @@ pub(crate) mod tests {
                     );
                 });
                 test_fixtures::record_trace(&trace, "invoke");
-                assert!(continuations::dispatch(command, pending, work, &mut driver.io_context()).is_ok());
+                assert!(matches!(work, Continuation::Task));
+                assert_eq!(
+                    CommandQueues::new(command)
+                        .item(pending)
+                        .poll_task(&mut driver.io_context()),
+                    ItemRun::Done
+                );
                 assert_eq!(Rc::strong_count(&share), 1);
-                commands.with_item_mut(pending, |item| {
-                    assert_eq!(item.lifecycle(), ItemLifecycle::Pending);
-                    item.set_lifecycle(ItemLifecycle::Fired);
-                });
+                commands.with_queue(QueueOwner::Global, |queue| queue.remove(pending));
+                CommandQueues::new(command).release_removed([*commands.remove_item(pending)]);
                 test_fixtures::record_trace(&trace, "owner-release");
                 clients
                     .admission()
-                    .insert_after(
-                        pending,
+                    .append(
+                        None,
                         test_fixtures::catalogue_command(
                             core.client_borrow(),
                             &[b"wait-for", b"tail"],
@@ -2460,7 +2558,11 @@ pub(crate) mod tests {
             .unwrap();
         }
 
-        static EXECUTOR: Executor = Executor::new(execute, mock::continuation, mock::prompt_input);
+        static EXECUTOR: Executor =
+            Executor::new(execute, mock::continuation, mock::prompt_input).with_async(|id| match id {
+                CommandId::BindKey => Some(|cx| Box::pin(wait_for_completion(cx))),
+                _ => None,
+            });
         static SINKS: SinkExecutor = SinkExecutor::new(
             event_dispatch::control,
             event_dispatch::hook_event,
@@ -2471,15 +2573,14 @@ pub(crate) mod tests {
         /// Binds targetless catalogue commands with the same hook flags as the original handlers.
         fn execute(id: CommandId, command: &Command, context: &mut CmdCtx<'_, '_>) -> CmdResult {
             match id {
-                CommandId::BindKey => defer_for_event_client(command, context),
-                CommandId::KillServer => defer_then_finish(context, Ok(QueueFlow::Normal)),
+                CommandId::KillServer => finish_synchronously(context, Ok(QueueFlow::Normal)),
                 CommandId::WaitFor => {
                     let label: &[u8] = command
                         .args()
                         .string(0)
                         .unwrap();
                     match label {
-                        b"error" => defer_then_finish(context, Err(MuxError::PaneExited.into())),
+                        b"error" => finish_synchronously(context, Err(MuxError::PaneExited.into())),
                         b"same-group" => {
                             context
                                 .state()
@@ -2563,12 +2664,11 @@ pub(crate) mod tests {
             });
             if duplicate {
                 if notification.name() == b"command-error" {
-                    let completion = commands.with_item_mut(current, QueueItem::take_deferred_completion);
-                    assert!(completion.is_none());
-                    assert_eq!(commands.with_item(current, QueueItem::lifecycle), ItemLifecycle::Waiting);
+                    assert!(!commands.with_item(current, QueueItem::has_open_block));
+                    assert_eq!(commands.with_item(current, QueueItem::lifecycle), ItemLifecycle::Woken);
                     commands.with_item(observer, |item| {
                         test_fixtures::record_trace(item.state(), "finish");
-                        test_fixtures::record_trace(item.state(), "duplicate-rejected");
+                        test_fixtures::record_trace(item.state(), "block-closed");
                     });
                 } else {
                     commands.with_item(observer, |item| test_fixtures::record_trace(item.state(), "tail"));
@@ -2601,13 +2701,12 @@ pub(crate) mod tests {
             let tail = notification.name() == b"deferred-tail";
             if tail {
                 commands.with_queue(owner, |queue| assert_eq!(queue.items(), &[current]));
-                assert_eq!(pins, (3, 1), "only the base, tail and extra queue pins remain");
+                assert_eq!(pins, (3, 2), "the request pin remains until the safe release boundary");
             } else {
-                let fails = notification.name() == b"command-error";
                 commands.with_item(current, |item| {
-                    assert_eq!(item.lifecycle(), ItemLifecycle::Waiting);
-                    assert!(!item.has_deferred_completion(), "completion has moved out of storage");
-                    assert_eq!(item.client(), Some(if fails { queue_client } else { completion_client }));
+                    assert_eq!(item.lifecycle(), ItemLifecycle::Woken);
+                    assert!(!item.has_open_block(), "the block closes before hooks can reenter");
+                    assert_eq!(item.client(), Some(completion_client));
                 });
                 commands.with_queue(owner, |queue| {
                     assert_eq!(
@@ -2618,7 +2717,7 @@ pub(crate) mod tests {
                         "finish effects must precede group removal"
                     )
                 });
-                assert_eq!(pins, (5, 2), "extra queue and deferred pins enclose finish effects");
+                assert_eq!(pins, (5, 2), "the queue drain pin spans the command's finish effects");
             }
             commands.with_item(observer, |item| {
                 let state = item.state();
@@ -2636,20 +2735,52 @@ pub(crate) mod tests {
             });
         }
 
-        fn defer_for_event_client(_command: &Command, context: &mut CmdCtx<'_, '_>) -> CmdResult {
-            let completion_client = context
-                .key_event()
-                .client;
-            let clients = context
-                .command_borrow()
-                .clients();
-            clients
-                .queue()
-                .with_item_mut(context.item_id(), |item| {
-                    item.set_client(completion_client);
-                });
-            assert!(context.defer_completion());
-            Ok(QueueFlow::Wait)
+        /// An ordinary await keeps the block open; only the test's background drain releases the source.
+        async fn wait_for_completion(cx: CmdCx) -> CommandResult {
+            use soma_turn::completion;
+
+            use crate::queue::command_pins::CommandPins;
+            use crate::queue::executor::CommandFailure;
+
+            let (pins, fails) = cx
+                .step(|context| {
+                    let client = context
+                        .key_event()
+                        .client;
+                    let pins = CommandPins::retain(context.command_borrow(), client, None, b"test request");
+                    let formats = context
+                        .state()
+                        .formats();
+                    let fails = formats.contains_key(b"duplicate".as_slice())
+                        || formats
+                            .get(b"fails".as_slice())
+                            .is_some_and(|value| value == b"1");
+                    (pins, fails)
+                })
+                .await;
+            let (release, receive) = completion::completion();
+            cx.task()
+                .step(move |command, _| {
+                    command
+                        .command_state()
+                        .tasks()
+                        .spawn_detached(|_| {
+                            Box::pin(async move {
+                                release.complete(());
+                                Ok(())
+                            })
+                        });
+                })
+                .await;
+
+            let _ = receive.await;
+
+            drop(pins);
+            if fails {
+                return Err(CommandFailure::Reported(MuxError::PaneExited.into()));
+            }
+
+            Ok(())
         }
 
         fn client_pins(
@@ -2670,17 +2801,17 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn deferred_success_keeps_queue_pin_until_completion_and_drain_finish() {
-            assert_deferred_pin_order(false);
+        fn async_success_keeps_queue_pin_until_completion_and_drain_finish() {
+            assert_async_pin_order(/* fails */ false);
         }
 
         #[test]
-        fn deferred_error_prunes_its_group_before_continuing_and_releasing_queue_pin() {
-            assert_deferred_pin_order(true);
+        fn async_error_prunes_its_group_before_continuing_and_releasing_queue_pin() {
+            assert_async_pin_order(/* fails */ true);
         }
 
-        /// Observes the extra pin during dispatch before the synchronous result abandons completion.
-        fn defer_then_finish(context: &mut CmdCtx<'_, '_>, result: CmdResult) -> CmdResult {
+        /// Synchronous dispatch owns only its queue pin, not an extra completion owner.
+        fn finish_synchronously(context: &mut CmdCtx<'_, '_>, result: CmdResult) -> CmdResult {
             let client = context
                 .client_key()
                 .unwrap();
@@ -2690,34 +2821,30 @@ pub(crate) mod tests {
                     .clients()
                     .with_clients(|clients| clients.client_pins(client))
             };
-            assert_eq!(pins(), Some(4));
-            assert!(context.defer_completion());
-            assert_eq!(pins(), Some(5));
-            assert!(!context.defer_completion());
-            assert_eq!(pins(), Some(5));
+            assert_eq!(pins(), Some(4), "synchronous dispatch creates no separate completion pin");
             result
         }
 
-        /// Pins C cmdq_next's success removal boundary when Rust discards an unused deferred completion.
+        /// Pins C cmdq_next's success removal boundary before the surviving tail runs.
         #[test]
-        fn synchronous_success_after_deferring_releases_the_extra_pin_before_the_tail() {
-            assert_synchronous_deferred_release(b"kill-server", false);
+        fn synchronous_success_releases_ownership_before_the_tail() {
+            assert_synchronous_release(b"kill-server", /* fails */ false);
         }
 
-        /// Pins C cmdq_next's error pruning boundary when Rust discards an unused deferred completion.
+        /// Pins C cmdq_next's error pruning boundary before the surviving tail runs.
         #[test]
-        fn synchronous_error_after_deferring_prunes_and_releases_pins_before_the_tail() {
-            assert_synchronous_deferred_release(b"wait-for error", true);
+        fn synchronous_error_prunes_and_releases_pins_before_the_tail() {
+            assert_synchronous_release(b"wait-for error", /* fails */ true);
         }
 
         /// Drives both synchronous results through the same queue-owned pin and list lifetimes.
-        fn assert_synchronous_deferred_release(entry: &[u8], fails: bool) {
+        fn assert_synchronous_release(entry: &[u8], fails: bool) {
             use crate::parser::entry as parser_entry;
             run_role(|| async {
                 let owner = Rc::new(CommandFixture::with_tables(&EXECUTOR, &SINKS));
                 let root = owner.shared_state();
                 let core = root.as_ref();
-                let client = register_test_client(core, b"synchronous-deferred");
+                let client = register_test_client(core, b"synchronous-release");
                 let mut driver = IoFixture::start(owner).unwrap();
                 let clients = core.client_borrow();
                 let mut source = entry.to_vec();
@@ -2773,9 +2900,9 @@ pub(crate) mod tests {
             .unwrap();
         }
 
-        /// Pins C cmdq_next's once-only finish/drain order while Rust's completion owner is in flight.
+        /// Repeated wake facts cannot finish the same future or its block twice.
         #[test]
-        fn duplicate_live_completion_cannot_retake_ownership_before_the_first_completion_drains() {
+        fn duplicate_wakes_cannot_repeat_completion_or_tail_dispatch() {
             use crate::test_fixtures;
             run_role(|| async {
                 let owner = Rc::new(CommandFixture::with_tables(&EXECUTOR, &SINKS));
@@ -2787,11 +2914,11 @@ pub(crate) mod tests {
                 let queues = CommandQueues::new(command);
                 let list = command_list(core, &[&[b"bind-key", b"deferred"]]);
                 let list_owner = Rc::downgrade(&list);
-                let pending = clients
-                    .admission()
-                    .append(None, cmdq_get_command(list, None));
                 let state = Rc::new(QueueState::default());
                 state.add_format(b"duplicate", |value| value.bytes(b"yes"));
+                let pending = clients
+                    .admission()
+                    .append(None, cmdq_get_command(list, Some(Rc::clone(&state))));
                 let observed = observer(core, state, None);
                 let events = Events::new(
                     core.events_borrow()
@@ -2806,22 +2933,25 @@ pub(crate) mod tests {
                         test_fixtures::catalogue_command(clients, &[b"wait-for", b"duplicate-tail"], None),
                     );
 
-                assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 1);
                 clients
                     .queue()
                     .with_item(observed, |item| assert!(test_fixtures::queue_trace(item.state()).is_empty()));
-                assert!(queues.complete_pending(
-                    pending,
-                    Err(MuxError::PaneExited.into()),
-                    &mut driver.io_context()
-                ));
+                assert_eq!(run_background(command, &mut driver.io_context()), 1);
+                clients
+                    .queue()
+                    .wake_item(pending);
+                clients
+                    .queue()
+                    .wake_item(pending);
+                assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 2);
                 clients
                     .queue()
                     .with_item(observed, |item| {
                         test_fixtures::record_trace(item.state(), "returned");
                         assert_eq!(
                             test_fixtures::queue_trace(item.state()),
-                            ["finish", "duplicate-rejected", "tail", "returned"]
+                            ["finish", "block-closed", "tail", "returned"]
                         );
                     });
                 assert_eq!(list_owner.strong_count(), 0);
@@ -2926,7 +3056,7 @@ pub(crate) mod tests {
             .unwrap();
         }
 
-        fn assert_deferred_pin_order(fails: bool) {
+        fn assert_async_pin_order(fails: bool) {
             run_role(|| async {
                 let owner = Rc::new(CommandFixture::with_tables(&EXECUTOR, &SINKS));
                 let root = owner.shared_state();
@@ -2970,6 +3100,9 @@ pub(crate) mod tests {
                             .front()
                             .unwrap()
                     });
+                clients
+                    .queue()
+                    .with_item_mut(pending, |item| item.set_client(Some(completion_client)));
                 let observed = observer(core, state, Some(queue_client));
                 clients
                     .admission()
@@ -2990,7 +3123,7 @@ pub(crate) mod tests {
                 let sink = events.add_sink(hook, SinkKind::WaitFor(observed));
 
                 assert_eq!(client_pins(clients, queue_client, completion_client), (4, 1));
-                assert_eq!(cmdq_next(command, Some(queue_client), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(command, Some(queue_client), &mut driver.io_context()), 1);
                 let pins = client_pins(clients, queue_client, completion_client);
                 assert_eq!(pins, (4, 2));
                 clients
@@ -3000,16 +3133,12 @@ pub(crate) mod tests {
                     queues
                         .item(pending)
                         .client_key(),
-                    Some(queue_client)
+                    Some(completion_client)
                 );
-                assert!(!queues.complete_pending(pending, Ok(QueueFlow::Wait), &mut driver.io_context()));
+                assert_eq!(cmdq_next(command, Some(queue_client), &mut driver.io_context()), 0);
                 assert_eq!(client_pins(clients, queue_client, completion_client), pins);
-                let result = if fails {
-                    Err(Error::from(MuxError::PaneExited))
-                } else {
-                    Ok(QueueFlow::Normal)
-                };
-                assert!(queues.complete_pending(pending, result, &mut driver.io_context()));
+                assert_eq!(run_background(command, &mut driver.io_context()), 1);
+                assert!(queues.continue_woken(pending, &mut driver.io_context()));
                 assert!(
                     list_lifetime
                         .upgrade()
@@ -3017,14 +3146,14 @@ pub(crate) mod tests {
                     "removed command owners are released"
                 );
                 let pins = client_pins(clients, queue_client, completion_client);
-                assert_eq!(pins, (1, 1));
+                assert_eq!(pins, (1, 2));
                 clients
                     .queue()
                     .with_item(observed, |item| {
                         record_pins(item.state(), "returned", pins);
                         assert_eq!(
                             test_fixtures::queue_trace(item.state()),
-                            ["waiting:4:2", "finish:5:2", "tail:3:1", "returned:1:1"]
+                            ["waiting:4:2", "finish:5:2", "tail:3:2", "returned:1:2"]
                         );
                         assert_eq!(
                             Rc::strong_count(item.state()),
@@ -3043,6 +3172,10 @@ pub(crate) mod tests {
                 events.remove_sink(sink);
                 events.remove_sink(tail_sink);
                 queues.release_removed([*commands.remove_item(observed)]);
+                command
+                    .command_state()
+                    .apply_releases(command);
+                assert_eq!(client_pins(clients, queue_client, completion_client), (1, 1));
                 driver
                     .shutdown()
                     .await

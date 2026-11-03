@@ -8,8 +8,6 @@ use std::num::NonZeroU64;
 pub enum QueueFlow {
     /// Done; the queue goes on with the next item.
     Normal,
-    /// Not done: the item stays at the head of its queue until continued.
-    Wait,
     /// Done, returned as the client leaves (detach, suspend); the queue
     /// treats it as [`QueueFlow::Normal`].
     Stop,

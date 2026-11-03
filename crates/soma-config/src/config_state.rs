@@ -3,17 +3,17 @@ use std::mem;
 
 use bstr::BString;
 use soma_error::error::{Error, Message};
-use soma_id::queue_item::QueueItemId;
 use soma_text::c_string::c_string_bytes;
+use soma_turn::completion::Completer;
 
 /// Config loading state owned by one client or server role root.
-/// Replaces tmux's `cfg_*` globals with ordered causes, startup files and a single waiting queue item.
+/// Replaces tmux's `cfg_*` globals with ordered causes, startup files and a startup completion sender.
 /// Completion is one-way; causes remain stored until a consumer can display them.
 pub struct ConfigState {
     started: Cell<bool>,
     finished: Cell<bool>,
     causes: RefCell<Vec<BString>>,
-    wait_item: Cell<Option<QueueItemId>>,
+    startup_wait: Cell<Option<Completer<()>>>,
     quiet: Cell<bool>,
     files: RefCell<Vec<BString>>,
 }
@@ -25,7 +25,7 @@ impl ConfigState {
             started: Cell::new(false),
             finished: Cell::new(false),
             causes: RefCell::new(Vec::new()),
-            wait_item: Cell::new(None),
+            startup_wait: Cell::new(None),
             quiet: Cell::new(true),
             files: RefCell::new(Vec::new()),
         }
@@ -77,15 +77,15 @@ impl ConfigState {
             .clone()
     }
 
-    /// Stores the current initial client's barrier identity without executing queue work.
-    pub fn set_wait_item(&self, item: QueueItemId) {
-        self.wait_item
-            .set(Some(item));
+    /// Holds the initial client's completion sender without executing its barrier task.
+    pub fn set_startup_wait(&self, completed: Completer<()>) {
+        self.startup_wait
+            .set(Some(completed));
     }
 
-    /// Removes the initial client's wait identity so completion can resume it at most once.
-    pub fn take_wait_item(&self) -> Option<QueueItemId> {
-        self.wait_item
+    /// Transfers the sender so completion or client loss can make the source ready at most once.
+    pub fn take_startup_wait(&self) -> Option<Completer<()>> {
+        self.startup_wait
             .take()
     }
 
@@ -192,19 +192,41 @@ pub(super) mod tests {
     }
 
     mod startup_completion {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+
+        use soma_turn::completion;
+
         use super::*;
 
-        /// Taking the barrier identity neither completes startup nor returns the same identity twice.
+        /// Taking the sender neither completes startup nor makes the source ready before sending.
         #[test]
-        fn taking_startup_wait_consumes_only_its_identity() {
-            use std::num;
+        fn taking_startup_wait_consumes_only_its_sender() {
             let state = ConfigState::new();
-            let item = QueueItemId::from_raw(num::NonZeroU64::new(1).unwrap());
-            assert_eq!(state.take_wait_item(), None);
-            state.set_wait_item(item);
-            assert_eq!(state.take_wait_item(), Some(item));
-            assert_eq!(state.take_wait_item(), None);
+            let (send, mut receive) = completion::completion();
+            assert!(
+                state
+                    .take_startup_wait()
+                    .is_none()
+            );
+
+            state.set_startup_wait(send);
+            let send = state
+                .take_startup_wait()
+                .unwrap();
+            assert!(
+                state
+                    .take_startup_wait()
+                    .is_none()
+            );
+            let mut context = Context::from_waker(Waker::noop());
+            assert_eq!(Pin::new(&mut receive).poll(&mut context), Poll::Pending);
             assert!(!state.is_finished());
+
+            assert!(!send.is_abandoned());
+            send.complete(());
+            assert_eq!(Pin::new(&mut receive).poll(&mut context), Poll::Ready(Some(())));
         }
     }
 

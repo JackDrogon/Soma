@@ -1,9 +1,11 @@
 use bstr::BString;
+use soma_error::error::Result;
 use soma_id::model_key::PaneKey;
-use soma_id::queue_item::QueueItemId;
+use soma_id::queue_item::{QueueFlow, QueueItemId};
+use soma_turn::completion::Completer;
 
 /// Owned pipe command and directions carried across asynchronous closure of a pane's previous pipe.
-/// The pane key identifies the intended owner and the queue item holds its deferred completion;
+/// The pane key identifies the intended owner and the sender delivers the lifecycle commit;
 /// `None` command means close-only rather than spawning a replacement.
 pub struct PipeCommandRequest {
     item: QueueItemId,
@@ -11,6 +13,7 @@ pub struct PipeCommandRequest {
     command: Option<BString>,
     pipe_to_stdin: bool,
     pipe_from_stdout: bool,
+    completion: Option<Completer<Result<QueueFlow>>>,
 }
 
 impl PipeCommandRequest {
@@ -21,6 +24,7 @@ impl PipeCommandRequest {
         command: Option<BString>,
         pipe_to_stdin: bool,
         pipe_from_stdout: bool,
+        completion: Completer<Result<QueueFlow>>,
     ) -> Self {
         Self {
             item,
@@ -28,7 +32,14 @@ impl PipeCommandRequest {
             command,
             pipe_to_stdin,
             pipe_from_stdout,
+            completion: Some(completion),
         }
+    }
+
+    /// Transfers delivery so the request can be dropped before waking the command.
+    pub fn take_completion(&mut self) -> Option<Completer<Result<QueueFlow>>> {
+        self.completion
+            .take()
     }
 
     /// Non-owning command queue identity awaiting completion after the pipe transition.

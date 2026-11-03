@@ -5,7 +5,8 @@ use soma_command::args::args::CommandLayoutArguments;
 use soma_command::command_borrow::CommandBorrow;
 use soma_command::pending::pane_input::PaneInputRequest;
 use soma_command::queue::cmd_ctx::CmdCtx;
-use soma_command::queue::executor::{CmdExec, CmdResult};
+use soma_command::queue::cmd_cx::CmdCx;
+use soma_command::queue::executor::{CmdAsync, CommandFailure, CommandResult};
 use soma_command::target::find_state::FindState;
 use soma_config::options::option_def::OptionDef;
 use soma_config::options::option_owner::OptionOwner;
@@ -18,7 +19,6 @@ use soma_format::expander::format_single_from_target;
 use soma_format::format_tree::FormatTree;
 use soma_id::model_key;
 use soma_id::model_key::{LayoutNodeKey, PaneKey};
-use soma_id::queue_item::QueueFlow;
 use soma_interaction::drag::cmd_split_window_mouse_resize;
 use soma_interaction::spawn::spawn_context::{SpawnContext, spawn_pane};
 use soma_key::mouse::MouseEvent;
@@ -37,11 +37,30 @@ use soma_mux::window::pane::Pane;
 use soma_server::server_actions::ServerActions;
 use soma_server::{event_dispatch, layout_fix, pane_selection, window_zoom};
 use soma_tty::client_tty::tty::DragAction;
+use soma_turn::completion::Completion;
 
 /// Default target format printed by `split-window -P` when no `-F` format is supplied.
 pub const SPLIT_WINDOW_TEMPLATE: &str = "#{session_name}:#{window_index}.#{pane_index}";
 
-pub(crate) const CMD_SPLIT_WINDOW_EXEC: CmdExec = cmd_split_window_exec;
+/// Builds split-window and new-pane's command-owned input or pane-exit wait.
+pub(crate) const SPLIT_WINDOW: CmdAsync = |cx| Box::pin(split_window(cx));
+
+/// Input and exit callbacks keep their event-time effects; the command owns only their receiver.
+async fn split_window(cx: CmdCx) -> CommandResult {
+    let wait = cx
+        .step(|ctx| cmd_split_window_exec(ctx.command(), ctx))
+        .await
+        .map_err(CommandFailure::Reported)?;
+
+    if let Some(receiver) = wait {
+        let _ = cx
+            .wait(receiver)
+            .await;
+    }
+
+    Ok(())
+}
+
 /// Executes `split-window` and `new-pane`, port of `cmd_split_window_exec()` in `cmd-split-window.c`.
 /// Creates a tiled/floating pane at `-t`, applying split/geometry, modal/zoom, cwd/environment, border,
 /// style/title, and remain-on-exit flags. `-d` avoids selection, `-P`/`-F` print the new target, `-M`
@@ -51,17 +70,17 @@ pub(crate) const CMD_SPLIT_WINDOW_EXEC: CmdExec = cmd_split_window_exec;
 /// Resolved targets and each newly created pane's model/process/screen records must remain live.
 /// # Errors
 /// Reports validation, spawn or input refusals at their original C points and preserves rollback order.
-fn cmd_split_window_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
+fn cmd_split_window_exec(command: &Command, ctx: &CmdCtx<'_, '_>) -> error::Result<Option<Completion<()>>> {
     // Step 1: resolve placement, zoom and command policies before reserving the layout cell.
     let arguments = command.args();
     let mut current = ctx.current_target();
     let mut new_target = FindState::default();
     let event = ctx.key_event();
     let Some((mut flags, restore_zoom)) = split_placement(command, ctx, &event.m)? else {
-        return Ok(QueueFlow::Normal);
+        return Ok(None);
     };
-    let mut input = arguments.flag_count(b'I') != 0;
-    split_empty_command(ctx, arguments, input, &mut flags)?;
+    let is_input_requested = arguments.flag_count(b'I') != 0;
+    split_empty_command(ctx, arguments, is_input_requested, &mut flags)?;
     let lines = split_border_lines(ctx, arguments)?;
     let layout_cell = reserve_split_cell(ctx, arguments, lines, flags, restore_zoom)?;
 
@@ -89,16 +108,17 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResu
             configure_spawned_pane(pane, mux.screens(), arguments, lines);
         });
         set_split_title(ctx, arguments, pane_key, &mut new_target);
-        if input {
+        let input = if is_input_requested {
             match PaneInputRequest::start(command_pack, pane_key, ctx.item_id()) {
                 Err(cause) => {
                     ctx.report(&cause);
                     break '_fail cause;
                 }
-                Ok(false) => input = false,
-                Ok(true) => {}
+                Ok(wait) => wait,
             }
-        }
+        } else {
+            None
+        };
 
         // Step 3: selection/redraw precede drag, output and hooks, only after input admission.
         publish_split_selection(ctx, arguments, pane_key, flags, restore_zoom, &mut current);
@@ -106,7 +126,7 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResu
             start_split_mouse_resize(ctx, pane_key, &event.m);
         }
         print_split_target(ctx, arguments, pane_key);
-        return finish_split_queue(ctx, arguments, pane_key, input, &mut new_target);
+        return Ok(finish_split_queue(ctx, arguments, pane_key, input, &mut new_target));
     };
     rollback_split(ctx, new_pane_key, flags, restore_zoom);
     Err(error)
@@ -552,15 +572,13 @@ fn print_split_target(ctx: &CmdCtx<'_, '_>, arguments: &Args, pane_key: PaneKey)
 /// Input waiting takes precedence over `-W`; no new pane resources are owned here.
 /// # Panics
 /// The new pane, its process and the original target link must remain registered.
-/// # Errors
-/// This success-only phase does not return an error.
 fn finish_split_queue(
     ctx: &CmdCtx<'_, '_>,
     arguments: &Args,
     pane_key: PaneKey,
-    input: bool,
+    input: Option<Completion<()>>,
     new_target: &mut FindState,
-) -> CmdResult {
+) -> Option<Completion<()>> {
     let command = ctx.command_borrow();
     let target = ctx.target();
     command
@@ -576,18 +594,17 @@ fn finish_split_queue(
             )
         });
     ctx.insert_hook(Some(new_target), |name| name.bytes(b"after-split-window"));
-    if input {
-        return Ok(QueueFlow::Wait);
+    if input.is_some() {
+        return input;
     }
     if arguments.flag_count(b'W') != 0 {
-        command
+        let waits = command
             .server()
             .state()
-            .pane_waits()
-            .set(pane_key, Some(ctx.item_id()));
-        return Ok(QueueFlow::Wait);
+            .pane_waits();
+        return waits.set(pane_key, Some(ctx.item_id()));
     }
-    Ok(QueueFlow::Normal)
+    None
 }
 
 /// Performs the fail section of C `cmd_split_window_exec()` while spawn inputs remain owned by the caller.
@@ -707,6 +724,205 @@ fn commit_split_title(command: CommandBorrow<'_>, key: PaneKey, title: &[u8]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod waiting {
+        use std::os::unix::net::UnixStream;
+        use std::rc::Rc;
+
+        use soma_client::exit_reply::ExitReply;
+        use soma_client::file::client_file_registry::FileScope;
+        use soma_client::file::client_files::ClientFiles;
+        use soma_command::pending::file_operation;
+        use soma_id::model_key::{PaneKey, WindowKey};
+        use soma_server::{pane_wait, session_links};
+        use soma_test_harness::local_runtime;
+
+        use crate::test_fixtures::buffer_files::BufferFileScene;
+        use crate::test_fixtures::root::{self, clients};
+
+        /// Provides real layout and queue state, without starting a child for the empty split.
+        fn scene() -> (BufferFileScene, WindowKey) {
+            let scene = BufferFileScene::new();
+            let core = &scene.core;
+            let (window, _, _) = root::split_window(core, 80, 24);
+            let session = clients::session(core, b"split-wait");
+            let link = session_links::attach(core.server_borrow(), session, window, 0).unwrap();
+            core.mux_borrow()
+                .with_registry_mut(|models| {
+                    models
+                        .session_mut(session)
+                        .unwrap()
+                        .set_current_key(Some(link));
+                });
+
+            (scene, window)
+        }
+
+        /// Reads the pane selected by the split, rather than relying on allocation order.
+        fn active_pane(scene: &BufferFileScene, window: WindowKey) -> PaneKey {
+            scene
+                .core
+                .mux_borrow()
+                .with_registry(|models| {
+                    let window = models
+                        .window(window)
+                        .unwrap();
+                    window
+                        .active_key()
+                        .unwrap()
+                })
+        }
+
+        #[test]
+        fn split_wait_closes_its_block_before_exit_and_publishes_status_before_resuming() {
+            local_runtime::run_local(|| async {
+                let (mut scene, window) = scene();
+                let core = Rc::clone(&scene.core);
+                let item = scene.enqueue(b"split-window -E -W -t split-wait:0; set-buffer -b after resumed");
+
+                assert_eq!(scene.drain(), 1);
+                assert_eq!(scene.drain(), 0);
+                let replies = scene.replies();
+                assert_eq!(replies.len(), 2);
+                assert!(replies[0].starts_with(b"%begin "));
+                assert!(replies[1].starts_with(b"%end "));
+                let clients = core.client_borrow();
+                assert!(
+                    !clients
+                        .queue()
+                        .with_item(item, |item| item.has_open_block())
+                );
+                let buffers = core
+                    .server_borrow()
+                    .buffer_use_case()
+                    .buffers();
+                assert!(
+                    buffers
+                        .get(b"after")
+                        .is_none()
+                );
+                let pane = active_pane(&scene, window);
+                assert!(pane_wait::awaits_exit_status(core.server_borrow(), pane));
+
+                core.mux_borrow()
+                    .with_registry_and_pane_process_mut(|models, processes| {
+                        let process = processes
+                            .processes_mut()
+                            .get_mut(pane)
+                            .unwrap();
+                        process.record_exit_status(23 << 8);
+                        models
+                            .pane_mut(pane)
+                            .unwrap()
+                            .mark_exit_status_ready();
+                    });
+                pane_wait::finish_wait(core.server_borrow(), pane);
+
+                assert!(clients.with_clients(|clients| matches!(
+                    clients.client(scene.client).unwrap().exit_reply(),
+                    ExitReply::Exit { status: 23, .. }
+                )));
+                assert!(
+                    buffers
+                        .get(b"after")
+                        .is_none(),
+                    "exit delivery must not execute commands inline"
+                );
+                assert_eq!(scene.drain(), 2);
+                assert!(
+                    buffers
+                        .get(b"after")
+                        .is_some()
+                );
+                assert!(!pane_wait::awaits_exit_status(core.server_borrow(), pane));
+                assert_eq!(
+                    scene
+                        .replies()
+                        .len(),
+                    4,
+                    "resumption must not write a second block for split"
+                );
+                scene
+                    .driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn dropping_the_exit_source_also_releases_the_waiting_split() {
+            local_runtime::run_local(|| async {
+                let (mut scene, window) = scene();
+                let core = Rc::clone(&scene.core);
+                scene.enqueue(b"split-window -E -W -t split-wait:0; set-buffer -b after resumed");
+                assert_eq!(scene.drain(), 1);
+                let pane = active_pane(&scene, window);
+
+                let waits = core
+                    .server_borrow()
+                    .state()
+                    .pane_waits();
+                waits.set(pane, None);
+
+                assert_eq!(scene.drain(), 2, "a dropped sender must be treated as completion");
+                let buffers = core
+                    .server_borrow()
+                    .buffer_use_case()
+                    .buffers();
+                assert!(
+                    buffers
+                        .get(b"after")
+                        .is_some()
+                );
+                scene
+                    .driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn started_split_input_takes_precedence_over_waiting_for_exit() {
+            local_runtime::run_local(|| async {
+                let (mut scene, window) = scene();
+                let core = Rc::clone(&scene.core);
+                let (socket, _peer) = UnixStream::pair().unwrap();
+                scene.client = root::connect_client(&core, &mut scene.driver, socket.into());
+                scene.enqueue(b"split-window -I -W -t split-wait:0; set-buffer -b after resumed");
+
+                assert_eq!(scene.drain(), 1);
+                let pane = active_pane(&scene, window);
+                assert!(!pane_wait::awaits_exit_status(core.server_borrow(), pane));
+                assert_eq!(scene.drain(), 0);
+                let file = scene.file(FileScope::Client(scene.client));
+
+                assert!(ClientFiles::new(core.client_borrow()).fire_done(file, Ok(())));
+                assert!(file_operation::deliver_completion(core.command_borrow(), file));
+
+                assert_eq!(scene.drain(), 2, "input completion must not wait for the pane to exit");
+                let buffers = core
+                    .server_borrow()
+                    .buffer_use_case()
+                    .buffers();
+                assert!(
+                    buffers
+                        .get(b"after")
+                        .is_some()
+                );
+                scene.apply_releases();
+                scene
+                    .driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+    }
 
     mod mouse_targets {
         use super::*;

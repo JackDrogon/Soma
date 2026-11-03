@@ -16,9 +16,10 @@ server 级应用服务：把 mux、client、ui、events、control 的数据步�
 | `session_*.rs` | session 的创建与回收、window link 与选择、group、锁定计时 |
 | `window_*.rs` | window 生命周期、尺寸策略、zoom、改名、菜单 |
 | `pane_*.rs` | pane 的创建、选择、焦点、mode 进出、prompt、wait、editor、输入解析、endpoint 回调与呈现查询 |
-| `pane_wait.rs`、`pane_editor.rs`、`editor_file.rs` | 等 pane 退出的命令表 `PaneWaits` 与编辑器文件表 `PaneEditors`、退出码换算、`awaits_exit_status`；编辑器临时文件 |
+| `pane_wait.rs`、`pane_editor.rs`、`editor_file.rs` | pane 退出等待源表 `PaneWaits`（持完成发送端与 item 上下文）与编辑器文件表 `PaneEditors`、退出码换算、`awaits_exit_status`；编辑器临时文件 |
 | `layout_fix.rs`、`custom_layout.rs` | 布局修复与 layout 函数用例；自定义布局的应用 |
 | `client_*.rs` | client 的创建与释放、每 turn 维护、loss、session attachment、请求、终端、viewport、flags、外观、输出 |
+| `client_loss.rs` | client 断开时按原次序释放等待源；初始 client 的配置等待通过发送完成信号解除，不直接推进命令队列 |
 | `tty_lifecycle.rs`、`terminal_input.rs`、`terminal_viewport.rs` | 终端资源生命周期；终端输入；viewport |
 | `event_dispatch.rs`、`hook_invocations.rs`、`monitor_reports.rs` | 通知派发 `fire`（唯一入口）；hook 触发的插入；monitor report 交付 |
 | `wait_events.rs`、`wait_release.rs` | wait-for 事件 sink 的执行；waiter 的释放与 flush |

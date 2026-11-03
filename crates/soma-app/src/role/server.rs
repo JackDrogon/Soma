@@ -599,7 +599,7 @@ fn server_child_stopped(core: &CoreState, pid: u32, status: WaitStatus, io: &mut
 
 #[cfg(test)]
 pub(crate) mod tests {
-    mod command_phase {
+    mod command_drain {
         use std::cell::Cell;
         use std::rc::Rc;
         use std::time::Duration;
@@ -612,7 +612,7 @@ pub(crate) mod tests {
         use crate::test_fixtures;
 
         #[test]
-        fn a_timer_woken_command_resumes_in_the_next_turn_not_the_second_queue_drain() {
+        fn a_timer_woken_command_resumes_in_the_second_queue_drain() {
             run_role(|| async {
                 let owner = test_support::test_core();
                 let root = owner.shared_state();
@@ -657,13 +657,15 @@ pub(crate) mod tests {
                 assert_eq!(steps.get(), 0, "the process turn must not poll command work");
                 assert!(!ServerTurn::run(&root, &mut driver));
                 assert_eq!(root.next_timer_due(), None, "the command timer was not dispatched");
-                assert_eq!(steps.get(), 1, "the second queue drain resumed a timer-woken command");
+                assert_eq!(steps.get(), 2, "the second queue drain must resume timer-woken work");
 
+                root.server_io()
+                    .request_core_turn();
                 time::timeout(Duration::from_secs(2), driver.process_turn())
                     .await
                     .unwrap()
                     .unwrap();
-                assert_eq!(steps.get(), 1, "the command ran before the server's COMMAND phase");
+                assert_eq!(steps.get(), 2, "a finished task must not run again");
                 assert!(!ServerTurn::run(&root, &mut driver));
                 assert_eq!(steps.get(), 2);
                 driver.shutdown();
@@ -734,30 +736,49 @@ pub(crate) mod tests {
     }
 
     mod teardown_order {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+
         use soma_child::wait_status::WaitStatus;
         use soma_command::queue::executor::Executor;
         use soma_command::queue::queues::cmdq_next;
         use soma_config::options::option_owner::OptionOwner;
-        use soma_id::queue_item::QueueFlow;
+        use soma_id::model_key::ClientKey;
+        use soma_id::queue_item::QueueItemId;
         use soma_interaction::continuations;
         use soma_interaction::prompt::dispatch;
-        use soma_language::command_id::CommandId;
         use soma_mux::window::pane_stream_facts::PaneStreamFacts;
+        use soma_server::pane_wait;
         use soma_server::server_borrow::ServerBorrow;
-        use soma_server::{pane_wait, wait_release};
+        use soma_turn::completion::{self, Completer};
 
         use crate::core::CoreState;
 
-        /// `wait-for` stands in as a command that waits until its item is continued, as a pane status waiter is
-        /// (the real clientless `wait-for` refuses to wait). These scenes queue no other command or file transfer.
+        /// These scenes use queue tasks, never production command handlers.
         static WAITING: Executor = Executor::new(
-            |id, _, _| match id {
-                CommandId::WaitFor => Ok(QueueFlow::Wait),
-                _ => panic!("the teardown test table binds no handler for {id:?}"),
-            },
+            |id, _, _| panic!("the teardown test table binds no handler for {id:?}"),
             continuations::dispatch,
             dispatch::deliver,
         );
+
+        /// Parks a stand-in independently of the pane's exit source observed by the test.
+        fn waiting_command(core: &CoreState, client: Option<ClientKey>) -> (QueueItemId, Completer<()>) {
+            let command = core.command_borrow();
+            let (release, receive) = completion::completion();
+            let item = command
+                .command_state()
+                .tasks()
+                .append(command, client, b"test-wait", |_, _| {
+                    Box::pin(async move {
+                        let _ = receive.await;
+
+                        Ok(())
+                    })
+                });
+
+            (item, release)
+        }
 
         fn record(server: ServerBorrow<'_>, message: &str) {
             let line = format!("{message}\n");
@@ -794,7 +815,6 @@ pub(crate) mod tests {
             use soma_id::queue_item::QueueItemId;
             use soma_mux::window::flags::PaneFlags;
             use soma_mux::window::panes::Panes;
-            use soma_queue::queue_item_batch::cmdq_get_command;
             use soma_queue::queue_owner::QueueOwner;
             use soma_server::event_dispatch::{self, SinkExecutor};
             use soma_server::pane_endpoint;
@@ -803,20 +823,17 @@ pub(crate) mod tests {
             use crate::driver::{RoleDriver, run_role};
             use crate::role::server::server_child_exited;
             use crate::test_fixtures as app_test_support;
-            use crate::test_fixtures::parser;
 
             fn observe(server: ServerBorrow<'_>, notification: &Notification, wait: QueueItemId) {
                 let key = notification
                     .data()
                     .pane_key(b"pane")
                     .unwrap();
-                assert_eq!(
-                    server
-                        .clients()
-                        .queue()
-                        .running(QueueOwner::Global),
-                    Some(wait)
-                );
+                let is_pane_waiting = server
+                    .state()
+                    .pane_waits()
+                    .is_waiting(key);
+                assert!(!is_pane_waiting, "the reap finishes {wait:?}'s pane wait before the notice");
                 server
                     .mux()
                     .with_registry_and_pane_process(|registry, processes| {
@@ -891,15 +908,14 @@ pub(crate) mod tests {
                         );
                 });
                 let mut driver = RoleDriver::start(owner).unwrap();
-                let command = parser::parse(core.command_borrow(), b"wait-for reap", None).unwrap();
-                let wait = clients
-                    .admission()
-                    .append(None, cmdq_get_command(command, None));
-                assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
-                core.server_borrow()
+                let (wait, release) = waiting_command(&core, None);
+                assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
+                let mut exited = core
+                    .server_borrow()
                     .state()
                     .pane_waits()
-                    .set(key, Some(wait));
+                    .set(key, Some(wait))
+                    .expect("an item installs an exit source");
                 let sink = Events::new(
                     core.events_borrow()
                         .dispatch(),
@@ -957,10 +973,9 @@ pub(crate) mod tests {
 
                 // Then
                 assert_eq!(
-                    clients
-                        .queue()
-                        .running(QueueOwner::Global),
-                    Some(wait)
+                    Pin::new(&mut exited).poll(&mut Context::from_waker(Waker::noop())),
+                    Poll::Ready(Some(())),
+                    "the later reap finishes the pane wait"
                 );
                 assert!(Panes::new(mux).respawn_needs_close(key));
                 record(core.server_borrow(), "later reap resumes waiter and queues ServerDestroy");
@@ -986,9 +1001,9 @@ pub(crate) mod tests {
                         .dispatch(),
                 )
                 .remove_sink(sink);
-                // The continued waiter stays queued until the queue runs; drop requires an empty queue.
-                wait_release::flush(core.server_borrow());
-                assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 0);
+                assert!(!release.is_abandoned());
+                release.complete(());
+                assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
                 driver.shutdown();
             })
             .unwrap();
@@ -1007,7 +1022,6 @@ pub(crate) mod tests {
             use soma_id::resolved_target::ResolvedTarget;
             use soma_mux::window::flags::PaneFlags;
             use soma_mux::window::panes::Panes;
-            use soma_queue::queue_item_batch::cmdq_get_command;
             use soma_queue::queue_owner::QueueOwner;
             use soma_server::event_dispatch::{self, SinkExecutor};
             use soma_server::server_children::ServerChildren;
@@ -1017,7 +1031,6 @@ pub(crate) mod tests {
             use crate::role::server::server_child_exited;
             use crate::test_fixtures as app_test_support;
             use crate::test_fixtures::clients::register_test_client;
-            use crate::test_fixtures::parser;
 
             fn observe(server: ServerBorrow<'_>, notification: &Notification, wait: QueueItemId) {
                 let key = notification
@@ -1039,7 +1052,11 @@ pub(crate) mod tests {
                     return;
                 }
                 let client = client.unwrap();
-                assert_eq!(queue.running(QueueOwner::Client(client)), Some(wait));
+                let is_pane_waiting = server
+                    .state()
+                    .pane_waits()
+                    .is_waiting(key);
+                assert!(!is_pane_waiting, "the exit finishes {client:?}'s pane wait before the notice");
                 server
                     .mux()
                     .with_registry_and_pane_process(|registry, processes| {
@@ -1119,10 +1136,7 @@ pub(crate) mod tests {
                 let mut sinks = Vec::new();
                 for &key in &selected {
                     let client = register_test_client(&core, b"reap-waiter");
-                    let command = parser::parse(core.command_borrow(), b"wait-for reap", None).unwrap();
-                    let wait = clients
-                        .admission()
-                        .append(Some(client), cmdq_get_command(command, None));
+                    let (wait, release) = waiting_command(&core, Some(client));
                     clients
                         .queue()
                         .with_item(wait, |item| {
@@ -1139,18 +1153,20 @@ pub(crate) mod tests {
                         )
                         .add_sink(b"pane-died", SinkKind::WaitFor(wait)),
                     );
-                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
+                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
                     assert_eq!(
                         clients
                             .queue()
                             .running(QueueOwner::Client(client)),
                         None
                     );
-                    core.server_borrow()
+                    let exited = core
+                        .server_borrow()
                         .state()
                         .pane_waits()
-                        .set(key, Some(wait));
-                    waiters.push((key, client, wait));
+                        .set(key, Some(wait))
+                        .expect("an item installs an exit source");
+                    waiters.push((key, client, release, exited));
                 }
                 assert_eq!(
                     mux.with_registry_and_pane_process(|registry, processes| ServerChildren::new(
@@ -1165,10 +1181,11 @@ pub(crate) mod tests {
 
                 // Then: the return boundary exposes these facts, not an independent callback for each write.
                 assert!(trace(&core).is_empty(), "reap only queues policy, it does not notify synchronously");
-                for &(key, client, wait) in waiters
-                    .iter()
+                for (key, client, _, exited) in waiters
+                    .iter_mut()
                     .rev()
                 {
+                    let (key, client) = (*key, *client);
                     let awaits_status = pane_wait::awaits_exit_status(core.server_borrow(), key);
                     assert!(!awaits_status, "the exit finished the wait and no editor is open");
                     mux.with_registry_and_pane_process_mut(|registry, processes| {
@@ -1206,10 +1223,9 @@ pub(crate) mod tests {
                     });
                     assert!(Panes::new(mux).respawn_needs_close(key));
                     assert_eq!(
-                        clients
-                            .queue()
-                            .running(QueueOwner::Client(client)),
-                        Some(wait)
+                        Pin::new(exited).poll(&mut Context::from_waker(Waker::noop())),
+                        Poll::Ready(Some(())),
+                        "the exit finishes each pane wait"
                     );
                     clients.with_clients(|clients| {
                         assert!(matches!(
@@ -1274,10 +1290,10 @@ pub(crate) mod tests {
                     )
                     .remove_sink(sink);
                 }
-                // Continued waiters stay queued until each client queue runs; drop requires empty queues.
-                wait_release::flush(core.server_borrow());
-                for &(_, client, _) in &waiters {
-                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
+                for (_, client, release, _) in waiters {
+                    assert!(!release.is_abandoned());
+                    release.complete(());
+                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
                 }
                 driver.shutdown();
             })

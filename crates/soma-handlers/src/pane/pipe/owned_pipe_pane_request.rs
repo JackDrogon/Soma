@@ -183,8 +183,8 @@ fn record_pipe_fork(
     }
 }
 
-/// Runs a deferred replacement only for its original pane, drops the request, then completes/drains
-/// its queue. Returns whether a pending item was completed; mismatched targets are reported as lost.
+/// Runs a replacement only for its original pane, then delivers its result before draining the queue.
+/// Mismatched targets are reported as lost; removed command receivers ignore delivery.
 pub(crate) fn commit_pipe_pane_request(
     command: CommandBorrow<'_>,
     request: PipeCommandRequest,
@@ -201,24 +201,27 @@ pub(crate) fn commit_pipe_pane_request(
             .report(&error);
         Err(error)
     };
-    drop(request);
-    CommandQueues::new(command).complete_pending(item, retval, io)
+    complete_pipe_pane_request(command, request, retval, io)
 }
 
-/// Drops the request before completing its queue item with the supplied result, allowing queue re-entry.
-/// Returns `false` for a still-waiting result or an item without pending completion.
+/// Drops the request before sending its result and draining the woken command's queue.
 pub(crate) fn complete_pipe_pane_request(
     command: CommandBorrow<'_>,
-    request: PipeCommandRequest,
+    mut request: PipeCommandRequest,
     retval: CmdResult,
     io: &mut ServerIo<'_>,
 ) -> bool {
     let item = request.item();
+    let completion = request.take_completion();
     drop(request);
-    CommandQueues::new(command).complete_pending(item, retval, io)
+    if let Some(completion) = completion {
+        completion.complete(retval);
+    }
+
+    CommandQueues::new(command).continue_woken(item, io)
 }
 
-/// Reports a lost pipe target and completes its deferred item as failed; returns whether completion ran.
+/// Reports a lost pipe target and delivers failure before draining its command.
 pub(crate) fn cancel_pipe_pane_request(
     command: CommandBorrow<'_>,
     request: PipeCommandRequest,
@@ -254,6 +257,7 @@ pub(crate) mod tests {
         use soma_queue::queue_state::QueueState;
 
         use super::*;
+        use crate::table::registration;
         use crate::test_fixtures::{CommandFixture, finish_loading, mock, queue_trace, record_trace};
 
         static EXECUTOR: Executor = Executor::new(
@@ -263,7 +267,11 @@ pub(crate) mod tests {
             },
             mock::continuation,
             mock::prompt_input,
-        );
+        )
+        .with_async(|id| match id {
+            CommandId::WaitFor => None,
+            _ => registration::async_command(id),
+        });
 
         fn observe_pipe_tail(command: &Command, context: &mut CmdCtx<'_, '_>) -> CmdResult {
             let pane = context
@@ -796,6 +804,7 @@ pub(crate) mod tests {
         use soma_test_harness::local_runtime;
 
         use crate::pane::pipe::owned_pipe_pane_request;
+        use crate::table::registration;
         use crate::test_fixtures;
         use crate::test_fixtures::root::{clients, control, pane};
         use crate::test_fixtures::{CommandFixture, IoFixture, mock, queue_trace, record_trace};
@@ -807,7 +816,11 @@ pub(crate) mod tests {
             },
             mock::continuation,
             mock::prompt_input,
-        );
+        )
+        .with_async(|id| match id {
+            CommandId::WaitFor => None,
+            _ => registration::async_command(id),
+        });
 
         static SINKS: SinkExecutor = SinkExecutor::new(
             event_dispatch::control,
@@ -885,7 +898,7 @@ pub(crate) mod tests {
             mock::command(CommandId::WaitFor, command, context)
         }
 
-        /// Deferred pipe results finish hooks and guards before draining successors in the same call.
+        /// Awaited pipe results finish hooks and guards before draining successors in the same call.
         #[test]
         fn pipe_results_finish_hooks_and_guards_before_same_queue_drain() {
             local_runtime::run_local(|| async {
@@ -938,7 +951,7 @@ pub(crate) mod tests {
                     clients
                         .admission()
                         .append(Some(client), cmdq_get_command(list, Some(Rc::clone(&log))));
-                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
+                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
                     let pending = clients
                         .queue()
                         .with_queue(QueueOwner::Client(client), |queue| queue.current())
@@ -949,7 +962,7 @@ pub(crate) mod tests {
                     let completion = Panes::new(mux)
                         .step_pane_lifecycle(target)
                         .expect("existing pipe closes before its replacement is committed");
-                    let PaneCloseAction::PipeCommand(queued) = completion.action else {
+                    let PaneCloseAction::PipeCommand(mut queued) = completion.action else {
                         panic!("pipe-pane must queue a pipe command");
                     };
                     assert_eq!(queued.item(), pending);
@@ -959,6 +972,9 @@ pub(crate) mod tests {
                             .map(|command| command.as_slice()),
                         Some(b"cat".as_slice())
                     );
+                    let completion = queued
+                        .take_completion()
+                        .expect("queued command has a result sender");
                     drop(queued);
                     assert!(!Panes::new(mux).advance_completed_lifecycle(target, false, false));
                     mux.globals()
@@ -1015,7 +1031,16 @@ pub(crate) mod tests {
                     } else {
                         target
                     };
-                    let request = PipeCommandRequest::new(pending, target, None, false, false);
+                    let pipe_to_stdin = false;
+                    let pipe_from_stdout = false;
+                    let request = PipeCommandRequest::new(
+                        pending,
+                        target,
+                        None,
+                        pipe_to_stdin,
+                        pipe_from_stdout,
+                        completion,
+                    );
 
                     // Step 3: all completion paths must finish the hook, guard and queue before returning.
                     let command = core.command_borrow();

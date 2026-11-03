@@ -1,7 +1,6 @@
 use soma_command::command_borrow::CommandBorrow;
 use soma_id::model_key::{PaneKey, WindowKey};
 use soma_id::queue_item::QueueFlow;
-use soma_interaction::spawn;
 use soma_interaction::spawn::respawn_request::{cancel_respawn_request, commit_respawn_request};
 use soma_mux::window::pane_close_slots::PaneCloseAction;
 use soma_mux::window::panes::{PaneLifecycleCompletion, Panes};
@@ -117,8 +116,18 @@ fn finish_completion(command: CommandBorrow<'_>, completion: PaneLifecycleComple
             .pane(pane)
             .is_some()
     }) {
-        if let PaneCloseAction::Respawn(request) = action {
-            spawn::respawn_request::release_respawn_pins(command, request);
+        match action {
+            PaneCloseAction::Respawn(request) => {
+                let _ = cancel_respawn_request(command, request, io);
+            }
+            PaneCloseAction::PipeCommand(request) => {
+                let _ = cancel_pipe_pane_request(command, request, io);
+            }
+            PaneCloseAction::ServerDestroy {
+                ..
+            }
+            | PaneCloseAction::Reclaim
+            | PaneCloseAction::PipeClose => {}
         }
         return;
     }
@@ -162,6 +171,194 @@ mod tests {
 
     use super::*;
     use crate::test_fixtures::{IoFixture, root, test_core};
+
+    /// A close keeps framing open, then finishes its queue before starting the next window respawn.
+    #[test]
+    fn respawn_commit_frames_result_and_drains_before_next_window_close() {
+        use std::env;
+        use std::os::unix::net::UnixStream;
+        use std::rc::Rc;
+
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        use soma_client::client_flags::ClientFlags;
+        use soma_command::parser::entry;
+        use soma_command::queue::executor::Executor;
+        use soma_command::queue::queues;
+        use soma_control::control_clients::ControlClients;
+        use soma_id::resolved_target::ResolvedTarget;
+        use soma_language::command_id::CommandId;
+        use soma_queue::queue_item_batch;
+        use soma_queue::queue_state::{QueueState, QueueStateFlags};
+        use soma_server::session_links;
+        use soma_test_harness::child_test;
+
+        use crate::table::registration;
+        use crate::test_fixtures::root::{clients, control};
+        use crate::test_fixtures::{self, CommandFixture, mock};
+
+        const CHILD_ENV: &str = "SOMA_RESPAWN_COMMIT_ORDER_CHILD";
+        if env::var_os(CHILD_ENV).is_none() {
+            child_test::run_isolated_child(
+                CHILD_ENV,
+                "pane_lifecycle::tests::respawn_commit_frames_result_and_drains_before_next_window_close",
+            );
+            return;
+        }
+
+        static EXECUTOR: Executor = Executor::new(
+            |id, command, context| {
+                if id != CommandId::WaitFor {
+                    return mock::command(id, command, context);
+                }
+
+                let window = context
+                    .state()
+                    .current_target()
+                    .window
+                    .unwrap();
+                let windows = Windows::new(
+                    context
+                        .command_borrow()
+                        .mux(),
+                );
+                assert!(
+                    windows
+                        .step_window_respawn(window)
+                        .is_none(),
+                    "FIFO advanced before queue drain"
+                );
+                ControlClients::new(
+                    context
+                        .command_borrow()
+                        .server()
+                        .control(),
+                )
+                .context(
+                    context
+                        .client_key()
+                        .unwrap(),
+                )
+                .write_fmt(|line| line.bytes(b"%tail"));
+                mock::command(id, command, context)
+            },
+            mock::continuation,
+            mock::prompt_input,
+        )
+        .with_async(|id| match id {
+            CommandId::WaitFor => None,
+            _ => registration::async_command(id),
+        });
+
+        run_role(|| async {
+            for fails_spawn in [false, true] {
+                // Step 1: two queues target one window, with a successor witnessing FIFO advancement.
+                let owner = Rc::new(CommandFixture::with_executor(&EXECUTOR));
+                let core = owner.shared_state();
+                let mut driver = IoFixture::start(owner).unwrap();
+                test_fixtures::finish_loading(core.command_borrow(), &mut driver.io_context());
+                let mux = core.mux_borrow();
+                let (window, pane, _) = root::split_window(&core, 81, 24);
+                mux.with_pane_process_mut(pane, |record| {
+                    let process = record.process_mut();
+                    process.set_shell(b"/bin/sh".into());
+                    process.set_cwd(b"/".into());
+                });
+                let session = clients::session(&core, b"respawn-order");
+                let link = session_links::attach(core.server_borrow(), session, window, 0).unwrap();
+                session_links::set_current(core.server_borrow(), session, Some(link));
+                let (pty, _peer) = UnixStream::pair().unwrap();
+                test_fixtures::install_pty(mux, pane, pty.into());
+                let client = control::queued_client(&core);
+                let clients = core.client_borrow();
+                clients.with_registry_and_clients_mut(|models, clients| {
+                    let client = clients
+                        .client_mut(client)
+                        .unwrap();
+                    client.set_session(models.session(session));
+                    client.apply_flags(ClientFlags::CONTROL, ClientFlags::empty());
+                });
+                let state = Rc::new(QueueState::new(
+                    Some(ResolvedTarget {
+                        window: Some(window),
+                        ..ResolvedTarget::EMPTY
+                    }),
+                    None,
+                    QueueStateFlags::CONTROL,
+                ));
+                let flags = if fails_spawn { "-k" } else { "-Ek" };
+                let line = format!("respawn-window {flags} -t respawn-order:0");
+                let list = entry::parse(core.command_borrow(), line.as_bytes(), None).unwrap();
+                clients
+                    .admission()
+                    .append(Some(client), queue_item_batch::cmdq_get_command(list, Some(Rc::clone(&state))));
+                clients
+                    .admission()
+                    .append(
+                        Some(client),
+                        test_fixtures::catalogue_command(
+                            clients,
+                            &[b"wait-for", b"tail"],
+                            Some(Rc::clone(&state)),
+                        ),
+                    );
+                assert_eq!(queues::cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
+                let before = control::replies(&core, client);
+                assert_eq!(before.len(), 1, "close must leave only %begin");
+                let identity = before[0]
+                    .strip_prefix(b"%begin ")
+                    .unwrap();
+                let list =
+                    entry::parse(core.command_borrow(), b"respawn-window -Ek -t respawn-order:0", None).unwrap();
+                clients
+                    .admission()
+                    .append(None, queue_item_batch::cmdq_get_command(list, None));
+                assert_eq!(queues::cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
+
+                // Step 2: exhausted descriptors force spawn failure after closure, not during admission.
+                let limit = getrlimit(Resource::Nofile);
+                if fails_spawn {
+                    setrlimit(
+                        Resource::Nofile,
+                        Rlimit {
+                            current: Some(0),
+                            ..limit
+                        },
+                    )
+                    .unwrap();
+                }
+
+                respawn_window(core.command_borrow(), window, &mut driver.io_context());
+                setrlimit(Resource::Nofile, limit).unwrap();
+
+                // Step 3: the command's guard and successor precede the FIFO's new active request.
+                let lines = control::replies(&core, client);
+                let closing = if fails_spawn {
+                    b"%error ".as_slice()
+                } else {
+                    b"%end ".as_slice()
+                };
+                let guard = [closing, identity].concat();
+                let guard_position = lines
+                    .iter()
+                    .position(|line| *line == guard)
+                    .unwrap();
+                let tail_position = lines
+                    .iter()
+                    .position(|line| line.as_slice() == b"%tail")
+                    .unwrap();
+                assert!(guard_position < tail_position);
+                assert_eq!(test_fixtures::queue_trace(&state), ["tail"]);
+                assert!(Windows::new(mux).respawn_needs_close(window));
+                respawn_window(core.command_borrow(), window, &mut driver.io_context());
+                assert!(!Windows::new(mux).respawn_needs_close(window));
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            }
+        })
+        .unwrap();
+    }
 
     /// A completed request returns both its window pin and its session pin.
     #[test]
@@ -296,7 +493,7 @@ mod tests {
                 .client_borrow()
                 .admission()
                 .append(None, queue_item_batch::cmdq_get_command(list, None));
-            assert_eq!(queue::queues::cmdq_next(root.command_borrow(), None, &mut driver.io_context()), 0);
+            assert_eq!(queue::queues::cmdq_next(root.command_borrow(), None, &mut driver.io_context()), 1);
             mux.with_registry(|registry| {
                 let usage = registry
                     .window_usage(window)
@@ -433,7 +630,7 @@ mod tests {
                         .append(None, queue_item_batch::cmdq_get_command(list, None));
                     assert_eq!(
                         queue::queues::cmdq_next(root.command_borrow(), None, &mut driver.io_context()),
-                        0
+                        1
                     );
                     assert!(Windows::new(mux).respawn_needs_close(window));
                     pane_lifecycle::advance_window_lifecycle(

@@ -148,8 +148,6 @@ mod tests {
                 .free()
                 .release(
                     core.client_borrow()
-                        .queue(),
-                    core.client_borrow()
                         .pins(),
                     ui.prompt()
                         .panes(),

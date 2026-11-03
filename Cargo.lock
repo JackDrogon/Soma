@@ -981,7 +981,6 @@ dependencies = [
  "soma-tty",
  "soma-turn",
  "soma-ui",
- "tokio",
 ]
 
 [[package]]
@@ -1004,6 +1003,7 @@ dependencies = [
  "soma-sort",
  "soma-test-harness",
  "soma-text",
+ "soma-turn",
 ]
 
 [[package]]
@@ -1229,7 +1229,6 @@ dependencies = [
  "soma-turn",
  "soma-ui",
  "soma-usdt",
- "tokio",
 ]
 
 [[package]]
@@ -1284,7 +1283,6 @@ dependencies = [
  "soma-tty",
  "soma-turn",
  "soma-ui",
- "tokio",
 ]
 
 [[package]]
@@ -1471,6 +1469,7 @@ dependencies = [
  "soma-log",
  "soma-slots",
  "soma-text",
+ "soma-turn",
 ]
 
 [[package]]
@@ -1552,7 +1551,6 @@ dependencies = [
  "soma-turn",
  "soma-ui",
  "soma-usdt",
- "tokio",
 ]
 
 [[package]]

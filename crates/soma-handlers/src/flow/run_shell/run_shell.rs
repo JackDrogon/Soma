@@ -18,7 +18,7 @@ use soma_id::pane_id::PaneId;
 use soma_id::queue_item::QueueItemId;
 use soma_interaction::mode::entry::ModeEntry;
 use soma_job::job::{JobFlags, JobNotifications};
-use soma_job::job_completion::{JobCompletion, JobOutcome};
+use soma_job::job_completion::JobOutcome;
 use soma_mux::target_navigator::SessionChoice;
 use soma_queue::prepared_command::PreparedCommand;
 use soma_queue::queue_item_batch::cmdq_get_command;
@@ -26,6 +26,7 @@ use soma_server::job_launch::JobSpec;
 use soma_server::server_io::ServerIo;
 use soma_text::c_string::c_string_bytes;
 use soma_text::float::parse_c_float;
+use soma_turn::completion::Completion;
 use soma_ui::mode::copy::mode::{WINDOW_VIEW_MODE, window_copy_add};
 use soma_ui::mode::modes::Modes;
 use soma_ui::status::status_line::status_message_plain;
@@ -59,13 +60,14 @@ async fn run_shell(cx: CmdCx) -> CommandResult {
         return Ok(());
     }
 
-    request
-        .run(
+    cx.wait(
+        request.run(
             cx.task()
                 .clone(),
             timer,
-        )
-        .await
+        ),
+    )
+    .await
 }
 
 /// Owns one delayed request, including every pin needed while role state is not borrowed.
@@ -298,10 +300,10 @@ impl RunShellRequest {
         let outcome = completion.await;
 
         task.step(move |command, _| {
-            if let JobOutcome::Finished {
+            if let Some(JobOutcome::Finished {
                 output,
                 status,
-            } = outcome
+            }) = outcome
             {
                 request.complete(command, &output, status);
             }
@@ -312,7 +314,11 @@ impl RunShellRequest {
     }
 
     /// Starts the shell or inserts prepared commands; the executor reports foreground errors outside the block.
-    fn start(&mut self, command: CommandBorrow<'_>, io: &mut ServerIo<'_>) -> Result<Option<JobCompletion>> {
+    fn start(
+        &mut self,
+        command: CommandBorrow<'_>,
+        io: &mut ServerIo<'_>,
+    ) -> Result<Option<Completion<JobOutcome>>> {
         if let Some(mut prepared) = self
             .prepared
             .take()
@@ -443,14 +449,12 @@ impl RunShellRequest {
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
-    use std::task::{Context, Poll, Waker};
 
     use soma_client::client_flags::ClientFlags;
     use soma_client::client_view::ClientView;
     use soma_client::exit_reply::ExitReply;
     use soma_command::parser::entry;
-    use soma_command::queue::command_tasks::AdmittedTask;
-    use soma_command::queue::queues::cmdq_next;
+    use soma_command::queue::queues::{cmdq_next, run_background};
     use soma_id::model_key::{ClientKey, PaneKey};
     use soma_job::job_registry;
     use soma_mux::session::sessions::Sessions;
@@ -533,15 +537,6 @@ mod tests {
             (item, state, ran)
         }
 
-        fn admitted(&self) -> AdmittedTask {
-            self.core
-                .command_borrow()
-                .command_state()
-                .tasks()
-                .take_admitted()
-                .expect("run-shell task admitted")
-        }
-
         fn dispatch_timer(&self) {
             let timers = self
                 .core
@@ -560,38 +555,14 @@ mod tests {
             timers.fire(due.owner);
         }
 
-        fn poll(&mut self, task: &mut AdmittedTask) -> Poll<CommandResult> {
-            task.task
-                .poll_in(
-                    self.core
-                        .command_borrow(),
-                    &mut self
-                        .driver
-                        .io_context(),
-                    &mut Context::from_waker(Waker::noop()),
-                )
-        }
-
-        fn finish(&mut self, mut task: AdmittedTask) -> bool {
-            let Poll::Ready(result) = self.poll(&mut task) else {
-                panic!("run-shell is still waiting")
-            };
-            let succeeded = result.is_ok();
-            let command = self
-                .core
-                .command_borrow();
-            command
-                .command_state()
-                .tasks()
-                .finish(
-                    command,
-                    &mut self
-                        .driver
-                        .io_context(),
-                    task.id,
-                    result,
-                );
-            succeeded
+        fn background(&mut self) -> u32 {
+            run_background(
+                self.core
+                    .command_borrow(),
+                &mut self
+                    .driver
+                    .io_context(),
+            )
         }
 
         fn drain(&mut self) -> u32 {
@@ -649,7 +620,7 @@ mod tests {
                 local_runtime::run_local(|| async {
                     let mut scene = RunShellScene::new();
                     let (item, _, ran) = scene.fire(b"run-shell -d 0 -c / 'printf \"line\\ntail\"; exit 7'");
-                    assert_eq!(ran, 0);
+                    assert_eq!(ran, 1);
                     assert_eq!(
                         scene
                             .core
@@ -667,12 +638,7 @@ mod tests {
                     let initial = scene.replies();
                     assert!(initial[0].starts_with(b"%begin "));
                     assert!(initial[1].starts_with(b"%end "));
-                    let mut task = scene.admitted();
-                    assert!(
-                        scene
-                            .poll(&mut task)
-                            .is_pending()
-                    );
+                    assert_eq!(scene.drain(), 0);
                     assert!(
                         scene
                             .driver
@@ -687,11 +653,7 @@ mod tests {
                             .with_jobs(|jobs| jobs.is_empty()),
                         "dispatch only wakes the task"
                     );
-                    assert!(
-                        scene
-                            .poll(&mut task)
-                            .is_pending()
-                    );
+                    assert_eq!(scene.drain(), 0);
                     assert_eq!(
                         scene
                             .driver
@@ -705,7 +667,7 @@ mod tests {
                         .driver
                         .finish_jobs()
                         .await;
-                    assert!(scene.finish(task));
+                    assert_eq!(scene.drain(), 1);
                     let replies = scene.replies();
                     assert_eq!(replies[..2], initial);
                     assert_eq!(&replies[2..4], [b"line".to_vec(), b"tail".to_vec()]);
@@ -742,12 +704,7 @@ mod tests {
                     let mut scene = RunShellScene::new();
                     let (_, _, ran) = scene.fire(b"run-shell -b -c / 'printf background'");
                     assert_eq!(ran, 1, "-b returns Normal rather than blocking its item");
-                    let mut task = scene.admitted();
-                    assert!(
-                        scene
-                            .poll(&mut task)
-                            .is_pending()
-                    );
+                    assert_eq!(scene.background(), 0);
                     assert!(
                         scene
                             .driver
@@ -755,16 +712,12 @@ mod tests {
                             .with_jobs(|jobs| jobs.is_empty())
                     );
                     scene.dispatch_timer();
-                    assert!(
-                        scene
-                            .poll(&mut task)
-                            .is_pending()
-                    );
+                    assert_eq!(scene.background(), 0);
                     scene
                         .driver
                         .finish_jobs()
                         .await;
-                    assert!(scene.finish(task));
+                    assert_eq!(scene.background(), 1);
                     let ui = scene
                         .core
                         .ui_borrow();
@@ -804,22 +757,22 @@ mod tests {
             let mut scene = RunShellScene::new();
             let (_, state, ran) =
                 scene.fire(b"run-shell -C -d 0 'no-such-run-shell-command'; wait-for -L later");
-            assert_eq!(ran, 0);
+            assert_eq!(ran, 1);
             let initial = scene.replies();
             assert_eq!(initial.len(), 2);
             assert!(initial[1].starts_with(b"%end "));
             scene.dispatch_timer();
-            assert!(!scene.finish(scene.admitted()));
+            assert_eq!(test_fixtures::recorded_runs(&state, b"later"), 0, "a timer wake never executes inline");
+            assert_eq!(scene.drain(), 2);
             let replies = scene.replies();
             assert_eq!(replies[..2], initial);
-            assert_eq!(replies.len(), 3);
+            assert_eq!(replies.len(), 5);
             assert!(
                 replies[2]
                     .windows(b"unknown command".len())
                     .any(|word| word == b"unknown command")
             );
-            assert_eq!(test_fixtures::recorded_runs(&state, b"later"), 0);
-            assert_eq!(scene.drain(), 1);
+            assert_eq!(scene.drain(), 0);
             assert_eq!(test_fixtures::recorded_runs(&state, b"later"), 1);
             scene.assert_pins_released();
         })
@@ -831,12 +784,11 @@ mod tests {
         local_runtime::run_local(|| async {
             let mut scene = RunShellScene::new();
             let (_, state, ran) = scene.fire(b"run-shell -C -d 0 'wait-for inner'; wait-for tail");
-            assert_eq!(ran, 0);
+            assert_eq!(ran, 1);
             assert!(test_fixtures::queue_trace(&state).is_empty());
             scene.dispatch_timer();
-            assert!(scene.finish(scene.admitted()));
-            assert!(test_fixtures::queue_trace(&state).is_empty(), "enqueue does not execute inline");
-            assert_eq!(scene.drain(), 2);
+            assert!(test_fixtures::queue_trace(&state).is_empty(), "a timer wake does not execute inline");
+            assert_eq!(scene.drain(), 3);
             assert_eq!(test_fixtures::queue_trace(&state), ["inner", "tail"]);
             assert!(
                 scene
@@ -854,15 +806,10 @@ mod tests {
         local_runtime::run_local(|| async {
             let mut scene = RunShellScene::new();
             let (_, _, ran) = scene.fire(b"run-shell -d 0");
-            assert_eq!(ran, 0);
-            let mut task = scene.admitted();
-            assert!(
-                scene
-                    .poll(&mut task)
-                    .is_pending()
-            );
+            assert_eq!(ran, 1);
+            assert_eq!(scene.drain(), 0);
             scene.dispatch_timer();
-            assert!(scene.finish(task));
+            assert_eq!(scene.drain(), 1);
             assert!(
                 scene
                     .driver
@@ -886,26 +833,17 @@ mod tests {
             assert_eq!(replies[1], b"invalid delay time: invalid");
             assert!(replies[2].starts_with(b"%error "));
             assert_eq!(test_fixtures::recorded_runs(&state, b"pruned"), 0);
-            assert!(
-                scene
-                    .core
-                    .command_borrow()
-                    .command_state()
-                    .tasks()
-                    .take_admitted()
-                    .is_none()
-            );
+            assert_eq!(scene.drain(), 0, "an initial failure leaves no task to resume");
         })
         .unwrap();
     }
 
     mod release_witnesses {
-        use super::{ItemLifecycle, RunShellScene, Sessions, job_registry, local_runtime, test_fixtures};
+        use super::{QueueOwner, RunShellScene, Sessions, job_registry, local_runtime, test_fixtures};
 
         #[derive(Clone, Copy)]
         enum ReleasePath {
             Complete,
-            Cancel,
             FailedLaunch,
             Shutdown,
         }
@@ -913,11 +851,6 @@ mod tests {
         #[test]
         fn release_witness_normal_completion() {
             release_witness("release_witness_normal_completion", ReleasePath::Complete);
-        }
-
-        #[test]
-        fn release_witness_cancellation() {
-            release_witness("release_witness_cancellation", ReleasePath::Cancel);
         }
 
         #[test]
@@ -930,21 +863,19 @@ mod tests {
             release_witness("release_witness_shutdown", ReleasePath::Shutdown);
         }
 
-        /// Pin witnesses follow completion, item cancellation, failed admission and shutdown cancellation.
+        /// Pin witnesses follow completion, failed admission and job shutdown.
         fn release_witness(name: &str, path: ReleasePath) {
             let test = format!("flow::run_shell::run_shell::tests::release_witnesses::{name}");
             test_fixtures::in_job_sandbox(&test, || {
                 local_runtime::run_local(|| async {
                     let mut scene = RunShellScene::new();
-                    let text: &[u8] = if matches!(path, ReleasePath::Cancel) {
-                        b"run-shell -C -d 0 'display-message cancelled'".as_slice()
-                    } else if matches!(path, ReleasePath::Shutdown) {
+                    let text: &[u8] = if matches!(path, ReleasePath::Shutdown) {
                         b"run-shell -d 0 -c / 'exec sleep 30'"
                     } else {
                         b"run-shell -d 0 -c / ':'"
                     };
-                    let (item, _, ran) = scene.fire(text);
-                    assert_eq!(ran, 0);
+                    let (_, _, ran) = scene.fire(text);
+                    assert_eq!(ran, 1);
                     assert!(
                         Sessions::new(
                             scene
@@ -954,79 +885,52 @@ mod tests {
                         .take_reclaimable_session(scene.session)
                         .is_none()
                     );
-                    if matches!(path, ReleasePath::Cancel) {
-                        // Removing the waiting item drops its not-yet-admitted future, including the parser pin.
+                    if matches!(path, ReleasePath::FailedLaunch) {
                         scene
-                            .core
-                            .client_borrow()
-                            .queue()
-                            .continue_item(item);
-                        scene.drain();
+                            .driver
+                            .io_context()
+                            .with_jobs(job_registry::job_kill_all);
+                    }
+
+                    scene.dispatch_timer();
+                    if matches!(path, ReleasePath::FailedLaunch) {
+                        assert_eq!(scene.drain(), 1);
                         assert!(
                             scene
-                                .core
-                                .command_borrow()
-                                .command_state()
-                                .tasks()
-                                .take_admitted()
-                                .is_none()
-                        );
-                        scene.dispatch_timer();
-                        assert!(
-                            scene
-                                .driver
-                                .io_context()
-                                .with_jobs(|jobs| jobs.is_empty())
+                                .replies()
+                                .last()
+                                .unwrap()
+                                .starts_with(b"failed to run command:")
                         );
                     } else {
-                        let mut task = scene.admitted();
-                        if matches!(path, ReleasePath::FailedLaunch) {
+                        assert_eq!(scene.drain(), 0);
+                        if matches!(path, ReleasePath::Shutdown) {
+                            scene
+                                .core
+                                .begin_shutdown();
                             scene
                                 .driver
                                 .io_context()
                                 .with_jobs(job_registry::job_kill_all);
                         }
-                        scene.dispatch_timer();
-                        if matches!(path, ReleasePath::FailedLaunch) {
-                            assert!(!scene.finish(task));
-                            assert!(
-                                scene
-                                    .replies()
-                                    .last()
-                                    .unwrap()
-                                    .starts_with(b"failed to run command:")
-                            );
-                        } else {
-                            assert!(
-                                scene
-                                    .poll(&mut task)
-                                    .is_pending()
-                            );
-                            if matches!(path, ReleasePath::Shutdown) {
-                                scene
-                                    .core
-                                    .begin_shutdown();
-                                scene
-                                    .driver
-                                    .io_context()
-                                    .with_jobs(job_registry::job_kill_all);
-                            }
-                            scene
-                                .driver
-                                .finish_jobs()
-                                .await;
-                            assert!(scene.finish(task));
-                        }
-                        assert_eq!(
-                            scene
-                                .core
-                                .client_borrow()
-                                .queue()
-                                .with_item(item, |item| item.lifecycle()),
-                            ItemLifecycle::Fired
-                        );
-                        scene.drain();
+
+                        scene
+                            .driver
+                            .finish_jobs()
+                            .await;
+                        assert_eq!(scene.drain(), 1);
                     }
+
+                    assert!(
+                        scene
+                            .core
+                            .client_borrow()
+                            .queue()
+                            .with_queue(QueueOwner::Client(scene.client), |queue| queue
+                                .items()
+                                .is_empty())
+                    );
+                    scene.drain();
                     scene.assert_pins_released();
                 })
                 .unwrap();

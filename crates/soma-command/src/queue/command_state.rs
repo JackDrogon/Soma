@@ -11,9 +11,9 @@ use crate::queue::command_tasks::CommandTasks;
 use crate::queue::command_timers::CommandTimers;
 
 /// Command-domain execution state owned by one role root.
-/// Owns async task scopes, timer completions and deferred pin releases alongside legacy command owners.
+/// Owns item and background futures, timer completions and deferred pin releases alongside legacy command owners.
 pub struct CommandState {
-    // Drop task futures/scopes before the release mailbox and timer signals; no role state re-entry.
+    // Drop task futures before the release mailbox and timer signals; no role state re-entry.
     tasks: CommandTasks,
     // Outlives task destructors; queued facts drop without applying domain effects at shutdown.
     releases: ReleaseQueue<CommandRelease>,
@@ -23,7 +23,7 @@ pub struct CommandState {
 }
 
 impl CommandState {
-    /// Borrows pending command admission and admitted task cancellation ownership.
+    /// Borrows item-owned futures and background command work.
     pub fn tasks(&self) -> &CommandTasks {
         &self.tasks
     }

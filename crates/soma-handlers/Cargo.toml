@@ -49,11 +49,10 @@ soma-platform.workspace = true
 soma-child.workspace = true
 soma-proc.workspace = true
 
+soma-turn.workspace = true
 soma-resource.workspace = true
 soma-text.workspace = true
 soma-usdt = { workspace = true, optional = true }
-
-tokio.workspace = true
 
 rustix.workspace = true
 nix.workspace = true
@@ -65,15 +64,12 @@ jiff.workspace = true
 soma-buffer.workspace = true
 
 soma-runtime.workspace = true
-soma-turn.workspace = true
 soma-timer.workspace = true
 soma-tmux-transport.workspace = true
 soma-slots.workspace = true
 soma-time.workspace = true
 
 soma-test-harness.workspace = true
-
-tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

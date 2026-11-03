@@ -5,16 +5,31 @@ use soma_language::command_id::CommandId;
 
 use crate::buffer::{load, save};
 use crate::flow::run_shell::run_shell;
-use crate::flow::{if_shell, source_file};
+use crate::flow::{if_shell, source_file, wait_for};
+use crate::pane::pipe::pipe;
+use crate::pane::{respawn as pane_respawn, split};
+use crate::prompt::{command, confirm};
+use crate::window::respawn as window_respawn;
 
 /// Selects handlers whose waits are owned by the command task's scope.
 pub(crate) fn async_command(id: CommandId) -> Option<CmdAsync> {
+    use crate::display::{menu, message};
+
     match id {
+        CommandId::CommandPrompt => Some(command::COMMAND_PROMPT),
+        CommandId::ConfirmBefore => Some(confirm::CONFIRM_BEFORE),
+        CommandId::DisplayMessage => Some(message::DISPLAY_MESSAGE),
+        CommandId::DisplayPopup => Some(menu::DISPLAY_POPUP),
         CommandId::IfShell => Some(if_shell::IF_SHELL),
         CommandId::LoadBuffer => Some(load::LOAD_BUFFER),
+        CommandId::NewPane | CommandId::SplitWindow => Some(split::SPLIT_WINDOW),
+        CommandId::PipePane => Some(pipe::PIPE_PANE),
+        CommandId::RespawnPane => Some(pane_respawn::RESPAWN_PANE),
+        CommandId::RespawnWindow => Some(window_respawn::RESPAWN_WINDOW),
         CommandId::RunShell => Some(run_shell::RUN_SHELL),
         CommandId::SaveBuffer | CommandId::ShowBuffer => Some(save::SAVE_BUFFER),
         CommandId::SourceFile => Some(source_file::SOURCE_FILE),
+        CommandId::WaitFor => Some(wait_for::WAIT_FOR),
         _ => None,
     }
 }
@@ -34,11 +49,20 @@ macro_rules! command_dispatch {
             }
             match id {
                 $(CommandId::$id => $exec(command, ctx),)*
+                CommandId::CommandPrompt => unreachable!("command-prompt is dispatched through its async binding"),
+                CommandId::ConfirmBefore => unreachable!("confirm-before is dispatched through its async binding"),
+                CommandId::DisplayMessage => unreachable!("display-message is dispatched through its async binding"),
+                CommandId::DisplayPopup => unreachable!("display-popup is dispatched through its async binding"),
                 CommandId::IfShell => unreachable!("if-shell is dispatched through its async binding"),
                 CommandId::LoadBuffer => unreachable!("load-buffer is dispatched through its async binding"),
+                CommandId::NewPane | CommandId::SplitWindow => unreachable!("split-window and new-pane are dispatched through their async binding"),
+                CommandId::PipePane => unreachable!("pipe-pane is dispatched through its async binding"),
+                CommandId::RespawnPane => unreachable!("respawn-pane is dispatched through its async binding"),
+                CommandId::RespawnWindow => unreachable!("respawn-window is dispatched through its async binding"),
                 CommandId::RunShell => unreachable!("run-shell is dispatched through its async binding"),
                 CommandId::SaveBuffer | CommandId::ShowBuffer => unreachable!("save-buffer and show-buffer are dispatched through their async binding"),
                 CommandId::SourceFile => unreachable!("source-file is dispatched through its async binding"),
+                CommandId::WaitFor => unreachable!("wait-for is dispatched through its async binding"),
             }
         }
     };
@@ -55,15 +79,11 @@ command_dispatch! {
     ClearHistory => crate::pane::capture::CMD_CAPTURE_PANE_EXEC;
     ClearPromptHistory => crate::prompt::history::CMD_SHOW_PROMPT_HISTORY_EXEC;
     ClockMode => crate::mode::copy::CMD_COPY_MODE_EXEC;
-    CommandPrompt => crate::prompt::command::CMD_COMMAND_PROMPT_EXEC;
-    ConfirmBefore => crate::prompt::confirm::CMD_CONFIRM_BEFORE_EXEC;
     CopyMode => crate::mode::copy::CMD_COPY_MODE_EXEC;
     CustomizeMode => crate::mode::choose_tree::CMD_CHOOSE_TREE_EXEC;
     DeleteBuffer => crate::buffer::set::CMD_SET_BUFFER_EXEC;
     DetachClient => crate::client::detach::CMD_DETACH_CLIENT_EXEC;
     DisplayMenu => crate::display::menu::CMD_DISPLAY_MENU_EXEC;
-    DisplayMessage => crate::display::message::CMD_DISPLAY_MESSAGE_EXEC;
-    DisplayPopup => crate::display::menu::CMD_DISPLAY_POPUP_EXEC;
     DisplayPanes => crate::mode::choose_tree::CMD_CHOOSE_TREE_EXEC;
     FindWindow => crate::window::find::CMD_FIND_WINDOW_EXEC;
     HasSession => crate::session::new::CMD_NEW_SESSION_EXEC;
@@ -87,13 +107,11 @@ command_dispatch! {
     LockSession => crate::client::lock::CMD_LOCK_SERVER_EXEC;
     MovePane => crate::pane::join::CMD_JOIN_PANE_EXEC;
     MoveWindow => crate::window::r#move::CMD_MOVE_WINDOW_EXEC;
-    NewPane => crate::pane::split::CMD_SPLIT_WINDOW_EXEC;
     NewSession => crate::session::new::CMD_NEW_SESSION_EXEC;
     NewWindow => crate::window::new::CMD_NEW_WINDOW_EXEC;
     NextLayout => crate::window::layout::CMD_SELECT_LAYOUT_EXEC;
     NextWindow => crate::window::select::CMD_SELECT_WINDOW_EXEC;
     PasteBuffer => crate::buffer::paste::CMD_PASTE_BUFFER_EXEC;
-    PipePane => crate::pane::pipe::pipe::CMD_PIPE_PANE_EXEC;
     PreviousLayout => crate::window::layout::CMD_SELECT_LAYOUT_EXEC;
     PreviousWindow => crate::window::select::CMD_SELECT_WINDOW_EXEC;
     RefreshClient => crate::client::refresh::CMD_REFRESH_CLIENT_EXEC;
@@ -101,8 +119,6 @@ command_dispatch! {
     RenameWindow => crate::window::rename::CMD_RENAME_WINDOW_EXEC;
     ResizePane => crate::pane::resize::CMD_RESIZE_PANE_EXEC;
     ResizeWindow => crate::window::resize::CMD_RESIZE_WINDOW_EXEC;
-    RespawnPane => crate::pane::respawn::CMD_RESPAWN_PANE_EXEC;
-    RespawnWindow => crate::window::respawn::CMD_RESPAWN_WINDOW_EXEC;
     RotateWindow => crate::window::rotate::CMD_ROTATE_WINDOW_EXEC;
     SelectLayout => crate::window::layout::CMD_SELECT_LAYOUT_EXEC;
     SelectPane => crate::pane::select::CMD_SELECT_PANE_EXEC;
@@ -121,7 +137,6 @@ command_dispatch! {
     ShowOptions => crate::option::show::CMD_SHOW_OPTIONS_EXEC;
     ShowPromptHistory => crate::prompt::history::CMD_SHOW_PROMPT_HISTORY_EXEC;
     ShowWindowOptions => crate::option::show::CMD_SHOW_OPTIONS_EXEC;
-    SplitWindow => crate::pane::split::CMD_SPLIT_WINDOW_EXEC;
     StartServer => crate::server::kill::CMD_KILL_SERVER_EXEC;
     SuspendClient => crate::client::detach::CMD_DETACH_CLIENT_EXEC;
     SwapPane => crate::pane::swap::CMD_SWAP_PANE_EXEC;
@@ -130,7 +145,6 @@ command_dispatch! {
     SwitchMode => crate::mode::choose_tree::CMD_CHOOSE_TREE_EXEC;
     UnbindKey => crate::key::unbind::CMD_UNBIND_KEY_EXEC;
     UnlinkWindow => crate::window::kill::CMD_KILL_WINDOW_EXEC;
-    WaitFor => crate::flow::wait_for::CMD_WAIT_FOR_EXEC;
 }
 
 /// Production specs all come from the catalogue, so no synthetic binding exists.

@@ -8,7 +8,6 @@ use soma_error::error::sink_bytes::built_bytes;
 use soma_error::error::{Error, Result, UiError};
 use soma_events::payload::window_notifications::{PanePromptNotification, pane_prompt_notification};
 use soma_id::model_key::{ClientKey, PaneKey};
-use soma_id::queue_item::QueueItemId;
 use soma_language::command::Command;
 use soma_queue::queue_item_batch::{cmdq_get_command, cmdq_get_error};
 use soma_server::{event_dispatch, pane_prompt};
@@ -19,6 +18,7 @@ use soma_ui::prompt::identity::PromptIdentity;
 use soma_ui::prompt::prompt::{PromptKeyResult, PromptResult};
 use soma_ui::prompt::prompt_flags::PromptFlags;
 use soma_ui::prompt::prompt_kind::PromptKind;
+use soma_ui::prompt::prompt_wait::PromptWait;
 use soma_ui::status::prompt_spec::StatusPromptSpec;
 use soma_ui::status::view::{PromptAutoAccept, StatusView};
 /// Splitting must preserve empty comma-separated fields and the literal prompt's missing input.
@@ -73,17 +73,17 @@ pub(crate) fn handle_input(
     // Step 1: cancellation and incremental close release the shared token without accepting text.
     let item = identity.waiting_item();
     let Some(input) = input else {
-        return close(command, identity);
+        return close(identity);
     };
     if key == PromptKeyResult::PROMPT_KEY_MOVE {
-        return close(command, identity);
+        return close(identity);
     }
     if key == PromptKeyResult::PROMPT_KEY_CLOSE {
         if data
             .flags()
             .contains(PromptFlags::INCREMENTAL)
         {
-            return close(command, identity);
+            return close(identity);
         }
         data.argv_mut()
             .push(BString::from(input));
@@ -131,7 +131,7 @@ pub(crate) fn handle_input(
     {
         return PromptResult::PROMPT_CONTINUE;
     }
-    close(command, identity)
+    close(identity)
 }
 
 /// Updates the next entry of `cmd_command_prompt_callback()` without replacing callback or token ownership.
@@ -217,14 +217,9 @@ pub fn configure(
     Ok(())
 }
 
-/// Takes and continues the optional waiting item, then tells the prompt owner to close.
-fn close(command: CommandBorrow<'_>, identity: &PromptIdentity) -> PromptResult {
-    if let Some(item) = identity.take_waiting_item() {
-        command
-            .clients()
-            .queue()
-            .continue_item(item);
-    }
+/// Signals closure once before telling the prompt owner to close.
+fn close(identity: &PromptIdentity) -> PromptResult {
+    identity.close_wait();
     PromptResult::PROMPT_CLOSE
 }
 
@@ -234,7 +229,7 @@ pub fn install_command_prompt(
     target: &target::find_state::FindState,
     data: CommandPromptState,
     client: Option<ClientKey>,
-    waiting_item: Option<QueueItemId>,
+    waiting: Option<PromptWait>,
 ) {
     let pane = data.pane();
     let prompt = &data.prompts()[0];
@@ -256,7 +251,7 @@ pub fn install_command_prompt(
             flags,
             kind,
         };
-        set_pane_prompt(command, pane, client, spec, continuation, waiting_item);
+        set_pane_prompt(command, pane, client, spec, continuation, waiting);
     } else {
         let spec = StatusPromptSpec {
             target: Some(&target.snapshot()),
@@ -267,7 +262,7 @@ pub fn install_command_prompt(
             flags,
             kind,
         };
-        set_status_prompt(command, client.expect("target prompt client key"), spec, continuation, waiting_item);
+        set_status_prompt(command, client.expect("target prompt client key"), spec, continuation, waiting);
     }
 }
 
@@ -279,7 +274,7 @@ pub(crate) fn set_pane_prompt(
     client: Option<ClientKey>,
     spec: PanePromptSpec<'_>,
     continuation: PromptContinuation,
-    waiting_item: Option<QueueItemId>,
+    waiting: Option<PromptWait>,
 ) {
     // Step 1: sample the opening scope before old-prompt cleanup can remove the client.
     let ui = command.ui();
@@ -288,7 +283,7 @@ pub(crate) fn set_pane_prompt(
     pane_prompt::clear_prompt(command.server(), pane);
     // Step 2: install copied inputs and finish the initial incremental callback before publishing opened.
     let kind = spec.kind;
-    let fire = prompts.install(pane, client, scope, spec, continuation, waiting_item);
+    let fire = prompts.install(pane, client, scope, spec, continuation, waiting);
     if let Some(fire) = fire {
         super::dispatch::fire(command, client, &mut prompts.input(pane), fire);
     }
@@ -310,10 +305,10 @@ pub fn set_status_prompt(
     client: ClientKey,
     spec: StatusPromptSpec<'_>,
     continuation: PromptContinuation,
-    waiting_item: Option<QueueItemId>,
+    waiting: Option<PromptWait>,
 ) {
     let status = StatusView::new(command.ui());
-    let (accept, fire) = status.set_prompt(client, spec, continuation, waiting_item);
+    let (accept, fire) = status.set_prompt(client, spec, continuation, waiting);
     if let Some(fire) = fire {
         super::dispatch::fire(command, Some(client), &mut status.prompt_input(client), fire);
     }
@@ -359,6 +354,7 @@ pub fn prompt_destination_occupied(
 #[cfg(test)]
 mod tests {
     use soma_id::model_key::{ClientKey, PaneKey};
+    use soma_id::queue_item::QueueItemId;
     use soma_key::key::Key;
     use soma_queue::prepared_command::PreparedCommand;
     use soma_queue::queue_item::QueueItemKind;
@@ -369,6 +365,7 @@ mod tests {
     use soma_ui::prompt::prompt_flags::PromptFlags;
     use soma_ui::prompt::prompt_input::PromptFire;
     use soma_ui::prompt::prompt_kind::PromptKind;
+    use soma_ui::prompt::prompt_wait::PromptWait;
 
     use crate::prompt::command_prompt::prompt_entries;
     use crate::test_fixtures;
@@ -434,6 +431,27 @@ mod tests {
             panic!("cancellation delivers the prompt continuation");
         };
         call
+    }
+
+    /// A real queue task owns the receiver; prompt delivery only owns its close signal.
+    fn waiting_item(
+        core: &test_fixtures::CommandFixture,
+        client: Option<ClientKey>,
+    ) -> (QueueItemId, PromptWait) {
+        let command = core.command_borrow();
+        let mut waiting = None;
+        let item = command
+            .command_state()
+            .tasks()
+            .append(command, client, b"prompt-wait", |_, item| {
+                let (source, closed) = PromptWait::new(item);
+                waiting = Some(source);
+                Box::pin(async move {
+                    let _ = closed.await;
+                    Ok(())
+                })
+            });
+        (item, waiting.expect("append builds the task before returning"))
     }
 
     mod teardown {
@@ -874,7 +892,6 @@ mod tests {
             use soma_command::queue::queues::cmdq_next;
             use soma_test_harness::local_runtime::run_local as run_role;
 
-            use crate::test_fixtures;
             use crate::test_fixtures::IoFixture;
 
             run_role(|| async {
@@ -953,15 +970,15 @@ mod tests {
         use std::rc::{Rc, Weak};
 
         use soma_id::model_key::ClientKey;
-        use soma_id::queue_item::QueueItemId;
         use soma_language::cmd_list::CmdList;
         use soma_ui::prompt::continuation::PromptContinuation;
         use soma_ui::prompt::options::PromptOptions;
         use soma_ui::prompt::prompt::{Prompt, PromptResult};
         use soma_ui::prompt::prompt_flags::PromptFlags;
         use soma_ui::prompt::prompt_input::PromptInput;
+        use soma_ui::prompt::prompt_wait::PromptWait;
 
-        use super::{begin, recording_prompt};
+        use super::{begin, recording_prompt, waiting_item};
         use crate::prompt::dispatch;
         use crate::test_fixtures::root::clients::register_test_client;
         use crate::test_fixtures::{
@@ -971,7 +988,7 @@ mod tests {
         /// The weak block and retained client witness ownership without exposing UI internals.
         fn prompt(
             core: &CommandFixture,
-            item: Option<QueueItemId>,
+            waiting: Option<PromptWait>,
             client: Option<ClientKey>,
         ) -> (Box<Prompt>, Weak<CmdList>) {
             let mut continuation = recording_prompt(core, PromptFlags::empty(), None);
@@ -997,7 +1014,7 @@ mod tests {
                     .prompt(),
                 PromptOptions {
                     continuation: Some(continuation),
-                    waiting_item: item,
+                    waiting,
                     ..Default::default()
                 },
             );
@@ -1033,7 +1050,8 @@ mod tests {
                 .client_borrow()
                 .admission()
                 .append(None, test_fixtures::empty_command(core.client_borrow()));
-            let (mut free, capture) = prompt(&core, Some(queued), Some(client));
+            let (waiting, mut closed) = PromptWait::new(queued);
+            let (mut free, capture) = prompt(&core, Some(waiting), Some(client));
             let mut call = begin(&core, &mut free);
             let item = Rc::clone(&call.identity);
             let result = dispatch::deliver(core.command_borrow(), None, &mut call);
@@ -1045,6 +1063,14 @@ mod tests {
             .finish_input(call, result);
             assert!(result == PromptResult::PROMPT_CLOSE);
             assert_eq!(item.waiting_item(), None);
+            use std::future::Future;
+            use std::pin::Pin;
+            use std::task::{Context, Poll, Waker};
+
+            assert_eq!(
+                Pin::new(&mut closed).poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Some(()))
+            );
             assert!(
                 capture
                     .upgrade()
@@ -1057,8 +1083,6 @@ mod tests {
             );
             free.free()
                 .release(
-                    core.client_borrow()
-                        .queue(),
                     core.client_borrow()
                         .pins(),
                     core.ui_borrow()
@@ -1088,7 +1112,8 @@ mod tests {
                 .client_borrow()
                 .admission()
                 .append(None, test_fixtures::empty_command(core.client_borrow()));
-            let (mut owner, capture) = prompt(&core, Some(queued), Some(client));
+            let (waiting, mut closed) = PromptWait::new(queued);
+            let (mut owner, capture) = prompt(&core, Some(waiting), Some(client));
             let running = begin(&core, &mut owner);
             let item = Rc::clone(&running.identity);
 
@@ -1096,14 +1121,20 @@ mod tests {
                 .free()
                 .release(
                     core.client_borrow()
-                        .queue(),
-                    core.client_borrow()
                         .pins(),
                     core.ui_borrow()
                         .prompt()
                         .panes(),
                 );
             assert_eq!(item.waiting_item(), None, "free continues the item");
+            use std::future::Future;
+            use std::pin::Pin;
+            use std::task::{Context, Poll, Waker};
+
+            assert_eq!(
+                Pin::new(&mut closed).poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Some(()))
+            );
             assert!(
                 capture
                     .upgrade()
@@ -1151,7 +1182,6 @@ mod tests {
             use soma_queue::queue_state;
             use soma_test_harness::local_runtime::run_local as run_role;
 
-            use crate::test_fixtures;
             use crate::test_fixtures::IoFixture;
 
             run_role(|| async {
@@ -1163,27 +1193,24 @@ mod tests {
                 let mut driver = IoFixture::start(owner).unwrap();
                 for free_first in [false, true] {
                     let queues = CommandQueues::new(command);
-                    let item = clients
-                        .admission()
-                        .append(None, test_fixtures::waiting_command(core.client_borrow()));
+                    let (item, waiting) = waiting_item(&core, None);
                     let resumed = Rc::new(queue_state::QueueState::default());
                     clients
                         .admission()
                         .append(None, recording_command(core.client_borrow(), Rc::clone(&resumed), b"resumed"));
-                    assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 0);
+                    assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 1);
                     assert!(
                         queues
                             .item(item)
                             .is_current()
                     );
-                    let (owner, capture) = prompt(&core, Some(item), None);
+                    let (owner, capture) = prompt(&core, Some(waiting), None);
                     let mut free = Some(owner);
                     if free_first {
                         free.take()
                             .unwrap()
                             .free()
                             .release(
-                                clients.queue(),
                                 core.client_borrow()
                                     .pins(),
                                 ui.prompt()
@@ -1200,7 +1227,7 @@ mod tests {
                         assert!(dispatch::fire(command, None, &mut input, call));
                         assert_eq!(token.waiting_item(), None);
                     }
-                    assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 1);
+                    assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 2);
                     // The continued item finished in that turn, so it has left the queue.
                     assert!(
                         !queues
@@ -1216,7 +1243,6 @@ mod tests {
                         assert!(dispatch::fire(command, None, &mut input, call));
                         free.free()
                             .release(
-                                clients.queue(),
                                 core.client_borrow()
                                     .pins(),
                                 ui.prompt()
@@ -1299,10 +1325,7 @@ mod tests {
                 test_fixtures::link_window(core.server_borrow(), session, 0, b"inflight");
                 let client = register_test_client_with_session(&core, b"inflight", session);
                 let mut driver = IoFixture::start(owner).unwrap();
-                let item = core
-                    .client_borrow()
-                    .admission()
-                    .append(Some(client), test_fixtures::waiting_command(core.client_borrow()));
+                let (_item, waiting) = waiting_item(&core, Some(client));
                 let resumed = Rc::new(queue_state::QueueState::default());
                 core.client_borrow()
                     .admission()
@@ -1310,7 +1333,7 @@ mod tests {
                         Some(client),
                         recording_command(core.client_borrow(), Rc::clone(&resumed), b"resumed"),
                     );
-                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
                 let mut prepared = recording_prompt(&core, PromptFlags::empty(), None);
                 let PromptContinuation::CommandPrompt(state) = &mut prepared else {
                     unreachable!();
@@ -1338,7 +1361,7 @@ mod tests {
                     flags: PromptFlags::empty(),
                     kind: PromptKind::PROMPT_TYPE_COMMAND,
                 };
-                set_status_prompt(command, client, spec, prepared, Some(item));
+                set_status_prompt(command, client, spec, prepared, Some(waiting));
                 let status = StatusView::new(ui);
                 let mut input = status.prompt_input(client);
                 let mut redraw = 0;
@@ -1372,7 +1395,7 @@ mod tests {
                     })
                     .unwrap()
                 );
-                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 2);
                 assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
                 assert_eq!(recorded_runs(&resumed, b"resumed"), 1, "the item is continued exactly once");
                 assert_eq!(
@@ -1400,6 +1423,8 @@ mod tests {
         };
 
         mod completion {
+            use soma_ui::prompt::prompt_wait::PromptWait;
+
             use super::*;
             use crate::test_fixtures;
             use crate::test_fixtures::drain_global_queue;
@@ -1427,7 +1452,7 @@ mod tests {
                         .prompt(),
                     PromptOptions {
                         continuation: Some(PromptContinuation::CommandPrompt(state)),
-                        waiting_item: Some(item),
+                        waiting: Some(PromptWait::new(item).0),
                         ..Default::default()
                     },
                 );
@@ -1477,8 +1502,6 @@ mod tests {
                 owner
                     .free()
                     .release(
-                        core.client_borrow()
-                            .queue(),
                         core.client_borrow()
                             .pins(),
                         core.ui_borrow()
@@ -1531,8 +1554,6 @@ mod tests {
                 owner
                     .free()
                     .release(
-                        core.client_borrow()
-                            .queue(),
                         core.client_borrow()
                             .pins(),
                         core.ui_borrow()

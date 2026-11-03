@@ -12,9 +12,14 @@ use soma_key::key::Key;
 use soma_language::command::Command;
 use soma_language::command_id::CommandId;
 
+use crate::table::registration;
 use crate::test_fixtures::{self, CommandFixture, mock, recorded_runs};
 
-static EXECUTOR: Executor = Executor::new(command, mock::continuation, mock::prompt_input);
+static EXECUTOR: Executor =
+    Executor::new(command, mock::continuation, mock::prompt_input).with_async(|id| match id {
+        CommandId::CommandPrompt | CommandId::ConfirmBefore => registration::async_command(id),
+        _ => None,
+    });
 
 /// Witnesses tail ordering at the injected command boundary while real prompt handlers still execute.
 fn command(id: CommandId, command: &Command, context: &mut CmdCtx<'_, '_>) -> CmdResult {
@@ -204,10 +209,7 @@ mod command_prompt {
                     let item = clients
                         .admission()
                         .append(Some(client), cmdq_get_command(list, None));
-                    assert_eq!(
-                        cmdq_next(command, Some(client), &mut driver.io_context()),
-                        u32::from(background)
-                    );
+                    assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
                     assert_eq!(
                         clients.with_clients(|clients| clients.client_pins(client)),
                         Some(if background { 2 } else { 3 })
@@ -266,20 +268,33 @@ mod command_prompt {
                         0,
                         "the first answer must not expand or run queued commands"
                     );
+                    if !background {
+                        assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+                        assert!(
+                            queues
+                                .item(item)
+                                .is_current(),
+                            "the first field must not wake the command"
+                        );
+                    }
                     // The last answer closes the prompt.
                     assert!(!status_key_keeps_prompt(command, client, Key::from_char('\r')));
                     assert_eq!(
                         clients
                             .queue()
                             .running(QueueOwner::Client(client)),
-                        (!background).then_some(item)
+                        None,
+                        "closing only records a wake; the queue polls the command on its next visit"
                     );
                     assert_eq!(
                         clients.with_clients(|clients| clients.client_pins(client)),
                         Some(if background { 3 } else { 4 }),
                         "prompt free released its prepared pin before queued work runs"
                     );
-                    assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 2);
+                    assert_eq!(
+                        cmdq_next(command, Some(client), &mut driver.io_context()),
+                        if background { 2 } else { 3 }
+                    );
                     assert_eq!(
                         buffers
                             .get(name.as_bytes())
@@ -363,7 +378,7 @@ mod command_prompt {
                         Some(client),
                         test_fixtures::recording_command(core.client_borrow(), Rc::clone(&resumed), b"resumed"),
                     );
-                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
                 assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(4));
 
                 StatusView::new(core.ui_borrow()).clear_prompt(client);
@@ -377,10 +392,15 @@ mod command_prompt {
                     clients
                         .queue()
                         .running(QueueOwner::Client(client)),
-                    Some(item),
-                    "prompt free continues the item"
+                    None,
+                    "prompt free signals closure without running command code"
                 );
-                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
+                assert!(
+                    CommandQueues::new(command)
+                        .item(item)
+                        .is_current()
+                );
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 2);
                 assert_eq!(recorded_runs(&resumed, b"resumed"), 1);
                 let buffers = core
                     .format_borrow()
@@ -409,14 +429,18 @@ mod confirm {
     mod confirmation {
         use std::rc::Rc;
 
+        use soma_client::client_flags::ClientFlags;
         use soma_client::exit_reply::ExitReply;
+        use soma_command::command_borrow::CommandBorrow;
         use soma_command::queue::queues::{CommandQueues, cmdq_next};
+        use soma_id::model_key::ClientKey;
+        use soma_key::key::Key;
         use soma_queue::queue_item_batch::cmdq_get_command;
         use soma_test_harness::local_runtime::run_local as run_role;
         use soma_ui::status::view::StatusView;
 
         use super::super::{status_key_keeps_prompt, test_core};
-        use crate::test_fixtures::root::clients::register_test_client;
+        use crate::test_fixtures::root::control::{queued_client, replies};
         use crate::test_fixtures::{IoFixture, catalogue_command, recorded_runs};
 
         /// C cmd-confirm-before.c:139–153 queues accepted work before the status and foreground continuation.
@@ -438,12 +462,13 @@ mod confirm {
                 let session = session(&core, b"confirm-order");
                 test_fixtures::link_window(core.server_borrow(), session, 0, b"confirm-order");
                 let prompt_client = register_test_client_with_session(&core, b"prompt-order", session);
-                let invoking_client = register_test_client(&core, b"invoking-order");
+                let invoking_client = queued_client(&core);
                 clients.with_clients_mut(|clients| {
-                    clients
+                    let client = clients
                         .client_mut(invoking_client)
-                        .unwrap()
-                        .set_exit_status(9)
+                        .unwrap();
+                    client.apply_flags(ClientFlags::CONTROL, ClientFlags::empty());
+                    client.set_exit_status(9);
                 });
                 let mut driver = IoFixture::start(owner).unwrap();
                 let list = parser::entry::parse(
@@ -467,12 +492,20 @@ mod confirm {
                             Some(Rc::clone(&tail)),
                         ),
                     );
-                assert_eq!(cmdq_next(command, Some(invoking_client), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(command, Some(invoking_client), &mut driver.io_context()), 1);
                 assert!(
                     queues
                         .item(item)
                         .is_current()
                 );
+
+                let lines = replies(&core, invoking_client);
+                assert_eq!(lines.len(), 2, "opening the prompt must already close the command's block");
+                let identity = lines[0]
+                    .strip_prefix(b"%begin ")
+                    .expect("the command opens its control block");
+                assert_eq!(lines[1], [b"%end ".as_slice(), identity].concat());
+
                 // The confirming key closes the prompt.
                 assert!(!status_key_keeps_prompt(command, prompt_client, Key::from_char('y')));
                 assert!(clients.with_clients(|clients| matches!(
@@ -483,10 +516,11 @@ mod confirm {
                     clients
                         .queue()
                         .running(QueueOwner::Client(invoking_client)),
-                    Some(item)
+                    None,
+                    "input records a wake without polling the waiting command"
                 );
                 assert_eq!(recorded_runs(&tail, b"tail"), 0);
-                assert_eq!(cmdq_next(command, Some(invoking_client), &mut driver.io_context()), 2);
+                assert_eq!(cmdq_next(command, Some(invoking_client), &mut driver.io_context()), 3);
                 assert_eq!(recorded_runs(&tail, b"tail"), 1);
                 StatusView::new(core.ui_borrow()).clear_prompt(prompt_client);
                 assert_eq!(cmdq_next(command, Some(invoking_client), &mut driver.io_context()), 0);
@@ -498,9 +532,9 @@ mod confirm {
             .unwrap();
         }
 
-        /// C cmd-confirm-before.c:159–164 frees the confirmation capture without continuing a waiting item.
+        /// Clearing an unanswered prompt closes its source without authorizing the captured commands.
         #[test]
-        fn clearing_an_unanswered_confirmation_does_not_continue_its_queue() {
+        fn clearing_an_unanswered_confirmation_continues_its_queue_without_commands() {
             use soma_command::parser;
             use soma_queue::queue_owner::QueueOwner;
 
@@ -523,7 +557,7 @@ mod confirm {
                 let item = clients
                     .admission()
                     .append(Some(client), cmdq_get_command(list, None));
-                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
                 assert!(
                     queues
                         .item(item)
@@ -542,14 +576,14 @@ mod confirm {
                         .queue()
                         .running(QueueOwner::Client(client)),
                     None,
-                    "free must leave the item blocked"
+                    "free signals closure without polling the command"
                 );
-                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
                 assert!(
-                    queues
+                    !queues
                         .item(item)
                         .is_current(),
-                    "the unanswered item must remain current"
+                    "the unanswered command finishes when the queue polls its close source"
                 );
                 let buffers = core
                     .format_borrow()
@@ -559,14 +593,176 @@ mod confirm {
                         .get(b"unwanted")
                         .is_none()
                 );
-                clients
-                    .queue()
-                    .continue_item(item);
                 assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
                 driver
                     .shutdown()
                     .await
                     .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// The queue, not the close callback, resumes the command and then reaches its already queued successor.
+        /// A dead client's successor is dropped unrun (upstream `cmdq_fire_command`), so callers state how often it runs.
+        async fn assert_closed_without_commands(close: fn(CommandBorrow<'_>, ClientKey), successor_runs: usize) {
+            use soma_command::parser::entry;
+            use soma_queue::queue_state::QueueState;
+
+            use crate::test_fixtures;
+            use crate::test_fixtures::root::clients::{register_test_client_with_session, session};
+
+            let owner = test_core();
+            let core = owner.shared_state();
+            let command = core.command_borrow();
+            let clients = core.client_borrow();
+            let session = session(&core, b"closed-confirm");
+            test_fixtures::link_window(core.server_borrow(), session, 0, b"closed-confirm");
+            let client = register_test_client_with_session(&core, b"closed-confirm", session);
+            let mut driver = IoFixture::start(owner).unwrap();
+
+            let list = entry::parse(command, b"confirm-before 'set-buffer -b unwanted accepted'", None).unwrap();
+            let item = clients
+                .admission()
+                .append(Some(client), cmdq_get_command(list, None));
+            let tail = Rc::new(QueueState::default());
+            clients
+                .admission()
+                .append(Some(client), test_fixtures::recording_command(clients, Rc::clone(&tail), b"resumed"));
+            assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
+
+            close(command, client);
+
+            assert!(
+                CommandQueues::new(command)
+                    .item(item)
+                    .is_current()
+            );
+            assert_eq!(recorded_runs(&tail, b"resumed"), 0, "closure must not execute queued commands");
+            assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 2);
+            assert_eq!(recorded_runs(&tail, b"resumed"), successor_runs);
+            let buffers = command
+                .formats()
+                .buffers();
+            assert!(
+                buffers
+                    .get(b"unwanted")
+                    .is_none()
+            );
+
+            StatusView::new(core.ui_borrow()).clear_prompt(client);
+            assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+            assert_eq!(recorded_runs(&tail, b"resumed"), successor_runs);
+
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        }
+
+        #[test]
+        fn escape_continues_without_confirming() {
+            run_role(|| {
+                assert_closed_without_commands(
+                    |command, client| {
+                        assert!(!status_key_keeps_prompt(command, client, Key::from_char('\u{1b}')));
+                    },
+                    1,
+                )
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn a_dead_client_continues_without_confirming() {
+            use soma_ui::prompt::prompt::PromptResult;
+            use soma_ui::prompt::prompt_input::PromptKeyAction;
+
+            run_role(|| {
+                assert_closed_without_commands(
+                    |command, client| {
+                        // An already delivered input may outlive keyboard admission for its client.
+                        let status = StatusView::new(command.ui());
+                        let mut input = status.prompt_input(client);
+                        let pending = input.handle_key(Key::from_char('y'), &mut 0);
+                        let PromptKeyAction::Callback(mut fire, _) = pending else {
+                            panic!("confirming input must hand off its callback");
+                        };
+
+                        command
+                            .clients()
+                            .with_clients_mut(|clients| {
+                                clients
+                                    .client_mut(client)
+                                    .unwrap()
+                                    .apply_flags(ClientFlags::DEAD, ClientFlags::empty());
+                            });
+
+                        let result = command
+                            .executor()
+                            .prompt_input(command, Some(client), &mut fire);
+                        assert!(result == PromptResult::PROMPT_CLOSE);
+                        let (closed, released) = input.finish_input(fire, result);
+                        assert!(closed);
+                        assert!(released.is_none(), "input restores its data until prompt teardown");
+
+                        status.clear_prompt(client);
+                    },
+                    0,
+                )
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn a_dropped_prompt_continues_when_its_sender_is_lost() {
+            run_role(|| {
+                assert_closed_without_commands(
+                    |command, client| {
+                        drop(
+                            command
+                                .ui()
+                                .views()
+                                .take(client),
+                        );
+                    },
+                    1,
+                )
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn a_replaced_prompt_continues_without_confirming() {
+            use soma_command::parser::entry;
+            use soma_ui::prompt::continuation::{ConfirmBeforeState, PromptContinuation};
+            use soma_ui::prompt::prompt_flags::PromptFlags;
+            use soma_ui::prompt::prompt_kind::PromptKind;
+            use soma_ui::status::prompt_spec::StatusPromptSpec;
+
+            run_role(|| {
+                assert_closed_without_commands(
+                    |command, client| {
+                        let cmdlist = entry::parse(command, b"set-buffer -b replacement unused", None).unwrap();
+                        let spec = StatusPromptSpec {
+                            target: None,
+                            message: Some(b"replacement"),
+                            input: None,
+                            flags: PromptFlags::SINGLE,
+                            kind: PromptKind::PROMPT_TYPE_COMMAND,
+                        };
+                        let continuation = PromptContinuation::Confirm {
+                            client,
+                            state: ConfirmBeforeState {
+                                cmdlist,
+                                confirm_key: b'y',
+                                default_yes: false,
+                            },
+                        };
+
+                        let _ = StatusView::new(command.ui()).set_prompt(client, spec, continuation, None);
+                    },
+                    1,
+                )
             })
             .unwrap();
         }

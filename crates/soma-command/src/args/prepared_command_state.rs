@@ -397,7 +397,7 @@ pub(crate) mod tests {
                     ("failed text released", 2),
                 ]
             );
-            Ok(QueueFlow::Wait)
+            Ok(QueueFlow::Normal)
         }
 
         #[test]
@@ -434,23 +434,20 @@ pub(crate) mod tests {
                     Default::default(),
                 )
                 .unwrap();
-                let item = clients
+                clients
                     .admission()
                     .append(Some(client), cmdq_get_command(rc::Rc::new(list), None));
                 let mut driver = IoFixture::start(owner).unwrap();
                 assert_eq!(
                     cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()),
-                    0,
-                    "trace handler must wait"
+                    1,
+                    "the trace handler must run once"
                 );
-                assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(2));
-                clients
-                    .queue()
-                    .continue_item(item);
+                assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(1));
                 assert_eq!(
                     cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()),
                     0,
-                    "continued work is not counted twice"
+                    "completed work is not run twice"
                 );
                 assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(1));
                 driver

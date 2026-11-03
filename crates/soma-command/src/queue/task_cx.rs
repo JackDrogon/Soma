@@ -1,6 +1,6 @@
 //! Synchronous state steps for futures whose role inputs are lent only during a poll.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::{self, Future};
 use std::rc::Rc;
 use std::task::Poll;
@@ -18,9 +18,31 @@ pub(super) type Step = Box<dyn for<'r, 'i> FnOnce(CommandBorrow<'r>, &mut Server
 pub struct TaskCx {
     // The handler future and CommandTask share exactly one parked synchronous step.
     step: Rc<RefCell<Option<Step>>>,
+    // The command future records its wait boundary; the queue reads it after poll_in suspends.
+    is_waiting: Rc<Cell<bool>>,
 }
 
 impl TaskCx {
+    /// Marks only suspension inside the upstream WAIT boundary, not ordinary internal awaits.
+    pub(super) async fn wait<T>(&self, source: impl Future<Output = T>) -> T {
+        let mut source = std::pin::pin!(source);
+        future::poll_fn(|context| {
+            let result = source
+                .as_mut()
+                .poll(context);
+            self.is_waiting
+                .set(result.is_pending());
+            result
+        })
+        .await
+    }
+
+    /// Whether the last poll suspended inside the command's explicit WAIT boundary.
+    pub(super) fn is_waiting(&self) -> bool {
+        self.is_waiting
+            .get()
+    }
+
     /// Parks an operation on first poll; the enclosing task runs it with this poll's role inputs.
     /// The owned result is returned on the next poll within the same `poll_in` call.
     pub fn step<R: 'static>(

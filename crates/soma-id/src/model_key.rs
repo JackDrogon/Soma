@@ -25,7 +25,7 @@ model_key!(MonitorKey);
 model_key!(HookMonitorKey);
 model_key!(ClientFileKey);
 model_key!(FormatJobKey);
-model_key!(CommandTaskId);
+model_key!(BackgroundTaskId);
 
 /// One client keep-alive pin issued by the client registry and released explicitly by its owner.
 #[must_use]
@@ -65,7 +65,7 @@ mod tests {
     use std::mem::size_of;
 
     use super::{
-        ClientFileKey, ClientKey, CommandTaskId, FormatJobKey, MonitorKey, PaneKey, SessionKey, WinLinkKey,
+        BackgroundTaskId, ClientFileKey, ClientKey, FormatJobKey, MonitorKey, PaneKey, SessionKey, WinLinkKey,
         WindowKey,
     };
 
@@ -80,6 +80,6 @@ mod tests {
         assert_eq!(size_of::<Option<MonitorKey>>(), size_of::<u64>());
         assert_eq!(size_of::<Option<ClientFileKey>>(), size_of::<u64>());
         assert_eq!(size_of::<Option<FormatJobKey>>(), size_of::<u64>());
-        assert_eq!(size_of::<Option<CommandTaskId>>(), size_of::<u64>());
+        assert_eq!(size_of::<Option<BackgroundTaskId>>(), size_of::<u64>());
     }
 }

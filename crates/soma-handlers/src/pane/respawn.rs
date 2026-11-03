@@ -1,27 +1,43 @@
 use soma_command::queue::cmd_ctx::CmdCtx;
-use soma_command::queue::executor::{CmdExec, CmdResult};
-use soma_error::error::{Error, MuxError};
-use soma_id::queue_item::QueueFlow;
-use soma_interaction::spawn::respawn_request::{
-    commit_respawn_request_now, prepare_respawn_request, release_respawn_pins,
-};
+use soma_command::queue::cmd_cx::CmdCx;
+use soma_command::queue::executor::{CmdAsync, CmdResult, CommandFailure, CommandResult};
+use soma_error::error::{Error, MuxError, Result};
+use soma_interaction::spawn::respawn_request;
 use soma_interaction::spawn::spawn_context::SpawnContext;
 use soma_language::arg_value::ArgValue;
 use soma_language::command::Command;
 use soma_mux::spawn::flags::SpawnFlags;
 use soma_mux::spawn::owned_respawn_request::RespawnTarget;
 use soma_mux::window::panes::Panes;
+use soma_turn::completion::Completion;
 
-pub(crate) const CMD_RESPAWN_PANE_EXEC: CmdExec = cmd_respawn_pane_exec;
-/// Executes `respawn-pane`, port of `cmd_respawn_pane_exec()` in `cmd-respawn-pane.c`.
-/// Prepares `-t` with argv, `-c` cwd, `-e` environment, `-E` empty, and `-k` kill flags. Commits now
-/// or returns `Wait` for prior endpoint closure; preparation/completion failures are reported.
-/// Unlike C's synchronous close, native endpoints may require deferred queue completion.
-/// # Panics
-/// Panics if the resolved pane or parsed environment values are absent.
-/// # Errors
-/// Reports preparation/unavailable-completion failures and propagates immediate commit failures.
-fn cmd_respawn_pane_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
+/// Builds respawn-pane's in-block lifecycle wait.
+pub(crate) const RESPAWN_PANE: CmdAsync = |cx| Box::pin(respawn_pane(cx));
+
+/// Upstream finishes inside exec, so awaiting lifecycle commit must not release the control block.
+async fn respawn_pane(cx: CmdCx) -> CommandResult {
+    let committed = cx
+        .step(start_respawn_pane)
+        .await
+        .map_err(CommandFailure::Reported)?;
+    let Some(committed) = committed else {
+        return Ok(());
+    };
+
+    match committed.await {
+        Some(result) => result
+            .map(|_| ())
+            .map_err(CommandFailure::Reported),
+        None => Err(Error::from(MuxError::PaneRespawn {
+            cause: Box::new(MuxError::SpawnTargetGone.into()),
+        })
+        .into()),
+    }
+}
+
+/// Owns inputs and either commits immediately or hands the result source to the command.
+fn start_respawn_pane(ctx: &mut CmdCtx<'_, '_>) -> Result<Option<Completion<CmdResult>>> {
+    let command = ctx.command();
     let command_pack = ctx.command_borrow();
     let target = ctx.target();
     let pane_key = target
@@ -29,7 +45,12 @@ fn cmd_respawn_pane_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResu
         .expect("respawn target has a pane");
     // Step 1: own spawn inputs before preparation can retire the old process.
     let spawn = pane_respawn_context(command, ctx);
-    let request = match prepare_respawn_request(command_pack, ctx.item_id(), spawn, RespawnTarget::Pane) {
+    let mut request = match respawn_request::prepare_respawn_request(
+        command_pack,
+        ctx.item_id(),
+        spawn,
+        RespawnTarget::Pane,
+    ) {
         Ok(request) => request,
         Err(cause) => {
             let error = Error::from(MuxError::PaneRespawn {
@@ -39,20 +60,14 @@ fn cmd_respawn_pane_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResu
             return Err(error);
         }
     };
-    // Step 2: commit only after endpoint closure, deferring queue completion when necessary.
+    // Step 2: only lifecycle closure suspends this otherwise synchronous command.
     if !Panes::new(command_pack.mux()).respawn_needs_close(pane_key) {
-        return commit_respawn_request_now(command_pack, request);
+        return respawn_request::commit_respawn_request_now(command_pack, request).map(|_| None);
     }
-    if !ctx.defer_completion() {
-        let error = Error::from(MuxError::PaneRespawn {
-            cause: Box::new(MuxError::SpawnCompletionUnavailable.into()),
-        });
-        ctx.report(&error);
-        release_respawn_pins(command_pack, request);
-        return Err(error);
-    }
+
+    let committed = request.wait_for_commit();
     let _ = Panes::new(command_pack.mux()).request_respawn(pane_key, request);
-    Ok(QueueFlow::Wait)
+    Ok(Some(committed))
 }
 
 /// Owns the pane-specific spawn inputs from `cmd_respawn_pane_exec()` without starting a process.

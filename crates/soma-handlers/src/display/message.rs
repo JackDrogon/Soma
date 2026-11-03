@@ -5,21 +5,39 @@ use soma_client::client_flags::ClientFlags;
 use soma_client::client_targets::ClientTargets;
 use soma_command::pending::pane_input::PaneInputRequest;
 use soma_command::queue::cmd_ctx::CmdCtx;
-use soma_command::queue::executor::{CmdExec, CmdResult};
+use soma_command::queue::cmd_cx::CmdCx;
+use soma_command::queue::executor::{CmdAsync, CommandFailure, CommandResult};
 use soma_command::queue::queues::CommandQueues;
 use soma_error::error::{CommandError, Error, NumberArgument, Result};
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
-use soma_id::queue_item::QueueFlow;
 use soma_json::parser;
 use soma_language::command::Command;
 use soma_server::client_print;
+use soma_turn::completion::Completion;
 use soma_ui::status::status_line::status_message_set;
 
 pub(crate) const DISPLAY_MESSAGE_TEMPLATE: &str =
     "[#{session_name}] #{window_index}:#{window_name}, current pane #{pane_index} - (%H:%M %d-%b-%y)";
 
-pub(crate) const CMD_DISPLAY_MESSAGE_EXEC: CmdExec = cmd_display_message_exec;
+/// Builds display-message's command-owned input wait.
+pub(crate) const DISPLAY_MESSAGE: CmdAsync = |cx| Box::pin(display_message(cx));
+
+/// Keeps input callbacks at event time; only the command's continuation awaits their completion.
+async fn display_message(cx: CmdCx) -> CommandResult {
+    let wait = cx
+        .step(|ctx| cmd_display_message_exec(ctx.command(), ctx))
+        .await
+        .map_err(CommandFailure::Reported)?;
+
+    if let Some(receiver) = wait {
+        let _ = cx
+            .wait(receiver)
+            .await;
+    }
+
+    Ok(())
+}
 /// What C's `cmdq_print` printed for a format key with no value: the tree
 /// passed NULL to `%s`, which this platform's `printf` renders as `(null)`. An
 /// empty value is a value and stays empty.
@@ -33,7 +51,7 @@ const NO_VALUE_TEXT: &[u8] = b"(null)";
 /// Panics if counted positional text is absent or numeric parsing violates its u32 delay bound.
 /// # Errors
 /// Reports input startup, format conflicts, delay parsing or JSON failures at their original phase.
-fn cmd_display_message_exec(cmd: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
+fn cmd_display_message_exec(cmd: &Command, ctx: &CmdCtx<'_, '_>) -> Result<Option<Completion<()>>> {
     let arguments = cmd.args();
     let target = ctx.target();
     let target_client = ctx.target_client_key();
@@ -99,12 +117,12 @@ fn cmd_display_message_exec(cmd: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResul
                 });
             });
         });
-        return Ok(QueueFlow::Normal);
+        return Ok(None);
     }
     // Step 3: keep the format tree alive through expansion, JSON validation and final output.
     let msg = expand_display_message(cmd, ctx, tree, template)?;
     output_display_message(cmd, ctx, &msg, delay, ignore_keys, no_freeze);
-    Ok(QueueFlow::Normal)
+    Ok(None)
 }
 
 /// Creates the tree for `cmd_display_message_exec()` with synchronous `format_log1()` output when verbose.
@@ -137,20 +155,19 @@ fn display_message_tree<'a>(ctx: &CmdCtx<'a, '_>, flags: FormatFlags) -> Box<For
 /// A missing target or inactive input request completes normally; an active request keeps the queue waiting.
 /// # Errors
 /// Reports and returns pane-input startup failures.
-fn start_message_input(ctx: &CmdCtx<'_, '_>) -> CmdResult {
+fn start_message_input(ctx: &CmdCtx<'_, '_>) -> Result<Option<Completion<()>>> {
     let Some(pane) = ctx
         .target()
         .pane_key()
     else {
-        return Ok(QueueFlow::Normal);
+        return Ok(None);
     };
     match PaneInputRequest::start(ctx.command_borrow(), pane, ctx.item_id()) {
         Err(cause) => {
             ctx.report(&cause);
             Err(cause)
         }
-        Ok(false) => Ok(QueueFlow::Normal),
-        Ok(true) => Ok(QueueFlow::Wait),
+        Ok(wait) => Ok(wait),
     }
 }
 
@@ -265,6 +282,120 @@ mod tests {
     use crate::test_fixtures::root::clients;
     use crate::test_fixtures::{CommandFixture, root};
     use crate::{table, test_fixtures};
+
+    mod input_wait {
+        use std::io::ErrorKind;
+        use std::os::unix::net::UnixStream;
+        use std::rc::Rc;
+
+        use soma_client::file::client_file_registry::FileScope;
+        use soma_client::file::client_files::ClientFiles;
+        use soma_command::pending::file_operation;
+        use soma_mux::window::flags::PaneFlags;
+        use soma_mux::window::panes::Panes;
+        use soma_server::session_links;
+        use soma_test_harness::local_runtime;
+
+        use crate::test_fixtures::buffer_files::BufferFileScene;
+        use crate::test_fixtures::root::{self, clients};
+
+        /// Exercises both completion payloads and cancellation caused by losing the input target.
+        #[derive(Clone, Copy)]
+        enum InputEnd {
+            Complete,
+            Error,
+            VanishedPane,
+        }
+
+        /// Runs the real handler and file operation; terminal delivery must wake, never run, the command.
+        fn assert_input_wait(end: InputEnd) {
+            local_runtime::run_local(|| async move {
+                let mut scene = BufferFileScene::new();
+                let core = Rc::clone(&scene.core);
+                let (window, pane, _) = root::split_window(&core, 80, 24);
+                let session = clients::session(&core, b"message-input");
+                let link = session_links::attach(core.server_borrow(), session, window, 0).unwrap();
+                core.mux_borrow()
+                    .with_registry_mut(|models| {
+                        models
+                            .session_mut(session)
+                            .unwrap()
+                            .set_current_key(Some(link));
+                        models
+                            .pane_mut(pane)
+                            .unwrap()
+                            .insert_flags(PaneFlags::EMPTY);
+                    });
+                let (socket, _peer) = UnixStream::pair().unwrap();
+                scene.client = root::connect_client(&core, &mut scene.driver, socket.into());
+                let item = scene.enqueue(b"display-message -I -t message-input:0; set-buffer -b after resumed");
+
+                assert_eq!(scene.drain(), 1);
+                assert_eq!(scene.drain(), 0);
+                assert!(
+                    !core
+                        .client_borrow()
+                        .queue()
+                        .with_item(item, |item| item.has_open_block())
+                );
+                let buffers = core
+                    .server_borrow()
+                    .buffer_use_case()
+                    .buffers();
+                assert!(
+                    buffers
+                        .get(b"after")
+                        .is_none()
+                );
+                let file = scene.file(FileScope::Client(scene.client));
+
+                let result = match end {
+                    InputEnd::Complete => Ok(()),
+                    InputEnd::Error => Err(ErrorKind::Interrupted.into()),
+                    InputEnd::VanishedPane => {
+                        Panes::new(core.mux_borrow()).detach_destroyed_pane(pane);
+                        Ok(())
+                    }
+                };
+                assert!(ClientFiles::new(core.client_borrow()).fire_done(file, result));
+                assert!(file_operation::deliver_completion(core.command_borrow(), file));
+
+                assert!(
+                    buffers
+                        .get(b"after")
+                        .is_none()
+                );
+                assert_eq!(scene.drain(), 2, "input termination must release the command even after pane loss");
+                assert!(
+                    buffers
+                        .get(b"after")
+                        .is_some()
+                );
+                scene.apply_releases();
+                scene
+                    .driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn following_command_waits_for_input_completion() {
+            assert_input_wait(InputEnd::Complete);
+        }
+
+        #[test]
+        fn input_error_releases_the_waiting_command() {
+            assert_input_wait(InputEnd::Error);
+        }
+
+        #[test]
+        fn vanished_pane_still_releases_the_waiting_command() {
+            assert_input_wait(InputEnd::VanishedPane);
+        }
+    }
 
     /// Diagnostic output and display commands must use the production handlers.
     fn real_core() -> Rc<CommandFixture> {

@@ -32,7 +32,7 @@ pub fn clear_prompt(server: ServerBorrow<'_>, key: PaneKey) {
     // Step 2: finish cleanup outside owner borrows, then mark redraw even for a destroyed pane.
     prompt
         .free()
-        .release(clients.queue(), clients.pins(), input.panes());
+        .release(clients.pins(), input.panes());
     let notify = {
         input
             .mux()

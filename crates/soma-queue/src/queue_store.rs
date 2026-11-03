@@ -7,7 +7,7 @@ use soma_id::model_key::ClientKey;
 use soma_id::queue_item::QueueItemId;
 use soma_language::list_group_issuer::ListGroupIssuer;
 
-use super::queue_item::QueueItem;
+use super::queue_item::{ItemLifecycle, QueueItem};
 use crate::item_order::ItemOrder;
 use crate::queue_owner::QueueOwner;
 
@@ -78,9 +78,18 @@ impl QueueStore {
         )
     }
 
-    /// Releases only an item's wait; other lifecycle states remain unchanged and no work is executed.
-    pub fn continue_item(&self, id: QueueItemId) {
-        self.with_item_mut(id, QueueItem::continue_item);
+    /// Records a task wake only for a waiting live item; stale wakes have no effect.
+    pub fn wake_item(&self, id: QueueItemId) {
+        let mut items = self
+            .items
+            .borrow_mut();
+        let Some(item) = items.get_mut(&id) else {
+            return;
+        };
+
+        if item.lifecycle() == ItemLifecycle::Waiting {
+            item.set_lifecycle(ItemLifecycle::Woken);
+        }
     }
 
     /// Port of `cmdq_running()`: returns the selected item unless its queue is idle or waiting.
@@ -233,6 +242,33 @@ mod tests {
     use crate::queue_state::QueueState;
 
     #[test]
+    fn wake_only_transitions_live_waiting_items_and_preserves_block_state() {
+        let store = QueueStore::new();
+        let item =
+            QueueItem::allocate(b"wake", QueueItemKind::Continuation(None), 0, Rc::new(QueueState::default()));
+        let id = item.id();
+        store.insert_item(item);
+
+        for lifecycle in [ItemLifecycle::Pending, ItemLifecycle::Woken] {
+            store.with_item_mut(id, |item| item.set_lifecycle(lifecycle));
+            store.wake_item(id);
+            assert_eq!(store.with_item(id, |item| item.lifecycle()), lifecycle);
+        }
+
+        store.with_item_mut(id, |item| {
+            item.set_lifecycle(ItemLifecycle::Waiting);
+            item.open_block();
+        });
+        store.wake_item(id);
+        assert_eq!(store.with_item(id, |item| item.lifecycle()), ItemLifecycle::Woken);
+        assert!(store.with_item(id, QueueItem::has_open_block));
+        store.with_item_mut(id, QueueItem::close_block);
+        assert!(!store.with_item(id, QueueItem::has_open_block));
+        drop(store.remove_item(id));
+        store.wake_item(id);
+    }
+
+    #[test]
     fn running_requires_a_selected_nonwaiting_item_in_the_requested_queue() {
         let store = QueueStore::new();
         let client = SlotMap::<ClientKey, _>::new().insert(());
@@ -252,7 +288,7 @@ mod tests {
             assert_eq!(store.running(owner), Some(id));
             store.with_item_mut(id, |item| item.set_lifecycle(ItemLifecycle::Waiting));
             assert_eq!(store.running(owner), None);
-            store.continue_item(id);
+            store.wake_item(id);
             assert_eq!(store.running(owner), Some(id));
             // Clearing the selection belongs to dispatch completion, not to this read rule.
             store.with_queue(owner, |queue| queue.remove(id));
@@ -290,7 +326,7 @@ mod tests {
                 true
             }));
             assert_eq!(store.is_current(id, |_| false), owner == QueueOwner::Global);
-            store.continue_item(id);
+            store.wake_item(id);
             assert!(store.is_current(id, |_| true));
             store.with_queue(owner, |queue| {
                 queue.remove(id);

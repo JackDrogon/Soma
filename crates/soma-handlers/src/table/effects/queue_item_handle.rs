@@ -226,7 +226,8 @@ mod handler_contracts {
     use bstr::BString;
     use soma_command::parser;
     use soma_command::queue::cmd_ctx::CmdCtx;
-    use soma_command::queue::executor::{CmdResult, Executor};
+    use soma_command::queue::cmd_cx::CmdCx;
+    use soma_command::queue::executor::{CmdAsync, CmdResult, CommandResult, Executor};
     use soma_command::queue::queues::cmdq_next;
     use soma_error::error::Message;
     use soma_id::queue_item::QueueFlow;
@@ -237,6 +238,7 @@ mod handler_contracts {
     use soma_server::server_io::ServerIo;
     use soma_test_harness::local_runtime;
 
+    use crate::display::message;
     use crate::test_fixtures::{CommandFixture, finish_loading, mock};
 
     /// The queue-state format the test table writes each handler's outcome to.
@@ -247,7 +249,6 @@ mod handler_contracts {
         let result = mock::handler(id, command, context);
         let outcome: &[u8] = match &result {
             Ok(QueueFlow::Normal) => b"normal",
-            Ok(QueueFlow::Wait) => b"wait",
             Ok(QueueFlow::Stop) => b"stop",
             Err(_) => b"error",
         };
@@ -256,7 +257,31 @@ mod handler_contracts {
             .add_format(OUTCOME, |value| value.bytes(outcome));
         result
     }
-    static EXECUTOR: Executor = Executor::new(command, mock::continuation, mock::prompt_input);
+    /// Records the real async display handler's result before the queue applies failure rules.
+    async fn display_message(cx: CmdCx) -> CommandResult {
+        let result = message::DISPLAY_MESSAGE(cx.clone()).await;
+        let outcome: &[u8] = if result.is_ok() { b"normal" } else { b"error" };
+
+        cx.step(move |context| {
+            context
+                .state()
+                .add_format(OUTCOME, |value| value.bytes(outcome))
+        })
+        .await;
+
+        result
+    }
+
+    /// Only display-message moved from this fixture's synchronous result observer to an async one.
+    fn async_command(id: CommandId) -> Option<CmdAsync> {
+        match id {
+            CommandId::DisplayMessage => Some(|cx| Box::pin(display_message(cx))),
+            _ => None,
+        }
+    }
+
+    static EXECUTOR: Executor =
+        Executor::new(command, mock::continuation, mock::prompt_input).with_async(async_command);
 
     /// A root whose queue runs the production handlers and records each outcome.
     pub(super) fn handler_core() -> Rc<CommandFixture> {
@@ -280,7 +305,6 @@ mod handler_contracts {
             .unwrap_or_else(|| panic!("the handler of {source:?} did not run"));
         match outcome.as_slice() {
             b"normal" => Some(QueueFlow::Normal),
-            b"wait" => Some(QueueFlow::Wait),
             b"stop" => Some(QueueFlow::Stop),
             _ => None,
         }

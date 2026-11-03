@@ -75,6 +75,7 @@ pub fn deliver(command: CommandBorrow<'_>, client: Option<ClientKey>, fire: &mut
             clients.queue(),
             *client,
             state,
+            &fire.identity,
             input,
         ),
         PromptContinuation::Switch(mode) => {

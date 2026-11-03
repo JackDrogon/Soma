@@ -91,6 +91,7 @@ use soma_timer::deadlines::DispatchOrders;
 use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peers::Peers;
 use soma_tty::tty_state::TtyState;
+use soma_turn::completion::Completer;
 use soma_turn::deferred_frees::DeferredFrees;
 use soma_turn::pending_work::PendingWork;
 use soma_turn::scheduler::{Phase, Scheduler};
@@ -1141,14 +1142,12 @@ pub(crate) mod mock {
     use crate::continuations;
     use crate::prompt::dispatch;
 
-    /// Binds two command stand-ins: `kill-server` waits and `wait-for` records into the item's queue state.
+    /// Binds the synchronous wait-for and set-option recorders.
     pub(crate) static EXECUTOR: Executor = Executor::new(command, continuations::dispatch, dispatch::deliver);
 
     /// The default table's command behavior, reusable by test tables that override other commands.
     pub(crate) fn command(id: CommandId, command: &Command, context: &mut CmdCtx<'_, '_>) -> CmdResult {
         match id {
-            // kill-server has no target requirements or entry flags, so it stands in for a waiting command.
-            CommandId::KillServer => Ok(QueueFlow::Wait),
             CommandId::WaitFor => super::record_state(command, context),
             CommandId::SetOption => set_user_option(command, context),
             _ => panic!("the interaction test table binds no handler for {id:?}"),
@@ -1223,9 +1222,32 @@ pub(crate) fn catalogue_command(
     cmdq_get_command(catalogue_list(clients, words), state)
 }
 
-/// A waiting command with no effects or deferred-completion owner (needs the default `mock::EXECUTOR`).
-pub(crate) fn waiting_command(clients: ClientBorrow<'_>) -> QueueItemBatch {
-    catalogue_command(clients, &[b"kill-server"], None)
+/// A queued future whose source is controlled by the test, without a production handler binding.
+pub(crate) struct WaitingCommand {
+    pub(crate) item: QueueItemId,
+    pub(crate) release: Completer<()>,
+}
+
+/// Keeps the queue at this task until the test sends or drops its completion source.
+pub(crate) fn waiting_command(command: CommandBorrow<'_>, client: Option<ClientKey>) -> WaitingCommand {
+    use soma_turn::completion;
+
+    let (release, receive) = completion::completion();
+    let item = command
+        .command_state()
+        .tasks()
+        .append(command, client, b"test-wait", |_, _| {
+            Box::pin(async move {
+                let _ = receive.await;
+
+                Ok(())
+            })
+        });
+
+    WaitingCommand {
+        item,
+        release,
+    }
 }
 
 /// Counts executions under an argument-selected key in the item's shared queue state.
@@ -1334,15 +1356,11 @@ pub(crate) fn drain_global_queue(owner: CommandOwner) {
 /// test.
 pub(crate) fn release_command_item(command: CommandBorrow<'_>, mut item: Box<QueueItem>) {
     assert!(
-        !matches!(item.kind(), QueueItemKind::Continuation(Some(Continuation::Task { .. }))),
+        !matches!(item.kind(), QueueItemKind::Continuation(Some(Continuation::Task))),
         "a test released an item with unrun owner work"
     );
     let clients = command.clients();
-    let (deferred, queued) = item.take_pins();
-    for pin in [deferred, queued]
-        .into_iter()
-        .flatten()
-    {
+    if let Some(pin) = item.take_pin() {
         ClientView::new(clients, pin.client()).release_pin(pin);
     }
 }

@@ -195,9 +195,8 @@ pub fn commit_respawn_request_now(
     retval
 }
 
-/// Executes a deferred respawn after endpoint closure and completes its pending queue item.
-/// Non-current items return false without spawning. Releases request pins before queue
-/// completion can re-enter; the result boolean comes from pending-item completion.
+/// Commits after closure, releases window then session, and wakes/drains the command before FIFO advancement.
+/// Removed items do not spawn; their request pins are still returned.
 pub fn commit_respawn_request(
     command: CommandBorrow<'_>,
     mut request: OwnedRespawnRequest,
@@ -208,17 +207,14 @@ pub fn commit_respawn_request(
         .item(item)
         .is_current()
     {
-        release_respawn_pins(command, request);
-        return false;
+        return finish_respawn_request(command, request, Ok(QueueFlow::Normal), io);
     }
     let retval = run_respawn_request(command, &mut request);
-    release_respawn_pins(command, request);
-    CommandQueues::new(command).complete_pending(item, retval, io)
+    finish_respawn_request(command, request, retval, io)
 }
 
-/// Reports a vanished deferred target and completes its pending item with a respawn error.
-/// Non-current items return false. Releases request pins before completion effects;
-/// otherwise the returned boolean indicates whether pending completion advanced the queue.
+/// Reports a vanished target, returning pins before delivering the error and draining the command.
+/// Removed items only return their request pins.
 pub fn cancel_respawn_request(
     command: CommandBorrow<'_>,
     request: OwnedRespawnRequest,
@@ -229,15 +225,30 @@ pub fn cancel_respawn_request(
         .item(item)
         .is_current()
     {
-        release_respawn_pins(command, request);
-        return false;
+        return finish_respawn_request(command, request, Ok(QueueFlow::Normal), io);
     }
     let error = respawn_error(&request, MuxError::SpawnTargetGone.into());
     CommandQueues::new(command)
         .item(item)
         .report(&error);
+    finish_respawn_request(command, request, Err(error), io)
+}
+
+/// Pin-release effects precede result delivery and queue re-entry on both commit and cancellation.
+fn finish_respawn_request(
+    command: CommandBorrow<'_>,
+    mut request: OwnedRespawnRequest,
+    result: Result<QueueFlow>,
+    io: &mut ServerIo<'_>,
+) -> bool {
+    let item = request.item();
+    let completion = request.take_completion();
     release_respawn_pins(command, request);
-    CommandQueues::new(command).complete_pending(item, Err(error), io)
+    if let Some(completion) = completion {
+        completion.complete(result);
+    }
+
+    CommandQueues::new(command).continue_woken(item, io)
 }
 
 /// Returns a consumed request's window pin before its session pin at the original commit/cancel point.
@@ -415,7 +426,7 @@ mod tests {
                             .window_usage(window)
                             .unwrap()
                     });
-                let request = OwnedRespawnRequest::pin(
+                let mut request = OwnedRespawnRequest::pin(
                     root.mux_borrow(),
                     stale,
                     session,
@@ -424,6 +435,8 @@ mod tests {
                     None,
                     RespawnInputs::default(),
                 );
+                let committed = request.wait_for_commit();
+                drop(committed);
                 let sessions = Sessions::new(root.mux_borrow());
                 sessions.unpin(session, b"test owner");
                 assert!(

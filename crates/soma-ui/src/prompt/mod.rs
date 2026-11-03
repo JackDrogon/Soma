@@ -21,3 +21,5 @@ pub mod prompt_input;
 /// Prompt-purpose values and their history and format names.
 pub mod prompt_kind;
 mod prompt_layout_data;
+/// Command context and the prompt's one-shot close signal.
+pub mod prompt_wait;

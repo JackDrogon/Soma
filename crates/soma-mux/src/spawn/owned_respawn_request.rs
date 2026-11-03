@@ -2,8 +2,10 @@ use std::mem;
 
 use bstr::BString;
 use soma_environ::environment::Environment;
+use soma_error::error::Result;
 use soma_id::model_key::{PaneKey, SessionKey, WinLinkKey, WindowKey};
-use soma_id::queue_item::QueueItemId;
+use soma_id::queue_item::{QueueFlow, QueueItemId};
+use soma_turn::completion::{self, Completer, Completion};
 
 use super::flags::SpawnFlags;
 use crate::mux_borrow::MuxBorrow;
@@ -46,6 +48,7 @@ pub struct OwnedRespawnRequest {
     pane: Option<PaneKey>,
     window_index: i32,
     inputs: RespawnInputs,
+    completion: Option<Completer<Result<QueueFlow>>>,
 }
 
 impl OwnedRespawnRequest {
@@ -70,7 +73,21 @@ impl OwnedRespawnRequest {
             pane,
             window_index,
             inputs,
+            completion: None,
         }
+    }
+
+    /// Gives the command the result source while lifecycle retains only its sender.
+    pub fn wait_for_commit(&mut self) -> Completion<Result<QueueFlow>> {
+        let (completion, committed) = completion::completion();
+        self.completion = Some(completion);
+        committed
+    }
+
+    /// Transfers delivery so the caller can release pins before waking the command.
+    pub fn take_completion(&mut self) -> Option<Completer<Result<QueueFlow>>> {
+        self.completion
+            .take()
     }
 
     /// Consumes the snapshot and transfers its two pin identities to the command-side release point.

@@ -4,7 +4,6 @@ use std::rc::Rc;
 use bstr::BString;
 use soma_client::client_pins::ClientPins;
 use soma_id::model_key::{ClientKey, PaneKey};
-use soma_id::queue_item::QueueItemId;
 use soma_language::cmd_list::CmdList;
 use soma_queue::prepared_command::PreparedCommand;
 
@@ -144,10 +143,8 @@ pub struct CommandPromptEntry {
     pub prompt: BString,
 }
 
-/// Confirmation data; freeing it does not continue its waiting command.
+/// Confirmation policy; its command context and close signal belong to the prompt identity.
 pub struct ConfirmBeforeState {
-    /// Foreground command to resume after either confirmation or cancellation; absent for background prompts.
-    pub item: Option<QueueItemId>,
     /// Prepared command list enqueued only when the captured client confirms.
     pub cmdlist: Rc<CmdList>,
     /// First input byte that counts as an affirmative response.

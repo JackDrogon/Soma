@@ -5,7 +5,8 @@ use soma_cell::style::RangeType;
 use soma_client::client::Client;
 use soma_client::client_flags::ClientFlags;
 use soma_command::queue::cmd_ctx::CmdCtx;
-use soma_command::queue::executor::{CmdExec, CmdResult};
+use soma_command::queue::cmd_cx::CmdCx;
+use soma_command::queue::executor::{CmdAsync, CmdExec, CmdResult, CommandFailure, CommandResult};
 use soma_command::target::find_state::FindState;
 use soma_config::options::option_def::OptionDef;
 use soma_config::options::option_owner::OptionOwner;
@@ -35,6 +36,7 @@ use soma_server::{event_dispatch, window_zoom};
 use soma_text::strtonum;
 use soma_text::strtonum::StrtonumError;
 use soma_text::utf8::bytes::is_c_space;
+use soma_turn::completion::Completion;
 use soma_ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags, MenuItemSpec, MenuKeyInput};
 use soma_ui::status::view::StatusView;
 
@@ -429,7 +431,8 @@ fn menu_window_status_position(client: &Client, status_lines: u32, index: i32) -
 }
 
 pub(crate) const CMD_DISPLAY_MENU_EXEC: CmdExec = cmd_display_menu_exec;
-pub(crate) const CMD_DISPLAY_POPUP_EXEC: CmdExec = cmd_display_popup_exec;
+/// Builds display-popup's command-owned pane-exit wait.
+pub(crate) const DISPLAY_POPUP: CmdAsync = |cx| Box::pin(display_popup(cx));
 /// Port of `cmd_display_menu_exec()`: builds menu entries in argument order, then positions/displays them.
 /// Requires a resolved pane and target client. Reports choice, arity and border errors in upstream
 /// order; empty menus and display refusals finish normally without waiting on an overlay.
@@ -622,7 +625,23 @@ fn menu_border_lines(ctx: &CmdCtx<'_, '_>, arguments: &Args, target: &FindState)
 /// The resolved models/client and the newly spawned pane/process records must remain registered.
 /// # Errors
 /// Reports border/dimension refusals or pane creation failure, popping temporary zoom before the latter.
-fn cmd_display_popup_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
+async fn display_popup(cx: CmdCx) -> CommandResult {
+    let wait = cx
+        .step(|ctx| cmd_display_popup_exec(ctx.command(), ctx))
+        .await
+        .map_err(CommandFailure::Reported)?;
+
+    if let Some(receiver) = wait {
+        let _ = cx
+            .wait(receiver)
+            .await;
+    }
+
+    Ok(())
+}
+
+/// Runs popup admission and publication atomically before awaiting the pane's exit source.
+fn cmd_display_popup_exec(command: &Command, ctx: &CmdCtx<'_, '_>) -> Result<Option<Completion<()>>> {
     // Step 1: handle close/control/modal guards before validating any geometry or expanding placement.
     let arguments = command.args();
     let target = ctx.target();
@@ -647,7 +666,7 @@ fn cmd_display_popup_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdRes
         if let Some(pane) = modal {
             ServerActions::new(command_pack.server()).kill_pane(pane);
         }
-        return Ok(QueueFlow::Normal);
+        return Ok(None);
     }
     let control = command_pack
         .clients()
@@ -659,10 +678,10 @@ fn cmd_display_popup_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdRes
                 .contains(ClientFlags::CONTROL)
         });
     if control || modal.is_some() {
-        return Ok(QueueFlow::Normal);
+        return Ok(None);
     }
     let Some((lines, geometry)) = popup_geometry(ctx, arguments, client, size)? else {
-        return Ok(QueueFlow::Normal);
+        return Ok(None);
     };
     // Step 2: create and spawn under temporary zoom, restoring it before reporting creation failure.
     window_zoom::push_zoom(command_pack.server(), window, false, true);
@@ -697,13 +716,13 @@ fn cmd_display_popup_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdRes
 
     // Step 3: commit appearance and its title event before tying queue completion to the pane lifetime.
     configure_popup(ctx, arguments, pane, window, lines);
-    command_pack
+    let waits = command_pack
         .server()
         .state()
-        .pane_waits()
-        .set(pane, Some(ctx.item_id()));
+        .pane_waits();
+    let receiver = waits.set(pane, Some(ctx.item_id()));
     ServerActions::new(command_pack.server()).redraw_session(session);
-    Ok(QueueFlow::Wait)
+    Ok(receiver)
 }
 
 /// Resolves border, height, width and placement in the order of `cmd_display_popup_exec()`.

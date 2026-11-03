@@ -5,7 +5,7 @@ pub mod cmd_cx;
 pub mod command_pins;
 /// Role-local source-file nesting and pending if-shell completion storage.
 pub mod command_state;
-pub mod command_task;
+mod command_task;
 pub mod command_tasks;
 pub mod command_timers;
 mod continuations;

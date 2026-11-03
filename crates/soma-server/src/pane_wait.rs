@@ -6,13 +6,20 @@ use soma_child::wait_status::WaitStatus;
 use soma_id::model_key::PaneKey;
 use soma_id::queue_item::QueueItemId;
 use soma_mux::window::flags::PaneFlags;
+use soma_turn::completion::{self, Completer, Completion};
 
-use super::server_borrow::ServerBorrow;
+use crate::server_borrow::ServerBorrow;
 
-/// The command queue item waiting for each pane's program to exit (`split-window -E`, `display-popup -E`).
+/// The completion source for each pane's program exit (`split-window -W`, `display-popup`).
 #[derive(Default)]
 pub struct PaneWaits {
-    items: RefCell<HashMap<PaneKey, QueueItemId>>,
+    items: RefCell<HashMap<PaneKey, PaneWait>>,
+}
+
+/// Keeps queue context for exit-status delivery, but only signals the command's own future.
+struct PaneWait {
+    item: QueueItemId,
+    sender: Completer<()>,
 }
 
 impl PaneWaits {
@@ -23,19 +30,31 @@ impl PaneWaits {
             .contains_key(&pane)
     }
 
-    /// Makes `item` the one waiting for `pane`'s exit, or clears the wait; resuming it stays with the caller.
-    pub fn set(&self, pane: PaneKey, item: Option<QueueItemId>) {
-        let mut items = self
-            .items
-            .borrow_mut();
-        match item {
-            Some(item) => items.insert(pane, item),
-            None => items.remove(&pane),
+    /// Installs an exit source for `item`, or clears it; dropping the sender also releases its receiver.
+    pub fn set(&self, pane: PaneKey, item: Option<QueueItemId>) -> Option<Completion<()>> {
+        let Some(item) = item else {
+            self.items
+                .borrow_mut()
+                .remove(&pane);
+            return None;
         };
+        let (sender, receiver) = completion::completion();
+
+        self.items
+            .borrow_mut()
+            .insert(
+                pane,
+                PaneWait {
+                    item,
+                    sender,
+                },
+            );
+
+        Some(receiver)
     }
 
-    /// Detaches the waiting item so the caller resumes it exactly once.
-    pub fn take(&self, pane: PaneKey) -> Option<QueueItemId> {
+    /// Detaches queue context and its sender before any queue or client access.
+    fn take(&self, pane: PaneKey) -> Option<PaneWait> {
         self.items
             .borrow_mut()
             .remove(&pane)
@@ -47,13 +66,14 @@ impl PaneWaits {
 pub fn finish_wait(server: ServerBorrow<'_>, pane: PaneKey) {
     let clients = server.clients();
     // Step 1: take the wait item, then compute the shell-compatible status from the pane's exit facts.
-    let Some(item) = server
+    let Some(wait) = server
         .state()
         .pane_waits()
         .take(pane)
     else {
         return;
     };
+    let item = wait.item;
     let retval = exit_status_value(server, pane);
     let queues = clients.queue();
     if !queues.is_current(item, |client| {
@@ -65,6 +85,7 @@ pub fn finish_wait(server: ServerBorrow<'_>, pane: PaneKey) {
     }) {
         return;
     }
+
     // Step 2: publish an unattached client's result before releasing the item's wait.
     let client = queues.with_item(item, |item| item.client());
     if let Some(client) = client {
@@ -85,7 +106,9 @@ pub fn finish_wait(server: ServerBorrow<'_>, pane: PaneKey) {
             }
         });
     }
-    queues.continue_item(item);
+
+    wait.sender
+        .complete(());
 }
 
 /// The shell-compatible status of a pane's exited program, as `window_pane_wait_finish()` and

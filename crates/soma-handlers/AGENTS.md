@@ -13,8 +13,9 @@
 | `flow/run_shell/run_shell.rs` | async 流程依次准备请求、等待领域定时器、启动并等待 job、打印；`-b` 将拥有请求与 RAII pin 的任务独立运行，不存后续工作的 owner |
 | `flow/if_shell.rs` | async 流程在 exec 中选择 `-F` 分支或准备请求并启动 job，等待完成后入队分支；`-b` 独立运行回调，请求按 client、else、if 顺序提交 RAII pin 释放 |
 | `flow/source_file.rs` | async 流程检查嵌套并展开路径、顺序等待文件读取；请求持 RAII client pin，完成任务排在 sourced commands 之后才退出 depth 并打印 causes |
+| `flow/wait_for.rs` | async 流程在一个同步步骤里按参数分派；等待模式取得 channel、lock 或 event 的接收端后 `cx.wait`，事件打印与过滤仍在 sink 派发时执行 |
 | `session/`、`client/`、`window/`、`pane/`、`buffer/`、`key/`、`option/`、`environment/`、`mode/`、`prompt/`、`display/`、`flow/`、`server/` | 命令 handler，按聚合分组；一个文件对应上游一个 `cmd-*.c`，同文件的别名命令放在一起 |
-| `pane_lifecycle.rs` | pane 关闭屏障的每轮 pass，以及排队的 respawn、pipe 请求 |
+| `pane_lifecycle.rs` | pane 关闭屏障的每轮 pass；respawn、pipe 提交后先释放请求 pin、发送结果并立即排空被唤醒的命令队列，再推进生命周期 FIFO；命令普通 await 保持块打开 |
 | `pane/pipe/owned_pipe_pane_request.rs` | pipe-pane fork 后的父端经角色资源表 `open_descriptor` 以 `Pipe` 类打开 |
 
 ## 设计约束

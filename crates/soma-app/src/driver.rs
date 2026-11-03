@@ -285,6 +285,10 @@ impl RoleDriver {
             let releases = command
                 .command_state()
                 .poll_releases(context);
+            let commands = command
+                .command_state()
+                .tasks()
+                .poll_woken(context);
             // Session reports are pushed while their phase runs; a report beyond the quantum waits for a turn.
             let reported = io
                 .peers
@@ -298,6 +302,7 @@ impl RoleDriver {
             let any_ready = deadline.is_ready()
                 || pending_work.is_ready()
                 || releases.is_ready()
+                || commands.is_ready()
                 || signal.is_ready()
                 || reported
                 || runnable.is_ready();
@@ -1945,26 +1950,21 @@ mod tests {
                 .client_key(b"client")
                 .unwrap();
             let clients = server.clients();
-            let globals = server
-                .mux()
-                .globals();
-            let expected = globals
-                .global_options()
-                .borrow();
-            assert_eq!(
-                format!(
-                    "{:?}",
-                    clients
-                        .queue()
-                        .running(QueueOwner::Client(key))
-                )
-                .as_bytes(),
-                expected
-                    .get_only(b"@waiting-item")
-                    .unwrap()
-                    .required_string(b"@waiting-item")
-            );
-            drop(expected);
+            // Loss releases every wait-for record (sending to its command) before any notice fires.
+            let has_released_waits = server
+                .wait()
+                .with_records_mut(|state| {
+                    state
+                        .waiting_items(b"loss-channel")
+                        .is_empty()
+                        && state
+                            .event_waiters(b"client-detached")
+                            .is_empty()
+                        && state
+                            .event_waiters(b"client-closed")
+                            .is_empty()
+                });
+            assert!(has_released_waits, "loss must release waits before its notice");
             assert!(
                 clients.with_clients(|clients| matches!(
                     clients
@@ -2033,18 +2033,13 @@ mod tests {
                 );
             }
             let list = parser::parse(core.command_borrow(), command, None).unwrap();
-            let item = clients
+            clients
                 .admission()
                 .append(Some(key), cmdq_get_command(list, None));
-            core.mux_borrow()
-                .globals()
-                .global_options()
-                .borrow_mut()
-                .set_string(b"@waiting-item", format!("{:?}", Some(item)), false);
             clients
                 .admission()
                 .append(Some(key), cmdq_get_error(ClientError::ConnectionReadOnly.into()));
-            assert_eq!(cmdq_next(core.command_borrow(), Some(key), &mut driver.io_context()), 0);
+            assert_eq!(cmdq_next(core.command_borrow(), Some(key), &mut driver.io_context()), 1);
             assert_eq!(
                 clients
                     .queue()
@@ -2068,7 +2063,8 @@ mod tests {
                 .remove_sink(observer);
             }
             assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(2));
-            assert_eq!(cmdq_next(core.command_borrow(), Some(key), &mut driver.io_context()), 1);
+            // The released wait finishes and the queued error callback fires: both count as progress.
+            assert_eq!(cmdq_next(core.command_borrow(), Some(key), &mut driver.io_context()), 2);
             assert!(
                 clients.with_clients(|clients| matches!(
                     clients
@@ -4334,6 +4330,61 @@ mod tests {
     }
 
     #[test]
+    fn an_item_woken_outside_a_turn_makes_wait_for_progress_ready() {
+        use std::task::{Context, Waker};
+
+        use soma_command::queue::queues;
+        use soma_turn::completion;
+
+        use crate::core::test_support;
+
+        run_role(|| async {
+            let owner = test_support::test_core();
+            let root = owner.shared_state();
+            let mut driver = RoleDriver::start(owner).unwrap();
+            let command = root.command_borrow();
+            let (send, receive) = completion::completion();
+            command
+                .command_state()
+                .tasks()
+                .append(command, None, b"outside-turn", |_, _| {
+                    Box::pin(async move {
+                        receive
+                            .await
+                            .unwrap();
+                        Ok(())
+                    })
+                });
+            assert_eq!(queues::cmdq_next(command, None, &mut driver.io_context()), 1);
+            root.take_core_turn_request();
+
+            // The source wakes only the keyed item; no process turn or scheduler phase runs here.
+            {
+                let mut waiting = Box::pin(driver.wait_for_progress());
+                let mut context = Context::from_waker(Waker::noop());
+                assert!(
+                    waiting
+                        .as_mut()
+                        .poll(&mut context)
+                        .is_pending()
+                );
+                assert!(!send.is_abandoned());
+                send.complete(());
+                assert!(
+                    waiting
+                        .as_mut()
+                        .poll(&mut context)
+                        .is_ready()
+                );
+            }
+
+            assert_eq!(queues::cmdq_next(command, None, &mut driver.io_context()), 1);
+            driver.shutdown();
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn released_command_pins_wake_the_driver_and_are_applied_before_reclamation() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::task::{Context, Wake, Waker};
@@ -5560,7 +5611,6 @@ mod tests {
                 PromptContinuation::Confirm {
                     client,
                     state: ConfirmBeforeState {
-                        item: None,
                         cmdlist: commands,
                         confirm_key: b'y',
                         default_yes: false,

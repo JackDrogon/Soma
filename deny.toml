@@ -3,12 +3,20 @@
 
 [graph]
 all-features = true
+# Dev graphs may name Tokio for stream fakes; wrappers below enforce the production graph's IO/runtime boundary.
+exclude-dev = true
 
 [bans]
 # A second version of a crate is reported; workspace crates must use workspace dependencies, never `*`.
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
+# Tokio is the runtime (soma-runtime, wired by soma-app) and the IO trait vocabulary at the IO boundary; no other crate names it.
+# tokio-util is listed for tokio because the codec crate itself depends on tokio.
+deny = [
+    { crate = "tokio", wrappers = ["soma-runtime", "soma-resource", "soma-tmux-transport", "soma-app", "tokio-util"] },
+    { crate = "tokio-util", wrappers = ["soma-resource", "soma-tmux-transport", "soma-control", "soma-app"] },
+]
 
 [sources]
 unknown-registry = "deny"

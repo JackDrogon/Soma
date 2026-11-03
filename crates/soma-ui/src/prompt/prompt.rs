@@ -20,7 +20,6 @@ use soma_key::key::{Key, KeyModifiers};
 use soma_language::catalogue::registration::visit_command_names;
 use soma_log::log_bytes::LogBytes;
 use soma_log::text_diagnostics::{Utf8CharExt, WidthTableExt};
-use soma_queue::queue_store::QueueStore;
 use soma_text::c_string::c_string_bytes;
 use soma_text::utf8::utf8_char::{Utf8Char, Utf8DecodeStatus};
 use soma_text::width::width_table::WidthTable;
@@ -264,7 +263,7 @@ impl Prompt {
             state: ResolvedTarget::ZEROED,
             last: None,
             index: 0,
-            alive: Rc::new(PromptIdentity::new(continuation, options.waiting_item, options.client)),
+            alive: Rc::new(PromptIdentity::new(continuation, options.waiting, options.client)),
             input_ready: true,
             message_format: options
                 .message_format
@@ -1400,8 +1399,8 @@ pub struct PromptFreed {
 }
 
 impl PromptFreed {
-    /// Continues the item before releasing prepared resources; in-flight input owns its deferred release.
-    pub fn release(self, queue: &QueueStore, pins: ClientPins<'_>, panes: &pane_ui_state::PaneUiState) {
+    /// Signals closure before releasing prepared resources; in-flight input owns its deferred release.
+    pub fn release(self, pins: ClientPins<'_>, panes: &pane_ui_state::PaneUiState) {
         if let super::continuation::PromptClient::Pane {
             pane,
             data,
@@ -1416,13 +1415,9 @@ impl PromptFreed {
         {
             ui.forget_prompt_data(data);
         }
-        if let Some(item) = self
-            .prompt
+        self.prompt
             .alive
-            .take_waiting_item()
-        {
-            queue.continue_item(item);
-        }
+            .close_wait();
         let continuation = self
             .prompt
             .alive
@@ -2791,8 +2786,6 @@ mod tests {
         assert_eq!(client_pins(ui, client), 2, "the pin is returned only by the explicit release");
 
         freed.release(
-            ui.clients()
-                .queue(),
             ui.clients()
                 .pins(),
             ui.prompt()

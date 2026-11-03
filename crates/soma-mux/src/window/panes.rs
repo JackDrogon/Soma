@@ -955,7 +955,7 @@ impl<'a> Panes<'a> {
     }
 
     /// Queues a respawn behind the pane's stream close phase.
-    /// Requires a registered pane and prepared owned request with deferred completion; parent lifecycles take priority.
+    /// Requires a registered pane and prepared owned request with a result sender; parent lifecycles take priority.
     pub fn request_respawn(&self, key: PaneKey, request: OwnedRespawnRequest) -> PaneLifecycleResult {
         Self::enqueue_pane_lifecycle(self.input, key, PaneCloseAction::Respawn(request))
     }

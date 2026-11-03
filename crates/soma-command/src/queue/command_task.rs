@@ -9,7 +9,7 @@ use crate::queue::executor::{CommandFuture, CommandResult};
 use crate::queue::task_cx::TaskCx;
 
 /// Owns the async handler and its single synchronous step slot, never the role root.
-pub struct CommandTask {
+pub(super) struct CommandTask {
     future: CommandFuture,
     context: TaskCx,
 }
@@ -25,7 +25,7 @@ impl CommandTask {
     }
 
     /// Runs parked steps before exposing `Pending`, keeping synchronous preparation inside initial framing.
-    pub fn poll_in(
+    pub(super) fn poll_in(
         &mut self,
         command: CommandBorrow<'_>,
         io: &mut ServerIo<'_>,
@@ -47,6 +47,12 @@ impl CommandTask {
             };
             step(command, io);
         }
+    }
+
+    /// Whether suspension is at the command's explicit upstream WAIT boundary.
+    pub(super) fn is_waiting(&self) -> bool {
+        self.context
+            .is_waiting()
     }
 }
 

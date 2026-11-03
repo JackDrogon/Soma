@@ -10,6 +10,7 @@ use soma_id::model_key::{ClientFileKey, ClientKey, PaneKey};
 use soma_id::queue_item::QueueItemId;
 use soma_mux::window::flags::PaneFlags;
 use soma_server::pane_input;
+use soma_turn::completion::{self, Completer, Completion};
 
 use crate::command_borrow::CommandBorrow;
 use crate::pending::file_operation::FileOperation;
@@ -41,16 +42,21 @@ pub struct PaneInputRequest {
     pane: PaneKey,
     pins: CommandPins,
     file: Rc<FileKeyCell<Option<ClientFileKey>>>,
+    sender: Option<Completer<()>>,
 }
 
 impl PaneInputRequest {
-    /// Starts stdin for an empty pane; `false` means the command must not wait for input.
+    /// Starts stdin for an empty pane; `None` means the command must not wait for input.
     /// Port of `window_pane_start_input()`; requires a live pane and queue item with a client.
     /// `PaneNotEmpty` takes precedence over dead/exited/attached-client rejection. On admission,
     /// retains the client before scheduling the read, which may complete synchronously during shutdown.
     /// # Panics
     /// The queue item must have a client, and the pane and client must remain registered during admission.
-    pub fn start(command: CommandBorrow<'_>, pane: PaneKey, item: QueueItemId) -> Result<bool> {
+    pub fn start(
+        command: CommandBorrow<'_>,
+        pane: PaneKey,
+        item: QueueItemId,
+    ) -> Result<Option<Completion<()>>> {
         let client = CommandQueues::new(command)
             .item(item)
             .client_key();
@@ -75,15 +81,18 @@ impl PaneInputRequest {
                 Ok(!flags.intersects(ClientFlags::DEAD | ClientFlags::EXITED) && session.is_none())
             })?;
         if !admitted {
-            return Ok(false);
+            return Ok(None);
         }
 
+        let (sender, receiver) = completion::completion();
+        // Admission and callbacks share the file identity without retaining the request itself.
         let file = Rc::new(FileKeyCell::new(None));
         let request = Self {
             item,
             pane,
             pins: CommandPins::retain(command, Some(client), None, b"window_pane_start_input"),
             file: Rc::clone(&file),
+            sender: Some(sender),
         };
 
         let operation = FileOperation::PaneInput {
@@ -93,16 +102,16 @@ impl PaneInputRequest {
             ClientFiles::new(command.clients()).read(Some(client), b"-", /* continuation */ true);
         file.set(operation.admit(command, Some(client), admission));
 
-        Ok(true)
+        Ok(Some(receiver))
     }
 
     /// Port of `window_pane_input_callback()`; parses data only while the indexed pane and client remain live.
     /// Cancels on missing/detached pane or dead client, requests client exit for a missing pane,
-    /// and resumes a current queue item on completion/error without parsing leftover completion bytes.
+    /// and signals a current queue item on completion/error without parsing leftover completion bytes.
     /// Returns the byte count to drain; write-progress events return zero without looking up owners.
     /// # Panics
     /// The retained client must remain registered, and the queue item must exist when completion inspects it.
-    fn handle_event(&self, command: CommandBorrow<'_>, event: PaneInputEvent<'_>) -> usize {
+    fn handle_event(&mut self, command: CommandBorrow<'_>, event: PaneInputEvent<'_>) -> usize {
         let (buffer, completed) = match event {
             PaneInputEvent::Data {
                 bytes,
@@ -149,10 +158,12 @@ impl PaneInputRequest {
             ClientFiles::new(clients).cancel(file);
         } else if file.is_none() || completed {
             let item = CommandQueues::new(command).item(self.item);
-            if item.is_current() {
-                clients
-                    .queue()
-                    .continue_item(self.item);
+            if item.is_current()
+                && let Some(sender) = self
+                    .sender
+                    .take()
+            {
+                sender.complete(());
             }
         } else {
             pane_input::parse_buffer(command.server(), self.pane, buffer);
@@ -165,7 +176,7 @@ impl PaneInputRequest {
 /// Converts the file protocol event without changing the pane-input callback's data or completion path.
 pub(crate) fn on_file_input(
     command: CommandBorrow<'_>,
-    request: &PaneInputRequest,
+    request: &mut PaneInputRequest,
     _client: Option<ClientKey>,
     event: ClientFileEvent<'_>,
 ) -> usize {
@@ -237,6 +248,7 @@ mod tests {
                 pane,
                 pins: CommandPins::retain(command, Some(client), None, b"window_pane_start_input"),
                 file: Rc::new(FileKeyCell::new(Some(file))),
+                sender: Some(completion::completion().0),
             };
             FileOperation::PaneInput {
                 request,
@@ -403,7 +415,12 @@ mod tests {
                 let result = PaneInputRequest::start(core.command_borrow(), pane, item);
 
                 // Then
-                assert!(!result.unwrap(), "exited client must not wait for stdin or produce an error");
+                assert!(
+                    result
+                        .unwrap()
+                        .is_none(),
+                    "exited client must not wait for stdin or produce an error"
+                );
                 assert_eq!(
                     core.client_borrow()
                         .files()
@@ -442,7 +459,12 @@ mod tests {
                 let result = PaneInputRequest::start(core.command_borrow(), pane, item);
 
                 // Then
-                assert!(result.unwrap(), "admitted stdin still returns wait on immediate completion");
+                assert!(
+                    result
+                        .unwrap()
+                        .is_some(),
+                    "admitted stdin still returns wait on immediate completion"
+                );
                 assert_eq!(
                     clients.with_clients(|clients| clients.client_pins(client)),
                     pins.map(|pins| pins + 1)
@@ -499,6 +521,7 @@ mod tests {
                 pane,
                 pins: CommandPins::retain(core.command_borrow(), Some(client), None, b"window_pane_start_input"),
                 file: Rc::new(FileKeyCell::new(Some(file))),
+                sender: Some(completion::completion().0),
             }
         }
 
@@ -510,7 +533,7 @@ mod tests {
             let item = completed_item();
             local_runtime::run_local(|| async {
                 let fixture = PaneFixture::new(0);
-                let request = request_for_item(fixture.core(), fixture.pane(), item);
+                let mut request = request_for_item(fixture.core(), fixture.pane(), item);
 
                 // When
                 for bytes in [b"A\xe7".as_slice(), b"\x95\x8c\x1b[6", b"n"] {
@@ -538,7 +561,7 @@ mod tests {
             // Given
             let core = test_fixtures::test_core();
             let pane = empty_pane(&core);
-            let request = request(&core, pane);
+            let mut request = request(&core, pane);
             Panes::new(core.mux_borrow()).detach_destroyed_pane(pane);
 
             // When
@@ -590,7 +613,7 @@ mod tests {
             // Given
             let core = test_fixtures::test_core();
             let pane = empty_pane(&core);
-            let request = request(&core, pane);
+            let mut request = request(&core, pane);
             core.client_borrow()
                 .with_clients_mut(|clients| {
                     clients
@@ -655,7 +678,7 @@ mod tests {
             // Given
             let core = test_fixtures::test_core();
             let pane = empty_pane(&core);
-            let request = request(&core, pane);
+            let mut request = request(&core, pane);
             let client = request
                 .pins
                 .client()
@@ -701,7 +724,7 @@ mod tests {
             // Given
             let core = test_fixtures::test_core();
             let pane = empty_pane(&core);
-            let request = request(&core, pane);
+            let mut request = request(&core, pane);
             Panes::new(core.mux_borrow()).detach_destroyed_pane(pane);
 
             // When

@@ -8,20 +8,22 @@ use soma_id::model_key::ClientKey;
 use soma_queue::queue_item_batch::cmdq_get_command;
 use soma_queue::queue_store::QueueStore;
 use soma_ui::prompt::continuation::ConfirmBeforeState;
+use soma_ui::prompt::identity::PromptIdentity;
 use soma_ui::prompt::prompt::PromptResult;
 
 /// Ports `cmd_confirm_before_callback()` from `cmd-confirm-before.c`.
 /// Enqueues commands only for a live client's confirming input, records foreground unattached-client
-/// exit status, then resumes any waiting item and closes the prompt, including on cancellation.
+/// exit status, then signals closure, including on cancellation.
 pub(crate) fn cmd_confirm_before_callback(
     clients: &ClientState,
     queues: &CommandQueues<'_>,
     store: &QueueStore,
     client: ClientKey,
     state: &ConfirmBeforeState,
+    identity: &PromptIdentity,
     input: Option<&[u8]>,
 ) -> PromptResult {
-    let item = state.item;
+    let item = identity.waiting_item();
     clients.assert_registry_unborrowed();
     let alive = {
         let clients = clients
@@ -72,16 +74,58 @@ pub(crate) fn cmd_confirm_before_callback(
                 client.set_exit_status(i32::from(!confirmed));
             }
         }
-        store.continue_item(item);
+
+        identity.close_wait();
     }
     PromptResult::PROMPT_CLOSE
 }
 
 #[cfg(test)]
 mod tests {
-    use soma_ui::prompt::continuation::PromptContinuation;
+    use soma_key::key::Key;
+    use soma_ui::prompt::continuation::{CommandPromptState, PromptContinuation};
+    use soma_ui::prompt::options::PromptOptions;
+    use soma_ui::prompt::prompt::Prompt;
+    use soma_ui::prompt::prompt_flags::PromptFlags;
+    use soma_ui::prompt::prompt_input::{PromptFire, PromptInput, PromptKeyAction};
+    use soma_ui::prompt::prompt_kind::PromptKind;
+    use soma_ui::prompt::prompt_wait::PromptWait;
 
     use super::*;
+    use crate::test_fixtures::CommandFixture;
+
+    /// Keeps a real prompt identity alive while directly exercising confirmation policy.
+    fn prompt(core: &CommandFixture, waiting: Option<PromptWait>) -> (Box<Prompt>, PromptFire) {
+        let mut prompt = Prompt::new(
+            core.ui_borrow()
+                .prompt(),
+            PromptOptions {
+                continuation: Some(PromptContinuation::CommandPrompt(CommandPromptState::new(
+                    Box::default(),
+                    PromptFlags::empty(),
+                    PromptKind::PROMPT_TYPE_COMMAND,
+                    None,
+                    Vec::new(),
+                    0,
+                    Vec::new(),
+                ))),
+                waiting,
+                ..Default::default()
+            },
+        );
+        let action = PromptInput::new(
+            core.ui_borrow()
+                .prompt(),
+            |edit: &mut dyn FnMut(&mut Prompt)| {
+                edit(&mut prompt);
+            },
+        )
+        .handle_key(Key::from_char('\u{1b}'), &mut 0);
+        let PromptKeyAction::Callback(call, _) = action else {
+            panic!("cancellation hands off the prompt identity");
+        };
+        (prompt, call)
+    }
 
     mod confirmation {
         use soma_command::queue::queues::cmdq_next;
@@ -106,7 +150,6 @@ mod tests {
                 let mut driver = IoFixture::start(owner).unwrap();
                 let client = register_test_client_with_flags(core, b"dead", ClientFlags::DEAD);
                 let state = ConfirmBeforeState {
-                    item: None,
                     cmdlist: parser::entry::parse(command, b"set-buffer -b confirmed accepted", None)
                         .unwrap_or_else(|_| panic!("test confirmation command")),
                     confirm_key: b'y',
@@ -114,6 +157,7 @@ mod tests {
                 };
 
                 // When
+                let (_prompt, call) = prompt(core, None);
                 let result = cmd_confirm_before_callback(
                     core.client_borrow()
                         .clients(),
@@ -122,6 +166,7 @@ mod tests {
                         .queue(),
                     client,
                     &state,
+                    &call.identity,
                     Some(b"y"),
                 );
 
@@ -228,7 +273,6 @@ mod tests {
                         let name = format!("confirmed-{index}");
                         let command = format!("set-buffer -b {name} accepted");
                         let state = ConfirmBeforeState {
-                            item: None,
                             cmdlist: parser::entry::parse(commands, command.as_bytes(), None)
                                 .unwrap_or_else(|_| panic!("test confirmation command")),
                             confirm_key,
@@ -236,6 +280,7 @@ mod tests {
                         };
 
                         // When
+                        let (_prompt, call) = prompt(core, None);
                         let result = cmd_confirm_before_callback(
                             core.client_borrow()
                                 .clients(),
@@ -244,6 +289,7 @@ mod tests {
                                 .queue(),
                             client,
                             &state,
+                            &call.identity,
                             input,
                         );
 
@@ -270,7 +316,6 @@ mod tests {
             fn foreground_unattached_client_gets_exit_status_and_continues() {
                 use soma_command::parser;
 
-                use crate::test_fixtures;
                 run_role(|| async {
                     let owner = confirm_core();
                     let root = owner.shared_state();
@@ -302,10 +347,19 @@ mod tests {
                             );
                             invoking.set_exit_status(9);
                         });
-                        let item = clients
-                            .admission()
-                            .append(Some(invoking_client), test_fixtures::waiting_command(core.client_borrow()));
-                        assert_eq!(cmdq_next(commands, Some(invoking_client), &mut driver.io_context()), 0);
+                        let mut waiting = None;
+                        let tasks = commands
+                            .command_state()
+                            .tasks();
+                        let item = tasks.append(commands, Some(invoking_client), b"confirm-wait", |_, item| {
+                            let (source, closed) = PromptWait::new(item);
+                            waiting = Some(source);
+                            Box::pin(async move {
+                                let _ = closed.await;
+                                Ok(())
+                            })
+                        });
+                        assert_eq!(cmdq_next(commands, Some(invoking_client), &mut driver.io_context()), 1);
                         assert!(
                             queues
                                 .item(item)
@@ -314,18 +368,19 @@ mod tests {
                         let name = format!("foreground-{index}");
                         let command = format!("set-buffer -b {name} accepted");
                         let state = ConfirmBeforeState {
-                            item: Some(item),
                             cmdlist: parser::entry::parse(commands, command.as_bytes(), None).unwrap(),
                             confirm_key: b'y',
                             default_yes: false,
                         };
 
+                        let (_prompt, call) = prompt(core, waiting);
                         let result = cmd_confirm_before_callback(
                             clients.clients(),
                             &CommandQueues::new(commands),
                             clients.queue(),
                             prompt_client,
                             &state,
+                            &call.identity,
                             input,
                         );
 
@@ -351,7 +406,7 @@ mod tests {
                         });
                         assert_eq!(
                             cmdq_next(commands, Some(invoking_client), &mut driver.io_context()),
-                            u32::from(confirmed)
+                            1 + u32::from(confirmed)
                         );
                         assert!(
                             !queues
@@ -381,15 +436,10 @@ mod tests {
 
         let core = test_fixtures::test_core();
         let client = register_test_client(&core, b"confirm");
-        let item = core
-            .client_borrow()
-            .admission()
-            .append(None, test_fixtures::empty_command(core.client_borrow()));
         let cmdlist =
             parser::entry::parse(core.command_borrow(), b"set-buffer -b confirmed accepted", None).unwrap();
         let capture = Rc::downgrade(&cmdlist);
         let state = ConfirmBeforeState {
-            item: Some(item),
             cmdlist,
             confirm_key: b'y',
             default_yes: true,

@@ -1107,9 +1107,11 @@ pub(crate) fn add_tagged_sink(
             .dispatch(),
     )
     .add_sink(name, SinkKind::WaitFor(id));
-    server
-        .wait()
-        .with_records_mut(|wait| wait.push_event_waiter(id, sink, BString::from(name), None, false));
+    drop(
+        server
+            .wait()
+            .with_records_mut(|wait| wait.push_event_waiter(id, sink, BString::from(name), None, false)),
+    );
     (id, sink)
 }
 

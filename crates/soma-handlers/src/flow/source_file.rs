@@ -10,7 +10,7 @@ use soma_command::command_borrow::CommandBorrow;
 use soma_command::configuration::causes::cfg_print_causes_by_id;
 use soma_command::configuration::load::load_cfg_from_buffer;
 use soma_command::pending::file_operation::FileOperation;
-use soma_command::pending::file_wait::{FileDone, FileWait};
+use soma_command::pending::file_wait::FileDone;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::cmd_cx::CmdCx;
 use soma_command::queue::command_pins::CommandPins;
@@ -25,6 +25,7 @@ use soma_language::cmd_parse_flags::CmdParseFlags;
 use soma_log::log_bytes::LogBytes;
 use soma_platform::glob::glob_matches;
 use soma_text::c_string::c_string_bytes;
+use soma_turn::completion::Completion;
 
 /// Builds source-file's sequential reads and queue-positioned completion in one command task.
 pub(crate) const SOURCE_FILE: CmdAsync = |cx| Box::pin(source_file(cx));
@@ -54,7 +55,12 @@ async fn source_file(cx: CmdCx) -> CommandResult {
             .step(move |ctx| request.start_read(ctx.command_borrow(), &path))
             .await;
 
-        let done = wait.await;
+        let Some(done) = cx
+            .wait(wait)
+            .await
+        else {
+            return Ok(());
+        };
 
         request = cx
             .step(move |ctx| reading.load(ctx.command_borrow(), done))
@@ -302,7 +308,7 @@ impl SourceFileRequest {
     }
 
     /// Starts one whole-file read through the client; the request travels with its wait.
-    fn start_read(self, command: CommandBorrow<'_>, path: &[u8]) -> (Self, FileWait) {
+    fn start_read(self, command: CommandBorrow<'_>, path: &[u8]) -> (Self, Completion<FileDone>) {
         let client = self
             .pins
             .client();
@@ -440,17 +446,16 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
     use std::rc::Rc;
-    use std::task::{Context, Poll, Waker};
 
     use soma_client::client_view::ClientView;
     use soma_client::exit_reply::ExitReply;
     use soma_client::file::client_file_registry::FileScope;
     use soma_command::parser::entry;
-    use soma_command::queue::command_tasks::AdmittedTask;
+    use soma_command::queue::queues::run_background;
     use soma_error::error::Message;
     use soma_id::model_key::ClientKey;
     use soma_queue::continuation::Continuation;
-    use soma_queue::queue_item::{ItemLifecycle, QueueItemKind};
+    use soma_queue::queue_item::QueueItemKind;
     use soma_queue::queue_item_batch::cmdq_get_command;
     use soma_queue::queue_owner::QueueOwner;
     use soma_test_harness::{child_run, local_runtime};
@@ -548,48 +553,6 @@ mod tests {
                     .driver
                     .io_context(),
             )
-        }
-
-        fn admitted(&self) -> AdmittedTask {
-            self.core
-                .command_borrow()
-                .command_state()
-                .tasks()
-                .take_admitted()
-                .expect("source-file waits")
-        }
-
-        fn poll(&mut self, task: &mut AdmittedTask) -> Poll<CommandResult> {
-            task.task
-                .poll_in(
-                    self.core
-                        .command_borrow(),
-                    &mut self
-                        .driver
-                        .io_context(),
-                    &mut Context::from_waker(Waker::noop()),
-                )
-        }
-
-        fn finish(&mut self, mut task: AdmittedTask) {
-            let Poll::Ready(result) = self.poll(&mut task) else {
-                panic!("source-file still waits")
-            };
-            assert!(result.is_ok(), "read completions continue even after earlier expansion errors: {result:?}");
-            let command = self
-                .core
-                .command_borrow();
-            command
-                .command_state()
-                .tasks()
-                .finish(
-                    command,
-                    &mut self
-                        .driver
-                        .io_context(),
-                    task.id,
-                    result,
-                );
         }
 
         fn deliver_read(&self) {
@@ -704,15 +667,7 @@ mod tests {
                 .keys(FileScope::Client(scene.client))
                 .is_empty()
             );
-            assert!(
-                scene
-                    .core
-                    .command_borrow()
-                    .command_state()
-                    .tasks()
-                    .take_admitted()
-                    .is_none()
-            );
+            assert_eq!(scene.drain(Some(scene.client)), 0, "refusal leaves no task to resume");
         })
         .unwrap();
     }
@@ -774,12 +729,11 @@ mod tests {
                     .begin_source_file(50),
                 Some(1)
             );
-            let path = scene.write(b"global.conf", b"display-message -p global\n");
+            let path = scene.write(b"global.conf", b"display-message -p global\nkill-server\n");
             scene.enqueue(format!("source-file '{}'", path.display()).as_bytes(), None);
-            assert_eq!(scene.drain(None), 0);
-            let task = scene.admitted();
+            assert_eq!(scene.drain(None), 1);
             scene.deliver_read();
-            scene.finish(task);
+            assert_eq!(scene.drain(None), 3);
             assert_eq!(
                 scene
                     .core
@@ -787,6 +741,17 @@ mod tests {
                     .command_state()
                     .begin_source_file(2),
                 None
+            );
+            assert_eq!(
+                run_background(
+                    scene
+                        .core
+                        .command_borrow(),
+                    &mut scene
+                        .driver
+                        .io_context()
+                ),
+                1
             );
             assert_eq!(scene.drain(None), 2);
             assert_eq!(
@@ -865,38 +830,25 @@ mod tests {
             });
             let source =
                 format!("source-file '{}' '{}'; display-message -p tail", first.display(), second.display());
-            let item = scene.enqueue(source.as_bytes(), Some(scene.client));
-            assert_eq!(scene.drain(Some(scene.client)), 0);
-            let mut task = scene.admitted();
+            scene.enqueue(source.as_bytes(), Some(scene.client));
+            assert_eq!(scene.drain(Some(scene.client)), 1);
             assert_eq!(scene.depth(), 2);
             scene.deliver_read();
-            assert!(
-                scene
-                    .poll(&mut task)
-                    .is_pending(),
-                "the second file waits independently"
-            );
+            assert_eq!(scene.drain(Some(scene.client)), 0, "the second file waits independently");
             scene.deliver_read();
-            scene.finish(task);
-            assert_eq!(scene.depth(), 2, "read completion must not leave depth");
-            assert_eq!(
-                scene
-                    .core
-                    .client_borrow()
-                    .queue()
-                    .with_item(item, |item| item.lifecycle()),
-                ItemLifecycle::Fired
-            );
+            assert_eq!(scene.depth(), 2, "delivery only wakes the source item");
+            assert_eq!(scene.drain(Some(scene.client)), 3);
+            assert_eq!(scene.depth(), 2, "the sourced pause precedes depth completion");
             let queued = scene.queued();
-            assert_eq!(queued.len(), 7);
+            assert_eq!(queued.len(), 5);
             assert!(
                 scene
                     .core
                     .client_borrow()
                     .queue()
-                    .with_item(queued[5], |item| matches!(
+                    .with_item(queued[3], |item| matches!(
                         item.kind(),
-                        QueueItemKind::Continuation(Some(Continuation::Task { .. }))
+                        QueueItemKind::Continuation(Some(Continuation::Task))
                     ))
             );
             scene
@@ -904,7 +856,7 @@ mod tests {
                 .client_borrow()
                 .config()
                 .push_cause(b"deferred cause".to_vec());
-            assert_eq!(scene.drain(Some(scene.client)), 1);
+            assert_eq!(scene.drain(Some(scene.client)), 0);
             assert_eq!(scene.depth(), 2);
             assert!(
                 scene
@@ -925,13 +877,18 @@ mod tests {
                     .iter()
                     .any(|line| line == b"second")
             );
-            let pause = scene.queued()[0];
-            scene
-                .core
-                .client_borrow()
-                .queue()
-                .continue_item(pause);
-            assert_eq!(scene.drain(Some(scene.client)), 1);
+            assert_eq!(
+                run_background(
+                    scene
+                        .core
+                        .command_borrow(),
+                    &mut scene
+                        .driver
+                        .io_context()
+                ),
+                1
+            );
+            assert_eq!(scene.drain(Some(scene.client)), 3);
             assert_eq!(scene.depth(), 2);
             assert!(
                 scene
@@ -940,13 +897,18 @@ mod tests {
                     .config()
                     .has_causes()
             );
-            let pause = scene.queued()[0];
-            scene
-                .core
-                .client_borrow()
-                .queue()
-                .continue_item(pause);
-            assert_eq!(scene.drain(Some(scene.client)), 2, "completion then the original tail");
+            assert_eq!(
+                run_background(
+                    scene
+                        .core
+                        .command_borrow(),
+                    &mut scene
+                        .driver
+                        .io_context()
+                ),
+                1
+            );
+            assert_eq!(scene.drain(Some(scene.client)), 3, "woken pause, completion, then the original tail");
             assert_eq!(scene.depth(), 1);
             assert!(
                 !scene
@@ -983,8 +945,7 @@ mod tests {
                 path.display()
             );
             scene.enqueue(text.as_bytes(), Some(scene.client));
-            assert_eq!(scene.drain(Some(scene.client)), 0);
-            let task = scene.admitted();
+            assert_eq!(scene.drain(Some(scene.client)), 1);
             let initial = scene.replies();
             assert_eq!(
                 initial
@@ -1003,7 +964,8 @@ mod tests {
                 "a file makes exec return Wait, not Error"
             );
             scene.deliver_read();
-            scene.finish(task);
+            assert_eq!(scene.depth(), 1, "delivery alone cannot run completion");
+            assert_eq!(scene.drain(Some(scene.client)), 4);
             assert!(
                 scene
                     .core
@@ -1019,8 +981,6 @@ mod tests {
                         }
                     ))
             );
-            assert_eq!(scene.depth(), 1);
-            assert_eq!(scene.drain(Some(scene.client)), 3);
             assert_eq!(scene.depth(), 0);
             let replies = scene.replies();
             assert!(
@@ -1057,96 +1017,7 @@ mod tests {
             assert_eq!(scene.pins(), 2, "request release is deferred");
             scene.apply_releases();
             assert_eq!(scene.pins(), 1);
-            assert!(
-                scene
-                    .core
-                    .command_borrow()
-                    .command_state()
-                    .tasks()
-                    .take_admitted()
-                    .is_none()
-            );
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn removing_a_read_wait_drops_the_request_at_the_next_release_boundary() {
-        local_runtime::run_local(|| async {
-            let mut scene = SourceScene::new();
-            scene.finish_loading();
-            scene.use_local_reads();
-            let path = scene.write(b"pending.conf", b"display-message -p must-not-run\n");
-            let item = scene.enqueue(format!("source-file '{}'", path.display()).as_bytes(), Some(scene.client));
-            assert_eq!(scene.drain(Some(scene.client)), 0);
-            let pins = scene.pins();
-            // Force removal through the production queue drain while terminal file delivery is still pending.
-            scene
-                .core
-                .client_borrow()
-                .queue()
-                .continue_item(item);
-            assert_eq!(scene.drain(Some(scene.client)), 0);
-            assert_eq!(scene.pins(), pins - 1, "only the queue pin releases synchronously");
-            scene.apply_releases();
-            assert_eq!(scene.pins(), pins - 2, "the dropped request releases at apply_releases");
-            assert_eq!(scene.depth(), 1, "cancellation does not execute completion");
-            assert!(
-                scene
-                    .core
-                    .command_borrow()
-                    .command_state()
-                    .tasks()
-                    .take_admitted()
-                    .is_none()
-            );
-            scene.deliver_read();
-            assert_eq!(scene.pins(), 1);
-            assert_eq!(scene.drain(Some(scene.client)), 0);
-            assert!(
-                !scene
-                    .replies()
-                    .iter()
-                    .any(|line| line == b"must-not-run")
-            );
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn canceling_queued_completion_only_releases_ownership() {
-        local_runtime::run_local(|| async {
-            let mut scene = SourceScene::new();
-            scene.finish_loading();
-            scene.use_local_reads();
-            let path = scene.write(b"empty.conf", b"");
-            scene.enqueue(format!("source-file '{}'", path.display()).as_bytes(), Some(scene.client));
-            scene.drain(Some(scene.client));
-            let task = scene.admitted();
-            scene.deliver_read();
-            scene.finish(task);
-            let completion = scene.queued()[1];
-            scene
-                .core
-                .client_borrow()
-                .queue()
-                .with_item_mut(completion, |item| item.set_lifecycle(ItemLifecycle::Fired));
-            scene
-                .core
-                .client_borrow()
-                .config()
-                .push_cause(b"not printed".to_vec());
-            assert_eq!(scene.drain(Some(scene.client)), 0);
-            assert_eq!(scene.depth(), 1);
-            assert!(
-                scene
-                    .core
-                    .client_borrow()
-                    .config()
-                    .has_causes()
-            );
-            scene.apply_releases();
-            assert_eq!(scene.pins(), 1);
+            assert_eq!(scene.drain(Some(scene.client)), 0, "startup completion leaves no queued task");
         })
         .unwrap();
     }

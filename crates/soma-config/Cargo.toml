@@ -23,6 +23,7 @@ soma-error.workspace = true
 soma-log.workspace = true
 soma-platform.workspace = true
 
+soma-turn.workspace = true
 soma-text.workspace = true
 
 bstr.workspace = true

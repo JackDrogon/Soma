@@ -14,6 +14,7 @@
 | `mode/` | 各窗口模式的 init、命令与按键效果（copy、tree、buffer、client、customize、clock、panes、switch） |
 | `prompt/` | prompt 输入的交付策略、确认、command-prompt 的接受 |
 | `spawn/` | window/pane 的 spawn 与 respawn 请求、editor 的打开与完成；pane PTY 经角色资源表 `open_descriptor` 以 `Pty` 类打开 |
+| `spawn/respawn_request.rs` | 关闭后的提交或取消按 window、session 次序释放请求 pin，发送结果，再立即续跑被唤醒的命令队列；失效 item 只归还 pin |
 | `continuations.rs` | 按键分派与状态栏 prompt 自动接受，组合根把它装进 `Executor` 的 continuation 绑定 |
 
 ## 设计约束

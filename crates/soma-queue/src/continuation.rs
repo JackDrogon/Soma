@@ -1,5 +1,5 @@
 use soma_error::error::Error;
-use soma_id::model_key::{ClientKey, CommandTaskId};
+use soma_id::model_key::ClientKey;
 use soma_key::key_event::KeyEvent;
 
 /// Closed, once-only work reached in queue order, corresponding to tmux's queue callbacks.
@@ -7,10 +7,7 @@ use soma_key::key_event::KeyEvent;
 #[must_use]
 pub enum Continuation {
     /// Runs a command task when its queue position is reached.
-    Task {
-        /// The command task retained until execution or item cancellation.
-        task: CommandTaskId,
-    },
+    Task,
     /// Runs the initial client's configured command after startup configuration has completed.
     DefaultClientCommand,
     /// Reports that a read-only client cannot execute the requested command or binding.
@@ -22,8 +19,6 @@ pub enum Continuation {
         /// The decoded key and mouse facts captured at input admission.
         event: KeyEvent,
     },
-    /// Holds a live client's queue until startup configuration finishes.
-    StartupBarrier,
     /// Marks startup configuration complete and releases clients waiting for it.
     StartupDone,
     /// Saves the initial key bindings after their queued definitions have executed.

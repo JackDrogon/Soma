@@ -433,7 +433,7 @@ impl<'a> Windows<'a> {
     }
 
     /// Pins the first respawn request and queues later requests behind the existing lifecycle.
-    /// Requires a live window and a prepared owned request with deferred command completion.
+    /// Requires a live window and a prepared owned request with a command result sender.
     /// One lifecycle pin spans the entire FIFO and is released only when owner state clears.
     pub fn request_respawn(&self, key: WindowKey, request: OwnedRespawnRequest) {
         let already_pending = self

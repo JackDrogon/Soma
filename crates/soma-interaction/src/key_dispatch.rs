@@ -4328,7 +4328,6 @@ pub(crate) mod tests {
             PromptContinuation::Confirm {
                 client,
                 state: ConfirmBeforeState {
-                    item: None,
                     cmdlist: entry::parse(core.command_borrow(), text, None).unwrap(),
                     confirm_key,
                     default_yes: false,

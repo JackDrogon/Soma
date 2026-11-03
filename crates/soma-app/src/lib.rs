@@ -11,7 +11,6 @@ mod test_allocator {
 pub(crate) mod connection;
 pub(crate) mod role;
 
-pub(crate) mod command_session;
 pub(crate) mod control_probe;
 pub(crate) mod control_session;
 pub(crate) mod core;

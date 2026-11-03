@@ -8,7 +8,7 @@
 | 位置 | 内容 |
 | ---- | ---- |
 | `job.rs` | `Job` 记录（持有流的 `Handle<Fd>` 与任务作用域；输出留在流的输入里，`take_output`/`take_lines` 取走）、`JobFlags`（tmux `JOB_*`）、通知订阅 `JobNotifications`、交付 `JobDelivery` 与报告处理结果 `JobStep` |
-| `job_completion.rs` | `JobCompletion` future 与 `JobOutcome`；job 和唯一等待者共享的私有完成槽，只存结果与 waker，不持有 registry、任务作用域或根状态 |
+| `job_completion.rs` | `JobOutcome`：由 `soma-turn` 的单次完成源交付的输出与退出结果，不持有 registry、任务作用域或根状态 |
 | `job_registry.rs` | 角色的 `JobRegistry`：按 `JobId` 存取、登记子进程并开流、`await_completion` 订阅完成等待、`prepare_report` 应用报告、`child_stopped`、关闭与 `job_kill_all`、完成与释放、`job_summaries` |
 | `job_launch.rs` | `admit_launch` 与 `JobLaunch::run`（上游 `job_run`）：fork 子进程，父端经资源表以 `Pipe` 或 `Pty` 类打开，均持 `Handle<Fd>` |
 | `job_session.rs` | `JobSession`：读者上报 `Output` 与 `Ended`，子进程等待上报 `Reaped`，`run_until_finished` 用 `join` 等两者后上报 `Finished`；写者在输入写完后半关写方向（非 `KEEPWRITE`）；`JobReport` 队列 |
@@ -30,7 +30,7 @@
 - job 的流在角色共享的资源表里，读写循环与会话在 role 的 job 阶段运行；会话只上报，不碰 job 记录，role 的 job pass 同步派发。
 - 开流时在资源表登记 `ChildWait`，信号阶段只向 `Io::complete_wait` 交付退出状态；停止事件走 `child_stopped`，不完成等待。
 - 正常完成由会话里的 `join` 等子进程回收与流结束，再上报一次 `Finished`，不逐回合轮询 job。`Ended`/`Reaped` 只更新状态、pid 与原始退出状态；完成交付后才释放 job（同时关流）。
-- 启动后在同一步调用 `await_completion(id)`，用单个完成等待替代 complete 通知；未知 job 或已有存活等待者时返回 `None`。future 丢弃不取消 job，完成槽只剩 job 持有时视为无订阅，可以重新订阅。
+- 启动后在同一步调用 `await_completion(id)`，用 `Completion<JobOutcome>` 替代 complete 通知；未知 job 或已有存活等待者时返回 `None`。future 丢弃不取消 job，发送端确认等待已放弃后可以重新订阅。
 - 完成结果只由 job pass 的 `prepare_report` 发布：`Finished` 取走尚未消费的全部输出与原始 wait status，`Cancelled` 发布取消；发布后释放 job 并交回 `Released(id)`，不再交付 complete。waker 在完成槽借用结束后唤醒。
 - 关闭（`job_free`）当场给子进程 SIGTERM 并关流、取消任务，上报一次 `Cancelled`，由 job pass 交还 owner；取消任务的析构注销子进程等待。交付 complete 期间关闭仍只释放一次。
 - 输入只入队不等待（上游 bufferevent 写）；输出留在流里，不复制到 job 记录。

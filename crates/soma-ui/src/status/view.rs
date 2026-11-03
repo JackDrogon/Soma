@@ -16,7 +16,6 @@ use soma_format::format_tree::{FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
 use soma_format::style_options::apply_style;
 use soma_id::model_key::{ClientKey, SessionKey};
-use soma_id::queue_item;
 use soma_key::key::Key;
 use soma_key::mouse::{MouseEvent, mouse_button};
 use soma_tty::client_tty::tty::TtyFlags;
@@ -29,6 +28,7 @@ use crate::prompt::prompt::{Prompt, PromptKeyResult, prompt_update_input};
 use crate::prompt::prompt_drawing::PromptDrawContext;
 use crate::prompt::prompt_flags::PromptFlags;
 use crate::prompt::prompt_input::{PromptFire, PromptInput, PromptKeyAction};
+use crate::prompt::prompt_wait::PromptWait;
 use crate::status::prompt_spec::StatusPromptSpec;
 use crate::ui_borrow::UiBorrow;
 
@@ -800,7 +800,7 @@ impl<'a> StatusView<'a> {
         client_key: ClientKey,
         spec: StatusPromptSpec<'_>,
         continuation: PromptContinuation,
-        waiting_item: Option<queue_item::QueueItemId>,
+        waiting: Option<PromptWait>,
     ) -> (PromptAutoAccept, Option<PromptFire>) {
         let ui = self.ui;
         let clients = ui.clients();
@@ -811,10 +811,8 @@ impl<'a> StatusView<'a> {
                 .client(client_key)
                 .is_some()
         }) {
-            if let Some(item) = waiting_item {
-                clients
-                    .queue()
-                    .continue_item(item);
+            if let Some(waiting) = waiting {
+                waiting.close();
             }
             continuation.release(clients.pins());
             return (PromptAutoAccept::Skip, None);
@@ -826,10 +824,8 @@ impl<'a> StatusView<'a> {
                 .client(client_key)
                 .is_some()
         }) {
-            if let Some(item) = waiting_item {
-                clients
-                    .queue()
-                    .continue_item(item);
+            if let Some(waiting) = waiting {
+                waiting.close();
             }
             continuation.release(clients.pins());
             return (PromptAutoAccept::Skip, None);
@@ -847,7 +843,7 @@ impl<'a> StatusView<'a> {
                 client.session_key()
             })
             .expect("prompt client disappeared");
-        let prompt = self.create_prompt(client_key, spec, session, continuation, waiting_item);
+        let prompt = self.create_prompt(client_key, spec, session, continuation, waiting);
         // Step 3: publish the owner before incremental input or deferred automatic acceptance can run.
         ui.with_client_and_view_mut(client_key, |client, view| {
             view.install_prompt(prompt);
@@ -877,7 +873,7 @@ impl<'a> StatusView<'a> {
         spec: StatusPromptSpec<'_>,
         session: Option<SessionKey>,
         continuation: PromptContinuation,
-        waiting_item: Option<queue_item::QueueItemId>,
+        waiting: Option<PromptWait>,
     ) -> Box<Prompt> {
         let ui = self.ui;
         let StatusPromptSpec {
@@ -902,7 +898,7 @@ impl<'a> StatusView<'a> {
             kind: prompt_kind,
             flags,
             continuation: Some(continuation),
-            waiting_item,
+            waiting,
             client: PromptClient::Status(client_key),
             ..PromptOptions::from_options(ui.formats(), owner)
         };
@@ -923,9 +919,6 @@ impl<'a> StatusView<'a> {
         prompt
             .free()
             .release(
-                self.ui
-                    .clients()
-                    .queue(),
                 self.ui
                     .clients()
                     .pins(),

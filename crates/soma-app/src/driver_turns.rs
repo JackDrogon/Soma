@@ -78,7 +78,7 @@ mod tests {
                 use soma_queue::queue_item_batch::cmdq_get_command;
                 use soma_queue::queue_owner::QueueOwner;
                 use soma_server::server_timer::{ServerTimer, ServerTimerOwner};
-                use soma_server::{pane_mode, window_lifecycle};
+                use soma_server::{pane_mode, wait_release, window_lifecycle};
                 use soma_ui::mode::clock::clock_mode::{ClockMode, WINDOW_CLOCK_MODE};
                 use soma_ui::mode::descriptor::ModeInitArgs;
 
@@ -174,17 +174,19 @@ mod tests {
                     let wait = clients
                         .admission()
                         .append(Some(client), cmdq_get_command(command, None));
-                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
+                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
                     assert_eq!(
                         clients
                             .queue()
                             .running(QueueOwner::Client(client)),
                         None
                     );
-                    core.server_borrow()
+                    let mut exited = core
+                        .server_borrow()
                         .state()
                         .pane_waits()
-                        .set(key, Some(wait));
+                        .set(key, Some(wait))
+                        .expect("an item installs an exit source");
                     let prompt = pane_prompt_witness(&core, key);
 
                     // When
@@ -198,11 +200,14 @@ mod tests {
                     window_lifecycle::destroy_panes(core.server_borrow(), window);
 
                     // Then: snapshots here do not imply a total order between these non-callback steps.
+                    use std::future::Future;
+                    use std::pin::Pin;
+                    use std::task::{Context, Poll, Waker};
+
                     assert_eq!(
-                        clients
-                            .queue()
-                            .running(QueueOwner::Client(client)),
-                        Some(wait)
+                        Pin::new(&mut exited).poll(&mut Context::from_waker(Waker::noop())),
+                        Poll::Ready(Some(())),
+                        "destruction finishes the pane wait"
                     );
                     assert_eq!(ui.with_pane_ui(key, |ui| ui.has_prompt()), Some(false));
                     assert!(
@@ -278,8 +283,9 @@ mod tests {
                             .pane(key)
                             .is_none()
                     }));
-                    // The continued waiter stays queued until the queue runs; drop requires an empty queue.
-                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
+                    // The stand-in wait-for still waits on its channel; release it so the queue drains before drop.
+                    wait_release::flush(core.server_borrow());
+                    assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
                     driver.shutdown();
                 })
                 .unwrap();
@@ -611,8 +617,6 @@ mod tests {
                             prompt
                                 .free()
                                 .release(
-                                    core.client_borrow()
-                                        .queue(),
                                     core.client_borrow()
                                         .pins(),
                                     ui.prompt()
@@ -1408,7 +1412,7 @@ mod tests {
                         clients
                             .admission()
                             .append(Some(client), cmdq_get_command(tail, None));
-                        assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
+                        assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
                         let file = clients
                             .files()
                             .with_registry(|registry| {
@@ -1438,7 +1442,8 @@ mod tests {
                         let mut remaining = driver.file_done_turn_cutoff();
                         driver.dispatch_file_work(&mut remaining);
 
-                        assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
+                        // The woken display-message finishes and the tail fires: both count as progress.
+                        assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 2);
                         assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
                         assert_eq!(
                             core.options(OptionOwner::Global)
@@ -1850,7 +1855,7 @@ mod tests {
                         let completed = cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context());
 
                         // Then
-                        assert_eq!(completed, 0, "a read error must not change command admission");
+                        assert_eq!(completed, 1, "a read error must not change command admission");
                         assert_eq!(clients.with_clients(|clients| clients.client_pins(client)), Some(pins + 2));
                         (client, pins)
                     };
@@ -1895,9 +1900,7 @@ mod tests {
                 use soma_server::{layout_fix, pane_create, session_links, window_lifecycle};
                 use soma_test_harness::child_test;
 
-                use crate::command_session::CommandSession;
                 use crate::core::test_support as core_test_support;
-                use crate::phases::COMMAND;
                 use crate::test_fixtures::{
                     clients as test_support, connect_client, finish_loading, parser as test_support_parser,
                 };
@@ -1995,8 +1998,6 @@ mod tests {
                             cmdq_next(command, Some(client), &mut io);
                         }
                         driver.dispatch_file_work(&mut 16);
-                        CommandSession::admit_all(&root);
-                        driver.drain_phase(COMMAND);
                         {
                             let mut io = driver.io_context();
                             cmdq_next(command, Some(client), &mut io);
@@ -2061,9 +2062,7 @@ mod tests {
 
                     use soma_test_harness::child_test;
 
-                    use crate::command_session::CommandSession;
                     use crate::core::test_support;
-                    use crate::phases::COMMAND;
                     use crate::test_fixtures::parser;
                     use crate::{driver, test_fixtures as command_test_support};
                     driver::run_role(|| async {
@@ -2098,8 +2097,6 @@ mod tests {
                             cmdq_next(command, None, &mut io);
                         }
                         driver.dispatch_file_work(&mut 16);
-                        CommandSession::admit_all(&root);
-                        driver.drain_phase(COMMAND);
                         // Then
                         let mut io = driver.io_context();
                         cmdq_next(command, None, &mut io);
@@ -2129,8 +2126,6 @@ mod tests {
             use soma_error::error::Message;
             use soma_queue::queue_item_batch::cmdq_get_command;
 
-            use crate::command_session::CommandSession;
-            use crate::phases::COMMAND;
             use crate::test_fixtures::finish_loading;
 
             /// Given a missing output directory, when save completion fails, then its error and queue continuation survive.
@@ -2165,8 +2160,6 @@ mod tests {
                     cmdq_next(core.command_borrow(), None, &mut driver.io_context());
                     let mut remaining = 16;
                     driver.dispatch_file_work(&mut remaining);
-                    CommandSession::admit_all(&root);
-                    driver.drain_phase(COMMAND);
                     cmdq_next(core.command_borrow(), None, &mut driver.io_context());
                     // Then
                     let messages = core

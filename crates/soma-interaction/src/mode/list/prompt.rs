@@ -260,9 +260,7 @@ mod tests {
                 .command_borrow();
             let clients = command.clients();
             let mut driver = IoFixture::start(Rc::clone(&self.core)).unwrap();
-            let head = clients
-                .admission()
-                .append(Some(self.client), test_fixtures::waiting_command(clients));
+            let head = test_fixtures::waiting_command(command, Some(self.client));
             clients
                 .admission()
                 .append(
@@ -295,17 +293,26 @@ mod tests {
                 self.tree
                     .has_prompt()
             );
-            assert_eq!(cmdq_next(command, Some(self.client), &mut driver.io_context()), 0);
+            assert_eq!(cmdq_next(command, Some(self.client), &mut driver.io_context()), 1);
+            assert!(
+                CommandQueues::new(command)
+                    .item(head.item)
+                    .is_current()
+            );
             assert!(
                 self.tree
                     .has_prompt(),
                 "blocked acceptance must not edit the prompt"
             );
 
-            clients
-                .queue()
-                .continue_item(head);
-            assert_eq!(cmdq_next(command, Some(self.client), &mut driver.io_context()), 2);
+            assert!(
+                !head
+                    .release
+                    .is_abandoned()
+            );
+            head.release
+                .complete(());
+            assert_eq!(cmdq_next(command, Some(self.client), &mut driver.io_context()), 3);
 
             assert!(
                 !self

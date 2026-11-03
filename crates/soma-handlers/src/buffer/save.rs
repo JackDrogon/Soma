@@ -4,13 +4,14 @@ use bstr::BString;
 use soma_client::client_flags::ClientFlags;
 use soma_client::file::client_files::{ClientFiles, FileWriteMode};
 use soma_command::pending::file_operation::FileOperation;
-use soma_command::pending::file_wait::FileWait;
+use soma_command::pending::file_wait::FileDone;
 use soma_command::queue::cmd_ctx::CmdCtx;
 use soma_command::queue::cmd_cx::CmdCx;
 use soma_command::queue::executor::{CmdAsync, CommandResult};
 use soma_error::error::{Error, PasteBufferLookup, Result, ServerError};
 use soma_format::expander::format_single_from_target;
 use soma_language::catalogue::buffer::CMD_SHOW_BUFFER_ENTRY;
+use soma_turn::completion::Completion;
 
 /// Builds save-buffer and show-buffer's output flow in their command task.
 pub(crate) const SAVE_BUFFER: CmdAsync = |cx| Box::pin(save_buffer(cx));
@@ -26,7 +27,12 @@ async fn save_buffer(cx: CmdCx) -> CommandResult {
     };
 
     // Step 2: terminal delivery owns the path even after the file record has been released.
-    let done = wait.await;
+    let Some(done) = cx
+        .wait(wait)
+        .await
+    else {
+        return Ok(());
+    };
 
     done.into_bytes()?;
     Ok(())
@@ -35,7 +41,7 @@ async fn save_buffer(cx: CmdCx) -> CommandResult {
 /// Selects direct queue output or an awaited file without retaining any buffer-store borrow.
 enum SaveBufferOutput {
     Printed,
-    File(FileWait),
+    File(Completion<FileDone>),
 }
 
 impl SaveBufferOutput {
@@ -149,17 +155,12 @@ mod tests {
                     format!("save-buffer {flag} -b raw '{}'; display-message -p tail", path.display())
                         .as_bytes(),
                 );
-                assert_eq!(scene.drain(), 0);
-                let mut task = scene.admitted();
-                assert!(
-                    scene
-                        .poll(&mut task)
-                        .is_pending()
-                );
-                scene.deliver_local();
-                scene.finish(task);
-                assert_eq!(fs::read(&path).unwrap(), expected);
                 assert_eq!(scene.drain(), 1);
+                assert_eq!(scene.drain(), 0);
+                scene.deliver_local();
+                assert_eq!(scene.drain(), 2);
+                assert_eq!(fs::read(&path).unwrap(), expected);
+                assert_eq!(scene.drain(), 0);
             }
             scene
                 .driver
@@ -224,11 +225,9 @@ mod tests {
                 .directory
                 .join("absent/output");
             scene.enqueue(format!("save-buffer '{}'; display-message -p tail", path.display()).as_bytes());
-            assert_eq!(scene.drain(), 0);
-            let task = scene.admitted();
-            scene.deliver_local();
-            scene.finish(task);
             assert_eq!(scene.drain(), 1);
+            scene.deliver_local();
+            assert_eq!(scene.drain(), 2);
             let replies = scene.replies();
             let message = format!("No such file or directory: {}", path.display()).into_bytes();
             assert_eq!(
@@ -347,15 +346,7 @@ mod tests {
                 .keys(FileScope::Client(scene.client))
                 .is_empty()
             );
-            assert!(
-                scene
-                    .core
-                    .command_borrow()
-                    .command_state()
-                    .tasks()
-                    .take_admitted()
-                    .is_none()
-            );
+            assert_eq!(scene.drain(), 0, "direct output leaves no task to resume");
             scene
                 .driver
                 .shutdown()
@@ -385,13 +376,8 @@ mod tests {
                 client.apply_flags(ClientFlags::empty(), ClientFlags::ATTACHED | ClientFlags::CONTROL);
             });
             scene.enqueue(b"show-buffer");
+            assert_eq!(scene.drain(), 1);
             assert_eq!(scene.drain(), 0);
-            let mut task = scene.admitted();
-            assert!(
-                scene
-                    .poll(&mut task)
-                    .is_pending()
-            );
             let file = scene.file(FileScope::Client(scene.client));
             assert_eq!(
                 ClientFiles::new(
@@ -408,8 +394,7 @@ mod tests {
                     .command_borrow(),
                 file
             ));
-            scene.finish(task);
-            assert_eq!(scene.drain(), 0);
+            assert_eq!(scene.drain(), 1);
             scene
                 .driver
                 .shutdown()

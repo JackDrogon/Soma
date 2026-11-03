@@ -202,6 +202,7 @@ mod tests {
     use soma_language::command_id::CommandId;
     use soma_mux::window::flags::PaneFlags;
     use soma_mux::window::windows::Windows;
+    use soma_queue::queue_item::ItemLifecycle;
     use soma_queue::queue_item_batch::cmdq_get_command;
     use soma_queue::queue_state::QueueState;
     use soma_server::event_dispatch::SinkExecutor;
@@ -210,6 +211,7 @@ mod tests {
     use soma_server::{custom_layout, event_dispatch, pane_create, session_links};
     use soma_test_harness::local_runtime::run_local as run_role;
 
+    use crate::table::registration;
     use crate::test_fixtures;
     use crate::test_fixtures::root::{clients, split_window};
     use crate::test_fixtures::{CommandFixture, IoFixture, finish_loading, mock};
@@ -225,7 +227,8 @@ mod tests {
         },
         mock::continuation,
         mock::prompt_input,
-    );
+    )
+    .with_async(registration::async_command);
     static SINKS: SinkExecutor = SinkExecutor::new(
         event_dispatch::control,
         event_dispatch::hook_event,
@@ -394,17 +397,19 @@ mod tests {
                 });
             }
             let observer = clients::register_test_client(&core, b"layout-observer");
-            let item = core
+            let waiting = test_fixtures::waiting_command(core.command_borrow(), Some(observer));
+            let item = waiting.item;
+            let observer_state = core
                 .client_borrow()
-                .admission()
-                .append(
-                    Some(observer),
-                    test_fixtures::catalogue_command(
-                        core.client_borrow(),
-                        &[b"kill-server"],
-                        Some(Rc::clone(&trace)),
-                    ),
-                );
+                .queue()
+                .with_item(item, |item| Rc::clone(item.state()));
+            observer_state.set_current(trace.current_target());
+            observer_state.add_format_entries(
+                trace
+                    .formats()
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
             let mut sinks = Vec::new();
             for &event in events {
                 let sink = Events::new(
@@ -415,8 +420,15 @@ mod tests {
                 sinks.push(sink);
             }
             let mut driver = IoFixture::start(owner).unwrap();
+            // When the observer is the configuration client, loading already fires its item; either way it ends up waiting.
             finish_loading(core.command_borrow(), &mut driver.io_context());
-            assert_eq!(cmdq_next(core.command_borrow(), Some(observer), &mut driver.io_context()), 0);
+            cmdq_next(core.command_borrow(), Some(observer), &mut driver.io_context());
+            let is_observer_waiting = core
+                .client_borrow()
+                .queue()
+                .with_item(item, |item| item.lifecycle())
+                == ItemLifecycle::Waiting;
+            assert!(is_observer_waiting, "the observer item must hold its queue while events are recorded");
 
             // When
             action(&fixture, &mut driver.io_context());
@@ -437,9 +449,14 @@ mod tests {
                 )
                 .remove_sink(sink);
             }
-            core.client_borrow()
-                .queue()
-                .continue_item(item);
+            assert!(
+                !waiting
+                    .release
+                    .is_abandoned()
+            );
+            waiting
+                .release
+                .complete(());
             // Production event hooks may have queued continuations behind the observer.
             cmdq_next(core.command_borrow(), Some(observer), &mut driver.io_context());
             assert_eq!(cmdq_next(core.command_borrow(), Some(observer), &mut driver.io_context()), 0);
@@ -448,7 +465,7 @@ mod tests {
                 .await
                 .unwrap();
             Witness {
-                trace: test_fixtures::queue_trace(&trace),
+                trace: test_fixtures::queue_trace(&observer_state),
                 size,
                 last_layout,
             }

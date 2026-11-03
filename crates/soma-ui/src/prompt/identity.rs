@@ -2,14 +2,15 @@ use std::cell::{Cell, RefCell, RefMut};
 
 use soma_id::queue_item::QueueItemId;
 
-use super::continuation::{PromptClient, PromptContinuation};
+use crate::prompt::continuation::{PromptClient, PromptContinuation};
+use crate::prompt::prompt_wait::PromptWait;
 
 /// Shared lifetime facts and take-once ownership for one prompt, including while input runs.
 pub struct PromptIdentity {
     alive: Cell<bool>,
     freed: Cell<bool>,
     continuation: RefCell<Option<PromptContinuation>>,
-    waiting_item: Cell<Option<QueueItemId>>,
+    waiting: RefCell<Option<PromptWait>>,
     client: PromptClient,
 }
 
@@ -17,14 +18,14 @@ impl PromptIdentity {
     /// Creates the unique data owner shared by the record and its in-flight input.
     pub(super) fn new(
         continuation: PromptContinuation,
-        waiting_item: Option<QueueItemId>,
+        waiting: Option<PromptWait>,
         client: PromptClient,
     ) -> Self {
         Self {
             alive: Cell::new(true),
             freed: Cell::new(false),
             continuation: RefCell::new(Some(continuation)),
-            waiting_item: Cell::new(waiting_item),
+            waiting: RefCell::new(waiting),
             client,
         }
     }
@@ -46,16 +47,23 @@ impl PromptIdentity {
             .get()
     }
 
-    /// Reads the independent waiting token without taking input data.
+    /// Reads the insertion anchor without taking the close signal or input data.
     pub fn waiting_item(&self) -> Option<QueueItemId> {
-        self.waiting_item
-            .get()
+        self.waiting
+            .borrow()
+            .as_ref()
+            .map(PromptWait::item)
     }
 
-    /// Claims the token once, from either input policy or explicit prompt release.
-    pub fn take_waiting_item(&self) -> Option<QueueItemId> {
-        self.waiting_item
-            .take()
+    /// Signals closure once, from either input policy or explicit prompt release.
+    pub fn close_wait(&self) {
+        let waiting = self
+            .waiting
+            .borrow_mut()
+            .take();
+        if let Some(waiting) = waiting {
+            waiting.close();
+        }
     }
 
     /// Marks explicit destruction before any queue continuation or resource release can reenter.
@@ -70,7 +78,8 @@ impl PromptIdentity {
     pub(super) fn discard(&self) {
         self.alive
             .set(false);
-        self.waiting_item
+        self.waiting
+            .borrow_mut()
             .take();
         let continuation = self
             .continuation

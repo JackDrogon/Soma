@@ -210,14 +210,14 @@ fn queued_selection_uses_the_saved_synthetic_event_not_the_triggering_input() {
                 submission.event,
             );
             menu_close(core.server_borrow(), window);
-            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
-            // Wake the real command so its still-current item can be observed without a new queue port.
+            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
+            // Sending records a wake; the still-current item remains waiting until the queue visits it.
             WaitChannels::new(core.command_borrow()).signal(b"menu-event-trace");
             let store = core
                 .client_borrow()
                 .queue();
             let item = store
-                .running(QueueOwner::Client(client))
+                .with_queue(QueueOwner::Client(client), |queue| queue.current())
                 .expect("selected command waited on its channel");
             let saved = store.with_item(item, |item| {
                 item.state()
@@ -240,7 +240,7 @@ fn queued_selection_uses_the_saved_synthetic_event_not_the_triggering_input() {
             trace
                 .borrow_mut()
                 .push("saved-event-observed");
-            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
+            assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
             assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 0);
             trace
                 .borrow_mut()

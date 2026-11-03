@@ -6,8 +6,9 @@ use bstr::BString;
 use smallvec::SmallVec;
 use soma_error::error::{CommandError, Error, Result};
 use soma_id::model_key::EventSinkKey;
-use soma_id::queue_item::{QueueFlow, QueueItemId};
+use soma_id::queue_item::QueueItemId;
 use soma_log::log_bytes::LogBytes;
+use soma_turn::completion::{self, Completer, Completion};
 
 /// Named wait/lock state corresponding to `struct wait_channel` in `cmd-wait-for.c`.
 /// Ordinary waiters and contending lockers are independent FIFOs; `woken` retains a pending signal
@@ -16,8 +17,8 @@ use soma_log::log_bytes::LogBytes;
 pub struct WaitChannel {
     locked: bool,
     woken: bool,
-    waiters: VecDeque<QueueItemId>,
-    lockers: VecDeque<QueueItemId>,
+    waiters: VecDeque<WaitItem>,
+    lockers: VecDeque<WaitItem>,
 }
 
 impl WaitChannel {
@@ -34,28 +35,56 @@ impl WaitChannel {
     }
 
     /// Consumes a detached channel in flush order: ordinary waiters, then pending lockers, both FIFO.
-    pub fn into_waiting_items(self) -> impl Iterator<Item = QueueItemId> {
+    pub fn into_waiting_items(self) -> impl Iterator<Item = WaitItem> {
         self.waiters
             .into_iter()
             .chain(self.lockers)
     }
 }
 
+/// A channel completion sender; the item identifies its client for list and wake commands only.
+#[derive(Debug)]
+pub struct WaitItem {
+    item: QueueItemId,
+    completed: Completer<()>,
+}
+
+impl WaitItem {
+    /// Creates the domain's sender together with the command's one-time receiver.
+    fn new(item: QueueItemId) -> (Self, Completion<()>) {
+        let (completed, receiver) = completion::completion();
+        (
+            Self {
+                item,
+                completed,
+            },
+            receiver,
+        )
+    }
+
+    /// Makes the source ready outside its state borrow; removed commands need no further action.
+    pub fn complete(self) {
+        self.completed
+            .complete(());
+    }
+}
+
 /// Registered event wait corresponding to `struct wait_event_item` in `cmd-wait-for.c`.
 /// Owns waiter name/filter metadata and the sink registration released only after the item is detached
-/// from wait state and its queue is continued.
+/// from wait state and completion is sent.
 pub struct WaitEventItem {
     item: QueueItemId,
     sink: EventSinkKey,
     name: BString,
     filter: Option<Arc<[u8]>>,
     verbose: bool,
+    completed: Completer<()>,
 }
 
 impl WaitEventItem {
-    /// Returns the detached wait's identities; the caller continues the item before removing its sink.
-    pub fn into_release(self) -> (QueueItemId, EventSinkKey) {
-        (self.item, self.sink)
+    /// Returns the completion sender and sink; the caller sends before removing the sink.
+    pub fn into_release(self) -> (Completer<()>, EventSinkKey) {
+        (self.completed, self.sink)
     }
 }
 
@@ -90,19 +119,26 @@ impl WaitForState {
     pub fn take_matching_channel_items(
         &mut self,
         mut matches: impl FnMut(QueueItemId) -> bool,
-    ) -> SmallVec<[QueueItemId; 4]> {
+    ) -> SmallVec<[WaitItem; 4]> {
         let mut removed = SmallVec::new();
+        // Visit the original FIFO once, retaining its allocation and the order of surviving waits.
+        let mut detach_matching = |waiting: &mut VecDeque<WaitItem>| {
+            for _ in 0..waiting.len() {
+                let waiter = waiting
+                    .pop_front()
+                    .expect("the original FIFO has an unvisited waiter");
+                if matches(waiter.item) {
+                    removed.push(waiter);
+                } else {
+                    waiting.push_back(waiter);
+                }
+            }
+        };
         self.channels
             .retain(|name, channel| {
-                for waiting in [&mut channel.waiters, &mut channel.lockers] {
-                    waiting.retain(|item| {
-                        if matches(*item) {
-                            removed.push(*item);
-                            return false;
-                        }
-                        true
-                    });
-                }
+                detach_matching(&mut channel.waiters);
+                detach_matching(&mut channel.lockers);
+
                 if channel.is_empty() {
                     soma_log::log_debug!("remove empty wait channel {}", LogBytes::new(name));
                     return false;
@@ -132,7 +168,7 @@ impl WaitForState {
     }
 
     /// Registers an existing queue item and sink with owned name/filter metadata in insertion order.
-    /// The caller creates the sink and is responsible for waiting the corresponding queue item.
+    /// The caller creates the sink and awaits the returned receiver in the command.
     pub fn push_event_waiter(
         &mut self,
         item: QueueItemId,
@@ -140,7 +176,8 @@ impl WaitForState {
         name: BString,
         filter: Option<Arc<[u8]>>,
         verbose: bool,
-    ) {
+    ) -> Completion<()> {
+        let (completed, receiver) = completion::completion();
         self.event_items
             .push(WaitEventItem {
                 item,
@@ -148,7 +185,9 @@ impl WaitForState {
                 name,
                 filter,
                 verbose,
+                completed,
             });
+        receiver
     }
 
     /// Detaches an event waiter for later queue/sink cleanup; `None` means no registration remains.
@@ -192,42 +231,45 @@ impl WaitForState {
             .iter()
             .chain(&channel.lockers);
         waiting_items
-            .copied()
+            .map(|waiter| waiter.item)
             .collect()
     }
 
     /// Removes an item previously listed in this channel's waiter/locker queues, pruning empty state.
-    /// The caller resumes the detached queue item outside this borrow; it must still belong to the channel.
-    pub fn wake(&mut self, name: &[u8], item: QueueItemId) {
+    /// The caller completes the detached wait outside this borrow; it must still belong to the channel.
+    pub fn wake(&mut self, name: &[u8], item: QueueItemId) -> WaitItem {
         let channel = self
             .channels
             .get_mut::<[u8]>(name)
             .expect("listed wait channel exists");
-        if let Some(position) = channel
+        let waiter = if let Some(position) = channel
             .waiters
             .iter()
-            .position(|waiting| *waiting == item)
+            .position(|waiting| waiting.item == item)
         {
             channel
                 .waiters
-                .remove(position);
+                .remove(position)
+                .expect("listed waiter exists")
         } else {
             let position = channel
                 .lockers
                 .iter()
-                .position(|waiting| *waiting == item)
+                .position(|waiting| waiting.item == item)
                 .expect("listed locker exists");
             channel
                 .lockers
-                .remove(position);
-        }
+                .remove(position)
+                .expect("listed locker exists")
+        };
         self.remove_empty_channel(name);
+        waiter
     }
 
     /// Ports channel mutation for `cmd_wait_for_signal()` in `cmd-wait-for.c`.
     /// Records a signal when no ordinary waiter exists, otherwise drains waiters FIFO for the caller
-    /// to continue outside this borrow. Lockers are not signalled; eligible woken channels are pruned.
-    pub fn signal(&mut self, name: &[u8]) -> SmallVec<[QueueItemId; 4]> {
+    /// to complete outside this borrow. Lockers are not signalled; eligible woken channels are pruned.
+    pub fn signal(&mut self, name: &[u8]) -> SmallVec<[WaitItem; 4]> {
         let waiting_items = self.with_channel(name, |channel| {
             if channel
                 .waiters
@@ -255,43 +297,46 @@ impl WaitForState {
     }
 
     /// Ports channel mutation for `cmd_wait_for_wait()` in `cmd-wait-for.c`.
-    /// Returns `Normal` for a remembered signal, otherwise queues the item FIFO and returns `Wait`;
-    /// callers arrange queue suspension, and this method performs no queue effects.
-    pub fn wait(&mut self, name: &[u8], item: QueueItemId) -> QueueFlow {
-        let flow = self.with_channel(name, |channel| {
+    /// Returns `None` for a remembered signal, otherwise queues a sender FIFO and returns its receiver.
+    pub fn wait(&mut self, name: &[u8], item: QueueItemId) -> Option<Completion<()>> {
+        let receiver = self.with_channel(name, |channel| {
             if channel.woken {
-                return QueueFlow::Normal;
+                return None;
             }
+
+            let (waiter, receiver) = WaitItem::new(item);
             channel
                 .waiters
-                .push_back(item);
-            QueueFlow::Wait
+                .push_back(waiter);
+            Some(receiver)
         });
-        if flow == QueueFlow::Normal {
+        if receiver.is_none() {
             self.remove_woken_channel(name);
         }
-        flow
+        receiver
     }
 
     /// Ports channel mutation for `cmd_wait_for_lock()` in `cmd-wait-for.c`.
-    /// Claims an unlocked channel immediately (`Normal`), or queues a contending item FIFO (`Wait`).
-    pub fn lock(&mut self, name: &[u8], item: QueueItemId) -> QueueFlow {
+    /// Claims a free lock (`None`), or queues a sender FIFO and returns its receiver.
+    pub fn lock(&mut self, name: &[u8], item: QueueItemId) -> Option<Completion<()>> {
         self.with_channel(name, |channel| {
             if !channel.locked {
                 channel.locked = true;
-                return QueueFlow::Normal;
+                return None;
             }
+
+            let (waiter, receiver) = WaitItem::new(item);
             channel
                 .lockers
-                .push_back(item);
-            QueueFlow::Wait
+                .push_back(waiter);
+            Some(receiver)
         })
     }
 
     /// Ports channel mutation for `cmd_wait_for_unlock()` in `cmd-wait-for.c`.
     /// Transfers the still-held lock to the oldest locker, or clears it and returns `None`; missing
-    /// or unlocked channels fail. The caller continues a returned item after ending the state borrow.
-    pub fn unlock(&mut self, name: &[u8]) -> Result<Option<QueueItemId>> {
+    /// or unlocked channels fail. The caller completes a returned wait after ending the state borrow.
+    pub fn unlock(&mut self, name: &[u8]) -> Result<Option<WaitItem>> {
         let Some(channel) = self
             .channels
             .get_mut::<[u8]>(name)
@@ -372,10 +417,27 @@ impl WaitForState {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll, Waker};
+
     use soma_error::error::Message;
 
     use super::*;
     use crate::test_fixtures::item_ids;
+
+    /// Observes readiness without an executor or consuming a pending registration.
+    fn poll(wait: &mut Completion<()>) -> Poll<Option<()>> {
+        Pin::new(wait).poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    /// Observes FIFO context without requiring completion senders to support equality.
+    fn waiting_ids(waiters: impl IntoIterator<Item = WaitItem>) -> Vec<QueueItemId> {
+        waiters
+            .into_iter()
+            .map(|waiter| waiter.item)
+            .collect()
+    }
 
     mod channels {
         use super::*;
@@ -398,7 +460,7 @@ mod tests {
 
             let removed = state.take_matching_channel_items(|item| item == lost);
 
-            assert_eq!(removed.as_slice(), [lost, lost, lost, lost]);
+            assert_eq!(waiting_ids(removed), [lost, lost, lost, lost]);
             assert_eq!(
                 state
                     .waiting_items(b"mixed")
@@ -427,13 +489,15 @@ mod tests {
             assert_eq!(
                 state
                     .unlock(b"mixed")
-                    .unwrap(),
+                    .unwrap()
+                    .map(|waiter| waiter.item),
                 Some(first)
             );
             assert_eq!(
                 state
                     .unlock(b"mixed")
-                    .unwrap(),
+                    .unwrap()
+                    .map(|waiter| waiter.item),
                 Some(last)
             );
         }
@@ -448,8 +512,18 @@ mod tests {
             state.signal(name);
 
             // When / Then
-            assert_eq!(state.wait(name, item), QueueFlow::Normal, "pending signal was lost");
-            assert_eq!(state.wait(name, item), QueueFlow::Wait, "signal must not be reused");
+            assert!(
+                state
+                    .wait(name, item)
+                    .is_none(),
+                "pending signal was lost"
+            );
+            assert!(
+                state
+                    .wait(name, item)
+                    .is_some(),
+                "signal must not be reused"
+            );
         }
 
         /// Given a held lock and two lockers, when unlocked repeatedly, then ownership transfers in FIFO order.
@@ -458,30 +532,40 @@ mod tests {
             // Given
             let mut state = WaitForState::default();
             let [first, second, owner] = item_ids();
-            assert_eq!(state.lock(b"lock", owner), QueueFlow::Normal);
-            assert_eq!(state.lock(b"lock", first), QueueFlow::Wait);
-            assert_eq!(state.lock(b"lock", second), QueueFlow::Wait);
+            assert!(
+                state
+                    .lock(b"lock", owner)
+                    .is_none()
+            );
+            let mut first_ready = state
+                .lock(b"lock", first)
+                .unwrap();
+            let mut second_ready = state
+                .lock(b"lock", second)
+                .unwrap();
 
             // When / Then
-            assert_eq!(
+            let first_waiter = state
+                .unlock(b"lock")
+                .unwrap()
+                .unwrap();
+            assert_eq!(first_waiter.item, first, "first locker must run first");
+            first_waiter.complete();
+            assert_eq!(poll(&mut first_ready), Poll::Ready(Some(())));
+            assert_eq!(poll(&mut second_ready), Poll::Pending);
+
+            let second_waiter = state
+                .unlock(b"lock")
+                .unwrap()
+                .unwrap();
+            assert_eq!(second_waiter.item, second, "second locker must run second");
+            second_waiter.complete();
+            assert_eq!(poll(&mut second_ready), Poll::Ready(Some(())));
+            assert!(
                 state
                     .unlock(b"lock")
-                    .unwrap(),
-                Some(first),
-                "first locker must run first"
-            );
-            assert_eq!(
-                state
-                    .unlock(b"lock")
-                    .unwrap(),
-                Some(second),
-                "second locker must run second"
-            );
-            assert_eq!(
-                state
-                    .unlock(b"lock")
-                    .unwrap(),
-                None,
+                    .unwrap()
+                    .is_none(),
                 "last unlock releases ownership"
             );
             assert_eq!(
@@ -520,7 +604,7 @@ mod tests {
                 .collect();
 
             // Then
-            assert_eq!(items, [waiter, locker]);
+            assert_eq!(waiting_ids(items), [waiter, locker]);
             assert!(
                 state
                     .take_channels()
@@ -530,12 +614,14 @@ mod tests {
     }
 
     fn event_item(item: QueueItemId, name: &[u8]) -> WaitEventItem {
+        let (completed, _) = completion::completion();
         WaitEventItem {
             item,
             sink: EventSinkKey::new(1),
             name: BString::from(name),
             filter: None,
             verbose: false,
+            completed,
         }
     }
 
@@ -546,24 +632,26 @@ mod tests {
 
         channel
             .waiters
-            .push_back(first);
+            .push_back(WaitItem::new(first).0);
         channel
             .waiters
-            .push_back(second);
+            .push_back(WaitItem::new(second).0);
         channel
             .lockers
-            .push_back(third);
+            .push_back(WaitItem::new(third).0);
 
         assert_eq!(
             channel
                 .waiters
-                .pop_front(),
+                .pop_front()
+                .map(|waiter| waiter.item),
             Some(first)
         );
         assert_eq!(
             channel
                 .waiters
-                .pop_front(),
+                .pop_front()
+                .map(|waiter| waiter.item),
             Some(second)
         );
         assert!(
@@ -574,7 +662,8 @@ mod tests {
         assert_eq!(
             channel
                 .lockers
-                .pop_front(),
+                .pop_front()
+                .map(|waiter| waiter.item),
             Some(third)
         );
         assert!(
@@ -651,20 +740,28 @@ mod tests {
     fn signal_wakes_fifo_waiters_and_reuses_the_channel_buffer() {
         let mut state = WaitForState::default();
         let [first, second] = item_ids();
-        assert_eq!(state.wait(b"channel", first), QueueFlow::Wait);
-        assert_eq!(state.wait(b"channel", second), QueueFlow::Wait);
+        let mut first_ready = state
+            .wait(b"channel", first)
+            .unwrap();
+        let mut second_ready = state
+            .wait(b"channel", second)
+            .unwrap();
         let capacity = state
             .channels
             .get::<[u8]>(b"channel")
             .unwrap()
             .waiters
             .capacity();
-        assert_eq!(
-            state
-                .signal(b"channel")
-                .as_slice(),
-            [first, second]
-        );
+        let signalled = state.signal(b"channel");
+        let mut completed = Vec::new();
+        for waiter in signalled {
+            completed.push(waiter.item);
+            waiter.complete();
+        }
+
+        assert_eq!(completed, [first, second]);
+        assert_eq!(poll(&mut first_ready), Poll::Ready(Some(())));
+        assert_eq!(poll(&mut second_ready), Poll::Ready(Some(())));
         assert_eq!(
             state
                 .channels
@@ -674,7 +771,11 @@ mod tests {
                 .capacity(),
             capacity
         );
-        assert_eq!(state.wait(b"channel", first), QueueFlow::Wait);
+        assert!(
+            state
+                .wait(b"channel", first)
+                .is_some()
+        );
     }
 
     #[test]
@@ -686,23 +787,43 @@ mod tests {
                 .signal(b"channel")
                 .is_empty()
         );
-        assert_eq!(state.wait(b"channel", item), QueueFlow::Normal);
+        assert!(
+            state
+                .wait(b"channel", item)
+                .is_none()
+        );
         assert!(
             !state
                 .channels
                 .contains_key::<[u8]>(b"channel")
         );
-        assert_eq!(state.wait(b"channel", item), QueueFlow::Wait);
+        assert!(
+            state
+                .wait(b"channel", item)
+                .is_some()
+        );
         state.signal(b"channel");
-        assert_eq!(state.lock(b"channel", item), QueueFlow::Normal);
+        assert!(
+            state
+                .lock(b"channel", item)
+                .is_none()
+        );
         state.signal(b"channel");
-        assert_eq!(state.wait(b"channel", item), QueueFlow::Normal);
-        assert_eq!(state.wait(b"channel", item), QueueFlow::Normal);
-        assert_eq!(
+        assert!(
+            state
+                .wait(b"channel", item)
+                .is_none()
+        );
+        assert!(
+            state
+                .wait(b"channel", item)
+                .is_none()
+        );
+        assert!(
             state
                 .unlock(b"channel")
-                .unwrap(),
-            None
+                .unwrap()
+                .is_none()
         );
         assert!(
             !state
@@ -720,13 +841,26 @@ mod tests {
                 .unlock(b"channel")
                 .is_err()
         );
-        assert_eq!(state.lock(b"channel", first), QueueFlow::Normal);
-        assert_eq!(state.lock(b"channel", second), QueueFlow::Wait);
-        assert_eq!(state.lock(b"channel", third), QueueFlow::Wait);
+        assert!(
+            state
+                .lock(b"channel", first)
+                .is_none()
+        );
+        assert!(
+            state
+                .lock(b"channel", second)
+                .is_some()
+        );
+        assert!(
+            state
+                .lock(b"channel", third)
+                .is_some()
+        );
         assert_eq!(
             state
                 .unlock(b"channel")
-                .unwrap(),
+                .unwrap()
+                .map(|waiter| waiter.item),
             Some(second)
         );
         assert!(
@@ -739,14 +873,15 @@ mod tests {
         assert_eq!(
             state
                 .unlock(b"channel")
-                .unwrap(),
+                .unwrap()
+                .map(|waiter| waiter.item),
             Some(third)
         );
-        assert_eq!(
+        assert!(
             state
                 .unlock(b"channel")
-                .unwrap(),
-            None
+                .unwrap()
+                .is_none()
         );
         assert!(
             state

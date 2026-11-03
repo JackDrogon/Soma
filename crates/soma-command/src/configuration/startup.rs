@@ -4,20 +4,47 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 
 use bstr::BString;
-use soma_config::config_state::ConfigState;
+use soma_client::client_flags::ClientFlags;
 use soma_config::options::option_owner::OptionOwner;
 use soma_error::error::{ConfigError, Error, Result};
 use soma_id::model_key::ClientKey;
-use soma_id::queue_item::QueueItemId;
 use soma_language::cmd_parse_flags::CmdParseFlags;
 use soma_log::log_bytes::LogBytes;
 use soma_text::c_string::c_string_bytes;
+use soma_turn::completion::Completion;
 use soma_ui::prompt::history_view::PromptHistoryView;
 
 use super::causes::cfg_show_causes;
 use super::load::parse_config_file_commands;
 use crate::command_borrow::CommandBorrow;
+use crate::queue::executor::CommandResult;
 use crate::queue::queues::CommandQueues;
+use crate::queue::task_cx::TaskCx;
+
+/// Dead clients drain immediately; a dropped source also releases a live client's barrier.
+pub(crate) async fn wait_for_config(cx: TaskCx, client: ClientKey, completed: Completion<()>) -> CommandResult {
+    let should_wait = cx
+        .step(move |command, _| {
+            let clients = command.clients();
+            let is_dead = clients.with_clients(|clients| {
+                clients
+                    .client(client)
+                    .expect("queued client is pinned")
+                    .flags()
+                    .contains(ClientFlags::DEAD)
+            });
+            !is_dead
+                && !clients
+                    .config()
+                    .is_finished()
+        })
+        .await;
+    if should_wait {
+        let _ = completed.await;
+    }
+
+    Ok(())
+}
 
 /// Marks startup complete once and shows causes before queue continuation and history loading.
 /// Port of `cfg_done()`'s completion and display stages.
@@ -30,15 +57,9 @@ pub(crate) fn finish_startup(command: CommandBorrow<'_>) -> bool {
     {
         return false;
     }
-    // Step 2: retain the wait identity until cause display finishes.
+    // Step 2: retain the completion sender until cause display finishes.
     cfg_show_causes(command, None);
     true
-}
-
-/// Takes the waiting identity only after completion has displayed its causes.
-/// Port of `cfg_done()`'s wait release stage; continuation itself remains in the queue executor.
-pub(crate) fn take_startup_wait(state: &ConfigState) -> Option<QueueItemId> {
-    state.take_wait_item()
 }
 
 /// Port of `cfg_done()`: keeps startup causes, wait release and history loading at their original ordered boundary.
@@ -48,10 +69,11 @@ pub(crate) fn startup_done(command: CommandBorrow<'_>) {
         return;
     }
     let clients = command.clients();
-    if let Some(item) = take_startup_wait(clients.config()) {
-        clients
-            .queue()
-            .continue_item(item);
+    if let Some(completed) = clients
+        .config()
+        .take_startup_wait()
+    {
+        completed.complete(());
     }
     // Step 2: history loads only after cause display and wait continuation.
     let options = clients
@@ -93,8 +115,7 @@ pub fn start_cfg(command: CommandBorrow<'_>) {
         .set_cfg_client(cfg_client);
     let queues = CommandQueues::new(command);
     if let Some(client) = cfg_client {
-        let item = queues.queue_startup_barrier(client);
-        config.set_wait_item(item);
+        queues.queue_startup_barrier(client);
     }
 
     // Step 2: replacement clients still wait, but startup files must run only once.
@@ -182,6 +203,47 @@ pub(crate) mod tests {
 
         use super::*;
 
+        #[test]
+        fn dropped_startup_sender_wakes_the_barrier_without_finishing_configuration() {
+            use crate::test_fixtures;
+            use crate::test_fixtures::root::clients;
+
+            local_runtime::run_local(|| async {
+                let owner = test_fixtures::test_core();
+                let root = owner.shared_state();
+                let client = clients::register_test_client(&root, b"startup-source");
+                let mut driver = test_fixtures::IoFixture::start(owner).unwrap();
+                let command = root.command_borrow();
+                let item = CommandQueues::new(command).queue_startup_barrier(client);
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+
+                let config = command
+                    .clients()
+                    .config();
+                drop(
+                    config
+                        .take_startup_wait()
+                        .unwrap(),
+                );
+                assert!(!config.is_finished(), "dropping the source only wakes the barrier");
+                assert!(
+                    CommandQueues::new(command)
+                        .item(item)
+                        .is_current()
+                );
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 1);
+                assert_eq!(cmdq_next(command, Some(client), &mut driver.io_context()), 0);
+                assert!(!config.is_finished());
+
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
         /// C cfg.c:51–64 shows causes with the wait retained, then resumes startup and loads history once.
         #[test]
         fn causes_precede_wait_release_and_history_loading_before_client_commands_resume() {
@@ -226,9 +288,9 @@ pub(crate) mod tests {
                 assert!(config.is_finished());
                 // Snapshot through the public take/restore steps without changing the wait or running work.
                 let wait = config
-                    .take_wait_item()
+                    .take_startup_wait()
                     .expect("cause display precedes taking the startup wait");
-                config.set_wait_item(wait);
+                config.set_startup_wait(wait);
                 assert!(
                     PromptHistoryView::new(
                         server
@@ -292,7 +354,7 @@ pub(crate) mod tests {
                 start_cfg(core.command_borrow());
                 assert_eq!(
                     cmdq_next(core.command_borrow(), Some(client), &mut io),
-                    0,
+                    1,
                     "initial client must stop at its barrier"
                 );
                 assert_eq!(
@@ -322,7 +384,7 @@ pub(crate) mod tests {
                         .as_slice(),
                     b"startup #{session_name}"
                 );
-                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut io), 1);
+                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut io), 2);
                 assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut io), 0);
                 fs::write(&path, b"command:must-not-reload\n").unwrap();
                 CommandQueues::new(core.command_borrow()).queue_startup_done();
@@ -366,24 +428,24 @@ pub(crate) mod tests {
                 let (socket, _first_peer) = UnixStream::pair().unwrap();
                 let first = driver.connect(socket.into());
                 start_cfg(core.command_borrow());
-                assert_eq!(cmdq_next(core.command_borrow(), Some(first), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(core.command_borrow(), Some(first), &mut driver.io_context()), 1);
                 client_loss::server_client_lost(core.server_borrow(), first);
                 let clients = core.client_borrow();
-                assert_eq!(cmdq_next(core.command_borrow(), Some(first), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(core.command_borrow(), Some(first), &mut driver.io_context()), 1);
                 let (socket, _second_peer) = UnixStream::pair().unwrap();
                 let second = driver.connect(socket.into());
                 start_cfg(core.command_borrow());
-                assert_eq!(cmdq_next(core.command_borrow(), Some(second), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(core.command_borrow(), Some(second), &mut driver.io_context()), 1);
                 assert_eq!(
                     cmdq_next(core.command_borrow(), None, &mut driver.io_context()),
                     1,
                     "only one completion was loaded"
                 );
-                assert_eq!(cmdq_next(core.command_borrow(), Some(second), &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(core.command_borrow(), Some(second), &mut driver.io_context()), 1);
                 assert!(
                     clients
                         .config()
-                        .take_wait_item()
+                        .take_startup_wait()
                         .is_none()
                 );
                 driver

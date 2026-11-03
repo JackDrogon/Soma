@@ -16,6 +16,8 @@
 | `scope.rs` | `Scope`：任务的取消所有权，清理完成的任务句柄 |
 | `task_census.rs` | 诊断 cfg 下按线程计数仍存在的任务 future；普通构建不包装 future |
 | `condition.rs` | `Conditions`、`CondRef`：与状态记录分离的 level-triggered 条件等待 |
+| `completion.rs` | `completion`、`Completer<T>`、`Completion<T>`：单线程单次完成源；发送端丢弃返回 `None`，接收端丢弃放弃结果 |
+| `wake_set.rs` | `WakeSet<K>`：按首次唤醒次序去重记录 key，锁外唤醒 driver，由 driver 排空并 poll owner |
 | `test_fixtures.rs` | 私有测试夹具：基于 `std::task::Wake` 的唤醒计数器 |
 
 ## 设计约束

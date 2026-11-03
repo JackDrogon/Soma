@@ -78,7 +78,7 @@ crates/soma-<ctx>/
 
 ## 3. IO 与 fd
 
-- 领域、应用服务、命令与前端 crate 只经 `soma-resource` 做 IO，不在 `[dependencies]` 依赖 `soma-runtime`（测试可作 dev-dependency）。
+- 领域、应用服务、命令与前端 crate 只经 `soma-resource` 做 IO，`[dependencies]` 不列 `soma-runtime` 或 `tokio`（测试可作 dev-dependency）；单次等待使用 `soma_turn::completion`。
 - fd 上的系统调用与 Tokio 登记只在 `soma-runtime`。
 - 不经资源表的同步 IO 只限[资源层设计](../docs/resource-layer-design.md)第 14 节登记的类别。
 - 两个 `.await` 之间是原子的：借用（`RefCell`、资源表）不跨 `.await`。
@@ -90,4 +90,5 @@ crates/soma-<ctx>/
 - 测试进程工具都在 `soma-test-harness`：仓库根、测试用 current-thread 运行时、子进程或沙箱里单独重跑一个测试、
   fork 子进程与信号屏蔽、分配计数与 fork 后分配陷阱。用到后两者的测试二进制要在 crate 根声明
   `#[global_allocator] static …: soma_test_harness::ForkAwareTestAllocator`，否则直接失败。
+  测试的运行时、休眠与超时都经 `soma-test-harness`；测试只在流替身实现 IO trait 时直接命名 `tokio`。
 - 并行编辑时只对自己拥有的文件运行 `rustfmt --edition 2024 <文件>`；全仓 `just fmt` 由主线程在没有并行编辑时执行。

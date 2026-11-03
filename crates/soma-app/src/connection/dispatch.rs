@@ -545,7 +545,7 @@ mod tests {
                 Some(&mut wire_message(u32::from(MessageType::MSG_COMMAND), command.payload())),
                 peers,
             );
-            assert_eq!(cmdq_next(core.command_borrow(), Some(first), &mut driver.io_context()), 0);
+            assert_eq!(cmdq_next(core.command_borrow(), Some(first), &mut driver.io_context()), 1);
             {
                 let options = globals
                     .global_session_options()
@@ -557,7 +557,11 @@ mod tests {
                 );
             }
             assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 2);
-            assert_eq!(cmdq_next(core.command_borrow(), Some(first), &mut driver.io_context()), 2);
+            assert_eq!(
+                cmdq_next(core.command_borrow(), Some(first), &mut driver.io_context()),
+                3,
+                "the woken startup barrier completes before the command and its client completion"
+            );
             for name in [b"@handoff-config".as_slice(), b"@handoff-client"] {
                 assert_eq!(
                     core.options(OptionOwner::GlobalSession)
@@ -960,11 +964,11 @@ mod tests {
         );
         let wait = clients
             .config()
-            .take_wait_item()
+            .take_startup_wait()
             .unwrap();
         clients
             .config()
-            .set_wait_item(wait);
+            .set_startup_wait(wait);
         Events::new(
             core.events_borrow()
                 .dispatch(),
@@ -1110,11 +1114,11 @@ mod tests {
         );
         let wait = clients
             .config()
-            .take_wait_item()
+            .take_startup_wait()
             .unwrap();
         clients
             .config()
-            .set_wait_item(wait);
+            .set_startup_wait(wait);
         Events::new(
             core.events_borrow()
                 .dispatch(),

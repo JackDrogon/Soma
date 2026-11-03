@@ -37,8 +37,6 @@ soma-timer.workspace = true
 soma-slots.workspace = true
 soma-text.workspace = true
 
-tokio.workspace = true
-
 rustix.workspace = true
 
 bstr.workspace = true
@@ -61,8 +59,6 @@ soma-tmux-transport.workspace = true
 soma-time.workspace = true
 
 soma-test-harness.workspace = true
-
-tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

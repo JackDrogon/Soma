@@ -111,7 +111,7 @@ impl<'root, 'io> CmdCtx<'root, 'io> {
         self.command
     }
 
-    /// Identifies the still-owned dispatched item, including while it awaits deferred completion.
+    /// Identifies the still-owned dispatched item, including while its async command waits.
     pub fn item_id(&self) -> QueueItemId {
         self.item
     }
@@ -226,13 +226,6 @@ impl<'root, 'io> CmdCtx<'root, 'io> {
     pub fn flags(&self) -> QueueStateFlags {
         self.state
             .flags()
-    }
-
-    /// Requests deferred completion for this currently dispatched command.
-    /// Retains its client on success; returns false for a non-current, non-pending
-    /// or already deferred item. The queue item must still be owned.
-    pub fn defer_completion(&self) -> bool {
-        CommandQueues::new(self.command).defer_completion(self.item)
     }
 
     /// Fires a hook with this command's arguments after releasing item borrows.

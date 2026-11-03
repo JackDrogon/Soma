@@ -41,6 +41,7 @@ soma-log.workspace = true
 soma-platform.workspace = true
 soma-child.workspace = true
 
+soma-turn.workspace = true
 soma-resource.workspace = true
 soma-timer.workspace = true
 soma-tmux-transport.workspace = true
@@ -49,8 +50,6 @@ soma-slots.workspace = true
 soma-text.workspace = true
 soma-resource-probe.workspace = true
 soma-usdt = { workspace = true, optional = true }
-
-tokio.workspace = true
 
 rustix.workspace = true
 
@@ -63,13 +62,10 @@ smallvec.workspace = true
 soma-grid.workspace = true
 
 soma-runtime.workspace = true
-soma-turn.workspace = true
 soma-terminfo.workspace = true
 soma-time.workspace = true
 
 soma-test-harness.workspace = true
-
-tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -11,13 +11,13 @@ use soma_emulator::screen::screen::ScreenMode;
 use soma_format::format_borrow::FormatBorrow;
 use soma_format::format_tree::{FormatContext, FormatFlags, FormatTree};
 use soma_format::jobs::cache_identity::FormatTag;
-use soma_id::queue_item::QueueItemId;
 use soma_id::resolved_target::ResolvedTarget;
 use soma_text::c_string;
 
 use crate::prompt::continuation::PromptContinuation;
 use crate::prompt::prompt_flags::PromptFlags;
 use crate::prompt::prompt_kind::PromptKind;
+use crate::prompt::prompt_wait::PromptWait;
 
 /// Plain prompt input data; callers override only their fields over inherited options.
 #[derive(Default)]
@@ -44,8 +44,8 @@ pub struct PromptOptions {
     pub word_separators: BString,
     /// Input policy transferred to the prompt identity; creation requires `Some`.
     pub continuation: Option<PromptContinuation>,
-    /// Queue item resumed once on acceptance, cancellation or explicit prompt release.
-    pub waiting_item: Option<QueueItemId>,
+    /// Command context and close signal consumed on acceptance, cancellation or explicit release.
+    pub waiting: Option<PromptWait>,
     /// Client-routing policy retained in the identity for later input delivery.
     pub client: super::continuation::PromptClient,
 }

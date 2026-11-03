@@ -10,12 +10,11 @@ use soma_id::model_key::ClientKey;
 use soma_job::job_registry;
 use soma_server::{client_loop, wait_release};
 
-use crate::command_session::CommandSession;
 use crate::control_session::ControlSession;
 use crate::core::CoreState;
 use crate::driver::RoleDriver;
 use crate::pane_session::PaneSession;
-use crate::phases::{COMMAND, ENDPOINT, TTY};
+use crate::phases::{ENDPOINT, TTY};
 use crate::tty_session::TtySession;
 
 /// The synchronous stages after a process turn and listener admission.
@@ -122,17 +121,13 @@ impl ServerTurn {
             ServerStage::FormatStarts => driver.dispatch_format_starts(&mut self.format_remaining),
             ServerStage::Files => driver.dispatch_file_work(&mut self.file_remaining),
             ServerStage::Commands => {
-                // Step 2: resume admitted commands before draining global then eligible client queues.
-                CommandSession::admit_all(&driver.root());
-                driver.drain_phase(COMMAND);
-
+                // Step 2: each queue polls its own runnable items in queue order.
                 Self::drain_command_queues(core, driver);
             }
             ServerStage::Timers => {
                 // Step 3: deadline, client and control effects retain their established turn order. Upstream runs timer
                 // callbacks before `server_loop()` drains the queues; deadlines dispatch after the drain here, so the commands
                 // they queue or continue drain again before client maintenance instead of waiting for an unrelated wakeup.
-                // Timer-woken command tasks stay in COMMAND until the next turn, never in this second queue drain.
                 if driver.dispatch_client_deadlines() != 0 {
                     Self::drain_command_queues(core, driver);
                 }
@@ -176,7 +171,8 @@ impl ServerTurn {
     /// Port of `server_loop()`'s `cmdq_next()` loop; unidentified clients keep their items for a later turn.
     fn drain_command_queues(core: &CoreState, driver: &mut RoleDriver) {
         loop {
-            let mut items = queues::cmdq_next(core.command_borrow(), None, &mut driver.io_context());
+            let mut items = queues::run_background(core.command_borrow(), &mut driver.io_context());
+            items += queues::cmdq_next(core.command_borrow(), None, &mut driver.io_context());
             let clients = Self::command_clients(core);
 
             for key in clients {
@@ -321,10 +317,215 @@ impl ServerTurn {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use soma_command::parser::entry;
+    use soma_command::queue::cmd_cx::CmdCx;
+    use soma_command::queue::executor::{CommandResult, Executor};
+    use soma_id::queue_item::QueueFlow;
+    use soma_key::key_event::KeyEvent;
+    use soma_language::command_id::CommandId;
+    use soma_queue::queue_item_batch::cmdq_get_command;
+    use soma_queue::queue_owner::QueueOwner;
+    use soma_queue::queue_state::{QueueState, QueueStateFlags};
+    use soma_server::event_dispatch;
+    use soma_turn::completion;
+    use soma_turn::scheduler::Scheduler;
+
     use super::*;
     use crate::core::test_support;
+    use crate::phases::{FILE, PHASE_COUNT};
     use crate::test_fixtures::clients;
     use crate::{driver, test_fixtures};
+
+    static WAKE_EXECUTOR: Executor = Executor::new(
+        |_, _, ctx| {
+            ctx.state()
+                .add_format(b"tail", |value| value.bytes(b"ran"));
+            Ok(QueueFlow::Normal)
+        },
+        |_, _, _, _| panic!("the test has no owner continuation"),
+        |_, _, _| panic!("the test has no prompt"),
+    )
+    .with_async(|id| match id {
+        CommandId::DisplayMessage => Some(|cx| Box::pin(wait_for_sender(cx))),
+        _ => None,
+    });
+
+    /// The receiving command installs work in the other client's queue, but only that queue may send it.
+    async fn wait_for_sender(cx: CmdCx) -> CommandResult {
+        let (send, receive) = completion::completion();
+        cx.step(move |ctx| {
+            let sender = ctx
+                .key_event()
+                .client
+                .unwrap();
+            let command = ctx.command_borrow();
+            command
+                .command_state()
+                .tasks()
+                .append(command, Some(sender), b"send", |task, _| {
+                    Box::pin(async move {
+                        task.step(move |_, _| {
+                            assert!(!send.is_abandoned());
+                            send.complete(())
+                        })
+                        .await;
+                        Ok(())
+                    })
+                });
+        })
+        .await;
+
+        cx.wait(receive)
+            .await
+            .unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn a_later_client_resumes_in_the_same_drain_pass() {
+        let receiver_first = false;
+        assert_client_drain(receiver_first);
+    }
+
+    #[test]
+    fn an_earlier_client_resumes_in_the_next_pass_of_the_same_drain() {
+        let receiver_first = true;
+        assert_client_drain(receiver_first);
+    }
+
+    /// Exercises each client ordering with exactly one signal receiver and driver per test process.
+    fn assert_client_drain(receiver_first: bool) {
+        driver::run_role(|| async {
+            let owner = test_support::tables_core(&WAKE_EXECUTOR, &event_dispatch::SINKS);
+            let root = owner.shared_state();
+            test_fixtures::initialize_options(root.mux_borrow());
+            let first = clients::register_test_client(&root, b"first");
+            let second = clients::register_test_client(&root, b"second");
+            let (receiver, sender) = if receiver_first {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            root.client_borrow()
+                .with_clients_mut(|clients| {
+                    for key in [receiver, sender] {
+                        clients
+                            .client_mut(key)
+                            .unwrap()
+                            .apply_flags(ClientFlags::IDENTIFIED, ClientFlags::empty());
+                    }
+                });
+            let mut driver = RoleDriver::start(owner).unwrap();
+            let command = root.command_borrow();
+            let event = KeyEvent {
+                client: Some(sender),
+                ..KeyEvent::default()
+            };
+            let state = Rc::new(QueueState::new(None, Some(&event), QueueStateFlags::NO_HOOKS));
+            let list = entry::parse(command, b"display-message; wait-for tail", None).unwrap();
+            command
+                .clients()
+                .admission()
+                .append(Some(receiver), cmdq_get_command(list, Some(Rc::clone(&state))));
+
+            assert_eq!(queues::cmdq_next(command, Some(receiver), &mut driver.io_context()), 1);
+            assert!(
+                !state
+                    .formats()
+                    .contains_key(b"tail".as_slice())
+            );
+            ServerTurn::drain_command_queues(&root, &mut driver);
+
+            assert!(
+                state
+                    .formats()
+                    .contains_key(b"tail".as_slice()),
+                "{receiver_first}: receiver tail did not run"
+            );
+            for key in [receiver, sender] {
+                assert!(
+                    command
+                        .clients()
+                        .queue()
+                        .with_queue(QueueOwner::Client(key), |queue| queue
+                            .items()
+                            .is_empty())
+                );
+            }
+            driver.shutdown();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn background_work_runs_only_in_queue_drains_and_finishes_once() {
+        driver::run_role(|| async {
+            let owner = test_support::test_core();
+            let root = owner.shared_state();
+            let mut driver = RoleDriver::start(owner).unwrap();
+            // The future and test share only observations, never the role root.
+            let steps = Rc::new(Cell::new(0));
+            let observed = Rc::clone(&steps);
+            root.command_borrow()
+                .command_state()
+                .tasks()
+                .spawn_detached(|cx| {
+                    Box::pin(async move {
+                        cx.step(move |_, io| {
+                            observed.set(observed.get() + 1);
+                            io.request_core_turn();
+                        })
+                        .await;
+                        Ok(())
+                    })
+                });
+
+            driver.drain_phase(FILE);
+            assert_eq!(steps.get(), 0);
+            assert_eq!(queues::run_background(root.command_borrow(), &mut driver.io_context()), 1);
+            assert_eq!(steps.get(), 1);
+            assert!(root.take_core_turn_request());
+            assert_eq!(queues::run_background(root.command_borrow(), &mut driver.io_context()), 0);
+            assert_eq!(steps.get(), 1);
+            driver.shutdown();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn pending_background_work_does_not_retain_its_root_and_drops_with_it() {
+        driver::run_role(|| async {
+            let root = test_support::shared_core();
+            let weak = Arc::downgrade(&root);
+            let scheduler = Scheduler::new(PHASE_COUNT);
+            root.install_scheduler(scheduler.spawner());
+            let (send, receive) = completion::completion::<()>();
+            root.command_borrow()
+                .command_state()
+                .tasks()
+                .spawn_detached(|_| {
+                    Box::pin(async move {
+                        let _ = receive.await;
+                        Ok(())
+                    })
+                });
+
+            assert_eq!(queues::run_background(root.command_borrow(), &mut root.server_io()), 0);
+            drop(root);
+            assert!(
+                weak.upgrade()
+                    .is_none(),
+                "a pending command retained its root"
+            );
+            assert!(send.is_abandoned(), "root destruction did not drop the pending future");
+            send.complete(());
+        })
+        .unwrap();
+    }
 
     #[test]
     fn server_turn_stage_order_is_frozen() {

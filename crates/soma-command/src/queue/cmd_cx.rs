@@ -18,6 +18,14 @@ pub struct CmdCx {
 }
 
 impl CmdCx {
+    /// Waits like upstream CMD_RETURN_WAIT: a pending source ends the command's control block.
+    /// Ordinary awaits keep the block open until the command returns.
+    pub async fn wait<T>(&self, source: impl Future<Output = T>) -> T {
+        self.task
+            .wait(source)
+            .await
+    }
+
     /// Captures the resolved dispatch inputs before the first handler poll.
     pub(super) fn new(task: TaskCx, item: QueueItemId, snapshot: CommandSnapshot) -> Self {
         Self {

@@ -1061,8 +1061,8 @@ flowchart TB
 | endpoint | pane PTY、pipe、control stdio 的读写循环与会话 |
 | pane 生命周期 | 销毁、respawn 流程 |
 | format 启动、client 文件 | 各自的任务 |
-| 命令队列 | `cmdq_next`：同步执行命令，会等待的命令第一次 poll 在 `%begin`/`%end` 块内 |
-| 定时器 | 按「(到期时刻, 次序)」派发，唤醒等定时器的任务，再排空命令队列 |
+| 命令队列 | `cmdq_next`：队列直接 poll 命令的 future，第一次 poll 在 `%begin`/`%end` 块内；被唤醒的等待命令在队列走到它时继续（6.2） |
+| 定时器 | 按「(到期时刻, 次序)」派发，唤醒等定时器的任务与命令，再排空命令队列 |
 | client 维护 | 检查 pane 缓冲、打开读闸、重画 |
 | control | 生命周期与派发 |
 | 退出判断 | 角色是否该结束 |
@@ -1102,7 +1102,8 @@ flowchart TB
 
 **家阶段规则**（图 5-5、图 5-6）：
 
-- 每个任务 spawn 时就定了家阶段：读写循环与它的流同阶段；pane 和 pipe 会话在 endpoint 阶段；peer 会话在 peer 阶段；会等待的命令在命令队列阶段。
+- 每个任务 spawn 时就定了家阶段：读写循环与它的流同阶段；pane 和 pipe 会话在 endpoint 阶段；peer 会话在 peer 阶段。
+  命令不进调度器：它的家是命令队列，由队列在排空时按上游的次序 poll（6.2）。
 - 不论被谁唤醒（Tokio 的就绪，或回合里同步代码触发的条件），任务都进家阶段的队列，回合走到那一阶段才运行。家阶段在本回合已经过去，
   就在下一回合；任何唤醒都会请求一个回合，driver 不会睡死。
 - 读写循环每回合最多服务一次，这就是现在的「同一个 endpoint 一回合只服务一次」（`driver.rs:873-876`）；本回合已服务过的读写循环再被唤醒，
@@ -1216,7 +1217,8 @@ impl Condition {
 }
 ```
 
-用在不属于 IO 的等待：pane 读闸、control client 追上进度。wait-for 通道与 prompt 回答不用它：两者保留按 item 停放的 WAIT（6.2）。
+用在不属于 IO 的等待：pane 读闸、control client 追上进度。命令的等待（wait-for 通道、prompt 关闭、pane 退出）不用它：这些是
+一次性的事件，领域交出一次性的接收端，命令 await 它（6.2 的等待源）。
 
 图 5-9：pane 读闸（`server_client_check_pane_buffer`，`soma-server/src/server_actions.rs:300-330`）
 
@@ -1471,66 +1473,262 @@ sequenceDiagram
 
 control 会话（用 `AnyDelimiterCodec` 按行取命令交给 cmdq）、pipe 转发、attached TTY 的输入都是同样的形状：一个循环，读、调用同步规则、再读。
 
-### 6.2 会等待的命令：一条命令一个 async fn
+### 6.2 命令：一条命令一个 future，命令队列就是它的调度器
 
-上游 `cmdq_fire_command`（`cmd-queue.c:595-655`）写 `%begin`，调用 `exec`；出错写 `%error`，否则写 `%end`。`exec` 返回 `CMD_RETURN_WAIT`
-时也立刻写 `%end`，之后靠回调里的 `cmdq_continue`（`cmd-queue.c:420`，只清掉等待标志）继续。对应到 future：
+上游的命令队列本身就是命令的调度器。`cmdq_next`（`cmd-queue.c:704-784`）按顺序执行队首：`cmdq_fire_command`（`cmd-queue.c:570-657`）写
+`%begin`、调用 `exec`、写 `%end` 或 `%error`；`exec` 返回 `CMD_RETURN_WAIT` 时也写 `%end`，再给 item 打上 `CMDQ_WAITING`，队列停在它上面。
+等待的事情发生时，回调调用 `cmdq_continue`（`cmd-queue.c:420-423`），它只清掉这个标志。`server_loop`（`server.c:275-281`）对全局队列和
+每个 client 的队列反复调用 `cmdq_next`，直到一遍里没有 item 再执行。
 
-| 上游 | 一个 async fn 命令 |
+Soma 用同一个模型，只把「一条命令」写成一个 future：**队列项就是命令的任务，命令队列直接 poll 它**。没有另外的命令阶段，也没有
+另一套续接机制；同步命令是第一次 poll 就完成的 future。
+
+| 上游 | Soma |
 |---|---|
-| `%begin` 后同步调用 `exec` | 第一次 poll，同步，在块内 |
-| 返回 NORMAL 或 ERROR | 第一次 poll 就 `Ready`：写 `%end` 或 `%error` |
-| 返回 WAIT | 第一次 poll 返回 `Pending`：写 `%end`，item 进入等待，future 存进 item 的作用域 |
-| 回调里 `cmdq_continue` | future 返回时执行器让 item 继续，命令代码不用自己调用 |
-| client 断开 | 作用域关闭，future 被丢弃，RAII 释放（图 5-8） |
+| `%begin` 后同步调用 `exec` | 队列第一次 poll 命令的 future，在块内 |
+| `exec` 返回 NORMAL 或 ERROR | future 在块内返回：after hook 与 `%end`，或 command-error hook 与 `%error`，出错时裁掉同组的后续命令 |
+| `exec` 返回 WAIT | 命令执行 `cx.wait(源).await`：源还没就绪，就先结束块（after hook 与 `%end`），然后等待 |
+| `CMDQ_WAITING` | 队首 item 的 future 返回 `Pending`，队列停在它上面 |
+| 回调里的 `cmdq_continue(item)` | 等待源唤醒 item 的 waker，waker 只把 item 记为「已唤醒」 |
+| job、文件、定时器的完成回调（打印输出、报告状态） | `.await` 之后的代码 |
+| prompt、事件、pane 输入、pane 退出这类领域对象自己的回调 | 照旧在领域里、在事件当时运行，只把 `cmdq_continue` 换成发送 |
+| `server_loop` 反复 `cmdq_next` | 不变：队列走到「已唤醒」的队首 item 时再 poll 它；一遍里有 item 开始或结束，就再走一遍 |
+| `cmdq_remove` 释放 item | 丢弃 future，它持有的守卫按 RAII 释放 |
 
-这个映射只在队列执行器里写一次：
+#### 三条规则
+
+1. **块只结束一次。** `%begin` 打开块；命令返回，或命令执行 `cx.wait` 而源还没就绪时，块结束。块结束时写 after hook 与 `%end`，
+   命令在块内出错时写 command-error hook 与 `%error` 并裁掉同组的后续命令。块结束之后命令返回的错误只在块外报告：不写 `%error`、
+   不裁组（上游 `cmdq_continue` 只清等待位，裁组只发生在 `exec` 返回 ERROR 时，`cmd-queue.c:744-770`）。
+2. **普通的 `.await` 不结束块。** `cx.wait` 是命令向上游 `return CMD_RETURN_WAIT` 的唯一写法，读代码就能看到块在哪里结束。
+   命令内部的其他等待（pipe-pane 与 respawn 等 pane 的关闭屏障）不结束块：上游的 `exec` 在这里是同步完成的，Soma 只是需要几个回合
+   关掉资源，结果出来才按结果写 `%end` 或 `%error`。块打开期间 item 同样停在队首，别的队列照常执行。
+3. **等待源只持有唤醒端，不负责让命令继续。** 一个等待源由领域交出一个一次性的接收端，命令 await 它；领域只保存发送端，
+   在上游调用 `cmdq_continue` 的地方发送。领域仍可以把 item 当作上下文用（格式展开、打印的目标、插入命令的位置，与上游相同），
+   但不再调用队列的续接：「继续」只发生在命令自己的 future 里。
+
+块结束、错误报告、裁组和 item 继续都只写在队列里一处；命令代码里没有续接、没有 `%end`，也没有手写的 release。
+
+#### 执行器
+
+队列每次走到队首 item，做三件事之一：第一次执行、停在等待上、或 poll 一个已唤醒的 item。
 
 ```rust
-/// cmdq_fire_command: the first poll runs inside the block; Pending is CMD_RETURN_WAIT.
-fn fire(item: &QueueItem, command: CommandFuture) {
-    guard(item, Begin);
-    match command.poll_now() {
-        Ready(Err(error)) => { item.report(error); guard(item, Error); }
-        Ready(Ok(())) => guard(item, End),
+/// cmdq_next's loop body: the front item fires once, waits, or resumes after its waker ran.
+fn visit_front(item: &mut QueueItem, task: &mut CommandTask) -> Visit {
+    match item.lifecycle() {
+        Pending => item.begin_block(),                       // %begin, then the first poll below
+        Waiting => return Visit::Stop,                       // CMDQ_WAITING
+        Woken => {}                                          // cmdq_continue ran: poll again
+    }
+
+    match task.poll_in(command, io, &mut item.waker_context()) {
+        Ready(result) if item.has_open_block() => item.end_block(result),  // hooks, %end or %error, group pruning
+        Ready(Err(error)) => item.report(error),                           // after the block: no %error, no pruning
+        Ready(Ok(())) => {}
         Pending => {
-            guard(item, End);
-            item.wait_on(command);          // completion = cmdq_continue, inside the item's scope
+            if task.has_released_block() {
+                item.end_block(Ok(()));                      // cx.wait: upstream returned CMD_RETURN_WAIT
+            }
+            item.set_lifecycle(Waiting);
+            return Visit::Stop;
         }
     }
+
+    Visit::Next                                              // remove the item; the queue moves on
 }
 ```
 
-run-shell 合成一个函数，从上往下读就是上游 `cmd_run_shell_exec`、`cmd_run_shell_timer`、`cmd_run_shell_callback`（`cmd-run-shell.c:110-298`）的次序：
+- **任务归 item。** future 存在命令侧按 item 记的任务表里；item 被移除（client 断开、裁组、角色关闭）时同步丢弃 future，
+  守卫只提交释放事实，在回合边界应用（图 5-8）。
+- **waker 只做 `cmdq_continue`。** item 的 waker 把 item 记进命令侧的唤醒表，并唤醒 driver；它不 poll、不执行任何命令代码。
+  队列下一次走到这个 item 时把它从「等待」改成「已唤醒」再 poll。driver 等待时也看这张表，所以回合外的唤醒同样会请求一个回合。
+- **同一次排空里继续。** `server_turn` 的排空循环与 `server_loop` 相同：先全局队列，再按次序走每个 client 的队列；
+  一遍里有 item 开始或结束，就再走一遍。`wait-for -S` 在 A 的队列里唤醒 B，B 排在 A 后面就在这一遍继续，排在前面就在下一遍继续，
+  与上游相同（图 6-2）。定时器派发之后的第二次排空用同一个循环，被定时器唤醒的 item 在这里继续。
+- **后台工作（`-b`）没有队列位置。** `run-shell -b`、`if-shell -b` 的工作交给命令侧的后台任务表；每一遍排空开始时，先 poll 被唤醒的
+  后台任务，对应上游在事件回调里直接做的后台工作。
+- **执行表不变。** 穷举注册仍是 `Sync(fn)` 或 `Async(fn(CmdCx) -> LocalBoxFuture<..>)`；同步命令由执行器当作第一次 poll 就完成的
+  future，不分配。队列的回调 item（`Continuation`）同样可以是一个任务（`Continuation::Task`），规则相同，只是没有块。
+- **`CmdCx` 不持角色根。** 它持有 item 与参数的拥有型快照；`cx.step(|ctx| …).await` 做一个同步状态步骤，角色状态只在这一次 poll
+  里借给命令，不跨 `.await`。
+
+#### 等待源
+
+| 等待源 | 发送端在哪里 | 什么时候就绪 | 用它的命令 |
+|---|---|---|---|
+| wait channel 的信号与锁 | wait channel 的等待者与上锁者队列 | `-S`、`-U` 轮到它、flush、client 断开 | wait-for |
+| prompt 关闭 | 打开的 prompt | 回答、取消、prompt 被替换、client 断开 | confirm-before、command-prompt |
+| pane 退出 | pane 等待表 | pane 退出、pane 被销毁 | display-popup、split-window `-W` |
+| pane 输入结束 | pane 输入的文件操作 | 输入读完、出错、被取消 | display-message `-I`、split-window 的输入 |
+| 配置加载结束 | 配置状态 | `cfg_done`、启动 client 断开 | 启动屏障（回调 item） |
+| 命令定时器 | 命令定时器表 | 到期派发 | run-shell |
+| job 结束 | job 表 | 输出读完且子进程已回收 | run-shell、if-shell |
+| 文件传输结束 | client 文件 | 传输结束或失败 | source-file、load-buffer、save-buffer |
+| pane 关闭屏障 | pane 生命周期 | 所选的流已关闭 | pipe-pane、respawn-pane、respawn-window |
+
+client 断开按上游 `server_client_lost`（`server-client.c:374-450`）处理：清 prompt、让文件以 EINTR 结束、清 wait-for。这些都是让对应的源
+就绪，命令照常走完 `.await` 之后的代码；已经开始的 run-shell、if-shell 不取消（5.3 节的修正）。
+
+加一条会等待的命令，就是写一个 async fn，在要交还块的地方 `cx.wait` 一个已有的等待源；需要新的等待时，让领域交出一个接收端。
+调度器、执行器和执行表都不用改。
+
+#### 例子
+
+wait-for 合成一个函数，四种模式各一行（上游 `cmd-wait-for.c:240-454`）：
 
 ```rust
-async fn run_shell(cx: CmdCx) -> CmdResult {
-    // exec (110-191): inside %begin … %end
-    let delay = cx.args().delay()?;                         // "invalid delay time" → %error
-    if delay.is_none() && cx.args().is_empty() {
-        return Ok(());
-    }
-    let req = RunShellRequest::from(&cx)?;                  // expanded command, cwd, -t pane, pins as guards
-    if cx.args().has('b') {
-        cx.spawn_detached(run_shell_job(req));              // -b: the work outlives the command
-        return Ok(());
-    }
-    run_shell_job(req).await                                // first Pending = CMD_RETURN_WAIT → %end
-}
+async fn wait_for(cx: CmdCx) -> CommandResult {
+    let name = cx.args().channel();
 
-async fn run_shell_job(req: RunShellRequest) -> CmdResult {
-    // timer (193-247): upstream uses event_active even without -d, so the job starts on a later loop pass
-    cx.timer(req.start_at(), req.order()).await;            // domain timer table, never ready on the first poll
-    let job = jobs::start(&req)?;                           // "failed to run command"
-    // callback (249-298)
-    let done = job.finished().await;                        // output drained AND child reaped
-    print_lines(&req, &done.output);
-    report_status(&req, done.status);                       // "returned N" / "terminated by signal N", client retval
-    Ok(())                                                  // returning = cmdq_continue
+    match cx.args().mode() {
+        Mode::Signal => cx.step(|ctx| ctx.wait_channels().signal(name)).await,       // wakes every waiter
+        Mode::Unlock => cx.step(|ctx| ctx.wait_channels().unlock(name)).await?,     // hands the lock to the next locker
+        Mode::Wait => {
+            let signalled = cx.step(|ctx| ctx.wait_channels().wait(name)).await;    // ready at once if already woken
+            cx.wait(signalled).await;                                               // upstream: return CMD_RETURN_WAIT
+        }
+        Mode::Lock => {
+            let locked = cx.step(|ctx| ctx.wait_channels().lock(name)).await;
+            cx.wait(locked).await;
+        }
+    }
+
+    Ok(())
 }
 ```
 
-图 6-2：一次前台 run-shell 跨越的回合与阶段
+confirm-before：prompt 自己处理按键并在确认时把命令插到这个 item 后面（上游 `cmd_confirm_before_callback`），命令只等它关闭。
+
+```rust
+async fn confirm_before(cx: CmdCx) -> CommandResult {
+    let closed = cx.step(ConfirmPrompt::open).await?;      // installs the prompt; -b returns None and does not wait
+    if let Some(closed) = closed {
+        cx.wait(closed).await;
+    }
+
+    Ok(())
+}
+```
+
+respawn-pane：上游在 `exec` 里同步关掉旧 PTY 并启动新程序（`spawn.c:307-349`）。Soma 关闭资源要经过 pane 生命周期，所以命令把请求
+交给生命周期，再 await 提交的结果；这是普通的 `.await`，块一直打开到结果出来。
+
+```rust
+async fn respawn_pane(cx: CmdCx) -> CommandResult {
+    match cx.step(RespawnRequest::start).await? {            // prepare; pins session then window
+        Respawn::Done(result) => result,                     // nothing to close: respawned inside exec
+        Respawn::AfterClose(committed) => committed.await,   // not cx.wait: upstream has no WAIT here; Err → %error
+    }
+}
+```
+
+生命周期在关闭屏障完成的那一步提交：启动新程序，按次序同步释放 window 与 session（先放 window 可能触发销毁通知，这个次序是
+行为），发送结果，然后立刻继续这个 item 所在的队列，再推进同一 window 的下一项。这与上游一致：`exec` 返回，队列接着执行下一条命令。
+「立刻继续」走的仍是队列的 poll：生命周期只调用「继续被唤醒的队列」，不自己完成 item。
+
+请求里的 pin 是 RAII 守卫：提交时消费它们并按次序同步释放；命令被取消（item 被移除）时，守卫在析构里只提交释放事实。
+同一个值，两条释放路径都不会漏。
+
+run-shell 从上往下读就是上游 `cmd_run_shell_exec`、`cmd_run_shell_timer`、`cmd_run_shell_callback`（`cmd-run-shell.c:110-298`）的次序：
+
+```rust
+async fn run_shell(cx: CmdCx) -> CommandResult {
+    // exec (110-191): inside %begin … %end
+    let Some((request, timer)) = cx.step(RunShellRequest::prepare).await? else {
+        return Ok(());                                      // no command and no -d
+    };
+    if request.is_background() {
+        cx.step(|ctx| ctx.tasks().spawn_detached(request.run(timer))).await;   // -b: the work outlives the command
+        return Ok(());
+    }
+
+    cx.wait(request.run(timer)).await                       // upstream returns CMD_RETURN_WAIT here
+}
+
+impl RunShellRequest {
+    async fn run(self, timer: TimerWait) -> CommandResult {
+        timer.await;                                        // upstream uses event_active even without -d
+        let completion = self.start()?;                     // "failed to run command"
+        let outcome = completion.await;                     // output drained AND child reaped
+        self.complete(outcome);                             // print lines, "returned N", client retval
+        Ok(())                                              // returning is cmdq_continue
+    }
+}
+```
+
+图 6-2：顺序图：`wait-for -S` 在同一次排空里唤醒另一个 client
+
+```mermaid
+sequenceDiagram
+    participant D as 排空循环
+    participant A as client A 的队列
+    participant W as wait channel
+    participant B as client B 的队列
+    Note over B: wait-for x 已交还块，item 等待
+    D->>A: cmdq_next
+    A->>W: wait-for -S x
+    W->>B: 唤醒 B 的 item
+    A->>A: %end，A 往下执行
+    D->>B: cmdq_next
+    B->>B: 已唤醒：poll，future 返回
+    B->>B: item 结束，B 往下执行
+    Note over D: 这一遍有进展，再走一遍
+```
+
+图 6-3：状态图：命令队列里的一个 item
+
+```mermaid
+stateDiagram-v2
+    state "排队" as Queued
+    state "块内" as InBlock
+    state "等待" as Waiting
+    state "已唤醒" as Woken
+    state "结束" as Ended
+    [*] --> Queued
+    Queued --> InBlock: %begin
+    InBlock --> Ended: 返回，%end 或 %error
+    InBlock --> Waiting: cx.wait，%end
+    Waiting --> Woken: waker
+    Woken --> Waiting: 仍未就绪
+    Woken --> Ended: 返回
+    Ended --> [*]
+```
+
+「块内」包括块内的普通 `.await`：item 同样停在队首，被唤醒后队列走到它再 poll，块一直开着。「已唤醒」之后返回的错误在块外报告。
+任何状态下 item 被移除（client 断开、裁组、角色关闭），future 都随之丢弃。
+
+图 6-4：活动图：队列走到队首 item
+
+```mermaid
+flowchart TB
+    START((队首 item))
+    STATE{"状态？"}
+    BEGIN["写 %begin"]
+    STOP_WAIT(((停在这里)))
+    POLL["poll"]
+    R{"返回了？"}
+    DONE["块开着就结束块，否则块外报错"]
+    REL{"刚交还块？"}
+    END_WAIT["结束块，写 %end"]
+    PARK["item 等待"]
+    NEXT(((移除 item)))
+    START --> STATE
+    STATE -->|排队| BEGIN
+    STATE -->|等待| STOP_WAIT
+    STATE -->|已唤醒| POLL
+    BEGIN --> POLL
+    POLL --> R
+    R -->|是| DONE
+    DONE --> NEXT
+    R -->|否| REL
+    REL -->|是| END_WAIT
+    REL -->|否| PARK
+    END_WAIT --> PARK
+    PARK --> STOP_WAIT
+```
+
+图 6-5：顺序图：一次前台 run-shell
 
 ```mermaid
 sequenceDiagram
@@ -1538,132 +1736,28 @@ sequenceDiagram
     participant R as run_shell
     participant T as 定时器
     participant J as job
-    participant G as 信号
-    Q->>R: fire，%begin，第一次 poll
-    R->>T: 登记定时器，Pending
+    Q->>R: %begin，第一次 poll
+    R->>T: 登记定时器
+    R->>Q: cx.wait 交还块
     Q->>Q: %end，item 等待
-    T->>R: 到期，唤醒
-    Note over R: 下一个命令队列阶段
-    R->>J: 启动 job，等 finished
-    J->>J: job 阶段：读到 EOF
-    G->>J: 回收子进程
-    J->>R: 都到齐，唤醒
-    R->>R: 打印输出、报告状态
-    R->>Q: 返回，item 继续
-```
-
-item 进入等待后，同一个队列里后面的命令停在这里；返回时 item 继续，后面的命令接着执行。打印与报告状态都在命令队列阶段，
-即任务的家阶段。
-
-- 只有跨等待持有拥有型状态的命令写成 async fn：run-shell、if-shell、source-file、load-buffer、save-buffer/show-buffer。display-panes
-  与 display-menu 在基线里返回 NORMAL（`cmd-choose-tree.c:156-162`、`cmd-display-menu.c:359-366`），不是等待者。其余命令保持同步 `fn`。
-- display-popup 与 split-window `-W` 在 pane 的等待表里只记 item 身份（C 的 pane 等待者），pane 退出时续接，保持同步。
-  display-message `-I` 与 split 的输入是流式的 pane 输入文件操作，保持回调，但它持有的 client 引用改成 RAII 守卫。
-- pipe-pane 与 respawn 是「执行尚未完成」：pane 关闭屏障之后才知道结果，首个结果决定写 `%end` 还是 `%error`，所以不能走
-  「首次 Pending 即写 `%end`」的 async 规则，保留队列的延后完成路径。它们的 window/session 引用属于 mux，释放次序（先放 window，
-  可能触发销毁通知，再 unpin session）是行为，保持在提交点同步释放。
-- wait-for、confirm-before、command-prompt 保留按 item 停放的 WAIT（实施时改定，2026-11-03）。它们跨等待只记 item 身份，记在领域
-  自己的状态里（wait channel 的 waiter/locker 队列、prompt 数据），与 C 的 `cmdq_item` 指针一一对应，没有 pin、后续工作表或手写
-  release，改成 future 没有可删的东西。反而会改时序：`wait-for -S` 在队列排空中途 `continue_item`，排在后面的 client 同一次排空就
-  继续（C `cmdq_continue` 加 `server_loop` 逐 client `cmdq_next`）；future 被唤醒要到下一回合的命令队列阶段才完成。
-- 执行表沿用现有的穷举注册（`soma-handlers/src/table/registration.rs`）：`Sync(fn)` 或 `Async(fn(CmdCx) -> LocalBoxFuture<..>)`，只有会
-  等待的命令在执行时分配一次 future。
-- `CmdCx` 持有 item 与参数的拥有型快照，不持角色根（实施时改定，2026-11-03）：app 的命令任务包装每次被调度时临时借出
-  `CommandBorrow` 与 `ServerIo`，命令用 `cx.step(|command, io| …).await` 做一个同步状态步骤；根只在这一次 poll 里存在。
-  理由与备选见 `_ref/progress/resource-layer/brief/lia606-plan.md`。
-- 首次 Pending 已写 `%end`；future 之后返回 `Err` 只在块外报告，不再写 `%error`、不裁剪同组命令（上游 `cmdq_continue` 只清等待位，
-  裁组只发生在初始 exec 返回 ERROR，`cmd-queue.c:418-423,744-770`）。
-
-图 6-3：状态图：命令队列里的一个 item
-
-```mermaid
-stateDiagram-v2
-    state "排队" as Queued
-    state "执行：%begin 块内" as Firing
-    state "完成：%end" as Done
-    state "出错：%error" as Failed
-    state "等待：已写 %end" as Waiting
-    [*] --> Queued
-    Queued --> Firing: 轮到它
-    Firing --> Done: Ready Ok
-    Firing --> Failed: Ready Err
-    Firing --> Waiting: Pending
-    Waiting --> Done: 返回或作用域关闭
-    Done --> [*]
-    Failed --> [*]
-```
-
-「等待」时队列停在这个 item 上；future 返回 `Err` 时执行器调用同一个 `item.report` 报告错误，再让 item 继续。作用域关闭（client 断开）
-时 future 被丢弃，item 随 client 一起清掉。
-
-图 6-4：活动图：执行器的 `fire`
-
-```mermaid
-flowchart TB
-    START((开始))
-    BEGIN["写 %begin"]
-    POLL["第一次 poll"]
-    R{"结果？"}
-    ERR["报告错误，写 %error"]
-    END_OK["写 %end"]
-    END_WAIT["写 %end，item 进入等待"]
-    PARK["future 存进 item 的作用域"]
-    LATER["以后：future 在命令队列阶段被唤醒、返回"]
-    CONT["item 继续，队列往下执行"]
-    STOP(((结束)))
-    START --> BEGIN
-    BEGIN --> POLL
-    POLL --> R
-    R -->|Ready Err| ERR
-    R -->|Ready Ok| END_OK
-    R -->|Pending| END_WAIT
-    END_WAIT --> PARK
-    PARK --> LATER
-    LATER --> CONT
-    ERR --> STOP
-    END_OK --> STOP
-    CONT --> STOP
-```
-
-图 6-5：活动图：前台 run-shell（「分叉」后两条路并行，「汇合」等两条路都结束）
-
-```mermaid
-flowchart TB
-    START((开始))
-    PARSE["解析参数、展开命令，拿守卫"]
-    B{"有 -b？"}
-    DETACH["另起后台任务，命令立即完成"]
-    TIMER["等定时器到期"]
-    LAUNCH["启动 job"]
-    FORK["分叉"]
-    OUT["job 阶段：读输出到 EOF"]
-    REAP["信号阶段：回收子进程"]
-    JOIN["汇合"]
-    REPORT["命令队列阶段：打印输出与退出状态"]
-    STOP(((item 继续)))
-    START --> PARSE
-    PARSE --> B
-    B -->|是| DETACH
-    B -->|否| TIMER
-    TIMER --> LAUNCH
-    LAUNCH --> FORK
-    FORK --> OUT
-    FORK --> REAP
-    OUT --> JOIN
-    REAP --> JOIN
-    JOIN --> REPORT
-    REPORT --> STOP
+    T->>R: 到期，唤醒 item
+    Q->>R: 第二次排空走到它，poll
+    R->>J: 启动 job，等结束
+    J->>R: 输出读完且子进程已回收，唤醒 item
+    Q->>R: 命令队列排空走到它，poll
+    R->>R: 打印输出、报告状态，返回
+    R->>Q: item 结束，队列往下执行
 ```
 
 图 6-6：定时图：一次前台 run-shell（横向是时间，每行一条生命线；延迟为 0）
 
-| 生命线 | 回合 N：命令队列 | 回合 N：定时器 | 回合 N+1：命令队列 | 之后：job、信号阶段 | 回合 M：命令队列 |
-|---|---|---|---|---|---|
-| 队列 item | 执行 → 等待 | 等待 | 等待 | 等待 | 继续 → 完成 |
-| run_shell 任务 | 第一次 poll，登记定时器 | 被唤醒，入队 | 启动 job，等 finished | 等待 | 打印、报告、返回 |
-| 定时器项 | 登记 | 到期，派发 | — | — | — |
-| job 的输出 | — | — | 开始读 | 读到 EOF | — |
-| 子进程 | — | — | 运行 | 退出、被回收 | — |
+| 生命线 | 回合 N：命令队列 | 回合 N：定时器与第二次排空 | 之后：job、信号阶段 | 回合 M：命令队列 |
+|---|---|---|---|---|
+| 队列 item | 执行 → 交还块，等待 | 已唤醒 → poll → 等待 | 等待 | 已唤醒 → poll → 完成 |
+| run_shell 的 future | 准备请求，登记定时器 | 启动 job，等结束 | 等待 | 打印、报告、返回 |
+| 定时器项 | 登记 | 到期，派发 | — | — |
+| job 的输出 | — | 开始读 | 读到 EOF | — |
+| 子进程 | — | 运行 | 退出、被回收 | — |
 
 ### 6.3 生命周期流程
 
@@ -2310,7 +2404,7 @@ report(&req, &done);                                     // 4. print lines and e
 | 定时器到期后「再按 key 查一次还在不在」消失 | future 被丢弃就不会再醒；还能醒来就说明它还活着 |
 | `JobOwner` 分派消失 | job 不需要知道谁在等它，等它的 future 会被直接唤醒 |
 | 失败路径集中 | 今天启动失败要在 `cmd_run_shell_start` 里手工报告、`continue_item`、release；第三版用 `?` 返回，执行器调用同一个 `item.report` 再让 item 继续，守卫负责释放 |
-| 完成时的打印换了阶段 | 从 job 阶段移到命令队列阶段（任务的家），列在第 9 节的对照表里 |
+| 完成时的打印换了阶段 | 从 job 阶段移到命令队列排空时（队列走到这个 item），列在第 9 节的对照表里 |
 
 ### 8.8 例子：job 完成
 
@@ -2538,7 +2632,8 @@ async fn wait_for_progress(&mut self) -> io::Result<()> {
 
 - 读一次 → 消费 → 维护 → 再读（上游 disable/enable）：没有挂着的 `read` 就不读。
 - 数据先于 EOF；终止前的字节全部交付才认定来源结束。
-- `%begin`/`%end` 块是一次同步执行；会等待的命令在第一次 `Pending` 时结束块，之后在块外。
+- `%begin`/`%end` 块只结束一次：命令返回，或命令 `cx.wait` 一个未就绪的源；之后的错误在块外报告。普通 `.await` 不结束块（6.2）。
+- 被唤醒的等待命令在同一次排空里、按全局队列再逐 client 的次序继续（上游 `cmdq_continue` 加 `server_loop`）。
 - 阶段次序与配额；定时器派发冻结 revision 截断。
 - peer 一次服务的 读 → 逐帧派发 → 退役 → 写；本次派发新排的帧下一轮发（图 6-1）。SCM_RIGHTS 帧与 fd 同生同灭，首次成功发送后不再重复附带。
 - pane 入口日志的多消费者取模偏移、`CONTROL_BUFFER_LOW` 背压、pipe-pane 的独立偏移。
@@ -2550,8 +2645,8 @@ async fn wait_for_progress(&mut self) -> io::Result<()> {
 
 | 变化 | 现在 | 第三版 | 判断 |
 |---|---|---|---|
-| run-shell 完成时的打印 | job 阶段（`dispatch_jobs` 里的 `run_shell::complete`） | 命令队列阶段（任务的家） | 同一回合内、队列排空之前，预期不可见；用对比测试确认 |
-| run-shell 启动 job | 定时器回调里立即启动 | 定时器到期后的下一个命令队列阶段 | 同上 |
+| run-shell 完成时的打印 | job 阶段（`dispatch_jobs` 里的 `run_shell::complete`） | 命令队列排空走到这个 item 时 | 同一回合内，预期不可见；用对比测试确认 |
+| run-shell 启动 job | 定时器回调里立即启动 | 定时器派发后的第二次排空走到这个 item 时 | 同上 |
 | 不可 poll 文件的写 | client 文件在回合内同步写；control stdout 的普通文件在入队时同步写 | `BlockingFdStream` 由读写循环在阶段内同步写 | 与上游一样排队后由事件循环写出；写错误仍在同一次写里报告。control 对固定 C tmux 的 stdin/stdout 重定向到文件对照一致 |
 | 已在写的 peer，本次派发排的回包 | 与这次服务的写一起写出（同一回合） | 回合边界并入写队列，下一回合读写循环写出 | 字节次序不变，写的批次变；peer 迁移时 `tests/diff` 的 smoke 与 cmd 对照对固定 C tmux 输出一致，上游回归 216 项通过 |
 

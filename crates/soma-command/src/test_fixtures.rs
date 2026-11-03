@@ -88,6 +88,7 @@ use soma_timer::deadlines::DispatchOrders;
 use soma_timer::turn_time::TurnTime;
 use soma_tmux_transport::peers::Peers;
 use soma_tty::tty_state::TtyState;
+use soma_turn::completion::Completer;
 use soma_turn::deferred_frees::DeferredFrees;
 use soma_turn::pending_work::PendingWork;
 use soma_turn::scheduler::{Phase, Scheduler};
@@ -524,13 +525,6 @@ impl IoFixture {
         self.io
             .io_context_and_peers()
             .0
-    }
-
-    /// Observes the same next-turn request consumed by the role driver.
-    pub(crate) fn take_turn_requested(&self) -> bool {
-        self.io
-            .turn_requested
-            .replace(false)
     }
 
     /// Adopts a connected client socket the way the server adopts its starting client.
@@ -1097,7 +1091,7 @@ pub(crate) fn config_scratch_directory(case: &str) -> path::PathBuf {
 pub(crate) mod mock {
     use soma_error::error::CommandError;
     use soma_id::model_key::ClientKey;
-    use soma_id::queue_item::{QueueFlow, QueueItemId};
+    use soma_id::queue_item::QueueItemId;
     use soma_language::command::Command;
     use soma_language::command_id::CommandId;
     use soma_queue::continuation::Continuation;
@@ -1110,7 +1104,7 @@ pub(crate) mod mock {
     use crate::queue::cmd_cx::CmdCx;
     use crate::queue::executor::{CmdAsync, CmdResult, CommandFailure, CommandFuture, Executor};
 
-    /// Binds two command stand-ins: `kill-server` waits and `wait-for` records into the item's queue state.
+    /// Binds async display-message outcomes and a synchronous wait-for recorder.
     pub(crate) static EXECUTOR: Executor =
         Executor::new(command, continuation, prompt_input).with_async(async_command);
 
@@ -1149,7 +1143,8 @@ pub(crate) mod mock {
                 })
                 .await?;
             if is_pending {
-                future::pending::<()>().await;
+                cx.wait(future::pending::<()>())
+                    .await;
             }
             Ok(())
         })
@@ -1158,8 +1153,6 @@ pub(crate) mod mock {
     /// The default table's command behavior, reusable by test tables that override other commands.
     pub(crate) fn command(id: CommandId, command: &Command, context: &mut CmdCtx<'_, '_>) -> CmdResult {
         match id {
-            // kill-server has no target requirements or entry flags, so it stands in for a waiting command.
-            CommandId::KillServer => Ok(QueueFlow::Wait),
             CommandId::WaitFor => super::record_state(command, context),
             _ => panic!("the core test table binds no handler for {id:?}"),
         }
@@ -1179,6 +1172,96 @@ pub(crate) mod mock {
     /// Prompt input policy belongs to the interaction layer.
     pub(crate) fn prompt_input(_: CommandBorrow<'_>, _: Option<ClientKey>, _: &mut PromptFire) -> PromptResult {
         panic!("the core test table binds no prompt input")
+    }
+}
+
+/// Async dispatch whose completion is published only when the test drains background work.
+pub(crate) mod async_waits {
+    use std::future;
+    use std::task::Poll;
+
+    use bstr::BString;
+    use soma_error::error::CommandError;
+    use soma_language::command_id::CommandId;
+    use soma_turn::completion;
+
+    use crate::queue::cmd_cx::CmdCx;
+    use crate::queue::executor::{CommandFailure, CommandResult, Executor};
+    use crate::test_fixtures::mock;
+
+    /// Leaves synchronization in the real task and queue path while replacing only handler behavior.
+    pub(crate) static EXECUTOR: Executor = Executor::new(mock::command, mock::continuation, mock::prompt_input)
+        .with_async(|id| match id {
+            CommandId::DisplayMessage => Some(|cx| Box::pin(message(cx))),
+            _ => None,
+        });
+
+    /// Uses owned arguments to select block and reporting policy without shared mutable test globals.
+    async fn message(cx: CmdCx) -> CommandResult {
+        let mode = cx
+            .step(|ctx| {
+                BString::from(
+                    ctx.command()
+                        .args()
+                        .string(0)
+                        .unwrap(),
+                )
+            })
+            .await;
+        if mode == b"self-wake" {
+            let mut has_polled = false;
+            future::poll_fn(move |context| {
+                if has_polled {
+                    return Poll::Ready(());
+                }
+
+                has_polled = true;
+                context
+                    .waker()
+                    .wake_by_ref();
+                Poll::Pending
+            })
+            .await;
+        } else {
+            let (send, receive) = completion::completion();
+            cx.task()
+                .step(move |command, _| {
+                    command
+                        .command_state()
+                        .tasks()
+                        .spawn_detached(|_| {
+                            Box::pin(async move {
+                                send.complete(());
+                                Ok(())
+                            })
+                        });
+                })
+                .await;
+
+            if mode.starts_with(b"wait") {
+                cx.wait(receive)
+                    .await
+                    .unwrap();
+            } else {
+                receive
+                    .await
+                    .unwrap();
+            }
+        }
+
+        if mode.ends_with(b"reported") {
+            let error = CommandError::TargetCurrentUnavailable.into();
+            return cx
+                .step(move |ctx| {
+                    ctx.report(&error);
+                    Err(CommandFailure::Reported(error))
+                })
+                .await;
+        }
+        if mode.ends_with(b"error") {
+            return Err(CommandFailure::Report(CommandError::TargetCurrentUnavailable.into()));
+        }
+        Ok(())
     }
 }
 
@@ -1209,9 +1292,32 @@ pub(crate) fn catalogue_command(
     cmdq_get_command(catalogue_list(clients, words), state)
 }
 
-/// A waiting command with no effects or deferred-completion owner (needs the default `mock::EXECUTOR`).
-pub(crate) fn waiting_command(clients: ClientBorrow<'_>) -> QueueItemBatch {
-    catalogue_command(clients, &[b"kill-server"], None)
+/// A queued future whose source is controlled by the test, without a production handler binding.
+pub(crate) struct WaitingCommand {
+    pub(crate) item: QueueItemId,
+    pub(crate) release: Completer<()>,
+}
+
+/// Keeps the queue at this task until the test sends or drops its completion source.
+pub(crate) fn waiting_command(command: CommandBorrow<'_>, client: Option<ClientKey>) -> WaitingCommand {
+    use soma_turn::completion;
+
+    let (release, receive) = completion::completion();
+    let item = command
+        .command_state()
+        .tasks()
+        .append(command, client, b"test-wait", |_, _| {
+            Box::pin(async move {
+                let _ = receive.await;
+
+                Ok(())
+            })
+        });
+
+    WaitingCommand {
+        item,
+        release,
+    }
 }
 
 /// Counts executions under an argument-selected key in the item's shared queue state.

@@ -1111,9 +1111,7 @@ mod tests {
                 let command = core.command_borrow();
                 let clients = command.clients();
                 let trace = Rc::new(QueueState::default());
-                let head = clients
-                    .admission()
-                    .append(None, test_fixtures::waiting_command(clients));
+                let head = test_fixtures::waiting_command(command, None);
                 clients
                     .admission()
                     .append(None, test_fixtures::tracing_command(clients, Rc::clone(&trace), "head"));
@@ -1125,7 +1123,7 @@ mod tests {
                     b"copy\0\xff\n".to_vec(),
                 );
 
-                assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 0);
+                assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 1);
                 assert!(
                     test_fixtures::queue_trace(&trace).is_empty(),
                     "earlier waiting items block the copy task"
@@ -1150,10 +1148,14 @@ mod tests {
                         .with_jobs(job_registry::job_kill_all);
                 }
 
-                clients
-                    .queue()
-                    .continue_item(head);
-                assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 2);
+                assert!(
+                    !head
+                        .release
+                        .is_abandoned()
+                );
+                head.release
+                    .complete(());
+                assert_eq!(cmdq_next(command, None, &mut driver.io_context()), 3);
                 assert_eq!(test_fixtures::queue_trace(&trace), ["head"]);
                 if with_session {
                     assert!(

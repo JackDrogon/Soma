@@ -13,11 +13,12 @@ use soma_resource::io::{DescriptorClass, Io};
 use soma_resource::kind::Fd;
 #[cfg(soma_internal_resource_probe)]
 use soma_resource_probe::census::resource_census::{OwnerFamily, ResourceCensus};
+use soma_turn::completion::Completion;
 use soma_turn::scheduler::{Phase, Spawner};
 use soma_turn::scope::Scope;
 
 use crate::job::{Job, JobDelivery, JobFlags, JobRelease, JobState, JobStep};
-use crate::job_completion::{JobCompletion, JobOutcome};
+use crate::job_completion::JobOutcome;
 use crate::job_session::{JobReport, JobReports, JobSession};
 
 /// Owned role-turn work targeting a job ID; stale IDs are handled by the registry operations.
@@ -148,7 +149,7 @@ impl JobRegistry {
     /// This replaces its complete notification; the role's job pass publishes the remaining output and raw status
     /// or cancellation. Unknown jobs and jobs with a live completion return `None`. Dropping the completion leaves
     /// the job running without a complete subscription and permits a replacement waiter.
-    pub fn await_completion(&mut self, id: JobId) -> Option<JobCompletion> {
+    pub fn await_completion(&mut self, id: JobId) -> Option<Completion<JobOutcome>> {
         self.get_mut(id)?
             .await_completion()
     }
@@ -197,7 +198,7 @@ impl JobRegistry {
             }
             JobReport::Finished(_) => {
                 if let Some(completion) = job.take_completion() {
-                    completion.publish(JobOutcome::Finished {
+                    completion.complete(JobOutcome::Finished {
                         output: job.take_output(),
                         status: job.status(),
                     });
@@ -216,7 +217,7 @@ impl JobRegistry {
             }
             JobReport::Cancelled(_) => {
                 if let Some(completion) = job.take_completion() {
-                    completion.publish(JobOutcome::Cancelled);
+                    completion.complete(JobOutcome::Cancelled);
                 }
                 finalize_job(self, id).map(JobStep::Released)
             }
@@ -1106,12 +1107,12 @@ mod tests {
                 };
                 assert_eq!(
                     Pin::new(&mut completion).poll(&mut context),
-                    Poll::Ready(JobOutcome::Finished {
+                    Poll::Ready(Some(JobOutcome::Finished {
                         output: expected.to_vec(),
                         status: job
                             .status
                             .raw(),
-                    })
+                    }))
                 );
                 assert!(jobs.is_empty());
                 assert_eq!(jobs.take_output(job.id), None);
@@ -1183,7 +1184,7 @@ mod tests {
                     .is_pending()
             );
             release_cancelled(jobs, job.id);
-            assert_eq!(Pin::new(&mut replacement).poll(&mut context), Poll::Ready(JobOutcome::Cancelled));
+            assert_eq!(Pin::new(&mut replacement).poll(&mut context), Poll::Ready(Some(JobOutcome::Cancelled)));
             assert!(jobs.is_empty());
             assert!(
                 jobs.await_completion(job.id)

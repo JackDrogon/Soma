@@ -6,7 +6,6 @@ use soma_client::client_flags::ClientFlags;
 use soma_config::options::option_owner::OptionOwner;
 use soma_format::format_borrow::FormatBorrow;
 use soma_id::model_key::{ClientKey, PaneKey};
-use soma_id::queue_item;
 use soma_id::resolved_target::ResolvedTarget;
 use soma_key::key::Key;
 use soma_key::mouse::{MouseEvent, mouse_button};
@@ -20,6 +19,7 @@ use crate::prompt::prompt_borrow::PromptBorrow;
 use crate::prompt::prompt_flags::PromptFlags;
 use crate::prompt::prompt_input::{PromptFire, PromptInput, PromptKeyAction};
 use crate::prompt::prompt_kind::PromptKind;
+use crate::prompt::prompt_wait::PromptWait;
 use crate::ui_borrow::UiBorrow;
 
 /// Borrowed creation inputs for a pane-owned prompt; installation copies message and input bytes.
@@ -160,7 +160,7 @@ impl<'a> PanePrompts<'a> {
         scope: OptionOwner,
         spec: PanePromptSpec<'_>,
         continuation: PromptContinuation,
-        waiting_item: Option<queue_item::QueueItemId>,
+        waiting: Option<PromptWait>,
     ) -> Option<PromptFire> {
         // Step 1: read the sampled scope's options at the original post-cleanup point.
         let input = self.input;
@@ -174,7 +174,7 @@ impl<'a> PanePrompts<'a> {
         };
         let data = Rc::new(PanePrompt::new(client, spec.kind));
         options.continuation = Some(continuation);
-        options.waiting_item = waiting_item;
+        options.waiting = waiting;
         options.client = PromptClient::Pane {
             pane: pane_key,
             data: Rc::clone(&data),
@@ -214,9 +214,6 @@ impl<'a> PanePrompts<'a> {
             replaced
                 .free()
                 .release(
-                    self.ui
-                        .clients()
-                        .queue(),
                     self.ui
                         .clients()
                         .pins(),
@@ -553,8 +550,6 @@ mod tests {
                 prompt
                     .free()
                     .release(
-                        ui.clients()
-                            .queue(),
                         ui.clients()
                             .pins(),
                         ui.prompt()
