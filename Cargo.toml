@@ -145,7 +145,7 @@ bytes = { version = "1", default-features = false, features = ["std"] }
 
 # OS interfaces
 rustix = { version = "1", default-features = false, features = ["std", "event", "fs", "net", "pipe", "process", "pty", "rand", "stdio", "system", "termios", "thread", "time", "use-libc"] }
-nix = { version = "0.31", default-features = false, features = ["process", "signal"] }
+nix = { version = "0.32", default-features = false, features = ["process", "signal"] }
 signal-hook-registry = "1"
 
 # Terminal descriptions
